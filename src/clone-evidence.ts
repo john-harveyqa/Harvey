@@ -1,0 +1,792 @@
+// GitLab #2330, the quoted text of an M4 code clone. Operator rulings 2026-11-29 on !383: code clones keep a quoted
+// preview with every credential-named value hidden; when the code does not know that every such value is hidden,
+// the clone gets no text. Five review rounds judged LINES and each line rule had exceptions that printed a value
+// (383-S3-1), so this module judges STATEMENTS instead:
+//
+//   1. A lexer for each allowlisted language family reads the whole fragment into words, literals (strings with their
+//      prefixes, templates and interpolation, numbers, regular expressions), comments, punctuation and line ends. A
+//      literal that does not close, a stray comment closer or brackets that do not pair up withhold the whole quote.
+//   2. The tokens are grouped into statements: a statement runs to its terminator through continuation lines and holds
+//      every bracket group and block opened inside it. A block's own statements are its children.
+//   3. A literal or comment is hidden when its statement, or any statement that encloses it, names a credential
+//      (credentialName, the vocabulary the diverged-clone excerpts use) or is the opening statement of the copy with its
+//      name outside the copied text. Words, keywords and structure are never changed.
+//
+// Every choice below errs toward a larger statement: merging two statements can only hide more.
+import { credentialName } from "./credential-name.js";
+
+export const REDACTED = "[REDACTED]";
+
+type Lang = "js" | "python" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure";
+
+// jscpd format names (@jscpd/tokenizer getSupportedFormats) whose lexical rules are written out below. Any other format quotes no text. Left out on
+// purpose (each quoted text at b06df5c2): ruby, perl, crystal, elixir, coffeescript, livescript (heredocs, percent and
+// sigil literals, bare-word values); scala, swift, d, groovy, zig, vala, haxe (string forms this lexer does not model:
+// XML literals, `#"…"#`, `q"{…}"`, slashy and `\\` line strings); lua, julia, r, nim, erlang, haskell, ocaml, fsharp,
+// elm, purescript, reason, rescript, vbnet (statements that end without a terminator or a bracket, so a value is not
+// delimited); dart, objectivec, solidity, apex, flow, n4js (no lexer written). The earlier exclusions stand: markup
+// mixes (php, vue, svelte, astro, erb, ejs, aspnet), shell and configuration languages, query languages.
+const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
+  javascript: { lang: "js", jsx: true }, jsx: { lang: "js", jsx: true }, typescript: { lang: "js" }, tsx: { lang: "js", jsx: true },
+  python: { lang: "python" }, go: { lang: "go" }, java: { lang: "java" }, kotlin: { lang: "kotlin" }, csharp: { lang: "csharp" },
+  rust: { lang: "rust" }, c: { lang: "c" }, cpp: { lang: "c" }, "c-header": { lang: "c" }, "cpp-header": { lang: "c" },
+  clojure: { lang: "clojure" },
+};
+
+
+/**
+ * Why a code clone is not quoted: a literal or comment that is not complete, brackets that do not pair up, or a start
+ * that reads equally well as code and as the inside of a multi-line string.
+ */
+export type Withheld = "incomplete-literal" | "unpaired-brackets" | "uncertain-start";
+
+// A copy that starts at `}` may start at the end of an interpolation inside a multi-line string (MEASURED 2026-11-29:
+// jscpd starts a clone at the `}` of a `${…}` whose content differs between the files). When the copy also ends inside a
+// later one, every quote mark pairs up and the string's text reads as code. These openers mark the literals that can
+// do that; with one of them after an opening `}` the lexer's starting state is not known, and the quote is withheld.
+const MULTILINE_INTERPOLATED: Partial<Record<Lang, RegExp>> = {
+  js: /^`/, kotlin: /^"""/, python: /^[a-z]{0,2}(?:"""|''')/i, csharp: /^(?:[@$]+"|""")/,
+};
+
+interface CloneQuote {
+  /** The fragment with hidden literals replaced, or undefined when the quote is withheld. */
+  text?: string;
+  withheld?: Withheld;
+  /** Offset in `text` of the first placeholder hidden because a statement names a credential; -1 when none. */
+  named: number;
+  /** Offset in `text` of the first placeholder hidden only because the opening statement's name is outside the copy. */
+  headless: number;
+}
+
+// Token kinds.
+const WORD = 0, STR = 1, NUM = 2, COMMENT = 3, PUNCT = 4, NL = 5;
+
+interface StrSpec {
+  close: string;
+  /** A backslash takes the next character with it. */
+  esc: boolean;
+  /** The literal may run over a line end. */
+  lines: boolean;
+  /** Opens an interpolated expression: `${` or `{`. */
+  hole?: string;
+  /** A doubled closer is one literal quote (C# verbatim). */
+  dbl?: boolean;
+}
+
+const plain = (close: string): StrSpec => ({ close, esc: true, lines: false });
+const MAX_DELIMITER = 16;
+
+/** The string that opens at `i`, undefined when none does, null when its delimiter is longer than this lexer follows. */
+function opener(src: string, i: number, lang: Lang): { len: number; spec: StrSpec } | undefined | null {
+  const c = src[i];
+  if (c !== '"' && c !== "'" && c !== "`") return undefined;
+  const triple = src.startsWith(c.repeat(3), i);
+  switch (lang) {
+    case "js":
+      return { len: 1, spec: c === "`" ? { close: "`", esc: true, lines: true, hole: "${" } : plain(c) };
+    case "python":
+      if (c === "`") return undefined;
+      return triple ? { len: 3, spec: { close: c.repeat(3), esc: true, lines: true } } : { len: 1, spec: plain(c) };
+    case "go":
+      return { len: 1, spec: c === "`" ? { close: "`", esc: false, lines: true } : plain(c) };
+    case "java":
+      if (c === "`") return undefined;
+      return triple && c === '"' ? { len: 3, spec: { close: '"""', esc: true, lines: true } } : { len: 1, spec: plain(c) };
+    case "kotlin":
+      if (c === "`") return undefined;
+      if (c === "'") return { len: 1, spec: plain(c) };
+      return triple ? { len: 3, spec: { close: '"""', esc: false, lines: true, hole: "${" } } : { len: 1, spec: { close: '"', esc: true, lines: false, hole: "${" } };
+    case "csharp": {
+      if (c === "`") return undefined;
+      if (c === "'") return { len: 1, spec: plain(c) };
+      let run = 1;
+      while (run <= MAX_DELIMITER && src[i + run] === '"') run++;
+      if (run < 3) return { len: 1, spec: plain(c) };
+      return run > MAX_DELIMITER ? null : { len: run, spec: { close: '"'.repeat(run), esc: false, lines: true } };
+    }
+    case "rust":
+    case "clojure":
+      return c === '"' ? { len: 1, spec: { close: '"', esc: true, lines: true } } : undefined;
+    case "c":
+      return c === "`" ? undefined : { len: 1, spec: plain(c) };
+  }
+}
+
+/**
+ * The offset just past the literal whose body starts at `i`, or -1 when it does not close. One loop with its own stack,
+ * so nested interpolation (a template inside `${}` inside a template) costs no recursion and each character is read once.
+ */
+function scanString(src: string, i: number, spec: StrSpec, lang: Lang, meter: { steps: number }): number {
+  const stack: Array<StrSpec | { depth: number }> = [spec];
+  const n = src.length;
+  while (i < n) {
+    meter.steps++;
+    const top = stack[stack.length - 1]!;
+    const ch = src[i]!;
+    if ("close" in top) {
+      if (top.esc && ch === "\\") { i += 2; continue; }
+      if (src.startsWith(top.close, i)) {
+        if (top.dbl && src.startsWith(top.close, i + top.close.length)) { i += 2 * top.close.length; continue; }
+        i += top.close.length;
+        stack.pop();
+        if (stack.length === 0) return i;
+        continue;
+      }
+      if (top.hole !== undefined && src.startsWith(top.hole, i)) {
+        if (top.hole === "{" && src[i + 1] === "{") { i += 2; continue; }
+        stack.push({ depth: 0 });
+        i += top.hole.length;
+        continue;
+      }
+      if (ch === "\n" && !top.lines) return -1;
+      i++;
+    } else if (ch === "{") {
+      top.depth++;
+      i++;
+    } else if (ch === "}") {
+      if (top.depth === 0) stack.pop(); else top.depth--;
+      i++;
+    } else {
+      const inner = opener(src, i, lang);
+      if (inner === null) return -1;
+      if (inner) { stack.push(inner.spec); i += inner.len; } else i++;
+    }
+  }
+  return -1;
+}
+
+interface Tokens { k: number[]; s: number[]; e: number[]; p: string[]; ind: number[] }
+
+const OPS3 = new Set(["===", "!==", "**=", "<<=", ">>=", ">>>", "...", "??=", "||=", "&&=", "..="]);
+const OPS2 = new Set(["=>", "==", "!=", "<=", ">=", ":=", "::", "->", "<-", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", ".."]);
+// After these a `/` starts a regular expression in JavaScript; after a value it divides.
+const REGEX_AFTER_WORD = new Set(["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "do", "else", "yield", "await"]);
+const REGEX_NOT_AFTER = new Set([")", "]", "}", "<", ">"]);
+const LISP_SYMBOL = "-?!*+<>=./&%";
+
+/** The fragment as tokens, or undefined when a literal or comment in it is not complete (the quote is then withheld). */
+function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefined {
+  const k: number[] = [], s: number[] = [], e: number[] = [], p: string[] = [], ind: number[] = [];
+  const n = src.length;
+  let indent = 0;
+  let last = -1; // the last token that is not a comment
+  const push = (kind: number, from: number, to: number): void => {
+    k.push(kind); s.push(from); e.push(to); ind.push(indent);
+    p.push(kind === PUNCT ? src.slice(from, to) : "");
+    if (kind !== COMMENT) last = k.length - 1;
+  };
+  const slashComments = lang !== "python" && lang !== "clojure";
+  const lineComment = lang === "python" ? "#" : lang === "clojure" ? ";" : "//";
+  const lisp = lang === "clojure";
+  const isWord = (c: number, ch: string): boolean =>
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127 || (lisp && LISP_SYMBOL.includes(ch));
+  const string = (from: number, bodyAt: number, spec: StrSpec): number => {
+    const end = scanString(src, bodyAt, spec, lang, meter);
+    if (end >= 0) push(STR, from, end);
+    return end;
+  };
+  let i = 0;
+  while (i < n) {
+    meter.steps++;
+    const c = src.charCodeAt(i);
+    const ch = src[i]!;
+    if (c === 10) {
+      let j = i + 1, width = 0;
+      for (; j < n; j++) {
+        const d = src.charCodeAt(j);
+        if (d === 32) width++; else if (d === 9) width += 8 - (width % 8); else break;
+      }
+      indent = width;
+      push(NL, i, i + 1);
+      i = j;
+      continue;
+    }
+    if (c === 32 || c === 9 || c === 13 || c === 12) { i++; continue; }
+    if (c === 92) {
+      // A backslash before the line end joins the next line to this one.
+      if (src[i + 1] === "\n") { i += 2; continue; }
+      if (src[i + 1] === "\r" && src[i + 2] === "\n") { i += 3; continue; }
+      // Clojure: a character literal, `\"` included.
+      if (lisp) { push(PUNCT, i, Math.min(n, i + 2)); i += 2; continue; }
+    }
+    if (src.startsWith(lineComment, i)) {
+      let end = src.indexOf("\n", i);
+      if (end < 0) end = n;
+      push(COMMENT, i, end);
+      i = end;
+      continue;
+    }
+    if (slashComments && ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) return undefined;
+      push(COMMENT, i, end + 2);
+      i = end + 2;
+      continue;
+    }
+    // A comment closer with no opener: the copy starts inside a block comment.
+    if (slashComments && ch === "*" && src[i + 1] === "/") return undefined;
+    if (lang === "csharp" && (ch === "@" || ch === "$")) {
+      const prefix = /(?:@\$?|\$+@?)(?=")/y;
+      prefix.lastIndex = i;
+      const found = prefix.exec(src);
+      if (found) {
+        const at = i + found[0].length;
+        const verbatim = found[0].includes("@");
+        const raw = src.startsWith('"""', at);
+        const opened = opener(src, at, lang);
+        if (!opened) return undefined;
+        const spec: StrSpec = raw ? opened.spec
+          : { close: '"', esc: !verbatim, lines: verbatim, dbl: verbatim, ...(found[0].includes("$") ? { hole: "{" } : {}) };
+        i = string(i, at + opened.len, spec);
+        if (i < 0) return undefined;
+        continue;
+      }
+    }
+    if (lang === "rust" && ch === "'") {
+      // A character literal closes after one character or one escape; anything else is a lifetime or a label.
+      if (src[i + 1] === "\\") {
+        i = string(i, i + 1, plain("'"));
+        if (i < 0) return undefined;
+        continue;
+      }
+      const width = (src.codePointAt(i + 1) ?? 0) > 0xffff ? 2 : 1;
+      if (src[i + 1] !== "'" && src[i + 1 + width] === "'") { push(STR, i, i + 2 + width); i += 2 + width; continue; }
+      push(PUNCT, i, i + 1);
+      i++;
+      continue;
+    }
+    const opened = opener(src, i, lang);
+    if (opened === null) return undefined;
+    if (opened) {
+      i = string(i, i + opened.len, opened.spec);
+      if (i < 0) return undefined;
+      continue;
+    }
+    if (lang === "js" && ch === "/") {
+      const before = last < 0 ? NL : k[last]!;
+      const allowed = before === NL || (before === PUNCT && !REGEX_NOT_AFTER.has(p[last]!)) || (before === WORD && REGEX_AFTER_WORD.has(src.slice(s[last]!, e[last]!)));
+      if (allowed) {
+        let j = i + 1, inClass = false, end = -1;
+        for (; j < n && src[j] !== "\n"; j++) {
+          meter.steps++;
+          const d = src[j]!;
+          if (d === "\\") j++;
+          else if (d === "[") inClass = true;
+          else if (d === "]") inClass = false;
+          else if (d === "/" && !inClass) { end = j; break; }
+        }
+        if (end > i + 1) {
+          end++;
+          while (end < n && /[a-z]/.test(src[end]!)) end++;
+          push(STR, i, end);
+          i = end;
+          continue;
+        }
+      }
+    }
+    if (isWord(c, ch)) {
+      const number = c >= 48 && c <= 57;
+      let j = i + 1;
+      for (; j < n; j++) {
+        meter.steps++;
+        const d = src.charCodeAt(j);
+        if (isWord(d, src[j]!)) continue;
+        const digitNext = src.charCodeAt(j + 1) >= 48 && src.charCodeAt(j + 1) <= 57;
+        // `1.5`, and the C++ digit separator in `1'000`.
+        if (number && digitNext && (d === 46 || (lang === "c" && d === 39))) continue;
+        break;
+      }
+      const word = src.slice(i, j);
+      const next = src[j];
+      // `${` outside a template: the copy starts inside one.
+      if ((lang === "js" || lang === "kotlin") && word.endsWith("$") && next === "{") return undefined;
+      if (lang === "python" && (next === '"' || next === "'") && /^[rbuft]{1,2}$/i.test(word)) {
+        const quote = opener(src, j, lang)!;
+        const spec: StrSpec = /[ft]/i.test(word) ? { ...quote!.spec, hole: "{" } : quote!.spec;
+        i = string(i, j + quote!.len, spec);
+        if (i < 0) return undefined;
+        continue;
+      }
+      if (lang === "rust" && /^(?:b|r|br|rb|c|cr)$/.test(word) && (next === '"' || next === "#" || (next === "'" && word === "b"))) {
+        if (next === "'") {
+          i = string(i, j + 1, plain("'"));
+          if (i < 0) return undefined;
+          continue;
+        }
+        let hashes = 0;
+        while (hashes <= MAX_DELIMITER && src[j + hashes] === "#") hashes++;
+        if (src[j + hashes] === '"') {
+          if (hashes > MAX_DELIMITER) return undefined;
+          const raw = word.includes("r");
+          if (hashes === 0 || raw) {
+            i = string(i, j + hashes + 1, raw ? { close: `"${"#".repeat(hashes)}`, esc: false, lines: true } : { close: '"', esc: true, lines: true });
+            if (i < 0) return undefined;
+            continue;
+          }
+        }
+      }
+      if (lang === "c" && next === '"' && word.endsWith("R")) {
+        // A C++ raw string: R"delimiter( … )delimiter".
+        const head = /"([^\s()\\"]{0,16})\(/y;
+        head.lastIndex = j;
+        const found = head.exec(src);
+        if (found) {
+          const close = `)${found[1]}"`;
+          const end = src.indexOf(close, j + found[0].length);
+          if (end < 0) return undefined;
+          push(STR, i, end + close.length);
+          i = end + close.length;
+          continue;
+        }
+      }
+      push(number ? NUM : WORD, i, j);
+      i = j;
+      continue;
+    }
+    const three = src.slice(i, i + 3);
+    const width = OPS3.has(three) ? 3 : OPS2.has(three.slice(0, 2)) ? 2 : 1;
+    push(PUNCT, i, i + width);
+    i += width;
+  }
+  return { k, s, e, p, ind };
+}
+
+// Frame kinds of the bracket walk.
+const ROOT = 0, GROUP = 1, BLOCK = 2, ELEMENT = 3, TAG = 4, SUITE = 5;
+// A closer the copy holds with no opener: the frame the copy starts inside.
+const IN_ROUND = 11, IN_SQUARE = 12, IN_LISP_BRACE = 13;
+
+/** A place statements live in: the fragment's top level, a brace block, or a Python suite. */
+interface Context {
+  /** The statement that holds this block; names in it govern every statement here. */
+  parent: number;
+  cur: number;
+  prev: number;
+  /** Open round and square brackets of the current statement. */
+  depth: number;
+  sig: number;
+  first: number;
+  /** The current statement starts `key:` or `key =`, so a comma may end it. */
+  keyed: boolean;
+  /** The current statement began after a comma. */
+  comma: boolean;
+  /** How the current statement last continued: 1 a word or literal, 2 `)` or `]`, 3 `}`, 4 `:`, 5 other punctuation. */
+  last: number;
+  /** No line end since the previous statement closed: a comment here trails that statement. */
+  sameLine: boolean;
+  indent: number;
+  /** Python: the header statement whose suite the next line opens. */
+  suite: number;
+  /** The `case` or `default` label whose arm the statements after it belong to. */
+  arm: number;
+  /** An object passed as an argument or list element: a name in it also names the statement that holds the call. */
+  up: number;
+  /** The key separator the current statement starts with, when `keyed`. */
+  sep: string;
+  /** The current statement holds `new`: a brace after it opens an object initialiser. */
+  creates: boolean;
+  /** This block is an object: its opener follows `=`, `(`, `,`, `[`, `:` or `?`, or a `new` expression. */
+  object: boolean;
+  lineStart: boolean;
+}
+
+interface Frame { t: number; close: string; ctx?: Context; closing?: boolean; rejected?: boolean; start?: number }
+
+const KEY_SEPARATOR = new Set([":", "=", "=>", ":=", "->"]);
+// (d) A copy begins directly after the token that differs between the two files. When that token is a declared name,
+// what follows it in these languages is punctuation (`=`, `:`, `(`), so an opening statement that starts with
+// punctuation or a literal has its name outside the copy, and one that starts with a word carries its own. The words
+// below never start a statement's own name: each hands on a value, or continues an expression, whose owner can sit
+// above the copy. Go (a type follows the name) and JSX (an attribute follows the element name) are handled where the
+// opening statement is judged.
+const TAIL_WORD = new Set([
+  "by", "as", "is", "in", "of", "to", "else", "elif", "extends", "implements", "where", "instanceof", "satisfies", "then",
+  "and", "or", "not", "return", "yield", "throw", "await", "new", "case", "default", "catch", "finally", "until", "typeof",
+  "delete", "void",
+]);
+const LISP_START = new Set(["ns", "def", "defn", "defn-", "defmacro", "defmethod", "defmulti", "deftest", "defonce", "defrecord", "defprotocol"]);
+const JS_DIRECTIVE = new Set(["use client", "use server", "use strict", "use cache", "use asm", "use memo", "use no memo"]);
+// After a block's `}` and a line end, these carry the statement on.
+const CONTINUES = new Set(["else", "catch", "finally", "while", "from", "as", "satisfies", "instanceof", "in", "of", "is", "by", "where", "get", "set", "until"]);
+const PYTHON_HEADER = new Set(["def", "class", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "async", "match", "case"]);
+
+interface Walk { failed?: Withheld; unmatched: number[]; jsx: boolean; literals: number[]; parent: number[]; named: number[]; headless: boolean[]; alias: number[] }
+
+/**
+ * One pass over the tokens: groups them into statements and records each literal with its statement. `virtual` holds the
+ * frames the copy starts inside (closers that had no opener on the first pass, innermost first); the first pass finds them.
+ */
+function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtual: number[] | undefined, jsxSeen: boolean, meter: { steps: number }): Walk {
+  const { k, s, e, p, ind } = tokens;
+  const count = k.length;
+  const model = lang === "python" ? "python" : lang === "go" ? "go" : lang === "clojure" ? "lisp" : "brace";
+  const out: Walk = { unmatched: [], jsx: false, literals: [], parent: [], named: [], headless: [], alias: [] };
+  const { parent, named, headless, alias, literals } = out;
+  // The next token at or after each index that is neither a comment nor a line end.
+  const nextSig = new Int32Array(count + 1).fill(-1);
+  for (let t = count - 1; t >= 0; t--) nextSig[t] = k[t] === COMMENT || k[t] === NL ? nextSig[t + 1]! : t;
+
+  const wordCache = new Map<string, boolean>();
+  const isName = (word: string): boolean => {
+    let known = wordCache.get(word);
+    if (known === undefined) { known = credentialName(word); wordCache.set(word, known); }
+    return known;
+  };
+  const text = (t: number): string => src.slice(s[t]!, e[t]!);
+  const newContext = (parentSeg: number): Context =>
+    ({ parent: parentSeg, cur: -1, prev: -1, depth: 0, sig: 0, first: -1, keyed: false, comma: false, last: 0, sameLine: false, indent: 0, suite: -1, arm: -1, up: -1, sep: "", creates: false, object: false, lineStart: false });
+  const newSeg = (parentSeg: number): number => { parent.push(parentSeg); named.push(0); headless.push(false); alias.push(-1); return parent.length - 1; };
+  const frames: Frame[] = [{ t: ROOT, close: "", ctx: newContext(-1) }];
+  const contexts: Context[] = [frames[0]!.ctx!];
+  let ctx = contexts[0]!;
+  let top = frames[0]!;
+  const pushFrame = (frame: Frame): void => { frames.push(frame); top = frame; if (frame.ctx) { contexts.push(frame.ctx); ctx = frame.ctx; } };
+  const popFrame = (): void => {
+    const frame = frames.pop()!;
+    if (frame.ctx) { contexts.pop(); ctx = contexts[contexts.length - 1]!; }
+    top = frames[frames.length - 1]!;
+  };
+  const endSeg = (byComma: boolean): void => {
+    if (ctx.cur >= 0) {
+      // An entry after a comma that does not start with its own key belongs to the entry before it.
+      if (ctx.comma && !ctx.keyed && ctx.prev >= 0) alias[ctx.cur] = ctx.prev; else ctx.prev = ctx.cur;
+      ctx.cur = -1;
+      ctx.sameLine = true;
+    }
+    ctx.comma = byComma;
+  };
+  /** The current statement, opened if need be. `t` is the token that opens it. */
+  const seg = (t: number): number => {
+    if (ctx.cur >= 0) return ctx.cur;
+    if (ctx.lineStart) {
+      ctx.lineStart = false;
+      const at = nextSig[t]!;
+      if (at >= 0) {
+        if (ctx.suite >= 0) {
+          const header = ctx.suite;
+          ctx.suite = -1;
+          pushFrame({ t: SUITE, close: "", ctx: { ...newContext(header), indent: ind[at]! } });
+        } else {
+          while (top.t === SUITE && ind[at]! < ctx.indent) popFrame();
+        }
+      }
+    }
+    // A `case` label owns the statements of its arm, up to the next label or the end of the block.
+    const lead = nextSig[t]!;
+    const label = model !== "lisp" && model !== "python" && lead >= 0 && k[lead] === WORD && (text(lead) === "case" || text(lead) === "default");
+    ctx.cur = newSeg(label || ctx.arm < 0 ? ctx.parent : ctx.arm);
+    if (label) ctx.arm = ctx.cur;
+    ctx.sig = 0; ctx.first = -1; ctx.keyed = false; ctx.last = 0; ctx.creates = false;
+    return ctx.cur;
+  };
+
+  let firstSeg = -1;
+  let pinned = -1;
+  if (virtual) {
+    for (let v = virtual.length - 1; v >= 0; v--) {
+      const holder = seg(0);
+      if (virtual[v] === BLOCK) pushFrame({ t: BLOCK, close: "}", ctx: newContext(holder) });
+      else if (virtual[v] === ELEMENT) pushFrame({ t: ELEMENT, close: "" });
+      else {
+        // The copy starts inside a call or a list: the statement around it has its name outside the copy.
+        headless[holder] = true;
+        pinned = holder;
+        pushFrame({ t: GROUP, close: virtual[v] === IN_ROUND ? ")" : virtual[v] === IN_SQUARE ? "]" : "}" });
+        ctx.depth++;
+      }
+    }
+  }
+
+  let seenSig = false;
+  let directive = false;
+  /** Book-keeping for a token that is neither a comment nor a line end. */
+  const sig = (t: number, how: number): void => {
+    const id = seg(t);
+    ctx.sig++;
+    if (ctx.sig === 1) ctx.first = t;
+    else if (ctx.sig === 2) {
+      ctx.keyed = k[ctx.first]! !== PUNCT && k[t] === PUNCT && KEY_SEPARATOR.has(p[t]!);
+      ctx.sep = p[t]!;
+    }
+    ctx.last = how;
+    if (seenSig) return;
+    seenSig = true;
+    firstSeg = id;
+    // (d) The opening statement: its name is taken to be outside the copy unless it starts as a statement does.
+    const next = t + 1 < count ? t + 1 : -1;
+    const adjacent = next >= 0 && s[next] === e[t];
+    let own = false;
+    if (k[t] === WORD) {
+      // Go: `string = "…"` and `time.Duration = 5` can be the type and value left of a declaration whose name differs.
+      let after = t + 1;
+      while (lang === "go" && p[after] === "." && k[after + 1] === WORD) after += 2;
+      const goTypedTail = lang === "go" && p[after] === "=";
+      // JSX: `value="…"` can be an attribute of an element whose name, or whose credential-named attribute, differs.
+      const attributeTail = jsxFormat && adjacent && p[next] === "=" && s[next + 1] === e[next];
+      own = !TAIL_WORD.has(text(t)) && !goTypedTail && !attributeTail;
+    }
+    else if (k[t] === PUNCT && p[t] === "@") own = model !== "lisp" && adjacent && k[next] === WORD;
+    else if (k[t] === PUNCT && p[t] === "#") own = (lang === "c" || lang === "rust" || lang === "csharp") && adjacent;
+    else if (k[t] === PUNCT && p[t] === "(") own = model === "lisp" && adjacent && k[next] === WORD && LISP_START.has(text(next));
+    else if (k[t] === STR && lang === "js" && JS_DIRECTIVE.has(src.slice(s[t]! + 1, e[t]! - 1))) { own = true; directive = true; }
+    if (!own) headless[id] = true;
+  };
+
+  // JSX text: the tokens between tags and `{}` containers, hidden as one literal.
+  let runFrom = -1, runTo = -1, runWord = false;
+  const flushRun = (t: number): void => {
+    if (runFrom >= 0 && runWord) {
+      const id = seg(t);
+      if (credentialName(src.slice(runFrom, runTo))) named[id]!++;
+      literals.push(runFrom, runTo, id);
+    }
+    runFrom = -1;
+    runWord = false;
+  };
+  let previousWord = -1;
+
+  for (let t = 0; t < count; t++) {
+    meter.steps++;
+    const kind = k[t]!;
+    const punct = p[t]!;
+    if (directive && seenSig && kind !== COMMENT && kind !== NL) {
+      // A directive is a whole statement, with or without its semicolon.
+      directive = false;
+      if (punct === ";") { sig(t, 5); endSeg(false); continue; }
+      endSeg(false);
+    }
+    if (top.t === TAG) {
+      const fits = kind === WORD || kind === STR || kind === NL || kind === COMMENT || punct === "." || punct === "-" || punct === ":" || punct === "=" || punct === "/" || punct === "{" || punct === ">";
+      if (!fits) {
+        // Not a tag after all: `a <b && c`. Read as the operator it is.
+        popFrame();
+      } else if (punct === ">") {
+        const tag = top;
+        popFrame();
+        sig(t, 5);
+        out.jsx = true;
+        if (tag.closing) {
+          // (`top` was narrowed to the tag above; popFrame has since moved it.)
+          const under = frames[frames.length - 1]!.t;
+          if (under === ELEMENT) popFrame();
+          else if (under === ROOT && !virtual) out.unmatched.push(ELEMENT);
+          // An element closing while a bracket opened in its text is still open, or with nothing left to close.
+          else { out.failed = "unpaired-brackets"; return out; }
+        } else {
+          const selfClosing = t - 1 > tag.start! && p[t - 1] === "/";
+          // The opening statement starts at a whole element, which carries its own name.
+          if (tag.start === nextSig[0] && firstSeg >= 0 && firstSeg !== pinned) headless[firstSeg] = false;
+          const call = t + 1 < count && p[t + 1] === "(" && s[t + 1] === e[t];
+          if (!selfClosing && !tag.rejected && !call) pushFrame({ t: ELEMENT, close: "" });
+        }
+        continue;
+      } else if (kind === WORD && text(t) === "extends") top.rejected = true;
+    }
+    if (jsxFormat && punct === "<" && t + 1 < count && s[t + 1] === e[t] && (k[t + 1] === WORD || p[t + 1] === ">" || p[t + 1] === "/")) {
+      const closing = p[t + 1] === "/";
+      const before = s[t]! > 0 ? src[s[t]! - 1]! : " ";
+      if (closing || !/[\p{L}\p{N}_$)\]]/u.test(before)) {
+        if (top.t === ELEMENT) flushRun(t);
+        // A tag opens the statement like any first token; it is cleared of `headless` when it closes as an element.
+        sig(t, 5);
+        pushFrame({ t: TAG, close: "", closing, start: t });
+        continue;
+      }
+    }
+    if (top.t === ELEMENT && punct !== "{" && punct !== "}") {
+      // Markup text: only a tag and a `{}` container are structure here.
+      if (kind !== NL && kind !== COMMENT && !seenSig) {
+        // The copy opens in the text of an element whose tag, and so whose name, is outside it.
+        sig(t, 5);
+        headless[firstSeg] = true;
+      }
+      if (runFrom < 0) { if (kind === NL) continue; runFrom = s[t]!; }
+      if (kind !== NL) runTo = e[t]!;
+      if (kind === WORD || kind === NUM || kind === STR) runWord = true;
+      continue;
+    }
+    if (top.t === ELEMENT) flushRun(t);
+    if (kind === NL) {
+      if (top.t === TAG) continue;
+      const open = (top.t === ROOT || top.t === BLOCK || top.t === SUITE) && ctx.depth === 0;
+      if (open && ctx.cur >= 0 && ctx.sig > 0) {
+        const at = nextSig[t]!;
+        const nextPunct = at >= 0 && k[at] === PUNCT ? p[at]! : "";
+        let split = false;
+        if ((lang === "c" || lang === "csharp") && k[ctx.first] === PUNCT && p[ctx.first] === "#") {
+          // A preprocessor line ends at its line end.
+          split = true;
+        } else if (model === "brace") {
+          split = ctx.last === 3 && !jsxSeen && !out.jsx && (at < 0 || (k[at] === WORD && !CONTINUES.has(text(at))) || nextPunct === "@" || nextPunct === "#");
+        } else if (model === "go") {
+          split = ctx.last >= 1 && ctx.last <= 3 && (nextPunct === "" || nextPunct === "(" || nextPunct === "[" || nextPunct === "{");
+        } else if (model === "lisp") {
+          split = top.t === ROOT;
+        } else if (top.t !== BLOCK) {
+          if (ctx.last === 4) {
+            // A line that ends in `:` is a block header when it starts with a block keyword, or when the copy starts
+            // partway through it. Any other trailing colon (a wrapped dictionary value) carries on.
+            split = (k[ctx.first] === WORD && PYTHON_HEADER.has(text(ctx.first))) || ctx.cur === firstSeg;
+            if (split) ctx.suite = ctx.cur;
+          } else {
+            split = ctx.last >= 1 && ctx.last <= 3 && (nextPunct === "" || nextPunct === "@" || nextPunct === "(" || nextPunct === "[" || nextPunct === "{");
+          }
+        }
+        if (split) {
+          const suite = ctx.suite;
+          endSeg(false);
+          ctx.suite = suite;
+          if (model === "python") ctx.lineStart = true;
+        }
+      }
+      ctx.sameLine = false;
+      previousWord = -1;
+      continue;
+    }
+    if (kind === COMMENT) {
+      // `value; // the api key`: a comment on the line of the statement before it describes that statement. Any other
+      // comment leads the statement after it.
+      const id = ctx.cur < 0 && ctx.sameLine && ctx.prev >= 0 ? ctx.prev : seg(t);
+      if (credentialName(text(t))) named[id]!++;
+      literals.push(s[t]!, e[t]!, id);
+      continue;
+    }
+    if (kind === WORD) {
+      sig(t, 1);
+      const word = text(t);
+      if (word === "new") ctx.creates = true;
+      // `signing key` and `api-key` are two words to the lexer and one name to a reader.
+      const pair = previousWord >= 0 && (previousWord === t - 1 || (previousWord === t - 2 && p[t - 1] === "-"));
+      if (isName(word) || (pair && isName(`${text(previousWord)} ${word}`))) {
+        named[ctx.cur]!++;
+        if (ctx.up >= 0) named[ctx.up]!++;
+      }
+      previousWord = t;
+      continue;
+    }
+    if (kind === STR || kind === NUM) {
+      sig(t, 1);
+      if (kind === STR && credentialName(text(t))) {
+        named[ctx.cur]!++;
+        if (ctx.up >= 0) named[ctx.up]!++;
+        // `{ name: "API_KEY", value: "…" }`: a string that names a credential as the VALUE of an object's entry labels
+        // the entries beside it, so the statement that holds the object is named too. As a key it names its own entry.
+        else if (top.t === BLOCK && ctx.keyed && ctx.first !== t && (ctx.sep === ":" || ctx.object) && ctx.parent >= 0) named[ctx.parent]!++;
+      }
+      literals.push(s[t]!, e[t]!, ctx.cur);
+      continue;
+    }
+    if (punct !== "-") previousWord = -1;
+    if (punct === "(" || punct === "[" || (punct === "{" && model === "lisp")) {
+      sig(t, 5);
+      pushFrame({ t: GROUP, close: punct === "(" ? ")" : punct === "[" ? "]" : "}" });
+      ctx.depth++;
+      continue;
+    }
+    if (punct === "{") {
+      // `call({ password }, "…")`: an object written as an argument or a list element shares the call's argument list.
+      const before = t > 0 && k[t - 1] === PUNCT ? p[t - 1]! : "";
+      const argument = ctx.depth > 0 && (before === "(" || before === "," || before === "[");
+      sig(t, 5);
+      const object = ctx.creates || before === "=" || before === "(" || before === "," || before === "[" || before === ":" || before === "?";
+      pushFrame({ t: BLOCK, close: "}", ctx: { ...newContext(ctx.cur), up: argument ? ctx.cur : -1, object } });
+      continue;
+    }
+    if (punct === ")" || punct === "]" || punct === "}") {
+      // An element still open at a closing brace was no element: `<T extends U>` in a signature.
+      while (top.t === ELEMENT || top.t === TAG) popFrame();
+      if (top.t === ROOT || top.t === SUITE) {
+        // A closer with no opener in the copy: the copy starts inside that bracket.
+        if (virtual) { out.failed = "unpaired-brackets"; return out; }
+        out.unmatched.push(punct === ")" ? IN_ROUND : punct === "]" ? IN_SQUARE : model === "lisp" ? IN_LISP_BRACE : BLOCK);
+        endSeg(false);
+        continue;
+      }
+      if (top.close !== punct) { out.failed = "unpaired-brackets"; return out; }
+      if (top.t === BLOCK) {
+        endSeg(false);
+        popFrame();
+        sig(t, 3);
+      } else {
+        popFrame();
+        ctx.depth--;
+        sig(t, 2);
+      }
+      continue;
+    }
+    const atStatementLevel = (top.t === ROOT || top.t === BLOCK || top.t === SUITE) && ctx.depth === 0;
+    if (punct === ";" && model !== "lisp" && atStatementLevel) {
+      sig(t, 5);
+      endSeg(false);
+      continue;
+    }
+    if (punct === "," && top.t === BLOCK && ctx.depth === 0 && ctx.cur >= 0) {
+      // Entries of a keyed literal are statements of their own; positional entries (`{"password", "…"}`) stay together.
+      if (ctx.keyed || ctx.comma) { endSeg(true); continue; }
+    }
+    sig(t, punct === ":" ? 4 : 5);
+  }
+  if (top.t === ELEMENT) flushRun(count - 1);
+  return out;
+}
+
+/**
+ * The quotable text of a code clone, or undefined when `format` is not a code format this module reads. `meter.steps`
+ * counts the work done, so a test can show it grows in step with the input.
+ */
+export function quoteCodeClone(fragment: string, format: string | undefined, meter: { steps: number } = { steps: 0 }): CloneQuote | undefined {
+  if (format === undefined || !Object.hasOwn(FORMATS, format)) return undefined;
+  const { lang, jsx } = FORMATS[format]!;
+  const tokens = lex(fragment, lang, meter);
+  if (!tokens) return { withheld: "incomplete-literal", named: -1, headless: -1 };
+  const opening = tokens.k.findIndex((kind) => kind !== COMMENT && kind !== NL);
+  const multiline = MULTILINE_INTERPOLATED[lang];
+  if (multiline && opening >= 0 && tokens.p[opening] === "}" && tokens.k.some((kind, t) => kind === STR && multiline.test(fragment.slice(tokens.s[t]!, tokens.s[t]! + 5)))) {
+    return { withheld: "uncertain-start", named: -1, headless: -1 };
+  }
+  const probe = walk(fragment, tokens, lang, jsx === true, undefined, false, meter);
+  if (probe.failed) return { withheld: probe.failed, named: -1, headless: -1 };
+  const { failed, literals, parent, named, headless, alias } = walk(fragment, tokens, lang, jsx === true, probe.unmatched, probe.jsx, meter);
+  if (failed) return { withheld: failed, named: -1, headless: -1 };
+
+  // Why each statement's literals are hidden: 1 a name in it or around it, 2 an opening statement with no name.
+  const total = parent.length;
+  const rep = new Int32Array(total);
+  for (let id = 0; id < total; id++) {
+    rep[id] = alias[id]! >= 0 ? rep[alias[id]!]! : id;
+    if (rep[id] !== id) { named[rep[id]!]! += named[id]!; if (headless[id]) headless[rep[id]!] = true; }
+  }
+  const why = new Int8Array(total).fill(-1);
+  const pending: number[] = [];
+  const reason = (id: number): number => {
+    let at = rep[id]!;
+    while (why[at] === -1) {
+      pending.push(at);
+      if (parent[at]! < 0) break;
+      at = rep[parent[at]!]!;
+    }
+    let inherited = why[at] === -1 ? 0 : why[at]!;
+    while (pending.length > 0) {
+      const next = pending.pop()!;
+      meter.steps++;
+      inherited |= (named[next]! > 0 ? 1 : 0) | (headless[next] ? 2 : 0);
+      why[next] = inherited;
+    }
+    return inherited;
+  };
+  const parts: string[] = [];
+  let from = 0, length = 0, firstNamed = -1, firstHeadless = -1;
+  for (let l = 0; l < literals.length; l += 3) {
+    meter.steps++;
+    const start = literals[l]!, end = literals[l + 1]!;
+    const because = reason(literals[l + 2]!);
+    if (because === 0 || start < from) continue;
+    parts.push(fragment.slice(from, start), REDACTED);
+    length += start - from;
+    if (because & 1) { if (firstNamed < 0) firstNamed = length; } else if (firstHeadless < 0) firstHeadless = length;
+    length += REDACTED.length;
+    from = end;
+  }
+  parts.push(fragment.slice(from));
+  return { text: parts.join(""), named: firstNamed, headless: firstHeadless };
+}
