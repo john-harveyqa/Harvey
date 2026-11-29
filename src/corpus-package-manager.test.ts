@@ -71,6 +71,18 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
     expect(readFileSync(join(f.targetDir, "package.json"))).toEqual(original);
   });
 
+  // GitLab #2350: the launcher itself cuts whatever environment its caller hands it to the client-child allowlist, so a
+  // caller that passes the parent's environment no longer hands the target's install a credential.
+  it("hides a credential in the caller's environment from the target's package manager", async () => {
+    const f = fixture();
+    const result = await observePackageManager("npm", "version-probe", { bin: "npm", args: ["--version"], cwd: f.targetDir, env: { ...f.environment, HARVEY_FAKE_ENGAGEMENT_TOKEN: "harvey-fake-engagement-token-2350" } });
+    expect(result.outcome).toBe("completed");
+    const { env } = JSON.parse(readFileSync(join(f.targetDir, "invocations.jsonl"), "utf8").trim().split("\n")[0]!) as { env: NodeJS.ProcessEnv };
+    expect(env).toMatchObject({ PATH: f.environment.PATH, COREPACK_HOME: f.environment.COREPACK_HOME, HARVEY_MANAGER_TRACE: expect.any(String) });
+    expect(env.HARVEY_FAKE_ENGAGEMENT_TOKEN).toBeUndefined();
+    expect(env.HARVEY_UNKEYED_SELECTOR).toBeUndefined();
+  });
+
   it("keeps an exact native npm available without requiring Corepack", async () => {
     const f = fixture("npm", "9.9.9");
     rmSync(join(f.bin, "corepack"));

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -192,6 +192,47 @@ describe("the mutation child reads Harvey's tsconfig, not the client copy's (Git
     let ran = "";
     try { ran = readFileSync(marker, "utf8"); } catch { /* nothing ran */ }
     expect(ran, "the client's file ran in place of typescript").toBe("");
+  });
+});
+
+// GitLab #2350: the mutation child runs the workspace's tests in the client copy, so it must not see the operator's
+// environment. The stand-in CLI records what it can see into a marker outside the copy.
+describe("the mutation child sees no parent credential (GitLab #2350)", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+  it("hides a parent credential and keeps the values Harvey grants the child", () => {
+    vi.stubEnv("HARVEY_FAKE_ENGAGEMENT_TOKEN", "harvey-fake-engagement-token-2350");
+    const markers = mkdtempSync(join(tmpdir(), "mutation-env-markers-")); roots.push(markers);
+    const marker = join(markers, "env");
+    const root = fixture({
+      "package.json": { name: "client", devDependencies: { jest: "29.0.0" } },
+      "stryker.config.json": { testRunner: "jest", mutate: ["src/a.ts"] },
+      "src/a.ts": "export const a = 1", "test/a.test.ts": "test('a',()=>expect(1).toBe(1))",
+    });
+    const cli = fixture({ "cli.mts": `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, \`token=\${process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN ?? "hidden"} ci=\${process.env.CI} path=\${process.env.PATH === ${JSON.stringify(process.env.PATH)}}\`);\n` });
+    const storage = mkdtempSync(join(tmpdir(), "mutation-env-storage-")); roots.push(storage);
+    runMutationWorkspaces(planMutationWorkspaces(root), { storage, cliPath: join(cli, "cli.mts") });
+    expect(readFileSync(marker, "utf8")).toBe("token=hidden ci=true path=true");
+  });
+
+  // Review 380-R1-1: the nested mutation CLI cuts its own environment again before it starts the suite (suiteEnv in
+  // src/cli/mutation-scan.ts). The stand-in does exactly that with Harvey's builder and records what its suite sees.
+  it("keeps a variable the operator passed through visible to the nested CLI's suite", () => {
+    vi.stubEnv("HARVEY_CLIENT_ENV_PASSTHROUGH", "CLIENT_SUITE_NEEDS");
+    vi.stubEnv("CLIENT_SUITE_NEEDS", "suite-value-2350");
+    vi.stubEnv("HARVEY_FAKE_ENGAGEMENT_TOKEN", "harvey-fake-engagement-token-2350");
+    const markers = mkdtempSync(join(tmpdir(), "mutation-env-markers-")); roots.push(markers);
+    const marker = join(markers, "suite-env");
+    const root = fixture({
+      "package.json": { name: "client", devDependencies: { jest: "29.0.0" } },
+      "stryker.config.json": { testRunner: "jest", mutate: ["src/a.ts"] },
+      "src/a.ts": "export const a = 1", "test/a.test.ts": "test('a',()=>expect(1).toBe(1))",
+    });
+    const builder = join(import.meta.dirname, "client-child-env.ts");
+    const suite = `require("fs").writeFileSync(${JSON.stringify(marker)}, "needs=" + process.env.CLIENT_SUITE_NEEDS + " token=" + (process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN ?? "hidden") + " list=" + (process.env.HARVEY_CLIENT_ENV_PASSTHROUGH ?? "hidden"))`;
+    const cli = fixture({ "cli.mts": `import { spawnSync } from "node:child_process";\nimport { clientChildEnv } from ${JSON.stringify(builder)};\nspawnSync(process.execPath, ["-e", ${JSON.stringify(suite)}], { env: clientChildEnv(process.env) });\n` });
+    const storage = mkdtempSync(join(tmpdir(), "mutation-env-storage-")); roots.push(storage);
+    runMutationWorkspaces(planMutationWorkspaces(root), { storage, cliPath: join(cli, "cli.mts") });
+    expect(readFileSync(marker, "utf8")).toBe("needs=suite-value-2350 token=hidden list=hidden");
   });
 });
 

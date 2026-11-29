@@ -5,6 +5,7 @@
 // capture up to a byte budget with the overflow disclosed rather than dropped silently. It owns no
 // network boundary and proves nothing about descendants outside the group it signals; the artifact says so.
 import { spawn } from "node:child_process";
+import { clientChildEnv } from "./client-child-env.js";
 import type { JourneySpawnRequest } from "./journey-run-admission.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 
@@ -97,7 +98,9 @@ export function spawnBoundedJourneyTask(request: JourneySpawnRequest, options: B
     let killTimer: NodeJS.Timeout | undefined;
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(request.bin, [...request.args], { cwd: request.cwd, env: { ...request.env }, detached: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+      // GitLab #2350: admission built the suite's whole environment from its own allowlist, so nothing more is inherited.
+      // Its lever is the authorization's approved names, so HARVEY_CLIENT_ENV_PASSTHROUGH does not apply here.
+      child = spawn(request.bin, [...request.args], { cwd: request.cwd, env: clientChildEnv({}, request.env), detached: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       const endedAt = timestamp();
       resolve({

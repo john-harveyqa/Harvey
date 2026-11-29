@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
@@ -90,7 +91,10 @@ const HARVEY_TSCONFIG = fileURLToPath(new URL("../tsconfig.json", import.meta.ur
 function command(bin: string, argv: string[], cwd: string, output: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], report?: string, harveyProgram = false): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null } {
   const startedAt = new Date().toISOString();
   const declared = detectTestEnv(plan.files.filter(file => /(?:package\.json|(?:vitest|jest)\.(?:config|setup)\.[cm]?[jt]s|\.github\/workflows\/[^/]+\.ya?ml)$/.test(file.path)).map(file => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") })));
-  const result = spawnSync(bin, argv, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG } : {}) } });
+  // GitLab #2350: every command here runs the workspace's own tests, so it gets the client-child allowlist. Harvey's own
+  // mutation CLI cuts its environment again before it starts the suite, so it alone is granted the operator's passthrough
+  // list (names only; review 380-R1-1); a command that runs the client's code directly is not.
+  const result = spawnSync(bin, argv, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH] } : {}) }) });
   const stdout = result.stdout ?? "", stderr = result.stderr ?? "";
   const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
   writeFileSync(`${output}.stdout`, stdout); writeFileSync(`${output}.stderr`, stderr);

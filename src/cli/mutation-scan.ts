@@ -114,6 +114,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { clientChildEnv } from "../client-child-env.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { readEntriesSafe, statSafe } from "../fs-walk.js";
@@ -767,7 +768,8 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
 }
 
 const detectedEnv: DetectedEnvVar[] = detectTestEnv(collectEnvSourceFiles(targetDir));
-const suiteEnv = { ...process.env, ...Object.fromEntries(detectedEnv.map((e) => [e.key, e.value])) };
+// GitLab #2350: the target's suite, Stryker and installs run client code, so they get the client-child allowlist.
+const suiteEnv = clientChildEnv(process.env, Object.fromEntries(detectedEnv.map((e) => [e.key, e.value])));
 if (detectedEnv.length) {
   console.error(`replicating target-declared test env (#503): ${detectedEnv.map((e) => `${e.key}=${e.value} (from ${e.source})`).join(", ")}`);
 }
@@ -798,7 +800,7 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     console.error(`#655/#1284: installing ${missingPkgs.join(" + ")} into the workspace root ${rootSuite.root} (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
     } catch (err) {
       return { degradeReason: `could not install ${missingPkgs.join(" + ")} at the workspace root (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})` };
     }
@@ -1657,7 +1659,7 @@ if (!reportPath && !effectiveConfigPath) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest(targetDir, targetPm, () => execFileSync(bin, args, { cwd: targetDir, stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest(targetDir, targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
     } catch (err) {
       degradeExit(`could not install ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})`);
     }

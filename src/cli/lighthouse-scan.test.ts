@@ -8,7 +8,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -427,5 +427,23 @@ describe("lighthouse-scan: browser-candidate resolution order (#818)", () => {
 
   it("both skip flags leave only network-dependent provisioning as a candidate", async () => {
     expect(await printOrder({ LIGHTHOUSE_SKIP_BUNDLED_CHROMIUM: "1", LIGHTHOUSE_SKIP_SYSTEM_CHROME: "1" })).toBe("provisioned");
+  });
+});
+
+// GitLab #2350: the build runs the target's own script, so it must not see the operator's environment. The build here
+// records what it can see into a marker outside the target and fails, so the CLI stops before serving or Chrome.
+describe("lighthouse-scan's target build sees no parent credential (GitLab #2350)", () => {
+  let workDir: string;
+  beforeEach(() => (workDir = mkdtempSync(join(tmpdir(), "harvey-lh-env-"))));
+  afterEach(() => rmSync(workDir, { recursive: true, force: true }));
+
+  it("hides a parent credential from the target's npm build", async () => {
+    const target = join(workDir, "target");
+    const marker = join(workDir, "build-env");
+    mkdirSync(target);
+    const build = `node -e "require('fs').writeFileSync('${marker}', 'token=' + (process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN || 'hidden')); process.exit(1)"`;
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "client", private: true, scripts: { build } }));
+    await run([CLI, target, "--out", join(workDir, "findings.json")], { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", HARVEY_FAKE_ENGAGEMENT_TOKEN: "harvey-fake-engagement-token-2350" });
+    expect(readFileSync(marker, "utf8")).toBe("token=hidden");
   });
 });
