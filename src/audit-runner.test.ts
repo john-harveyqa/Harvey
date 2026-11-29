@@ -1781,6 +1781,23 @@ describe("M3 derives ran from a real vitals parse, never a no-op exit (#314)", (
     expect(m3?.reason).toContain("knowledgeRisk=not-assessed/0");
   });
 
+  // GitLab #2388: a capture that ranks nothing writes no artifact, so the link and unreadable-path rows the CLI built can reach
+  // the client document only through this reason.
+  it("carries the CLI's M3-ALIAS-00 and M3-UNREAD-00 rows into the not-assessed reason of an empty capture", async () => {
+    const empty = (rows: string) => ({
+      exec: async () => ({ ok: true, output: `M3 hotspot table — /target (0 rows, worst first)\n${rows}\n⚠ M3 EMPTY CAPTURE: 0 current files ranked\n  Current signal availability: currentHealth=not-assessed/0` }),
+    });
+    const both = await status(AUDIT_RUNNERS, empty("  M3-UNREAD-00: Harvey scans a scratch copy. The operating system refused read access to: src/secret.ts.\n  M3-ALIAS-00: These links were present but not followed: src/app.ts (symbolic link resolves outside the scanned tree)."), "M3");
+    expect(both?.status).toBe("requires-live-run");
+    expect(both?.reason).toContain("ranked 0 files");
+    expect(both?.reason).toContain("M3-ALIAS-00: These links were present but not followed: src/app.ts (symbolic link resolves outside the scanned tree)");
+    expect(both?.reason).toContain("M3-UNREAD-00: Harvey scans a scratch copy. The operating system refused read access to: src/secret.ts");
+    // A genuinely empty scan stays a bare not-assessed: nothing is invented, and nothing becomes examined.
+    const bare = await status(AUDIT_RUNNERS, empty(""), "M3");
+    expect(bare?.status).toBe("requires-live-run");
+    expect(bare?.reason).not.toMatch(/M3-(UNREAD|ALIAS)-00/);
+  });
+
   // #515: M3 surfaces its top-K ranking so runAudit can hand it to the assembler for cross-module
   // enrichment. The whole path: probe reads the M3 artifact's topK → runAudit result.hotspots.
   it("surfaces the captured top-K hotspot ranking on the run result", async () => {

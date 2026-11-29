@@ -1087,9 +1087,11 @@ const m3: ModuleRunner = {
     const pass = findFreshPass(ctx, "M3");
     if (ok && ranked === 0 && /M3 hotspot table/.test(output)) {
       const currentAvailability = output.match(/Current signal availability: ([^\n]+)/)?.[1];
+      // GitLab #2388: the CLI states the unreadable-path and link rows it built when it ranks nothing (it writes no artifact then).
+      const disclosed = [...output.matchAll(/^ {2}(M3-(?:UNREAD|ALIAS)-00): ([^\n]+)$/gm)].map((row) => `${row[1]}: ${row[2]}`);
       return {
         kind: "not-assessed",
-        reason: withRejectedPass(`the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}`, pass.fresh ? undefined : pass.reason),
+        reason: withRejectedPass(`the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}${disclosed.length ? `; ${disclosed.join("; ")}` : ""}`, pass.fresh ? undefined : pass.reason),
         provenance: "MEASURED",
         falsifier: command,
       };

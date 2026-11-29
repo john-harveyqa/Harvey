@@ -468,6 +468,15 @@ const availabilitySummary = Object.entries(availability)
   .map(([signal, result]) => `${signal}=${result.status}/${result.unitsExamined}`)
   .join(", ");
 
+// GitLab #2388: a capture that ranked nothing writes no artifact (it retains the prior one), so the rows that name what M3
+// was not permitted to read or followed no further would be dropped with it. They are stated on stdout, where
+// the M3 runner reads them into its not-assessed reason, so they reach the client document.
+if (!usableCapture) {
+  for (const row of findings.filter((finding) => finding.id === "M3-UNREAD-00" || finding.id === "M3-ALIAS-00")) {
+    console.log(`  ${row.id}: ${row.evidence.replace(/\s+/g, " ")}`);
+  }
+}
+
 if (outPath && usableCapture) {
   const partialReasons: string[] = [];
   if (reduced) partialReasons.push("vitals plugin unavailable — reduced M3 tier: churn×complexity ranking only, no coupling/knowledge-risk/AI-provenance");

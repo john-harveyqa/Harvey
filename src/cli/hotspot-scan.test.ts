@@ -454,6 +454,34 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(artifact.findings.filter((finding) => finding.id === "M3-ALIAS-00").map((finding) => finding.evidence).join("\n")).toContain("src/app.ts (symbolic link resolves outside the scanned tree)");
   });
 
+  // GitLab #2388: the only churning source file is a tracked link out of the tree, so the reduced tier ranks nothing and
+  // writes no artifact. The link's row used to go with it; the CLI now states it on stdout for the M3 runner to carry.
+  it("states the M3-ALIAS-00 row on stdout when the reduced tier ranks zero files", () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-outside-"));
+    const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-link-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-cache-"));
+    const home = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-home-"));
+    dirs.push(outside, target, cache, home);
+    writeFileSync(join(outside, "marker.ts"), "export const outside = 1;\n");
+    mkdirSync(join(target, "src"));
+    writeFileSync(join(target, "src", "app.ts"), "export const a = 1;\n");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    writeFileSync(join(target, "src", "app.ts"), "export const a = 2;\n");
+    git("commit", "-qam", "two");
+    rmSync(join(target, "src", "app.ts"));
+    symlinkSync(join(outside, "marker.ts"), join(target, "src", "app.ts"));
+    const outPath = join(cache, "M3.json");
+    const stdout = execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", outPath, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+    expect(stdout).toContain("M3 REDUCED TIER");
+    expect(stdout).toContain("M3 EMPTY CAPTURE: 0 current files ranked");
+    expect(existsSync(outPath), "an empty capture retains, and writes no artifact").toBe(false);
+    expect(stdout).toMatch(/^ {2}M3-ALIAS-00: .*src\/app\.ts \(symbolic link resolves outside the scanned tree\)/m);
+    expect(stdout).not.toContain(outside);
+  });
+
   it("fails cache writability preflight before invoking the Vitals report", () => {
     const { target, bin, cache } = setup();
     const marker = join(bin, "report-ran.marker");
