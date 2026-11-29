@@ -47,7 +47,7 @@ import { discoverWorkspaceInventory } from "../workspaces.js";
 import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, sanitizeKnipReport, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
@@ -182,8 +182,6 @@ function readRootFor(boundary: string): string {
   return checkoutRoot !== undefined && withinDirectory(resolve(boundary), checkoutRoot) ? checkoutRoot : boundary;
 }
 
-// !373 373-S2-1: report names dropped because they did not occur in the file they cited, per knip run folder.
-const knipDroppedNames = new Map<string, number>();
 const sourceInventory = productSourceInventoryForTarget(targetDir);
 
 // #505: one scope per workspace. discoverTargets' app enumeration already falls back to the
@@ -235,9 +233,11 @@ class KnipOutputError extends Error {
 }
 
 /**
- * GitLab #2349, 373-S1-2, 373-R1-2: what a client row says about a failed knip child. The child's own output is never
- * quoted: the client's configuration code runs inside knip and can put anything there, another process's command line
- * included (GitLab #2371). The operator's log keeps it (knipOperatorLine). Harvey's own errors keep their text.
+ * GitLab #2349, 373-S1-2, 373-R1-2: what an M5-98 or M5-00 row says about a failed knip child. The child's stderr and
+ * failure text are not copied into that row, because the client's configuration code runs inside knip and can write
+ * anything there; the operator's log keeps them (knipOperatorLine). Harvey's own errors keep their text. This covers
+ * failure text only: a knip report is turned into findings as on main, and the configuration can write that report, so
+ * text it learned at run time can appear in M5 finding names (GitLab #2371).
  */
 function knipFailureReason(err: unknown): string {
   if (isTimeout(err)) return gapReason(err);
@@ -608,9 +608,7 @@ function execKnip(
       throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: out.toString("utf8").slice(0, 300) });
     }
     refuseKnipReportOutside(report, dir, boundary);
-    const checked = sanitizeKnipReport(report, dir, boundary);
-    if (checked.dropped > 0) knipDroppedNames.set(dir, (knipDroppedNames.get(dir) ?? 0) + checked.dropped);
-    return { report: checked.report, settingsNotApplied: childNotApplied(verdict().notApplied) };
+    return { report, settingsNotApplied: childNotApplied(verdict().notApplied) };
   } finally {
     for (const cleanup of cleanups) cleanup();
   }
@@ -1053,10 +1051,6 @@ for (const run of knipRuns) {
       ? runKnipDegraded(run.dir, reducedRunReason, runInventory, run.graph, boundary)
       : runKnip(run.dir, runInventory, run.graph, boundary);
     for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
-    const dropped = knipDroppedNames.get(run.dir) ?? 0;
-    if (dropped > 0) {
-      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${dropped} name(s) in the dead-code engine's report did not occur in the file they cited inside the project, so they were left out; the dead-code result for this scope may be incomplete` });
-    }
     if (populationChange) {
       for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: populationChange });
     }

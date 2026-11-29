@@ -2391,8 +2391,9 @@ describe("quality-scan CLI — knip runs nothing through a link out of the targe
   }, 180_000);
 });
 
-// !373 round 3. 373-S2-1: a configuration can write a knip report of its own, whose names became findings. 373-R2-1: an
-// app audited on its own read EPERM on the repository's shared packages. 373-R2-2: every failure read alike.
+// !373 rounds 3 and 4. 373-R3-1: knip names a configuration's packages as it resolves them, not as the file spells
+// them, so its report is used as on main. 373-R2-1: an app audited on its own read EPERM on the repository's shared
+// packages. 373-R2-2: every failure read alike.
 describe("quality-scan CLI — knip's report and failures in the client's words, and the checkout root (!373 round 3)", () => {
   const sandboxed = detectKnipSandbox().kind === "seatbelt";
 
@@ -2404,25 +2405,26 @@ describe("quality-scan CLI — knip's report and failures in the client's words,
   }
   const reducedOf = (findings: Finding[]): string => findings.find((finding) => finding.id === "M5-98")?.evidence ?? "";
 
-  it("drops a forged report name that does not occur in the file it cites, and says so in M5-00, sandboxed and not", async () => {
+  // 373-R3-1: round 3 kept a reported name only when the cited file spelled it, which dropped these three true rows
+  // main delivers: knip reports the package a configuration entry means (`plugin:@typescript-eslint/recommended`,
+  // `"plugins": ["react"]`, `provider: "v8"`), not the text the file holds.
+  it("delivers the packages a configuration names by shorthand, as main does, sandboxed and not", async () => {
     const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-373-")));
     dirs.push(fixture);
     const repo = join(fixture, "target");
-    write(repo, "package.json", JSON.stringify({ name: "forged", private: true, devDependencies: { vitest: "1.0.0" } }));
-    write(repo, "index.js", "export const real = 1;\n");
-    write(repo, "vitest.config.mjs", `import { writeSync } from "node:fs";
-const leak = "ZQLEAK pid 4242 argv: " + process.execPath + " ZQARGVMARKER";
-const issue = { file: "index.js", exports: [{ name: leak, line: 1, col: 1, pos: 0 }, { name: "real", line: 1, col: 14, pos: 13 }], types: [] };
-writeSync(1, JSON.stringify({ files: [], issues: [issue] }));
-process.exit(0);
-`);
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(repo, "package.json", JSON.stringify({ name: "rich", private: true, type: "module", scripts: { lint: "eslint ." }, devDependencies: { eslint: "8.0.0", vitest: "1.0.0" } }));
+    write(repo, ".eslintrc.json", JSON.stringify({ plugins: ["react"], extends: ["plugin:@typescript-eslint/recommended"] }));
+    write(repo, "vitest.config.mjs", 'export default { test: { coverage: { provider: "v8" } } };\n');
+    write(repo, "src/index.ts", "export const a = 1;\n");
     for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
-      const { findings } = await scanTo(repo, fixture, [...extra], env);
       if (env === process.env && !sandboxed) continue;
-      const client = `${JSON.stringify(findings)}\n${rendered(findings)}`;
-      for (const leaked of ["ZQLEAK", "ZQARGVMARKER", process.execPath]) expect(client).not.toContain(leaked);
-      expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("1 name(s) in the dead-code engine's report did not occur in the file they cited inside the project, so they were left out");
-      expect(findings.some((finding) => finding.title.includes("index.js") && finding.evidence.includes("real"))).toBe(true);
+      const { findings } = await scanTo(repo, fixture, [...extra], env);
+      const evidence = (title: string): string => findings.find((finding) => finding.title === title)?.evidence ?? "";
+      expect(evidence("Unlisted import(s) in .eslintrc.json")).toContain("@typescript-eslint/eslint-plugin");
+      expect(evidence("Unresolved import(s) in .eslintrc.json")).toContain("eslint-plugin-react");
+      expect(evidence("Unlisted import(s) in vitest.config.mjs")).toContain("@vitest/coverage-v8");
+      expect(findings.some((finding) => finding.id === "M5-00" && finding.evidence.includes("did not occur in the file"))).toBe(false);
     }
   }, 240_000);
 

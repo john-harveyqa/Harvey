@@ -13,20 +13,19 @@
 //     and the libraries it loads, knip's own package closure, the two Harvey source files an executable configuration's
 //     wrapper imports, and named system folders;
 //   - never starts while a link knip could follow leads outside that checkout (outwardKnipLinks).
-// What the sandbox does NOT stop (MEASURED in !373's review rounds; GitLab #2371): the child can read another same-user
-// process's command line (sysctl KERN_PROCARGS2), list processes, and read any file's metadata. The client's
-// configuration code can also write whatever it likes to knip's stdout and stderr. So: knip's stderr and the text of its
-// failures never reach a client row (Harvey picks one of its own sentences by the kind of failure, knipFailureKind);
-// and a name in knip's report (an export, dependency, binary, unlisted import or file) reaches a finding only when it
-// occurs in the file it cites inside the audit target (sanitizeKnipReport). A name the child could only have learned
-// elsewhere is dropped and counted.
+// What the sandbox stops: network access, writes outside the per-run folder, and file reads outside the folders listed
+// above; and the child gets no credentials. What it does NOT stop (MEASURED in !373's reviews; GitLab #2371): the
+// client's configuration can list processes and read their command lines and any file's metadata, and it can write
+// knip's report itself, so text it learned at run time can appear in the names of M5 findings. That residual is
+// narrower than before this change, when the same configuration code ran with the operator's whole environment and
+// filesystem. Separately, knip's stderr and failure text are not copied into M5-98 or M5-00 rows: Harvey picks one of its
+// own sentences by the kind of failure (knipFailureKind) and keeps the raw text in the operator's log.
 // On a host with no sandbox the client's configuration is not run at all: quality-scan falls back to the reduced
 // tier (plugins off, Harvey's own static configuration), unless the operator declared the checkout trusted.
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isDirectorySafe, readEntriesLstatSafe, readFileInside } from "../fs-walk.js";
-import type { KnipIssue, KnipReport } from "../quality-scan.js";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isDirectorySafe, readEntriesLstatSafe } from "../fs-walk.js";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const PASSED_VARIABLES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
@@ -323,105 +322,7 @@ export function isHarveyCalibrationTarget(target: string, harveyRoot: string): b
   return contains(realOrSelf(join(harveyRoot, "targets", "calibration")), realOrSelf(target));
 }
 
-type KnipEntry = { name: string; line: number };
-
-/** The fields of one entry Harvey keeps: the name and the line, nothing else the child wrote. */
-function entryOf(value: unknown): KnipEntry | undefined {
-  const entry = value as { name?: unknown; line?: unknown } | null;
-  if (!entry || typeof entry.name !== "string" || entry.name === "") return undefined;
-  return { name: entry.name, line: typeof entry.line === "number" && Number.isInteger(entry.line) ? entry.line : 0 };
-}
-
-/**
- * GitLab #2349, !373 373-S2-1: knip's report, with every name checked against the file it cites. The client's
- * configuration code runs inside knip and can write a whole report of its own to stdout, and the sandbox does not stop
- * it reading other processes' command lines (GitLab #2371). So a reported file is kept only when it is a regular file
- * inside `root` (the audit target, or the graph root knip runs from); an export, type, enum member, duplicate, unlisted
- * import, unresolved import, binary or catalog entry only when its name occurs in the text of the file it cites; and a
- * dependency cited on a package.json only when it is a key of that manifest's dependency lists. Anything else, and the
- * CODEOWNERS enrichment Harvey never asks for, is dropped, and `dropped` counts it for the run's disclosure.
- */
-export function sanitizeKnipReport(report: unknown, dir: string, root: string): { report: KnipReport; dropped: number } {
-  let dropped = 0;
-  const realRoot = realOrSelf(root);
-  const texts = new Map<string, string | undefined>();
-  const textOf = (rel: unknown): string | undefined => {
-    if (typeof rel !== "string" || rel === "" || isAbsolute(rel)) return undefined;
-    if (!texts.has(rel)) {
-      let text: string | undefined;
-      try {
-        text = readFileInside(realRoot, resolve(dir, rel));
-      } catch {
-        text = undefined;
-      }
-      texts.set(rel, text);
-    }
-    return texts.get(rel);
-  };
-  const raw = (report ?? {}) as { files?: unknown; issues?: unknown };
-  const rawFiles = Array.isArray(raw.files) ? raw.files : [];
-  const files = rawFiles.filter((file): file is string => textOf(file) !== undefined);
-  dropped += rawFiles.length - files.length;
-  const issues: KnipIssue[] = [];
-  for (const value of Array.isArray(raw.issues) ? raw.issues : []) {
-    const issue = (value ?? {}) as Record<string, unknown>;
-    const text = textOf(issue.file);
-    const count = (list: unknown): number => Array.isArray(list) ? list.length : list && typeof list === "object" ? Object.keys(list).length : 0;
-    if (text === undefined) {
-      for (const key of Object.keys(issue)) if (key !== "file") dropped += count(issue[key]);
-      continue;
-    }
-    let dependencyKeys: Set<string> | undefined;
-    if (basename(issue.file as string) === "package.json") {
-      try {
-        const manifest = JSON.parse(text) as Record<string, unknown>;
-        dependencyKeys = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
-          .flatMap((field) => manifest[field] && typeof manifest[field] === "object" ? Object.keys(manifest[field] as object) : []));
-      } catch {
-        dependencyKeys = new Set();
-      }
-    }
-    const occurs = (name: string): boolean => text.includes(name);
-    const declared = (name: string): boolean => dependencyKeys ? dependencyKeys.has(name) : occurs(name);
-    const keep = (list: unknown, test: (name: string) => boolean): KnipEntry[] => {
-      const entries = Array.isArray(list) ? list : [];
-      const kept = entries.map(entryOf).filter((entry): entry is KnipEntry => entry !== undefined && test(entry.name));
-      dropped += entries.length - kept.length;
-      return kept;
-    };
-    const clean: KnipIssue = { file: issue.file as string, exports: keep(issue.exports, occurs), types: keep(issue.types, occurs) };
-    for (const field of ["dependencies", "devDependencies", "optionalPeerDependencies"] as const) {
-      if (issue[field] !== undefined) clean[field] = keep(issue[field], declared);
-    }
-    for (const field of ["unlisted", "unresolved", "catalog"] as const) {
-      if (issue[field] !== undefined) clean[field] = keep(issue[field], occurs);
-    }
-    if (issue.binaries !== undefined) clean.binaries = keep(issue.binaries, occurs).map(({ name }) => ({ name }));
-    if (Array.isArray(issue.duplicates)) {
-      clean.duplicates = [];
-      for (const cluster of issue.duplicates) {
-        const entries = Array.isArray(cluster) ? cluster.map(entryOf) : [];
-        if (entries.length > 0 && entries.every((entry) => entry !== undefined && occurs(entry.name))) clean.duplicates.push(entries as KnipEntry[]);
-        else dropped += Math.max(entries.length, 1);
-      }
-    }
-    if (issue.enumMembers && typeof issue.enumMembers === "object") {
-      clean.enumMembers = {};
-      for (const [owner, members] of Object.entries(issue.enumMembers as Record<string, unknown>)) {
-        if (!occurs(owner)) {
-          dropped += Math.max(count(members), 1);
-          continue;
-        }
-        clean.enumMembers[owner] = keep(members, occurs);
-      }
-    }
-    dropped += count(issue.owners);
-    issues.push(clean);
-  }
-  return { report: { files, issues }, dropped };
-}
-
-/** The kind of a failed knip child, read from its own output, which never leaves Harvey's process (373-R2-2). */
+/** The kind of a failed knip child, read from its stderr, whose text is not copied into the M5-98 or M5-00 row (373-R2-2). */
 type KnipFailureKind = "not-installed" | "sandbox-denied" | "config-load" | "other";
 
 const FAILURE_SIGNS: ReadonlyArray<[KnipFailureKind, RegExp]> = [
