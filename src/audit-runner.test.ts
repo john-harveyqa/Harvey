@@ -3060,3 +3060,47 @@ describe("every issue the assembled run-audit document cites names its host (Git
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+// GitLab #2349, 373-R1-4: the conservation and render-fidelity gates run run-audit over Harvey's own calibration target;
+// it alone is vouched for, so its M5 stays at the full tier on a host with no sandbox. Any other target is not.
+describe("quality-scan vouch for Harvey's calibration target (373-R1-4)", () => {
+  const calibration = join(fileURLToPath(new URL("..", import.meta.url)), "targets", "calibration");
+  async function qualityArgv(targetDir: string): Promise<string[][]> {
+    const seen: string[][] = [];
+    await runAudit(AUDIT_RUNNERS, ctx({ targetDir, exec: async (_command, argv) => {
+      if (argv.includes("quality-scan")) seen.push([...argv]);
+      return cleanRun(argv);
+    } }));
+    return seen;
+  }
+
+  it("passes --trusted-checkout to every quality-scan run over targets/calibration, and to none over another target", async () => {
+    const vouched = await qualityArgv(calibration);
+    expect(vouched.length).toBeGreaterThanOrEqual(2);
+    expect(vouched.every((argv) => argv.includes("--trusted-checkout"))).toBe(true);
+    const other = await qualityArgv("/target");
+    expect(other.length).toBeGreaterThanOrEqual(2);
+    expect(other.some((argv) => argv.includes("--trusted-checkout"))).toBe(false);
+  });
+});
+
+// !373 373-R2-1: run-audit audits each app of a multi-app checkout on its own; knip's sandbox must still read the
+// repository's own shared packages, so each app's quality-scan gets the checkout the operator gave, and nothing else.
+describe("quality-scan checkout root for each app of a monorepo (373-R2-1)", () => {
+  it("passes --checkout-root <the given target> to every per-app quality-scan, and nothing for a single-app target", async () => {
+    const seen: string[][] = [];
+    const exec = async (_command: string, argv: string[]) => {
+      if (argv.includes("quality-scan")) seen.push([...argv]);
+      return cleanRun(argv);
+    };
+    await runAudit(AUDIT_RUNNERS, ctx({ targetDir: "/target", apps: [{ name: "web", path: "/target/apps/web" }, { name: "api", path: "/target/apps/api" }], exec }));
+    const perApp = seen.filter((argv) => argv.some((arg) => arg.startsWith("/target/apps/")));
+    expect(perApp.length).toBeGreaterThanOrEqual(2);
+    for (const argv of perApp) expect(argv.slice(argv.indexOf("--checkout-root"))).toEqual(expect.arrayContaining(["--checkout-root", "/target"]));
+    expect(perApp.every((argv) => argv[argv.indexOf("--checkout-root") + 1] === "/target")).toBe(true);
+    seen.length = 0;
+    await runAudit(AUDIT_RUNNERS, ctx({ targetDir: "/target", exec }));
+    expect(seen.length).toBeGreaterThanOrEqual(1);
+    expect(seen.some((argv) => argv.includes("--checkout-root"))).toBe(false);
+  });
+});

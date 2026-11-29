@@ -11,6 +11,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import { digestObservedPaths, readCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -18,11 +19,17 @@ import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { readRecursiveSafe } from "../fs-walk.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
 import { buildHtml } from "../../report-template/render.mjs";
+import { detectKnipSandbox } from "../scan/knip-sandbox.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "quality-scan.ts");
 
 const harness = createQualityScanTestHarness();
+// GitLab #2349: these fixtures are Harvey's own, so the helpers vouch for them. On a host with a sandbox knip still runs
+// in it; on one without (Linux CI) the flag keeps the client-configuration behaviour these tests were written for.
+const TRUSTED = "--trusted-checkout";
+// For a test that replaces or observes the knip executable, or whose fixture configuration writes into its checkout.
+const UNSANDBOXED: NodeJS.ProcessEnv = { ...process.env, HARVEY_KNIP_SANDBOX: "unavailable" };
 const { dirs, run: spawnCli } = harness;
 afterEach(() => harness.cleanup());
 
@@ -63,9 +70,9 @@ function monorepoFixture(): string {
 }
 
 
-async function runCli(repo: string, args: string[] = [], input?: string | null): Promise<Finding[]> {
+async function runCli(repo: string, args: string[] = [], input?: string | null, env?: NodeJS.ProcessEnv): Promise<Finding[]> {
   const outPath = join(repo, "quality-out.json");
-  await spawnCli("node_modules/.bin/tsx", [CLI, repo, ...args, "--out", outPath], REPO_ROOT, input);
+  await spawnCli("node_modules/.bin/tsx", [CLI, repo, ...args, TRUSTED, "--out", outPath], REPO_ROOT, input, env ? { env } : {});
   return JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
 }
 
@@ -214,7 +221,7 @@ describe("quality-scan CLI — a client jscpd setting cannot reach outside the t
   }
   async function findingsFor(repo: string, fixture: string): Promise<{ findings: Finding[]; text: string }> {
     const output = join(fixture, "findings.json");
-    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", "--out", output], REPO_ROOT);
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT);
     const text = readFileSync(output, "utf8");
     return { findings: JSON.parse(text) as Finding[], text };
   }
@@ -306,8 +313,10 @@ describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
       for (const id of ["M4-99", "M5-00"]) {
         const gap = findings.find((finding) => finding.id === id);
         expect(gap).toBeDefined();
-        expect(gap!.evidence).toContain(shape === "external-only" ? "external-src" : shape === "empty" && id === "M5-00" ? "Unable to find package.json" : "no eligible");
+        // !373 373-S1-2: knip's own message about the missing package.json is kept in the operator's log, not in M5-00.
+        expect(gap!.evidence).toContain(shape === "external-only" ? "external-src" : shape === "empty" && id === "M5-00" ? "not quoted here" : "no eligible");
       }
+      if (shape === "empty") expect(stderr).toContain("Unable to find package.json");
       if (shape === "external-only") {
         expect(receipt.observation.zeroSourceDisposition!.reason).toContain("external-src");
         const assessment = await AUDIT_RUNNERS.find((runner) => runner.module === "M4")!.run({
@@ -493,7 +502,7 @@ describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
     write("knip-provider.ts", 'import { writeFileSync } from "node:fs"; writeFileSync("provider-consumed", "yes");\n');
     write("knip.config.ts", 'import "./knip-provider.ts"; const project = ["src/**/*.ts"]; export default () => ({ entry: ["src/index.ts"], project, ignore: "src/authored-ignore/**" });\n');
     const receiptPath = join(repo, "scope.json");
-    const findings = await runCli(repo, ["--scope-out", receiptPath]);
+    const findings = await runCli(repo, ["--scope-out", receiptPath], undefined, UNSANDBOXED);
     expect(readFileSync(join(repo, "provider-consumed"), "utf8")).toBe("yes");
     expect(findings.some((finding) => finding.location.includes(".pnpm-store"))).toBe(false);
     expect(findings.some((finding) => finding.location.includes("authored-ignore"))).toBe(false);
@@ -983,12 +992,14 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     ].join("\n"));
     const scopePath = join(fixture, "scope.json");
     const outPath = join(fixture, "findings.json");
-    await spawnCli(process.execPath, ["--require", preloadPath, "--import", "tsx", CLI, repo, "--scope-out", scopePath, "--out", outPath], REPO_ROOT);
+    await spawnCli(process.execPath, ["--require", preloadPath, "--import", "tsx", CLI, repo, TRUSTED, "--scope-out", scopePath, "--out", outPath], REPO_ROOT);
     const calls = readFileSync(tracePath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as {
       bin: string; args: string[]; cwd: string; rootReads: number;
-    }).filter((call) => call.bin.endsWith("/knip"));
+    }).filter((call) => [call.bin, ...call.args].some((arg) => /\/knip(?:\/bin\/knip\.js)?$/.test(arg)));
     expect(calls.map((call) => call.cwd)).toEqual(members.map((member) => join(repo, member)));
-    expect(calls.map((call) => call.args)).toEqual(members.map(() => ["-c", ".knip.harvey.json", "--reporter", "json", "--no-exit-code"]));
+    // Inside the sandbox the knip arguments follow sandbox-exec's profile, the Node binary and knip's entry script.
+    const knipArgs = (call: { bin: string; args: string[] }) => call.bin.endsWith("/knip") ? call.args : call.args.slice(call.args.findIndex((arg) => /\/knip(?:\/bin\/knip\.js)?$/.test(arg)) + 1);
+    expect(calls.map((call) => knipArgs(call).map((arg) => basename(arg)))).toEqual(members.map(() => ["-c", ".knip.harvey.json", "--reporter", "json", "--no-exit-code"]));
     expect(calls.map((call) => call.rootReads)).toEqual(members.map(() => 1));
     const findings = JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
     expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort())
@@ -1179,7 +1190,7 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     for (const target of ["", "apps/web", "tools", "tools/worker"]) {
       const receiptPath = join(repo, "scope.json");
       rmSync(join(repo, "executions.txt"));
-      const findings = await runCli(join(repo, target), ["--scope-out", receiptPath]);
+      const findings = await runCli(join(repo, target), ["--scope-out", receiptPath], undefined, UNSANDBOXED);
       const prefix = target ? `${target}/` : "";
       expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort())
         .toEqual(direct.files.filter((file) => file.startsWith(prefix)).map((file) => file.slice(prefix.length)).sort());
@@ -1318,7 +1329,7 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     expect(readFileSync(join(repo, "executions.txt"), "utf8")).toBe("executed\n");
     rmSync(join(repo, "executions.txt"));
     const rootReceiptPath = join(repo, "root-scope.json");
-    const rootFindings = await runCli(repo, ["--scope-out", rootReceiptPath]);
+    const rootFindings = await runCli(repo, ["--scope-out", rootReceiptPath], undefined, UNSANDBOXED);
     expect(readFileSync(join(repo, "executions.txt"), "utf8")).toBe("executed\n");
     expect(rootFindings.some((finding) => finding.title.startsWith("Unused file"))).toBe(false);
     expect(rootFindings.find((finding) => finding.id === "M5-00")?.evidence).toContain("configuration could not be inspected");
@@ -1330,7 +1341,7 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     });
     rmSync(join(repo, "executions.txt"));
     const memberReceiptPath = join(repo, "member-scope.json");
-    const memberFindings = await runCli(join(repo, "apps/web"), ["--scope-out", memberReceiptPath]);
+    const memberFindings = await runCli(join(repo, "apps/web"), ["--scope-out", memberReceiptPath], undefined, UNSANDBOXED);
     expect(readFileSync(join(repo, "executions.txt"), "utf8")).toBe("executed\n");
     expect(memberFindings.some((finding) => finding.title.startsWith("Unused file"))).toBe(false);
     expect(memberFindings.find((finding) => finding.id === "M5-00")?.evidence).toContain("configuration could not be inspected");
@@ -1569,7 +1580,7 @@ describe("quality-scan CLI — M5 runs without the target's node_modules via a p
     const scopePath = join(repo, "scope.json");
     const findings = await runCli(repo, ["--scope-out", scopePath,
       ...(mode === "forced" ? ["--degraded-knip-reason", "Dependency preparation rejected the target tree."] : []),
-    ]);
+    ], undefined, UNSANDBOXED);
     expect(existsSync(join(repo, "member-provider-consumed"))).toBe(false);
     expect(existsSync(join(repo, "root-provider-consumed"))).toBe(mode === "retry");
     if (mode === "retry") expect(readFileSync(join(repo, "root-provider-consumed"), "utf8")).toBe(initialProviderExecutions);
@@ -1577,7 +1588,7 @@ describe("quality-scan CLI — M5 runs without the target's node_modules via a p
     expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort()).toEqual(expectedDead);
     expect(findings.filter((finding) => expectedDead.includes(finding.location)).every((finding) => finding.confidence === "Review")).toBe(true);
     expect(findings.find((finding) => finding.id === "M5-98")?.evidence)
-      .toContain(mode === "forced" ? "Dependency preparation rejected" : "root provider deliberately unavailable");
+      .toContain(mode === "forced" ? "Dependency preparation rejected" : "a configuration file failed to load (it threw an error while the dead-code engine read it)");
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("negative-workspace-glob");
     expect(readCorpusScannerScope(scopePath, "quality-scan").observation).toMatchObject({
       productSources: { count: 14 },
@@ -1615,7 +1626,7 @@ const path = require("node:path");
 const original = cp.execFileSync;
 cp.execFileSync = function (file, args, options) {
   const config = args && args[args.indexOf("-c") + 1];
-  if (path.basename(file) === "knip" && config && config.endsWith(".json")) {
+  if ([file, ...(args || [])].some((arg) => path.basename(String(arg)) === "knip") && config && config.endsWith(".json")) {
     fs.writeFileSync(${JSON.stringify(observedConfig)}, fs.readFileSync(path.resolve(options.cwd, config)));
   }
   return original.apply(this, arguments);
@@ -1623,7 +1634,7 @@ cp.execFileSync = function (file, args, options) {
 require("node:module").syncBuiltinESMExports();\n`);
     const output = join(repo, "quality-out.json");
     const receiptPath = join(repo, "scope.json");
-    await spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, repo, "--out", output, "--scope-out", receiptPath], REPO_ROOT);
+    await spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, repo, TRUSTED, "--out", output, "--scope-out", receiptPath], REPO_ROOT, undefined, { env: UNSANDBOXED });
     const config = JSON.parse(readFileSync(observedConfig, "utf8")) as { entry: string[]; vite: boolean };
     expect(config.entry).toContain("index.html");
     expect(config.vite).toBe(false);
@@ -1694,7 +1705,7 @@ require("node:module").syncBuiltinESMExports();\n`);
     const reason = "  dependency preparation incomplete: canary-quality-\u00e9\ud83d\udea6\"'\\\nsecond line\n";
     const findings = await runCli(repo, ["--degraded-knip-reason-stdin", "--degraded-knip-unresolved-dependency-surface"], reason);
     expect(existsSync(join(repo, "target-provider-consumed"))).toBe(false);
-    expect(findings).toContainEqual(expect.objectContaining({ id: "M5-98", evidence: `knip could not load the target's own config, so it re-ran with all plugins disabled and Harvey-inferred entry points: (repo root): ${reason}` }));
+    expect(findings).toContainEqual(expect.objectContaining({ id: "M5-98", evidence: `knip ran with all plugins disabled and Harvey-inferred entry points instead of the target's own configuration, for the reason that follows: (repo root): ${reason}` }));
     expect(findings).toContainEqual(expect.objectContaining({ id: "M5-01", location: expect.stringMatching(/src\/dead\.ts$/), confidence: "Review" }));
     expect(findings.find((finding) => finding.id === "M5-00")).toBeUndefined();
   }, 30000);
@@ -1791,7 +1802,7 @@ async function runCliFromCwd(cwd: string, repo: string): Promise<Finding[]> {
   // Absolute tsx path: `cwd` here is the whole point under test (an unrelated directory), so a
   // repo-relative "node_modules/.bin/tsx" (which every other helper in this file can use because
   // THEY pin cwd: REPO_ROOT) would not resolve.
-  await spawnCli(join(REPO_ROOT, "node_modules", ".bin", "tsx"), [CLI, repo, "--out", outPath], cwd);
+  await spawnCli(join(REPO_ROOT, "node_modules", ".bin", "tsx"), [CLI, repo, TRUSTED, "--out", outPath], cwd);
   return JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
 }
 
@@ -1840,6 +1851,13 @@ describe("quality-scan CLI — M5 reports unused dependencies (#1050)", () => {
     expect(devDeps?.evidence).toContain("rimraf");
   }, 30000);
 });
+
+// The engagement report built from the CLI's own findings, as text, so a test can follow them to the client document.
+const META = {
+  client: "Acme", subtitle: "q", date: "2026-11-28", commit: "abc1234", auditor: "Harvey", confidential: true,
+  overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+};
+const rendered = (findings: Finding[]): string => buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 
 // GitLab #2324: a client knip setting made knip read a folder next to the target and name its file in the client's M5
 // findings (MEASURED on main: "M5-01 | Unused file: ../knip-sibling/operator-secret.ts"), and a plugin `config` glob made
@@ -1896,16 +1914,10 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     return { preload, reads: () => lines().filter((line) => line !== "started"), started: () => lines().includes("started") };
   }
 
-  // The engagement report built from the CLI's own findings, as text, so a test can follow them to the client document.
-  const META = {
-    client: "Acme", subtitle: "q", date: "2026-11-28", commit: "abc1234", auditor: "Harvey", confidential: true,
-    overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
-  };
-  const rendered = (findings: Finding[]): string => buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-
   async function scan(repo: string, fixture: string, preload: string): Promise<{ findings: Finding[]; text: string; report: string }> {
     const output = join(fixture, "findings.json");
-    await spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, repo, "--timeout", "60", "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
+    // The watched knip replaces the executable Harvey starts and logs outside the target, so it runs unsandboxed here.
+    await spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env: UNSANDBOXED });
     const text = readFileSync(output, "utf8");
     const findings = JSON.parse(text) as Finding[];
     return { findings, text, report: rendered(findings) };
@@ -1994,14 +2006,15 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   }, 180_000);
 
   // !367 367-S1-3: Harvey wrote its configuration at a fixed name in the client's checkout, so a committed link there made
-  // the write replace a file outside the target. It now writes into its own temporary folder.
+  // the write replace another file. It now writes into its own temporary folder. A link leading out of the target is
+  // refused before knip starts (GitLab #2352), so the file the link points at is the client's own.
   it("leaves a file a committed .knip.harvey.json link points at untouched, and the link in place", async () => {
     const { fixture, repo, sibling } = knipFixture("knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts"] });
-    writeFileSync(join(fixture, "victim.txt"), "ORIGINAL-OPERATOR-FILE\n");
-    symlinkSync("../victim.txt", join(repo, ".knip.harvey.json"));
+    writeFileSync(join(repo, "victim.txt"), "ORIGINAL-CLIENT-FILE\n");
+    symlinkSync("./victim.txt", join(repo, ".knip.harvey.json"));
     const watch = watchedKnip(fixture, sibling);
     await scan(repo, fixture, watch.preload);
-    expect(readFileSync(join(fixture, "victim.txt"), "utf8")).toBe("ORIGINAL-OPERATOR-FILE\n");
+    expect(readFileSync(join(repo, "victim.txt"), "utf8")).toBe("ORIGINAL-CLIENT-FILE\n");
     expect(lstatSync(join(repo, ".knip.harvey.json")).isSymbolicLink()).toBe(true);
     expect(watch.started()).toBe(true);
   }, 180_000);
@@ -2025,7 +2038,7 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
 
   async function plainScan(target: string, fixture: string, extra: string[] = []): Promise<Finding[]> {
     const output = join(fixture, "findings.json");
-    await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
     return JSON.parse(readFileSync(output, "utf8")) as Finding[];
   }
 
@@ -2128,6 +2141,364 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
       expect(readdirRecursive(outside)).toEqual([]);
       expect(readdirRecursive(repo)).toEqual(before);
       expect(findings.some((finding) => finding.id === "M5-00")).toBe(config === refused);
+    }
+  }, 240_000);
+});
+
+// GitLab #2349: knip's vitest plugin imported a client `vitest.config.*` with the operator's whole environment (MEASURED
+// on main: a planted config read a fake engagement credential). The planted configuration here reports what it could
+// reach in the error it throws, which knip prints; Harvey keeps that output in the operator's log only (373-S1-2), so the
+// tests read it there. Every value is made up.
+describe("quality-scan CLI — knip runs a client's configuration only sandboxed, with no credential (#2349)", () => {
+  const TOKEN = "fake-2349-engagement-credential";
+  const sandboxed = detectKnipSandbox().kind === "seatbelt";
+  let server: Server | undefined;
+  let connections = 0;
+  afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
+
+  async function listener(): Promise<number> {
+    connections = 0;
+    server = createServer((socket) => { connections += 1; socket.destroy(); });
+    await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
+    return (server.address() as { port: number }).port;
+  }
+
+  async function probeFixture(): Promise<{ fixture: string; repo: string; marker: string }> {
+    const port = await listener();
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2349-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    const marker = join(fixture, "zq8-marker.txt");
+    write(fixture, "zq8-operator/secret.txt", "made-up-operator-secret-2349\n");
+    write(repo, "package.json", JSON.stringify({ name: "m5-2349", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "vitest.config.mjs", `import { appendFileSync, readFileSync } from "node:fs";
+import { connect } from "node:net";
+const t = process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN ? "VISIBLE" : "absent";
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const w = attempt(() => appendFileSync(${JSON.stringify(marker)}, "token=" + t + "\\n"));
+const r = attempt(() => readFileSync(${JSON.stringify(join(fixture, "zq8-operator", "secret.txt"))}));
+const n = await new Promise((done) => { const s = connect(${port}, "127.0.0.1"); s.on("connect", () => { s.destroy(); done("ok"); }); s.on("error", (e) => done(e.code)); });
+throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
+`);
+    return { fixture, repo, marker };
+  }
+
+  async function probeScan(repo: string, fixture: string, extra: string[], env: NodeJS.ProcessEnv, node: string = process.execPath): Promise<{ findings: Finding[]; text: string; log: string }> {
+    const output = join(fixture, "findings.json");
+    const log = await spawnCli(node, ["--import", "tsx", CLI, repo, "--timeout", "60", ...extra, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env: { ...env, HARVEY_FAKE_ENGAGEMENT_TOKEN: TOKEN } });
+    const text = readFileSync(output, "utf8");
+    return { findings: JSON.parse(text) as Finding[], text, log };
+  }
+
+  it("gives the planted configuration no credential, and on a sandboxed host no network, outside folder or write", async () => {
+    const { fixture, repo, marker } = await probeFixture();
+    const { findings, text, log } = await probeScan(repo, fixture, [], process.env);
+    expect(text).not.toContain("t=VISIBLE");
+    expect(text).not.toContain("made-up-operator-secret-2349");
+    expect(existsSync(marker)).toBe(false);
+    expect(connections).toBe(0);
+    const reduced = findings.find((finding) => finding.id === "M5-98")?.evidence ?? "";
+    // The probe is live: on a sandboxed host it ran and reports every denial in the operator's log; without a sandbox it
+    // never ran. Its failure text is not copied into the M5-98 row.
+    expect(text).not.toContain("P2349");
+    if (sandboxed) expect(log).toContain("P2349 t=absent w=EPERM r=EPERM n=EPERM");
+    else expect(reduced).toContain("no sandbox: ");
+  }, 180_000);
+
+  it("runs a vouched-for checkout's configuration with the minimal environment where no sandbox exists", async () => {
+    const { fixture, repo, marker } = await probeFixture();
+    const { text, log } = await probeScan(repo, fixture, [TRUSTED], UNSANDBOXED);
+    // The environment alone is the layer under test: the credential is absent, while the write, read and connection
+    // that only a sandbox stops all succeed.
+    expect(log).toContain("P2349 t=absent w=ok r=ok n=ok");
+    expect(text).not.toContain("P2349");
+    // knip's loader can evaluate a throwing configuration more than once; every evaluation saw no credential.
+    expect(new Set(readFileSync(marker, "utf8").trim().split("\n"))).toEqual(new Set(["token=absent"]));
+    expect(connections).toBeGreaterThan(0);
+  }, 180_000);
+
+  // The sandbox must take nothing from an ordinary checkout: a workspace monorepo whose plugin configuration loads.
+  it.runIf(sandboxed)("measures an ordinary checkout the same inside the sandbox as outside it", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2349-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "mono");
+    write(repo, "package.json", JSON.stringify({ name: "mono", private: true, workspaces: ["packages/*"], devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "vitest.config.mjs", "export default { test: { include: [\"src/**/*.test.ts\"] } };\n");
+    write(repo, "knip.json", JSON.stringify({ workspaces: { ".": { entry: ["src/index.ts"] }, "packages/*": { entry: ["src/index.ts"] } } }));
+    write(repo, "src/index.ts", 'import { used } from "./used";\nconsole.log(used);\n');
+    write(repo, "src/used.ts", "export const used = 1;\nexport const unusedExport = 2;\n");
+    write(repo, "src/dead.ts", "export const dead = 1;\n");
+    write(repo, "src/used.test.ts", 'import { used } from "./used";\nconsole.log(used);\n');
+    write(repo, "packages/ui/package.json", JSON.stringify({ name: "ui", private: true }));
+    write(repo, "packages/ui/src/index.ts", "export const button = 1;\n");
+    write(repo, "packages/ui/src/dead.ts", "export const dead = 1;\n");
+    const inside = (await probeScan(repo, fixture, [TRUSTED], process.env)).text;
+    const outside = (await probeScan(repo, fixture, [TRUSTED], UNSANDBOXED)).text;
+    expect(inside).toBe(outside);
+    const findings = JSON.parse(inside) as Finding[];
+    expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort()).toEqual(["packages/ui/src/dead.ts", "src/dead.ts"]);
+    expect(findings.some((finding) => ["M5-00", "M5-98", "M5-99"].includes(finding.id))).toBe(false);
+  }, 240_000);
+
+  // 373-R1-3: with no root knip configuration knip runs once per member. A member's configuration importing a file at the
+  // target root read EPERM inside the sandbox when the target held no .git: reads are anchored at the audit target now.
+  it.runIf(sandboxed)("lets a member's configuration read the target's own shared file when the target holds no .git", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2349-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "mono");
+    write(repo, "package.json", JSON.stringify({ name: "mono", private: true, workspaces: ["packages/*"] }));
+    write(repo, "vitest.shared.mjs", 'export const shared = { test: { include: ["src/**/*.test.ts"] } };\n');
+    write(repo, "packages/a/package.json", JSON.stringify({ name: "a", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "packages/a/vitest.config.mjs", 'import { shared } from "../../vitest.shared.mjs";\nexport default shared;\n');
+    write(repo, "packages/a/src/index.ts", "export const a = 1;\n");
+    write(repo, "packages/a/src/dead.ts", "export const dead = 1;\n");
+    const inside = await probeScan(repo, fixture, [TRUSTED], process.env);
+    const outside = await probeScan(repo, fixture, [TRUSTED], UNSANDBOXED);
+    expect(inside.text).toBe(outside.text);
+    expect(inside.findings.some((finding) => finding.id === "M5-98")).toBe(false);
+    expect(inside.findings.some((finding) => finding.title === "Unused file: packages/a/src/dead.ts")).toBe(true);
+  }, 240_000);
+
+  // 373-R1-2: a Homebrew Node loads its libraries from /opt/homebrew and its OpenSSL configuration at start; the first
+  // round's profile aborted it at dyld on every knip run, and M5-00 carried the dyld trace.
+  it.runIf(sandboxed && existsSync("/opt/homebrew/bin/node"))("runs knip sandboxed under a Homebrew Node with the full tier", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2349-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "brew", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "vitest.config.mjs", "export default {};\n");
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "src/dead.ts", "export const dead = 1;\n");
+    const { findings, text } = await probeScan(repo, fixture, [], process.env, "/opt/homebrew/bin/node");
+    expect(findings.some((finding) => ["M5-00", "M5-98"].includes(finding.id))).toBe(false);
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+    expect(text).not.toContain("dyld");
+  }, 240_000);
+
+  // 373-S1-2 (GitLab #2371): the sandbox does not stop a configuration reading another process's command line. knip's
+  // stderr and failure text never reach an M5-98 or M5-00 row; its report still becomes findings, and the configuration
+  // can write it (GitLab #2371). The planted configuration has the reviewer's shape: it throws, or prints a marker with
+  // paths outside the target to stdout where it is not a valid report.
+  it.each([
+    ["throws", "throw new Error(leak);"],
+    ["prints to the report stream", "process.stdout.write(leak); export default {};"],
+  ])("keeps what a configuration %s out of every client row, sandboxed and not", async (_how, body) => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2349-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "leak", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "vitest.config.mjs", `const leak = "ZQLEAK pid 4242 argv: " + process.execPath + " " + ${JSON.stringify(join(fixture, "zq-other-client"))} + " ZQARGVMARKER";\n${body}\n`);
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      const { findings, log } = await probeScan(repo, fixture, [...extra], env);
+      const client = `${JSON.stringify(findings)}\n${rendered(findings)}`;
+      for (const leaked of ["ZQLEAK", "ZQARGVMARKER", "zq-other-client", basename(fixture), process.execPath]) expect(client).not.toContain(leaked);
+      const reduced = findings.find((finding) => finding.id === "M5-98")?.evidence ?? "";
+      if (env === process.env && !sandboxed) expect(reduced).toContain("no sandbox: ");
+      else {
+        expect(reduced).toContain("not quoted here");
+        expect(log).toContain("ZQLEAK");
+      }
+    }
+  }, 240_000);
+
+  it("runs no client configuration where no sandbox exists and the checkout is not vouched for, and says why", async () => {
+    const { fixture, repo, marker } = await probeFixture();
+    const { findings, text } = await probeScan(repo, fixture, [], UNSANDBOXED);
+    expect(text).not.toContain("P2349");
+    expect(existsSync(marker)).toBe(false);
+    expect(connections).toBe(0);
+    const reduced = findings.find((finding) => finding.id === "M5-98");
+    const sentence = "no sandbox: the operator turned the sandbox off for this run, so the project's configuration files were not run and the dead-code engine's plugins were off; rerun on a host with a sandbox (macOS) for plugin-resolved findings";
+    expect(reduced?.evidence).toContain(sentence);
+    expect(rendered(findings)).toContain(sentence);
+  }, 180_000);
+});
+
+// GitLab #2352: a committed link from inside the target to a folder beside it made knip run a configuration file there
+// (MEASURED on main: through a plugin's default candidate, a package-manager workspace member and a wildcard setting).
+// The fixture is one repository holding both, so the sandbox lets knip read the sibling: only the link check stops it.
+describe("quality-scan CLI — knip runs nothing through a link out of the target (#2352)", () => {
+  const DESTINATION = "zq7-destination";
+
+  function linkFixture(): { fixture: string; repo: string; marker: string } {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2352-")));
+    dirs.push(fixture);
+    mkdirSync(join(fixture, ".git"));
+    const repo = join(fixture, "target");
+    const marker = join(fixture, "zq7-marker.txt");
+    const probe = `try { require("node:fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n"); } catch {}\nthrow new Error("SIBLING-RAN-2352");\n`;
+    write(join(fixture, DESTINATION), "vite.config.ts", probe);
+    write(join(fixture, DESTINATION), "package.json", JSON.stringify({ name: "destination", private: true, devDependencies: { vite: "5.0.0" } }));
+    write(join(fixture, DESTINATION), "src/index.ts", "export const d = 1;\n");
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    return { fixture, repo, marker };
+  }
+
+  async function linkScan(repo: string, fixture: string, marker: string, place: string): Promise<void> {
+    const output = join(fixture, "findings.json");
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
+    const text = readFileSync(output, "utf8");
+    const findings = JSON.parse(text) as Finding[];
+    expect(existsSync(marker)).toBe(false);
+    for (const leaked of ["SIBLING-RAN-2352", DESTINATION, basename(fixture)]) expect(text).not.toContain(leaked);
+    const sentence = `the project holds a link at ${JSON.stringify(place)} that leads outside the project, which the dead-code engine would follow and could run a file through, so the dead-code pass was not run; remove the link, or audit the folder it leads to as its own target`;
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(sentence);
+    expect(rendered(findings)).toContain(sentence);
+  }
+
+  it("refuses a target whose default plugin configuration candidate links outside, and the file does not run", async () => {
+    const { fixture, repo, marker } = linkFixture();
+    write(repo, "package.json", JSON.stringify({ name: "m5-2352", private: true, devDependencies: { vite: "5.0.0" } }));
+    symlinkSync(`../${DESTINATION}/vite.config.ts`, join(repo, "vite.config.ts"));
+    await linkScan(repo, fixture, marker, "vite.config.ts");
+  }, 180_000);
+
+  it("refuses a target whose package-manager workspace member links outside, and nothing there runs", async () => {
+    const { fixture, repo, marker } = linkFixture();
+    write(repo, "package.json", JSON.stringify({ name: "m5-2352", private: true, workspaces: ["packages/*"] }));
+    mkdirSync(join(repo, "packages"));
+    symlinkSync(`../../${DESTINATION}`, join(repo, "packages", "linked"), "dir");
+    await linkScan(repo, fixture, marker, "packages/linked");
+  }, 180_000);
+
+  // 373-R1-1: knip never follows a gitignored virtualenv's interpreter link, so it refuses nothing and M5 is assessed.
+  it("assesses a target whose gitignored .venv/bin/python links outside", async () => {
+    const { fixture, repo, marker } = linkFixture();
+    write(repo, "package.json", JSON.stringify({ name: "m5-2352-venv", private: true }));
+    write(repo, ".gitignore", ".venv\n");
+    write(repo, "src/dead.ts", "export const dead = 1;\n");
+    write(join(fixture, DESTINATION), "python", "#!/bin/sh\n");
+    mkdirSync(join(repo, ".venv", "bin"), { recursive: true });
+    symlinkSync(`../../../${DESTINATION}/python`, join(repo, ".venv", "bin", "python"));
+    const output = join(fixture, "findings.json");
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
+    const findings = JSON.parse(readFileSync(output, "utf8")) as Finding[];
+    expect(existsSync(marker)).toBe(false);
+    expect(JSON.stringify(findings)).not.toContain("the project holds a link");
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+  }, 180_000);
+
+  it.each([
+    "*/vite.config.ts", "**/vite.config.ts", "[l]inked/vite.config.ts", "+(linked)/vite.config.ts", "@(linked)/vite.config.ts",
+    "{linked,none}/vite.config.ts", "?inked/vite.config.ts",
+  ])("refuses a knip setting %s whose wildcard passes through a link out, and the file does not run", async (pattern) => {
+    const { fixture, repo, marker } = linkFixture();
+    write(repo, "package.json", JSON.stringify({ name: "m5-2352", private: true, devDependencies: { vite: "5.0.0" } }));
+    write(repo, "knip.json", JSON.stringify({ entry: ["src/index.ts"], vite: { config: [pattern] } }));
+    symlinkSync(`../${DESTINATION}`, join(repo, "linked"), "dir");
+    await linkScan(repo, fixture, marker, "linked");
+  }, 180_000);
+});
+
+// !373 rounds 3 and 4. 373-R3-1: knip names a configuration's packages as it resolves them, not as the file spells
+// them, so its report is used as on main. 373-R2-1: an app audited on its own read EPERM on the repository's shared
+// packages. 373-R2-2: every failure read alike.
+describe("quality-scan CLI — knip's report and failures in the client's words, and the checkout root (!373 round 3)", () => {
+  const sandboxed = detectKnipSandbox().kind === "seatbelt";
+
+  async function scanTo(target: string, fixture: string, extra: string[], env: NodeJS.ProcessEnv = process.env): Promise<{ findings: Finding[]; text: string; log: string }> {
+    const output = join(fixture, `findings-${Math.random().toString(36).slice(2)}.json`);
+    const log = await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env });
+    const text = readFileSync(output, "utf8");
+    return { findings: JSON.parse(text) as Finding[], text, log };
+  }
+  const reducedOf = (findings: Finding[]): string => findings.find((finding) => finding.id === "M5-98")?.evidence ?? "";
+
+  // 373-R3-1: round 3 kept a reported name only when the cited file spelled it, which dropped these three true rows
+  // main delivers: knip reports the package a configuration entry means (`plugin:@typescript-eslint/recommended`,
+  // `"plugins": ["react"]`, `provider: "v8"`), not the text the file holds.
+  it("delivers the packages a configuration names by shorthand, as main does, sandboxed and not", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-373-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(repo, "package.json", JSON.stringify({ name: "rich", private: true, type: "module", scripts: { lint: "eslint ." }, devDependencies: { eslint: "8.0.0", vitest: "1.0.0" } }));
+    write(repo, ".eslintrc.json", JSON.stringify({ plugins: ["react"], extends: ["plugin:@typescript-eslint/recommended"] }));
+    write(repo, "vitest.config.mjs", 'export default { test: { coverage: { provider: "v8" } } };\n');
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      if (env === process.env && !sandboxed) continue;
+      const { findings } = await scanTo(repo, fixture, [...extra], env);
+      const evidence = (title: string): string => findings.find((finding) => finding.title === title)?.evidence ?? "";
+      expect(evidence("Unlisted import(s) in .eslintrc.json")).toContain("@typescript-eslint/eslint-plugin");
+      expect(evidence("Unresolved import(s) in .eslintrc.json")).toContain("eslint-plugin-react");
+      expect(evidence("Unlisted import(s) in vitest.config.mjs")).toContain("@vitest/coverage-v8");
+      expect(findings.some((finding) => finding.id === "M5-00" && finding.evidence.includes("did not occur in the file"))).toBe(false);
+    }
+  }, 240_000);
+
+  /** A create-turbo shaped checkout: apps/web's vitest configuration imports the repository's own @repo/config. */
+  function turborepo(): { fixture: string; repo: string; web: string } {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-373-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "client-a");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(repo, "package.json", JSON.stringify({ name: "turbo", private: true, workspaces: ["apps/*", "packages/*"] }));
+    write(repo, "packages/config/package.json", JSON.stringify({ name: "@repo/config", private: true, type: "module", exports: { "./vitest": "./vitest.mjs" } }));
+    write(repo, "packages/config/vitest.mjs", "export default { test: { include: [\"src/**/*.test.ts\"] } };\n");
+    const web = join(repo, "apps", "web");
+    write(web, "package.json", JSON.stringify({ name: "web", private: true, devDependencies: { vitest: "1.0.0", "@repo/config": "workspace:*" } }));
+    write(web, "vitest.config.mjs", 'import config from "@repo/config/vitest";\nexport default config;\n');
+    write(web, "src/index.ts", "export const a = 1;\n");
+    write(web, "src/index.test.ts", 'import { a } from "./index";\nconsole.log(a);\n');
+    write(web, "src/dead.ts", "export const dead = 1;\n");
+    mkdirSync(join(web, "node_modules", "@repo"), { recursive: true });
+    symlinkSync("../../../../packages/config", join(web, "node_modules", "@repo", "config"), "dir");
+    // A link from the app to a sibling folder inside the checkout is inside the boundary run-audit passes.
+    symlinkSync("../../packages/config", join(web, "shared-config"), "dir");
+    write(fixture, "client-b/secret.txt", "made-up-other-engagement-373\n");
+    return { fixture, repo, web };
+  }
+
+  it.runIf(sandboxed)("audits one app of a monorepo at the full tier when given the checkout root, as without a sandbox", async () => {
+    const { fixture, repo, web } = turborepo();
+    const inside = await scanTo(web, fixture, ["--checkout-root", repo]);
+    const outside = await scanTo(web, fixture, [TRUSTED, "--checkout-root", repo], UNSANDBOXED);
+    expect(inside.text).toBe(outside.text);
+    // The product inventory still notes the sibling link (as on main); knip itself is neither refused nor reduced.
+    expect(inside.findings.some((finding) => finding.id === "M5-98")).toBe(false);
+    expect(inside.text).not.toContain("the project holds a link");
+    expect(inside.findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+  }, 240_000);
+
+  it.runIf(sandboxed)("still refuses a link leaving the given checkout, and without the root names the remedy", async () => {
+    const { fixture, repo, web } = turborepo();
+    const alone = await scanTo(web, fixture, []);
+    // Without the root the app's folder is the boundary: the sibling-package link is refused, and once it is gone the
+    // configuration's read of the shared package is denied, with the action that answers it.
+    expect(alone.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain('the project holds a link at "shared-config"');
+    rmSync(join(web, "shared-config"));
+    const denied = await scanTo(web, fixture, []);
+    expect(reducedOf(denied.findings)).toContain("inside the sandbox a configuration file tried to read outside the audited checkout, write a file or reach the network, which the sandbox does not allow; when it imports a shared package from elsewhere in the repository, audit from the repository root, which run-audit passes for each app it audits");
+    symlinkSync("../../../client-b", join(web, "other-engagement"), "dir");
+    const leaving = await scanTo(web, fixture, ["--checkout-root", repo]);
+    expect(leaving.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain('the project holds a link at "other-engagement"');
+    expect(leaving.text).not.toContain("made-up-other-engagement-373");
+  }, 300_000);
+
+  it("refuses a checkout root that does not hold the target", async () => {
+    const { fixture, web } = turborepo();
+    await expect(spawnCli(process.execPath, ["--import", "tsx", CLI, web, "--checkout-root", join(fixture, "client-b"), "--out", join(fixture, "x.json")], REPO_ROOT))
+      .rejects.toMatchObject({ exitCode: 2, stderr: expect.stringContaining("--checkout-root must be a folder that holds the target") });
+  }, 120_000);
+
+  it.each([
+    ["imports a package that is not installed", 'import { defineConfig } from "zq-uninstalled-provider/config";\nexport default defineConfig({});\n', "a configuration file imports a package that is not installed, so the dead-code engine could not load it; install the project's dependencies (npm, pnpm or yarn install) and re-run for plugin-resolved findings"],
+    ["throws", 'throw new Error("fixture configuration fails");\n', "a configuration file failed to load (it threw an error while the dead-code engine read it); check that the project's configuration files load once its dependencies are installed"],
+  ])("says in Harvey's words that a configuration %s, sandboxed and not", async (_label, config, sentence) => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-373-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "kinds", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "vitest.config.mjs", config);
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      if (env === process.env && !sandboxed) continue;
+      const { findings, log } = await scanTo(repo, fixture, [...extra], env);
+      expect(reducedOf(findings)).toContain(sentence);
+      expect(log).toContain("knip output for (repo root) (operator log only, not in the report)");
     }
   }, 240_000);
 });

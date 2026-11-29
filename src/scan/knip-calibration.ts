@@ -39,7 +39,9 @@ export function scoreKnipCalibration(repoRoot: string, corpus: readonly CorpusEn
     const out = join(scratch, "quality.json");
     // Literal launcher and entry, run from repoRoot: the effectiveness route graph follows a spawn only when the
     // executable and the entry script are literals, and that is what binds quality:knip to this venue (#1605).
-    execFileSync("tools/harvey-tsx", ["src/cli/quality-scan.ts", target, "--out", out], { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"], timeout: 10 * 60_000 });
+    // GitLab #2349, 373-R1-4: Harvey's own calibration fixture is vouched for, so the five M5 knip rows are scored at the
+    // full tier on a host with no sandbox (Linux CI) as well; on macOS knip still runs in the sandbox.
+    execFileSync("tools/harvey-tsx", ["src/cli/quality-scan.ts", target, "--trusted-checkout", "--out", out], { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"], timeout: 10 * 60_000 });
     const scanned = JSON.parse(readFileSync(out, "utf8")) as Finding[];
     return buildCoverageMatrix(scanned, rows);
   } finally {

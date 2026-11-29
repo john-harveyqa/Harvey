@@ -33,8 +33,8 @@
 import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
@@ -46,7 +46,8 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
-import { KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
+import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
@@ -96,7 +97,9 @@ function knipPluginNames(): string[] {
 const KNIP_PLUGIN_NAMES = knipPluginNames();
 
 const args = process.argv.slice(2);
-const targetArg = args.find((a) => !a.startsWith("--"));
+// A flag's value is never the target, whichever order the flags come in.
+const VALUED_FLAGS = new Set(["--out", "--scope-out", "--timeout", "--degraded-knip-reason", "--checkout-root"]);
+const targetArg = args.find((a, index) => !a.startsWith("--") && !VALUED_FLAGS.has(args[index - 1] ?? ""));
 const outIdx = args.indexOf("--out");
 const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
 const scopeOutIdx = args.indexOf("--scope-out");
@@ -111,9 +114,22 @@ const degradedKnipUnresolvedDependencySurface = args.includes("--degraded-knip-u
 // see the header comment above securityPathFiles for why this stays opt-in (noisier, no security
 // guarantee, review tier).
 const wholeRepoDiverged = args.includes("--whole-repo-diverged");
+// GitLab #2349: the operator vouches for the checkout (Harvey's own fixtures and pinned corpus). It matters only on a
+// host with no sandbox, where it lets knip run the checkout's configuration code unsandboxed; without it that host
+// runs the reduced tier instead, and a host with a sandbox uses it either way.
+const trustedCheckout = args.includes("--trusted-checkout");
+// GitLab #2349, !373 373-R2-1: the client checkout the operator gave run-audit, when it audits one app of it. The knip
+// sandbox reads inside that checkout (an app's configuration imports the repository's own shared packages) and the link
+// check refuses only links leaving it. Without it, the audit target (or the graph root that owns it) is that boundary.
+const checkoutRootIdx = args.indexOf("--checkout-root");
+const checkoutRootArg = checkoutRootIdx >= 0 ? args[checkoutRootIdx + 1] : undefined;
 
 if (!targetArg) {
-  console.error("usage: pnpm quality-scan <target-dir> [--out findings.quality.json] [--timeout <seconds>] [--whole-repo-diverged]");
+  console.error("usage: pnpm quality-scan <target-dir> [--out findings.quality.json] [--timeout <seconds>] [--whole-repo-diverged] [--trusted-checkout] [--checkout-root <dir>]");
+  process.exit(2);
+}
+if (checkoutRootIdx >= 0 && (!checkoutRootArg || checkoutRootArg.startsWith("--"))) {
+  console.error("--checkout-root requires the folder of the client checkout that holds the target");
   process.exit(2);
 }
 if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
@@ -145,8 +161,27 @@ if (degradedKnipReasonStdin) {
   }
 }
 const TIMEOUT_MS = timeoutSeconds * 1000;
+const knipSandbox = detectKnipSandbox();
+// GitLab #2349: with no sandbox, the client's configuration is not run unless the operator vouched for the checkout.
+const unsandboxedReason = knipSandbox.kind === "none" && !trustedCheckout
+  ? `no sandbox: ${knipSandbox.reason}, so the project's configuration files were not run and the dead-code engine's plugins were off; rerun on a host with a sandbox (macOS) for plugin-resolved findings`
+  : undefined;
+if (knipSandbox.kind === "none" && trustedCheckout) {
+  console.error(`⚠ knip runs this checkout's configuration code without a sandbox (${knipSandbox.reason}): --trusted-checkout was given`);
+}
 
 const targetDir = resolve(targetArg);
+const checkoutRoot = checkoutRootArg === undefined ? undefined : resolve(checkoutRootArg);
+if (checkoutRoot !== undefined && !withinDirectory(realpathSync(targetDir), realpathSync(checkoutRoot))) {
+  console.error("--checkout-root must be a folder that holds the target");
+  process.exit(2);
+}
+
+/** The folder a knip run's sandbox reads and its link check is bounded by: the given checkout, or `boundary`. */
+function readRootFor(boundary: string): string {
+  return checkoutRoot !== undefined && withinDirectory(resolve(boundary), checkoutRoot) ? checkoutRoot : boundary;
+}
+
 const sourceInventory = productSourceInventoryForTarget(targetDir);
 
 // #505: one scope per workspace. discoverTargets' app enumeration already falls back to the
@@ -189,6 +224,37 @@ function gapReason(err: unknown): string {
   const e = err as { stderr?: Buffer | string; message?: string };
   const detail = (e.stderr ? e.stderr.toString() : undefined) || e.message || String(err);
   return detail.trim().slice(0, 300);
+}
+
+/** A failure Harvey describes in its own words, about output it could not use. */
+class KnipOutputError extends Error {
+  /** The start of what knip printed, for the operator's log only. */
+  output?: string;
+}
+
+/**
+ * GitLab #2349, 373-S1-2, 373-R1-2: what an M5-98 or M5-00 row says about a failed knip child. The child's stderr and
+ * failure text are not copied into that row, because the client's configuration code runs inside knip and can write
+ * anything there; the operator's log keeps them (knipOperatorLine). Harvey's own errors keep their text. This covers
+ * failure text only: a knip report is turned into findings as on main, and the configuration can write that report, so
+ * text it learned at run time can appear in M5 finding names (GitLab #2371).
+ */
+function knipFailureReason(err: unknown): string {
+  if (isTimeout(err)) return gapReason(err);
+  const child = err as { status?: unknown; stderr?: unknown; signal?: unknown };
+  if (err instanceof KnipOutputError) return `${err.message}; the engine's own output is kept in the operator's log, not quoted here`;
+  if (child.stderr === undefined && child.status === undefined) return gapReason(err);
+  const exit = typeof child.status === "number" ? ` (exit ${child.status})` : typeof child.signal === "string" ? ` (${child.signal})` : "";
+  // 373-R2-2: the output only chooses among Harvey's own sentences; none of it is quoted.
+  return knipFailureSentence(knipFailureKind(String(child.stderr ?? ""), knipSandbox.kind === "seatbelt"), exit);
+}
+
+/** The knip child's own output, for the operator's log only. */
+function knipOperatorLine(label: string, err: unknown): string {
+  const printed = err instanceof KnipOutputError && err.output ? `; it printed: ${err.output}` : "";
+  const stderr = (err as { stderr?: unknown }).stderr;
+  const raw = isTimeout(err) || stderr === undefined ? gapReason(err) : String(stderr).trim().slice(0, 2000);
+  return `knip output for ${label} (operator log only, not in the report): ${raw}${printed}`;
 }
 
 // Decision (GitLab #2253): the M4 row reaches the client, so jscpd's own stderr is shown only when it names no absolute
@@ -319,6 +385,25 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
   }
 }
 
+/**
+ * 373-R1-1: the paths knip's own .gitignore handling leaves out of a run from `dir` (a gitignored .venv), unless a static
+ * configuration there turns `gitignore` off. An executable configuration's setting is unknown, so nothing is left out.
+ * A failure to load knip's handler also leaves nothing out: the link check then counts every link, as before.
+ */
+async function knipGitIgnored(dir: string): Promise<(path: string) => boolean> {
+  const config = scopeKnipConfig(dir);
+  if (config && ("unresolved" in config || config.value.gitignore === false)) return () => false;
+  try {
+    const knipRequire = createRequire(realpathSync(join(repoRoot, "node_modules", "knip", "package.json")));
+    const { getGitIgnoredHandler } = knipRequire("./dist/util/glob-core.js") as {
+      getGitIgnoredHandler: (options: { cwd: string; gitignore: boolean }) => Promise<(path: string) => boolean>;
+    };
+    return await getGitIgnoredHandler({ cwd: dir, gitignore: true });
+  } catch {
+    return () => false;
+  }
+}
+
 function withinDirectory(dir: string, parent: string): boolean {
   return dir === parent || dir.startsWith(`${parent}/`);
 }
@@ -436,9 +521,15 @@ function execKnip(
   let args = plainArgs;
   const cleanups: Array<() => void> = [];
   let verdictPath: string | undefined;
+  // GitLab #2349: one folder per run holds Harvey's configuration, the verdict, the sandbox profile and the child's
+  // HOME and TMPDIR; it is the only place the child may write, and it is deleted after the run.
+  const configDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-knip-")));
+  cleanups.push(() => rmSync(configDir, { recursive: true, force: true }));
+  const childHome = join(configDir, "home");
+  const childTmp = join(configDir, "tmp");
+  mkdirSync(childHome);
+  mkdirSync(childTmp);
   if (config) {
-    const configDir = mkdtempSync(join(tmpdir(), "harvey-knip-"));
-    cleanups.push(() => rmSync(configDir, { recursive: true, force: true }));
     const configPath = join(configDir, executablePath ? ".knip.harvey.ts" : HARVEY_KNIP_CONFIG);
     if (executablePath) {
       verdictPath = join(configDir, "verdict.json");
@@ -451,13 +542,12 @@ function execKnip(
         `const inventoryIgnore = ${JSON.stringify(inventoryIgnore)};`,
         `const verdictPath = ${JSON.stringify(verdictPath)};`,
         `const boundary = ${JSON.stringify(resolve(boundary))};`,
-        `const quote = ${JSON.stringify(withinDirectory(resolve(dir), targetDir))};`,
         "export default async function harveyKnipConfig(options: unknown) {",
         "  const resolved = typeof original === \"function\" ? await original(options) : await original;",
         "  if (!resolved || typeof resolved !== \"object\" || Array.isArray(resolved)) throw new Error(\"Knip config did not resolve to an object\");",
         "  const merged = { ...packageConfig, ...resolved };",
         "  try {",
-        "    refuseUnusableKnipSettings(merged, process.cwd(), boundary, { quote });",
+        "    refuseUnusableKnipSettings(merged, process.cwd(), boundary, { quote: false });",
         "  } catch (error) {",
         "    if (error instanceof KnipConfigRefusal) writeFileSync(verdictPath, JSON.stringify({ refusal: error.message }));",
         "    throw error;",
@@ -471,31 +561,54 @@ function execKnip(
     } else writeFileSync(configPath, JSON.stringify({ ...config, ...KNIP_HARVEY_VALUES }));
     args = ["-c", configPath, ...plainArgs];
   }
+  // The child may rewrite the verdict: it is read without following a link or blocking (373-S1-3), and only a refusal
+  // sentence of the settings module's own grammar and known setting names reach the client (373-S1-2).
   const verdict = (): { refusal?: unknown; notApplied?: unknown } => {
+    const text = verdictPath ? readChildFile(verdictPath) : undefined;
     try {
-      return verdictPath ? JSON.parse(readFileSync(verdictPath, "utf8")) as { refusal?: unknown; notApplied?: unknown } : {};
+      return text ? JSON.parse(text) as { refusal?: unknown; notApplied?: unknown } : {};
     } catch {
       return {};
     }
   };
+  let command = { file: knipBin, args };
+  if (knipSandbox.kind === "seatbelt") {
+    // 373-S1-1, 373-R1-3: reads are anchored at the boundary (the audit target, or the graph root that owns it).
+    const client = clientReadAccess(readRootFor(boundary), homedir());
+    const harvey = harveyReadAccess(repoRoot, KNIP_SETTINGS_MODULE);
+    const profilePath = join(configDir, "knip.sb");
+    writeFileSync(profilePath, seatbeltProfile({
+      readTrees: [...client.readTrees, ...harvey.readTrees, configDir],
+      readFiles: [...client.readFiles, ...harvey.readFiles, ...knipSandbox.nodeFiles],
+      writeTrees: [childHome, childTmp],
+      writeFiles: verdictPath ? [verdictPath] : [],
+    }));
+    command = seatbeltCommand(profilePath, process.execPath, [knipEntryScript(repoRoot), ...args]);
+  }
   try {
     let out: Buffer;
     try {
-      out = execFileSync(knipBin, args, {
+      out = execFileSync(command.file, command.args, {
         cwd: dir,
+        env: knipChildEnv(childHome, childTmp),
         stdio: ["ignore", "pipe", "pipe"],
         timeout: TIMEOUT_MS,
         killSignal: "SIGKILL",
       });
     } catch (err) {
       const { refusal } = verdict();
-      if (typeof refusal === "string") throw new KnipConfigRefusal(refusal);
+      if (refusal !== undefined) throw new KnipConfigRefusal(childRefusalSentence(refusal));
       throw err;
     }
-    const report = JSON.parse(out.toString("utf8")) as KnipReport;
+    let report: KnipReport;
+    try {
+      report = JSON.parse(out.toString("utf8")) as KnipReport;
+    } catch {
+      // The parser's message quotes the output, which the client's configuration code can write to (373-S1-2).
+      throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: out.toString("utf8").slice(0, 300) });
+    }
     refuseKnipReportOutside(report, dir, boundary);
-    const { notApplied } = verdict();
-    return { report, settingsNotApplied: Array.isArray(notApplied) ? notApplied.filter((name): name is string => typeof name === "string") : [] };
+    return { report, settingsNotApplied: childNotApplied(verdict().notApplied) };
   } finally {
     for (const cleanup of cleanups) cleanup();
   }
@@ -645,7 +758,8 @@ function runKnip(
       retryInventory,
       boundary,
     );
-    return { report, entriesInferred: true, pluginsDisabled: true, reducedReason: gapReason(err), populationChange, settingsNotApplied: [] };
+    console.error(knipOperatorLine(scopeLabel(dir), err));
+    return { report, entriesInferred: true, pluginsDisabled: true, reducedReason: knipFailureReason(err), populationChange, settingsNotApplied: [] };
   }
 }
 
@@ -927,8 +1041,14 @@ for (const run of knipRuns) {
   try {
     // 367-R1-2: a configuration refused during graph discovery ends the run that owns the target, in either tier.
     if (run.graph?.refusal) throw new KnipConfigRefusal(run.graph.refusal);
-    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied } = degradedKnipReason
-      ? runKnipDegraded(run.dir, degradedKnipReason, runInventory, run.graph, boundary)
+    // GitLab #2352: a link out of the boundary is refused before knip starts, in every tier, whatever setting or default
+    // would lead knip through it. Only a place inside the target is named, never where the link leads.
+    const outwardLinks = outwardKnipLinks(run.dir, readRootFor(boundary), await knipGitIgnored(run.dir)).map((link) => join(run.dir, link))
+      .map((link) => withinDirectory(link, targetDir) ? relative(targetDir, link) : undefined);
+    if (outwardLinks.length > 0) throw new KnipConfigRefusal(outwardLinkRefusal(outwardLinks));
+    const reducedRunReason = degradedKnipReason ?? unsandboxedReason;
+    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied } = reducedRunReason
+      ? runKnipDegraded(run.dir, reducedRunReason, runInventory, run.graph, boundary)
       : runKnip(run.dir, runInventory, run.graph, boundary);
     for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
     if (populationChange) {
@@ -965,6 +1085,8 @@ for (const run of knipRuns) {
       console.error(
         degradedKnipReason
           ? `⚠ dependency preparation was incomplete for ${label} — ran knip directly with target configs/plugins disabled; M5 file findings for it are source-only review tier (#1871, see M5-98)`
+          : unsandboxedReason
+          ? `⚠ no sandbox for knip on this host — ran ${label} with target configs/plugins disabled; M5 file findings for it are source-only review tier (GitLab #2349, see M5-98)`
           : `⚠ knip could not load ${label}'s config (likely no node_modules) — re-ran with plugins disabled; M5 file findings for it are review-tier (#810, see M5-98)`,
       );
     } else {
@@ -992,7 +1114,8 @@ for (const run of knipRuns) {
     // GitLab #2324: a refusal is Harvey's own bounded sentence about the client's configuration, kept whole. It quotes
     // only relative text, and is still rendered for the client frame, which withholds it whole if it holds one of the
     // operator's own folders (!367 367-S1-2).
-    const detail = err instanceof KnipConfigRefusal ? renderClientText([err.message], reportFrame(targetDir)) : gapReason(err);
+    const detail = err instanceof KnipConfigRefusal ? renderClientText([err.message], reportFrame(targetDir)) : knipFailureReason(err);
+    if (!(err instanceof KnipConfigRefusal)) console.error(knipOperatorLine(label, err));
     const reason = degradedKnipReason ? `${degradedKnipReason}; source-only Knip failed: ${detail}` : detail;
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason });
     console.error(`⚠ knip ${isTimeout(err) ? "timed out" : "failed"} on ${label} — M5 dead-code coverage skipped for this scope: ${reason}`);

@@ -11,7 +11,7 @@ export function createQualityScanTestHarness(options: { timeoutMs?: number; kill
   let cleaning = false;
 
   async function run(binPath: string, args: string[], cwd: string, input?: string | null,
-    call: { timeoutMs?: number; onFirstByte?: () => void } = {}): Promise<string> {
+    call: { timeoutMs?: number; onFirstByte?: () => void; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
     if (cleaning) throw new Error("quality-scan fixture cleanup has already started");
     const outputDir = mkdtempSync(join(tmpdir(), "harvey-quality-child-"));
     dirs.push(outputDir);
@@ -22,6 +22,7 @@ export function createQualityScanTestHarness(options: { timeoutMs?: number; kill
         timeoutMs: call.timeoutMs ?? options.timeoutMs ?? 20_000,
         killGraceMs: options.killGraceMs ?? 500, signal: controller.signal,
         stdin: input, onFirstByte: call.onFirstByte,
+        ...(call.env ? { env: call.env } : {}),
       });
       if (!result.terminationAcknowledged) {
         cleanupFailure = new Error(`quality-scan process group did not acknowledge termination; retained ${outputDir}`);

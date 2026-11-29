@@ -170,6 +170,12 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
 // ctx, so a test drives real orchestration logic against fake tooling rather than a mocked runAudit.
 export interface RunContext {
   targetDir: string;
+  /**
+   * GitLab #2349, !373 373-R2-1: the client checkout the operator gave run-audit, set when a probe runs once per app of
+   * it (perApp). quality-scan's knip sandbox reads inside it, so an app's configuration can import the repository's own
+   * shared packages.
+   */
+  checkoutRoot?: string;
   env: EngagementEnv;
   /** An explicitly admitted registry snapshot for the M1 mechanical child. */
   semgrepRegistry?: ValidatedSemgrepRegistryInput;

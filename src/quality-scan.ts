@@ -657,10 +657,10 @@ export function knipReducedTierFinding(reason: string): Finding {
     taxonomy: "M5 — Slop / dead code",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `knip could not load the target's own config, so it re-ran with all plugins disabled and Harvey-inferred entry points: ${reason}`,
+    evidence: `knip ran with all plugins disabled and Harvey-inferred entry points instead of the target's own configuration, for the reason that follows: ${reason}`,
     impact:
       "The M5 findings for the affected scope(s) come from a source-only run with no dependency/plugin resolution. Framework-contract entries preserve known route graphs, inferred unused files stay review-tier, and resolver-contingent workspace imports from config/type-only sources stay informational. Source-local unused exports and ordinary runtime imports remain actionable.",
-    fix: "Install the target repo's dependencies (npm/pnpm/yarn install) so knip can load the target's own config and framework plugin configs, then re-run `pnpm quality-scan` for confirmed (non-review) file findings.",
+    fix: "Install the target repo's dependencies (npm/pnpm/yarn install) so knip can load the target's own config and framework plugin configs, then re-run `pnpm quality-scan` for confirmed (non-review) file findings. Where the reason is that the machine has no sandbox, re-run on one that has (macOS).",
     value: 1,
     ease: 3,
     safety: 5,

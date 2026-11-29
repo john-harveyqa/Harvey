@@ -59,7 +59,8 @@ if (targets.length === 0) {
 const SCANNERS: { name: string; script: string; scriptArgs: (dir: string, out: string) => string[]; modules: string }[] = [
   { name: "quick-scan", script: "quick-scan", scriptArgs: (dir, out) => ["--dir", dir, "--findings-out", out], modules: "M1 mechanical (semgrep, secrets, deps, static RLS)" },
   { name: "detect-static", script: "detect-static", scriptArgs: (dir, out) => [dir, "--out", out], modules: "M1-static, M5-slop, M6-indicator, M7-code, M8-intent, M9" },
-  { name: "quality-scan", script: "quality-scan", scriptArgs: (dir, out) => [dir, "--out", out], modules: "M4, M5-knip" },
+  // GitLab #2349: the sweep reads pinned corpus clones, which Harvey vouches for as src/corpus-scanner-runner.ts does.
+  { name: "quality-scan", script: "quality-scan", scriptArgs: (dir, out) => [dir, "--trusted-checkout", "--out", out], modules: "M4, M5-knip" },
   { name: "mutation-scan", script: "mutation-scan", scriptArgs: (dir, out) => [dir, "--detect-only", "--out", out], modules: "M8 (suite-absent only)" },
 ];
 

@@ -867,7 +867,7 @@ describe("the M5 knip calibration venue reaches quality:knip (#1605)", () => {
   // The REAL src/scan/knip-calibration.ts is copied into a fixture root beside stubs for everything it imports, so the
   // spawn that binds quality:knip to validate-calibration is read from production text, not re-typed here.
   const knipSource = readFileSync(new URL("./scan/knip-calibration.ts", import.meta.url), "utf8");
-  const LITERAL_SPAWN = 'execFileSync("tools/harvey-tsx", ["src/cli/quality-scan.ts", target, "--out", out], { cwd: repoRoot,';
+  const LITERAL_SPAWN = 'execFileSync("tools/harvey-tsx", ["src/cli/quality-scan.ts", target, "--trusted-checkout", "--out", out], { cwd: repoRoot,';
   const COMPUTED_SPAWN = 'execFileSync(join(repoRoot, "tools", "harvey-tsx"), [join(repoRoot, "src", "cli", "quality-scan.ts"), target, "--out", out], {';
   const knip = { producerId: "quality:knip", file: "src/quality-scan.ts", symbol: "knipToFindings", kind: "function" as const, deliveryKind: "registry-dispatch" as const };
 

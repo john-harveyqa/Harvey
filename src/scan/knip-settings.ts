@@ -22,8 +22,9 @@
 // spelling fast-glob makes of it is read from its static base, and fast-glob never walks above a base, so a spelling stays
 // inside as written when its base does; the base must also resolve inside the boundary through any symbolic link
 // (367-S1-4). That does NOT cover a link a wildcard segment below the base passes through ("*/vite.config.ts" or
-// "[l]inked/vite.config.ts" with an in-target link out): fast-glob follows it, which is the route of GitLab #2352 (!367
-// 367-S2-3). The boundary is the audit target, or the repository root when knip runs from an ancestor graph root that owns
+// "[l]inked/vite.config.ts" with an in-target link out): fast-glob follows it (!367 367-S2-3). GitLab #2352 closes that
+// route, with the routes no setting names, before any setting is read: quality-scan refuses a knip run while a link in
+// its folder leads outside the boundary (src/scan/knip-sandbox.ts outwardKnipLinks). The boundary is the audit target, or the repository root when knip runs from an ancestor graph root that owns
 // the target (367-R1-1); knip's cwd only anchors the relative spellings. A setting that would leave it is refused, and M5
 // is then not assessed for that knip run, with a sentence naming the setting. The sentence quotes a value only when it is
 // the client's own relative text with no ".." step and no brace, from a configuration inside the audit target; anything
@@ -316,6 +317,39 @@ function physicalOf(boundary: string): string {
  * the configuration knip will see: package.json#knip under the configuration file. `quote` is false for a configuration
  * that lies above the audit target: its sentence then names settings only, never a value or a key (367-S2-1).
  */
+const UNCHECKED_CHILD_REFUSAL = "the project's executable knip configuration resolved to a setting this scan does not apply, so the dead-code pass was not run; check the location-bearing settings it returns";
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * GitLab #2349, 373-S1-2: a refusal the wrapper of an executable configuration reports from inside the knip child, whose
+ * file the client's configuration code shares and can rewrite. It reaches the client only when it is a sentence this
+ * module builds with `quote: false`, so it holds no client value or key, only this module's words, a known plugin name
+ * and numbers. Anything else is replaced by a fixed sentence.
+ */
+export function childRefusalSentence(text: unknown): string {
+  const glob = knipOwnGlob();
+  if (typeof text !== "string" || !glob) return UNCHECKED_CHILD_REFUSAL;
+  const plugin = `(?:${glob.pluginNames.map(escapeRegExp).join("|")})`;
+  const setting = `(?:entry|project|paths|${plugin}\\.(?:config|entry|project))`;
+  const label = `(?:workspaces|${setting}|workspaces\\[a key\\]\\.${setting})`;
+  const position = "(?: \\(entry \\d{1,6}\\))?";
+  const why = [OUTSIDE, "leads outside the project", BRACE_PARENT, "could not be checked against the dead-code engine's own pattern handling"].map(escapeRegExp).join("|");
+  const shapes = [
+    `the knip setting ${label}${position} (?:${why}|is \\d{1,7} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies), ${escapeRegExp(ADVICE)}`,
+    `the knip setting ${label}${position} can expand to more than \\d{1,7} spellings, the most this scan checks, so the dead-code pass was not run; use fewer or shorter brace lists in ${escapeRegExp(WHERE)}`,
+    escapeRegExp("the project's knip configuration could not be checked against the dead-code engine's own pattern handling, so the dead-code pass was not run"),
+  ];
+  return new RegExp(`^(?:${shapes.join("|")})$`).test(text) ? text : UNCHECKED_CHILD_REFUSAL;
+}
+
+/** The setting names a child's verdict may report as not applied: only the ones Harvey writes over (373-S1-2). */
+export function childNotApplied(names: unknown): string[] {
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string" && Object.hasOwn(KNIP_HARVEY_VALUES, name)) : [];
+}
+
 export function refuseUnusableKnipSettings(config: Record<string, unknown>, runDir: string, boundary: string = runDir, options: { quote?: boolean } = {}): void {
   const glob = knipOwnGlob();
   if (!glob) {

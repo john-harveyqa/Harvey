@@ -21,6 +21,8 @@ import { describe, expect, it, vi } from "vitest";
 import { signalOwnedGroup } from "../process-group-signal.js";
 import { ownGroupUntilExit } from "./cpu-bound-child-test-support.js";
 import { pinnedSemgrepVersion } from "../scan/semgrep-pin.js";
+import { CORPUS } from "../scan/calibration.js";
+import { scoreKnipCalibration } from "../scan/knip-calibration.js";
 
 // A passthrough that records each group run() registers and each release it gets back, so a test can say
 // that run() owns its group (#1831): the signal behaviour of the hook itself is covered by the "a worker
@@ -375,4 +377,20 @@ describe("the active-exploit-app fixture is held to real scanner output (GitLab 
       rmSync(copy, { recursive: true, force: true });
     }
   }, 2 * RUN_LIMIT_MS + TEST_SLACK_MS);
+});
+
+// GitLab #2349, 373-R1-4: on a host with no sandbox (Linux CI) an unvouched quality-scan runs the reduced tier, which
+// failed M5-P-DEAD-EXPORT and M5-N-DYNAMIC-REF. knip-calibration vouches for Harvey's own fixture, so with the sandbox
+// turned off every knip row still holds. The sandbox branch is the clean run above.
+describe("M5 knip calibration rows where no sandbox exists (373-R1-4)", () => {
+  it("scores all five knip rows at the full tier with the sandbox turned off", () => {
+    vi.stubEnv("HARVEY_KNIP_SANDBOX", "unavailable");
+    try {
+      const matrix = scoreKnipCalibration(REPO_ROOT, CORPUS, false);
+      expect(matrix.rows.map((row) => row.id).sort()).toEqual(["M5-N-DYNAMIC-REF", "M5-N-NEXT-MAGIC", "M5-N-PUBLIC-API", "M5-P-DEAD-EXPORT", "M5-P-DEAD-FILE"]);
+      expect(matrix.rows.filter((row) => !row.pass).map((row) => row.id)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 300_000);
 });

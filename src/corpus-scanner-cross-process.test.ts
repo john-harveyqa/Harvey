@@ -151,6 +151,7 @@ function mockStdinFailureChild(options: {
 describe("corpus scanner execution across processes and checkout paths (#1871/#1872)", () => {
   const dirs: string[] = [];
   afterEach(() => {
+    vi.unstubAllEnvs();
     dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
     vi.clearAllMocks();
     spawnState.active = 0;
@@ -462,6 +463,9 @@ describe("corpus scanner execution across processes and checkout paths (#1871/#1
   }, 30_000);
 
   it("delivers changed Knip retry population counts and digests into HTML (#2151)", async () => {
+    // GitLab #2349: the fixture configuration rewrites tsconfig.json in its checkout, which the macOS knip sandbox denies;
+    // this measures what a host with no sandbox does with a vouched-for corpus checkout.
+    vi.stubEnv("HARVEY_KNIP_SANDBOX", "unavailable");
     const targetDir = mkdtempSync(join(tmpdir(), "harvey-corpus-knip-retry-population-"));
     dirs.push(targetDir);
     mkdirSync(join(targetDir, "generated"));
@@ -695,6 +699,9 @@ console.log("CORPUS_SCANNER_PROCESS=" + JSON.stringify({ statuses, findingCounts
     mkdirSync(join(targetDir, "packages", "lib"), { recursive: true });
     mkdirSync(join(targetDir, "provider"), { recursive: true });
     mkdirSync(stateHome);
+    // GitLab #2349: the knip child's HOME is now its own run folder, and the macOS sandbox denies reads outside the
+    // checkout, so the unkeyed state is named by its absolute path and the run is unsandboxed, as on a host without one.
+    vi.stubEnv("HARVEY_KNIP_SANDBOX", "unavailable");
     writeFileSync(join(targetDir, "package.json"), '{"name":"vite-cache-falsifier","private":true,"workspaces":["packages/{app,lib}"],"devDependencies":{"vite":"file:provider"}}\n');
     writeFileSync(join(appDir, "package.json"), '{"name":"vite-cache-app","private":true}\n');
     writeFileSync(join(targetDir, "packages", "lib", "package.json"), '{"name":"vite-cache-lib","private":true}\n');
@@ -705,7 +712,7 @@ console.log("CORPUS_SCANNER_PROCESS=" + JSON.stringify({ statuses, findingCounts
     writeFileSync(join(appDir, "vite.config.js"), [
       'const { readFileSync } = require("node:fs");',
       'const { join } = require("node:path");',
-      'const selected = readFileSync(join(process.env.HOME, "vite-entry.txt"), "utf8").trim();',
+      `const selected = readFileSync(${JSON.stringify(join(stateHome, "vite-entry.txt"))}, "utf8").trim();`,
       'module.exports = { build: { lib: { entry: `src/${selected}.ts` } } };',
       "",
     ].join("\n"));
@@ -957,6 +964,9 @@ console.log("CORPUS_SCANNER_PROCESS=" + JSON.stringify({ statuses, findingCounts
     writeFileSync(join(targetDir, "src", "index.ts"), "export const live = true;\n");
     writeFileSync(join(targetDir, "src", "dead.ts"), "export const dead = true;\n");
     writeFileSync(join(targetDir, "knip.js"), 'module.exports = require("partial-provider");\n');
+    // GitLab #2349: this fixture's provider witnesses its own execution by writing into the checkout, which the macOS
+    // knip sandbox denies; the corpus vouches for its checkouts, so this measures what a host with no sandbox does.
+    vi.stubEnv("HARVEY_KNIP_SANDBOX", "unavailable");
     writeFileSync(join(targetDir, "node_modules", "partial-provider", "package.json"), '{"name":"partial-provider","main":"index.js"}\n');
     writeFileSync(join(targetDir, "node_modules", "partial-provider", "index.js"), 'require("node:fs").appendFileSync(require("node:path").join(process.cwd(), "partial-provider-consumed"), "consumed\\n"); module.exports = { entry: ["src/index.ts"] };\n');
     const incompletePreparation = {
@@ -996,7 +1006,7 @@ console.log("CORPUS_SCANNER_PROCESS=" + JSON.stringify({ statuses, findingCounts
     expect(result.cacheRecord).toBeUndefined();
     expect(readNamesSafe(cacheDir)).toEqual([]);
     expect(result.findings).toContainEqual(expect.objectContaining({ taxonomy: expect.stringContaining("M5"), title: expect.stringMatching(/^Unused file:/), location: expect.stringMatching(/src\/dead\.ts$/), confidence: "Review" }));
-    expect(result.findings).toContainEqual(expect.objectContaining({ id: "M5-98", evidence: `knip could not load the target's own config, so it re-ran with all plugins disabled and Harvey-inferred entry points: (repo root): ${fullReason}` }));
+    expect(result.findings).toContainEqual(expect.objectContaining({ id: "M5-98", evidence: `knip ran with all plugins disabled and Harvey-inferred entry points instead of the target's own configuration, for the reason that follows: (repo root): ${fullReason}` }));
     expect(result.findings.some((finding) => finding.id === "M5-00")).toBe(false);
     expect(existsSync(join(targetDir, "partial-provider-consumed"))).toBe(false);
 
@@ -1193,6 +1203,9 @@ describe("dependency installation reaches the M5 client artifact (#2047)", () =>
     writeFileSync(join(targetDir, "knip.config.ts"), `import "./node_modules/partial-provider/index.js"; export default {entry:["src/index.ts"],project:["src/**/*.ts"]};\n`);
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     vi.stubEnv("COREPACK_HOME", join(root, "manager-state"));
+    // GitLab #2349: this fixture's provider witnesses its own execution by writing into the checkout, which the macOS
+    // knip sandbox denies; the corpus vouches for its checkouts, so this measures what a host with no sandbox does.
+    vi.stubEnv("HARVEY_KNIP_SANDBOX", "unavailable");
     return { root, targetDir, sourceRoot, cacheDir: join(root, "cache"), bin };
   }
   const meta = { client: "Install evidence", subtitle: "#2047", date: "2026-09-12", commit: "control", auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Preparation failure", scope: "quality control", methodology: "Quality scan", outOfScope: "Other modules" };

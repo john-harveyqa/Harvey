@@ -11,6 +11,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  childNotApplied,
+  childRefusalSentence,
   KNIP_HARVEY_VALUES,
   KNIP_ROOT_SETTINGS,
   KNIP_WORKSPACE_SETTINGS,
@@ -414,4 +416,49 @@ describe("every glob syntax knip honours, leaving and staying (#2324, 367-S1-1)"
       expect(result.siblingReads.length > 0 ? "reads" : "reads nothing").toBe(reads);
     });
   }
+});
+
+// GitLab #2349, 373-S1-2: the verdict of an executable configuration comes back from inside the knip child, whose file the
+// client's code can rewrite, so only this module's own refusal sentences (built with quote: false) reach the client.
+describe("childRefusalSentence and childNotApplied (373-S1-2)", () => {
+  const UNCHECKED = "the project's executable knip configuration resolved to a setting this scan does not apply, so the dead-code pass was not run; check the location-bearing settings it returns";
+  function refusalOf(config: Record<string, unknown>): string {
+    const target = realpathSync(mkdtempSync(join(tmpdir(), "harvey-knip-child-refusal-")));
+    dirs.push(target);
+    try {
+      refuseUnusableKnipSettings(config, target, target, { quote: false });
+    } catch (error) {
+      if (error instanceof KnipConfigRefusal) return error.message;
+      throw error;
+    }
+    throw new Error("the configuration was not refused");
+  }
+
+  it.each([
+    { project: ["src/**/*.ts", "../sibling/**/*.ts"] },
+    { vite: { config: ["../sibling/vite.config.ts"] } },
+    { paths: { "@s/*": ["../sibling/*"] } },
+    { workspaces: { "../sibling": {} } },
+    { workspaces: { "apps/*": { entry: ["../../../outside.ts"] } } },
+    { entry: ["{a,b/..}/x.ts"] },
+    { entry: ["x".repeat(600)] },
+  ])("passes a sentence this module builds unchanged (%#)", (config) => {
+    const sentence = refusalOf(config);
+    expect(childRefusalSentence(sentence)).toBe(sentence);
+  });
+
+  it.each([
+    ["a sentence carrying another process's command line", "the knip setting project ZQLEAK pid 4242 argv: /Users/op/clients/zq/run.sh reaches outside the project once the dead-code engine expands it, so the dead-code pass was not run; write it inside the project, or remove it, in the project's knip configuration"],
+    ["a quoted client value", 'the knip setting project "src/zq-secret" reaches outside the project once the dead-code engine expands it, so the dead-code pass was not run; write it inside the project, or remove it, in the project\'s knip configuration'],
+    ["an unknown plugin name", "the knip setting zqleak.config reaches outside the project once the dead-code engine expands it, so the dead-code pass was not run; write it inside the project, or remove it, in the project's knip configuration"],
+    ["free text", "ZQLEAK /Users/op"],
+    ["a non-string", { refusal: "x" }],
+  ])("replaces %s with the fixed sentence", (_label, text) => {
+    expect(childRefusalSentence(text)).toBe(UNCHECKED);
+  });
+
+  it("keeps only the setting names Harvey writes over", () => {
+    expect(childNotApplied(["treatConfigHintsAsErrors", "ZQLEAK /Users/op", 4, "entry"])).toEqual(["treatConfigHintsAsErrors"]);
+    expect(childNotApplied("treatConfigHintsAsErrors")).toEqual([]);
+  });
 });
