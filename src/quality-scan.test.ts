@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
@@ -34,6 +34,8 @@ import {
   type KnipReport,
 } from "./quality-scan.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
+import { runJscpd } from "./scan/duplication.js";
+import { toSarif } from "./sarif.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
 
@@ -416,6 +418,79 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
     expect(wideDiverged[0]!.location).toContain("export-config-a.ts");
     expect(wideDiverged[0]!.location).toContain("export-config-b.ts");
     expect(wideDiverged[0]!.location).not.toContain("notification-format.ts");
+  });
+});
+
+// GitLab #2330: a clone finding quoted jscpd's copy of the block verbatim, and jscpd compares YAML, JSON, INI and properties
+// files. MEASURED on main 933480f09: two identical YAML files holding the made-up line below gave an M4 finding quoting it,
+// and it printed in the rendered report and the SARIF. These run real jscpd through runJscpd, as both CLIs do.
+describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
+  const MARKER = "FAKEMARKERpw0x7Q9z";
+  // 40 filler lines: jscpd's default 50-token floor finds no INI or properties clone in 14 (MEASURED 2026-11-29).
+  const filler = Array.from({ length: 40 }, (_, i) => i);
+  const FORMATS: Array<[string, string]> = [
+    ["config/settings.yaml", ["database:", "  host: db.internal.example", "  user: app_service", `  password: ${MARKER}`, ...filler.map((i) => `  setting_${i}: value_${i}`)].join("\n")],
+    ["config/settings.json", JSON.stringify({ service: "billing", apiKey: MARKER, ...Object.fromEntries(filler.map((i) => [`setting_${i}`, `value_${i}`])) }, null, 2)],
+    ["config/settings.ini", ["[database]", "host = db.internal.example", `password = ${MARKER}`, ...filler.map((i) => `setting_${i} = value_${i}`)].join("\n")],
+    ["config/app.properties", ["db.host=db.internal.example", `db.password=${MARKER}`, ...filler.map((i) => `app.setting_${i}=value_${i}`)].join("\n")],
+  ];
+  const META = { client: "Acme", subtitle: "q", date: "2026-11-29", commit: "abc1234", auditor: "Harvey", confidential: true,
+    overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+
+  /** One target holding two copies of every file in `files`, measured by real jscpd. */
+  function scanned(files: Array<[string, string]>): JscpdReport {
+    const target = mkdtempSync(join(tmpdir(), "harvey-m4-2330-"));
+    try {
+      for (const [path, text] of files) {
+        for (const copy of ["a", "b"]) {
+          const at = join(target, copy, path);
+          mkdirSync(dirname(at), { recursive: true });
+          writeFileSync(at, `${text}\n`);
+        }
+      }
+      return runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => files.length * 2 });
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  }
+
+  // Several formats in one run as well as each alone: the redaction is per clone, never remembered across them.
+  it.each([...FORMATS.map(([path, text]) => [path, [[path, text]]] as const), ["every format in one run", FORMATS] as const])("quotes no credential from a cloned %s, in the findings, the rendered report or the SARIF", (_label, files) => {
+    const report = scanned([...files]);
+    const findings = jscpdToFindings(report);
+    const clones = findings.filter((finding) => finding.title.startsWith("Duplicated code"));
+    expect(clones).toHaveLength(files.length);
+    for (const clone of clones) expect(clone.evidence).toContain("[REDACTED]");
+    // The clone text the report carries still holds the value, so the assertions below cannot pass by jscpd quoting none.
+    expect(report.duplicates.every((dup) => dup.fragment.includes(MARKER))).toBe(true);
+    // Each document carries the redacted evidence, so the absence below is of the value, not of the row.
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+    for (const document of documents) {
+      expect(document).toContain("[REDACTED]");
+      expect(document).not.toContain(MARKER);
+    }
+  });
+
+  it("leaves the duplication measurement as it was: percentage, line counts and file pairs", () => {
+    const report = scanned(FORMATS);
+    const unredacted: JscpdReport = { ...report, duplicates: report.duplicates.map((dup) => ({ ...dup, fragment: "no credential here" })) };
+    const withoutEvidence = (list: ReturnType<typeof jscpdToFindings>) => list.map(({ evidence: _evidence, ...rest }) => rest);
+    expect(withoutEvidence(jscpdToFindings(report))).toEqual(withoutEvidence(jscpdToFindings(unredacted)));
+    expect(duplicationSummary(report)).toEqual(duplicationSummary(unredacted));
+    expect(duplicationSummary(report).duplicatedLines).toBeGreaterThan(0);
+    expect(jscpdToFindings(report).filter((finding) => finding.title.startsWith("Duplicated code")).map((finding) => finding.location).sort())
+      .toEqual(report.duplicates.map((dup) => `${dup.firstFile.name}:${dup.firstFile.start}-${dup.firstFile.end} ↔ ${dup.secondFile.name}:${dup.secondFile.start}-${dup.secondFile.end}`).sort());
+  });
+
+  // The 240-character cut leaves `sk_live_` and eight characters, too short for the vendor-key rule, which needs ten
+  // (MEASURED: cutting first, then redacting, kept "sk_live_FAKEMARK").
+  it("redacts before cutting the preview, so a key the cut would shorten is still hidden", () => {
+    const fragment = `${"x".repeat(214)} stripe = sk_live_${MARKER}AbCd / ${"y".repeat(40)}`;
+    const duplicate: JscpdDuplicate = { format: "yaml", lines: 12, tokens: 90, fragment, firstFile: { name: "a.yaml", start: 1, end: 12 }, secondFile: { name: "b.yaml", start: 1, end: 12 } };
+    const [finding] = jscpdToFindings({ statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 } }, duplicates: [duplicate] });
+    expect(finding!.evidence).toContain("stripe = [REDACTED]");
+    expect(finding!.evidence).not.toContain(MARKER.slice(0, 8));
+    expect(finding!.evidence.endsWith("…")).toBe(true);
   });
 });
 

@@ -5,6 +5,7 @@
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
+import { redactSecrets } from "./secret-redact.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -403,10 +404,15 @@ export function jscpdToFindings(report: JscpdReport): Finding[] {
       (touchesSecurityPath(dup.firstFile.name) && !isTestPath(dup.firstFile.name)) ||
       (touchesSecurityPath(dup.secondFile.name) && !isTestPath(dup.secondFile.name));
     const severity = securityPath ? elevateForSecurityPath(severityForClone(dup.lines)) : severityForClone(dup.lines);
+    // GitLab #2330: the quoted copy is client code, and jscpd compares YAML, JSON, INI and properties files, where
+    // credentials live. It is redacted with the redactor the diverged-clone excerpts use, whole and before the cut, so a
+    // value the cut would split is still recognised. MEASURED on main 933480f09: a cloned `password: <value>` YAML line
+    // printed in quality-scan's findings, the rendered report and the SARIF.
+    const quoted = redactSecrets(dup.fragment);
     const fragment =
-      dup.fragment.length > FRAGMENT_PREVIEW_LEN
-        ? `${dup.fragment.slice(0, FRAGMENT_PREVIEW_LEN)}…`
-        : dup.fragment;
+      quoted.length > FRAGMENT_PREVIEW_LEN
+        ? `${quoted.slice(0, FRAGMENT_PREVIEW_LEN)}…`
+        : quoted;
     // #1095: same-file clones are scored on the same terms; only the wording differs, because
     // "extract into a shared module" is the wrong instruction for two copies inside one file and
     // because the in-file case needs its discovery problem said out loud.
