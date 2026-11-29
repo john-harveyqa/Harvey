@@ -1167,32 +1167,46 @@ function prismaProjectRoot(schemaPath) {
 // the SQL Prisma itself would generate to create this schema from empty, so it feeds the SAME
 // CREATE TABLE parser (parseColumns) every SQL-schema target goes through: a Prisma-native table/
 // column mapping (@@map/@map, relation scalars resolved to their FK column) beats re-deriving it.
-// Returns null (never throws) when the target has no local prisma CLI — the caller falls back to
-// the schema.prisma model/field parser instead of failing the whole classification.
+// Returns {sql: null} when the target has no local prisma CLI, the quiet and intended case: the
+// caller falls back to the schema.prisma model/field parser instead of failing the classification.
 // GitLab #2391: that CLI is the client's own code, so it gets the allowlisted environment and none of
 // the operator's (HARVEY_* tokens, SUPABASE_DB_URL on the connected tier). `migrate diff` from an empty
-// schema connects to nothing and reads no datasource variable, so nothing is granted.
+// schema connects to nothing and reads no datasource variable, so nothing is granted. The environment
+// is built before the CLI runs, so a malformed HARVEY_CLIENT_ENV_PASSTHROUGH fails the run loudly. A CLI
+// that is installed but fails (it may need an engine path or a proxy the allowlist leaves out) returns
+// {sql: null, failure}, and the caller says so in the output rather than switching parsers silently.
 function prismaSchemaToSql(schemaPath) {
   const bin = join(prismaProjectRoot(schemaPath), "node_modules", ".bin", process.platform === "win32" ? "prisma.cmd" : "prisma");
-  if (!existsSync(bin)) return null;
+  if (!existsSync(bin)) return { sql: null };
+  const env = clientChildEnv(process.env);
   try {
-    return execFileSync(bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"], {
+    const sql = execFileSync(bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"], {
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      env: clientChildEnv(process.env),
+      stdio: ["ignore", "pipe", "pipe"],
+      env,
     });
-  } catch {
-    return null;
+    return sql.trim() ? { sql } : { sql: null, failure: "it exited 0 but printed no SQL" };
+  } catch (error) {
+    const how = typeof error?.status === "number" ? `it exited ${error.status}` : error?.signal ? `it was killed by ${error.signal}` : `it did not start (${error?.code ?? "error"})`;
+    const tail = String(error?.stderr ?? "").replace(/\s+/g, " ").trim().slice(-240);
+    return { sql: null, failure: redactSecrets(tail ? `${how}: ${tail}` : how) };
   }
 }
+
+// GitLab #2391: the stderr line run-audit's M10 step (src/audit-runners.ts m10DataMapSource) lifts into
+// the M10 row, so a data map the fallback parser built because the target's CLI failed says so there.
+const DATA_MAP_SOURCE_PREFIX = "M10-DATAMAP-SOURCE: ";
 
 // Columns for a schema.prisma target: the target's local Prisma CLI generating SQL (reusing the
 // SQL parser, which now surfaces enum/custom columns via unknownType — #851/#854) when available,
 // else the fallback DSL parser (#758) — either way the same {table_name, column_name, data_type}
 // shape a SQL-schema target's columns already have, in the {columns, unknownType} envelope.
 function columnsFromPrismaSchema(schemaPath) {
-  const sql = prismaSchemaToSql(schemaPath);
+  const { sql, failure } = prismaSchemaToSql(schemaPath);
   if (sql) return parseClassifiableColumns(sql);
+  if (failure) {
+    console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${failure}. That CLI runs with an allowlisted environment (GitLab #2391); a variable it needs, such as an engine path or a proxy, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH.`);
+  }
   return { columns: parsePrismaSchema(readFileSync(schemaPath, "utf8")), unknownType: [] };
 }
 

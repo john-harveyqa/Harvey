@@ -6,14 +6,14 @@
 // same census for child_process calls under tools/, which the spawn policy does not cover, and for what run-audit's
 // steps load (the M10 Prisma seam is in src/audit-runner.test.ts).
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
-import { readRecursiveSafe } from "./fs-walk.js";
+import { readRecursiveSafe, statSafe } from "./fs-walk.js";
 import { spawnBoundedJourneyTask } from "./journey-run-exec.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -463,8 +463,9 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
 // count, and a client-code call must take a reviewed builder. Shell scripts are classified whole (every line can start a
 // program), as is the test-deps tracer that wraps child_process. Then the scripts run-audit executes: their entry files
 // and everything they import statically must sit under src/ (the spawn policy) or tools/ (this census), or mention no
-// child process at all. Not read: a module loaded by a computed path, and a child started through a program a classified
-// call runs (the shell scripts' own commands are read by a person, not parsed).
+// child process at all. Every shape the census does not read is refused, not passed (review 384-S1-1). Still not read:
+// a module name built from parts that never spell child_process, handed to a function that wraps require; and a child
+// started through a program a classified call runs (the shell scripts' own commands are read by a person, not parsed).
 // ---------------------------------------------------------------------------------------------------------------------
 
 const TOOLS_CLIENT_CODE: Record<string, { calls: number; runs: string; grants: string }> = {
@@ -499,8 +500,10 @@ const TOOLS_FILES: Record<string, string> = {
 
 const CHILD_PROCESS_MODULES = new Set(["child_process", "node:child_process"]);
 const SPAWN_PRIMITIVES = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]);
-/** Text that says a file can start a program; a file with it must show a discovered call or be classified whole. */
-const STARTS_PROGRAMS = /child_process|\bsubprocess\b|\bos\.(?:system|popen|exec|spawn)|\bexeca\b|cross-spawn|process\.binding/;
+/** Ways to start a program other than child_process, refused in source code (comments aside) unless the file is classified whole. */
+const OTHER_STARTERS = /\bsubprocess\b|\bos\.(?:system|popen|exec|spawn)|\bexeca\b|cross-spawn|process\.binding/;
+/** Text that says a non-source file, or a file run-audit loads from outside src/ and tools/, can start a program. */
+const STARTS_PROGRAMS = new RegExp(`child_process|${OTHER_STARTERS.source}`);
 const SOURCE = /\.[cm]?[jt]sx?$/;
 
 /** The enclosing named functions of `node`, outermost first, or `<module>`. */
@@ -513,28 +516,53 @@ function enclosingSymbol(node: ts.Node): string {
   return names.length ? names.join(".") : "<module>";
 }
 
-/** Every call of a child_process primitive in `path`, and every use of one this census cannot read as a call. */
+/**
+ * Every call of a child_process primitive in `path`, and every reason the census refuses the file: a load of
+ * child_process in any shape but a plain import or a `require` bound to a name or a destructuring, a module loaded by a
+ * computed name, a primitive used other than as a direct call, and any other mention of child_process in the code
+ * (comments aside), counted whatever the number of calls the file already has (review 384-S1-1).
+ */
 function childProcessCalls(path: string): { calls: { key: string; call: ts.CallExpression }[]; unread: string[] } {
   const source = sourceOf(path);
   const at = (node: ts.Node) => `${path}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
   const named = new Set<string>(), modules = new Set<string>(), unread: string[] = [];
+  let mentions = 0;
+  const loaders = new Set(["require"]);
   walk(source, (node) => {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && CHILD_PROCESS_MODULES.has(node.moduleSpecifier.text)) {
-      const clause = node.importClause, bindings = clause?.namedBindings;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(unwrap(node.initializer)) && (unwrap(node.initializer) as ts.CallExpression).expression.getText() === "createRequire") loaders.add(node.name.text);
+  });
+  const isLoader = (call: ts.CallExpression): boolean => call.expression.kind === ts.SyntaxKind.ImportKeyword
+    || (ts.isIdentifier(call.expression) && loaders.has(call.expression.text))
+    || (ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "require")
+    || (ts.isCallExpression(call.expression) && call.expression.expression.getText() === "createRequire");
+  walk(source, (node) => {
+    // A loader handed on under another name (`const load = require`) loads what this census never sees.
+    if (ts.isIdentifier(node) && loaders.has(node.text) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+      && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) unread.push(`${at(node)}: ${node.text} is used other than as a direct call`);
+    if (ts.isCallExpression(node) && isLoader(node) && !(node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]))) unread.push(`${at(node)}: a module is loaded by a computed name, which this census does not follow`);
+    if (!ts.isStringLiteralLike(node) || !CHILD_PROCESS_MODULES.has(node.text)) return;
+    mentions++;
+    const parent = node.parent;
+    if (ts.isImportDeclaration(parent) && parent.moduleSpecifier === node) {
+      const clause = parent.importClause, bindings = clause?.namedBindings;
       if (clause?.name) modules.add(clause.name.text);
       if (bindings && ts.isNamespaceImport(bindings)) modules.add(bindings.name.text);
       if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) if (SPAWN_PRIMITIVES.has((element.propertyName ?? element.name).text)) named.add(element.name.text);
       return;
     }
-    if (!ts.isCallExpression(node) || !node.arguments[0] || !ts.isStringLiteralLike(node.arguments[0]) || !CHILD_PROCESS_MODULES.has(node.arguments[0].text)) return;
-    const required = ts.isIdentifier(node.expression) && node.expression.text === "require";
-    if (!required && node.expression.kind !== ts.SyntaxKind.ImportKeyword) return;
-    const declaration = node.parent;
+    const required = ts.isCallExpression(parent) && parent.arguments[0] === node && ts.isIdentifier(parent.expression) && parent.expression.text === "require";
+    const declaration = parent.parent;
     if (required && ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name)) modules.add(declaration.name.text);
     else if (required && ts.isVariableDeclaration(declaration) && ts.isObjectBindingPattern(declaration.name)) {
       for (const element of declaration.name.elements) if (ts.isIdentifier(element.name) && SPAWN_PRIMITIVES.has((element.propertyName ?? element.name).getText())) named.add(element.name.text);
-    } else unread.push(`${at(node)}: child_process is loaded in a shape this census does not read`);
+    } else unread.push(`${at(node)}: child_process is named in a shape this census does not read`);
   });
+  // The backstop: every mention of child_process in the code, comments removed, must be a string literal read above.
+  const code = printer.printFile(source);
+  const printed = (code.match(/child_process/g) ?? []).length;
+  if (printed !== mentions) unread.push(`${path}: child_process appears ${printed} time(s) in the code but only ${mentions} as a module name this census reads`);
+  const other = OTHER_STARTERS.exec(code);
+  if (other) unread.push(`${path}: the code names ${other[0]}, a way to start a program this census does not read`);
   const calls: { key: string; call: ts.CallExpression }[] = [];
   walk(source, (node) => {
     if (!ts.isIdentifier(node) || !(named.has(node.text) || modules.has(node.text))) return;
@@ -553,6 +581,22 @@ function childProcessCalls(path: string): { calls: { key: string; call: ts.CallE
 
 const isShell = (path: string): boolean => !SOURCE.test(path) && (path.endsWith(".sh") || readFileSync(join(ROOT, path), "utf8").startsWith("#!"));
 
+/**
+ * The literal words of an argv: an array literal, or a variable the enclosing function declares once with one (review
+ * 384-R1-3). A word that is not a string literal reads as "", and an argv held any other way reads as no words at all.
+ */
+function argvWords(call: ts.Node, argv: ts.Expression | undefined): string[] {
+  const literal = (node: ts.Expression): string[] => ts.isArrayLiteralExpression(node) ? node.elements.map((element) => (ts.isStringLiteralLike(element) ? element.text : "")) : [];
+  if (!argv) return [];
+  const node = unwrap(argv);
+  if (!ts.isIdentifier(node)) return literal(node);
+  let scope: ts.Node = call;
+  while (scope.parent && !ts.isFunctionLike(scope)) scope = scope.parent;
+  const declarations: ts.VariableDeclaration[] = [];
+  walk(scope, (candidate) => { if (ts.isVariableDeclaration(candidate) && ts.isIdentifier(candidate.name) && candidate.name.text === node.text) declarations.push(candidate); });
+  return declarations.length === 1 && declarations[0]!.initializer ? literal(unwrap(declarations[0]!.initializer)) : [];
+}
+
 /** The relative source imports of `path`, resolved to repository paths. */
 function sourceImports(path: string): string[] {
   const resolved: string[] = [];
@@ -560,7 +604,7 @@ function sourceImports(path: string): string[] {
     if (!fileName.startsWith(".")) continue;
     const spec = join(dirname(path), fileName), base = spec.replace(/\.[cm]?js$/, "");
     const found = [spec, ...[".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((ext) => `${base}${ext}`), join(spec, "index.ts"), join(spec, "index.js")]
-      .find((candidate) => SOURCE.test(candidate) && existsSync(join(ROOT, candidate)) && statSync(join(ROOT, candidate)).isFile());
+      .find((candidate) => SOURCE.test(candidate) && statSafe(join(ROOT, candidate))?.isFile());
     if (found) resolved.push(found.split("\\").join("/"));
   }
   return resolved;
@@ -582,7 +626,6 @@ describe("client-code children outside src/ get a built environment (GitLab #239
       const { calls, unread } = childProcessCalls(path);
       problems.push(...unread);
       for (const { key } of calls) found.set(key, (found.get(key) ?? 0) + 1);
-      if (calls.length === 0 && STARTS_PROGRAMS.test(text) && unread.length === 0) problems.push(`${path}: mentions a child process, but the census found no call; classify it in TOOLS_FILES or teach the census its shape`);
     }
     const classified = new Map([...Object.entries(TOOLS_CLIENT_CODE), ...Object.entries(TOOLS_NOT_CLIENT_CODE)].map(([key, row]) => [key, row.calls]));
     expect(classified.size, "a key is classified twice").toBe(Object.keys(TOOLS_CLIENT_CODE).length + Object.keys(TOOLS_NOT_CLIENT_CODE).length);
@@ -613,15 +656,17 @@ describe("client-code children outside src/ get a built environment (GitLab #239
     walk(sourceOf("src/audit-runners.ts"), (node) => {
       if (!ts.isCallExpression(node)) return;
       const callee = node.expression.getText();
-      let words: string[] | undefined;
-      if (callee === "ctx.exec" && node.arguments[1] && ts.isArrayLiteralExpression(node.arguments[1])) words = node.arguments[1].elements.map((element) => (ts.isStringLiteralLike(element) ? element.text : ""));
-      else if (callee === "runCli" && node.arguments[1]) words = [ts.isStringLiteralLike(node.arguments[1]) ? node.arguments[1].text : ""];
-      if (!words) return;
+      if (callee !== "ctx.exec" && callee !== "runCli") return;
+      // runCli's own body hands on the script its callers name; each runCli call is read below instead.
+      if (callee === "ctx.exec" && enclosingSymbol(node) === "runCli") return;
       steps++;
       const at = `src/audit-runners.ts:${sourceOf("src/audit-runners.ts").getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+      const words = callee === "runCli"
+        ? [node.arguments[1] && ts.isStringLiteralLike(node.arguments[1]) ? node.arguments[1].text : ""]
+        : argvWords(node, node.arguments[1]);
       const [first, second, third] = words.filter((word) => !word.startsWith("--"));
       if (first === "exec" && second === "tsx" && third?.startsWith("src/")) { entries.add(third); return; }
-      if (first === undefined || first === "") return void (callee === "runCli" ? problems.push(`${at}: the script is not a string literal`) : undefined);
+      if (first === undefined || first === "") return void problems.push(`${at}: the script ${callee} runs is not a literal this census can read; spell its argv as an array literal or a const holding one`);
       const script = scripts[first];
       if (!script) return void problems.push(`${at}: pnpm ${first} is not a package.json script`);
       const operands = script.split(/\s+/).filter((word) => existsSync(join(ROOT, word)));
@@ -632,7 +677,7 @@ describe("client-code children outside src/ get a built environment (GitLab #239
       }
     });
     expect(steps, "the run-audit step census went blind").toBeGreaterThan(10);
-    expect([...entries]).toContain("tools/pii-classify.mjs");
+    expect([...entries]).toEqual(expect.arrayContaining(["tools/pii-classify.mjs", "src/cli/grade-journeys.ts"]));
     const reached = new Set<string>(), queue = [...entries];
     while (queue.length) {
       const path = queue.pop()!;
@@ -662,12 +707,45 @@ describe("client-code children outside src/ get a built environment (GitLab #239
     const { calls, unread } = childProcessCalls(path);
     expect(calls.map((call) => call.key)).toEqual([`${path}#one`, `${path}#one`, `${path}#two`, `${path}#two`, `${path}#two`, `${path}#<module>`]);
     expect(unread).toEqual([
-      expect.stringContaining(":9: child_process is loaded in a shape"),
+      expect.stringContaining(":9: child_process is named in a shape"),
       expect.stringContaining(":8: execFileSync from child_process is used other than as a direct call"),
       expect.stringContaining(":8: cp from child_process is used other than as a direct call"),
       expect.stringContaining(":8: launch from child_process is used other than as a direct call"),
     ]);
     expect(notBuilt(path, envOption(calls[5]!.call))).toContain("not a call to");
+  });
+
+  // Review 384-S1-1: each shape sits beside one classified direct call, so a file that already has a call is still read
+  // whole. Before the review these all returned only the classified call and nothing unread.
+  it.each([
+    ["createRequire", 'const { spawn } = createRequire(import.meta.url)("node:child_process");\nfunction b() { spawn("npm", []); }', [":3: child_process is named in a shape"]],
+    ["a createRequire loader handed a computed name", 'const load = createRequire(import.meta.url);\nconst cp = load(name);\nfunction b() { cp.spawn("npm", []); }', [":4: a module is loaded by a computed name"]],
+    ["an aliased require", 'const load = require;\nconst { spawn } = load("child_process");', [":3: require is used other than as a direct call", ":4: child_process is named in a shape"]],
+    ["module.require", 'const { spawn } = module.require("child_process");', [":3: child_process is named in a shape"]],
+    ["a computed dynamic import", "const cp = await import(name);", [":3: a module is loaded by a computed name"]],
+    ["a concatenated module name", 'const cp = require("node:" + "child_process");', [":3: a module is loaded by a computed name", ":3: child_process is named in a shape"]],
+    ["a module name inside other text", 'const name = "node:child_process, then a trim";', ["child_process appears 2 time(s) in the code but only 1"]],
+    ["another way to start a program", 'import { execa } from "execa";\nawait execa("npm", ["test"]);', ["the code names execa"]],
+  ])("refuses %s beside a classified call", (_shape, shape, expected) => {
+    const path = `fixture-loader-${createHash("sha256").update(shape).digest("hex").slice(0, 8)}.mjs`;
+    sources.set(path, ts.createSourceFile(path, `import { execFileSync } from "node:child_process";\nfunction a() { execFileSync("git", []); }\n${shape}`, ts.ScriptTarget.Latest, true));
+    const { calls, unread } = childProcessCalls(path);
+    expect(calls.map((call) => call.key)).toEqual([`${path}#a`]);
+    expect(unread).toEqual(expected.map((text) => expect.stringContaining(text)));
+  });
+
+  it("reads a step's argv from an array literal or a const holding one, and nothing else", () => {
+    const path = "fixture-steps.ts";
+    sources.set(path, ts.createSourceFile(path, [
+      'function literal(ctx) { return ctx.exec("pnpm", ["--silent", "quick-scan", dir]); }',
+      'function held(ctx) { const argv = ["grade-journeys", ...source, "--out", out]; return ctx.exec("pnpm", argv); }',
+      'function chosen(ctx) { const argv = flag ? ["a"] : ["b"]; return ctx.exec("pnpm", argv); }',
+      'function passed(ctx, argv) { return ctx.exec("pnpm", argv); }',
+      'function spread(ctx) { return ctx.exec("pnpm", [...prefix, "x"]); }',
+    ].join("\n"), ts.ScriptTarget.Latest, true));
+    const words: string[][] = [];
+    walk(sourceOf(path), (node) => { if (ts.isCallExpression(node) && node.expression.getText() === "ctx.exec") words.push(argvWords(node, node.arguments[1])); });
+    expect(words).toEqual([["--silent", "quick-scan", ""], ["grade-journeys", "", "--out", ""], [], [], ["", "x"]]);
   });
 });
 
