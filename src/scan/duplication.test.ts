@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -1099,5 +1099,134 @@ fs.writeFileSync(path.join(args[args.indexOf('--output')+1],'jscpd-report.json')
     expect(reason).toMatch(/^the jscpd pattern ".*" .+, so the duplication pass was not run; (write it relative to the project root, or remove it,|use fewer or shorter brace lists) in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
     expect(error?.message.length).toBeLessThanOrEqual(300);
     expect(reason).toBe(error?.message);
+  });
+});
+
+// GitLab #2315: jscpd 4.3.0 applied the operator's global git excludes file and every .gitignore above the target, so the
+// M4 measure of one upload depended on the machine. MEASURED on main 933480f09: 50% plain, 0% over one file with either.
+describe("the M4 measure reads only the target's own ignore rules (#2315)", () => {
+  const block = Array.from({ length: 12 }, (_, i) => `export function handler${i}(input: number): number {\n  const scaled = input * ${i + 2};\n  return scaled + ${i};\n}`).join("\n");
+  const savedGlobal = process.env.GIT_CONFIG_GLOBAL;
+  afterEach(() => {
+    if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
+  });
+
+  /** `files` under a fresh target, two folders below a scratch root the test owns. */
+  function target(files: string[]): { root: string; target: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-2315-")));
+    dirs.push(root);
+    const dir = join(root, "upload", "target");
+    for (const file of files) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), block);
+    }
+    return { root, target: dir };
+  }
+  const sourcesOf = (run: { statistics: unknown }): string[] =>
+    Object.values((run.statistics as { formats?: Record<string, { sources?: Record<string, unknown> }> }).formats ?? {}).flatMap((format) => Object.keys(format.sources ?? {})).sort();
+  const measure = (dir: string) => {
+    const run = runJscpd(dir, { timeoutMs: 60_000, sourceFileCount: () => 2 });
+    return { total: run.statistics.total, sources: sourcesOf(run), clones: run.duplicates.length };
+  };
+
+  it("measures a target the same whatever the operator's global git excludes file lists", () => {
+    const { root, target: dir } = target(["src/a.ts", "src/b.ts"]);
+    const plain = measure(dir);
+    expect(plain.sources).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(plain.clones).toBe(1);
+    const excludes = join(root, "operator-excludes");
+    writeFileSync(excludes, "a.ts\n");
+    const config = join(root, "operator-gitconfig");
+    writeFileSync(config, `[core]\n\texcludesFile = ${excludes}\n`);
+    process.env.GIT_CONFIG_GLOBAL = config;
+    // The operator setting is real for git itself, so the run below cannot pass by git not reading it.
+    expect(spawnSync("git", ["config", "--global", "core.excludesFile"], { encoding: "utf8" }).stdout.trim()).toBe(excludes);
+    expect(measure(dir)).toEqual(plain);
+  });
+
+  it.each([["the target's parent folder", "upload"], ["a folder two above it", "."]])("measures a target the same whatever a .gitignore in %s lists", (_label, where) => {
+    const { root, target: dir } = target(["src/a.ts", "src/b.ts"]);
+    const plain = measure(dir);
+    writeFileSync(join(root, where, ".gitignore"), "b.ts\n");
+    expect(measure(dir)).toEqual(plain);
+    expect(plain.clones).toBe(1);
+  });
+
+  // Several targets measured in one process, in both orders: the rules of one never reach another.
+  it.each([["ignored first", [0, 1]], ["ignored second", [1, 0]]] as const)("keeps each target's measure its own across several runs, %s", (_label, order) => {
+    const ignoring = target(["src/a.ts", "src/b.ts"]);
+    writeFileSync(join(ignoring.target, ".gitignore"), "b.ts\n");
+    writeFileSync(join(ignoring.root, "upload", ".gitignore"), "a.ts\n");
+    const plain = target(["src/a.ts", "src/b.ts"]);
+    const targets = [ignoring.target, plain.target];
+    const seen = order.map((index) => ({ index, sources: measure(targets[index]!).sources }));
+    expect(seen.find((row) => row.index === 0)!.sources).toEqual(["src/a.ts"]);
+    expect(seen.find((row) => row.index === 1)!.sources).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
+  // The target's own rules are applied as jscpd itself applied them for a target at a repository root, where its walk
+  // stopped at once: the same files, read from jscpd's own run with no global excludes and nothing above the target.
+  const GITIGNORE = [
+    "# a comment naming keep/one.ts", "b.ts", "/rooted/", "pkg/c.ts", "*.stub.ts", "!keep.stub.ts", "  spaced.ts  ", "crlf.ts\r",
+    "dir-only/", "**/deep/any.ts", "\\#hash.ts", "",
+  ];
+  const EXCLUDE = ["/local-only.ts", "scratch", "nested/one.ts", "!scratch/keep.ts", "# comment.ts"];
+  const FILES = [
+    "src/a.ts", "src/b.ts", "rooted/r.ts", "x/rooted/r.ts", "pkg/c.ts", "x/pkg/c.ts", "src/m.stub.ts", "keep.stub.ts", "spaced.ts",
+    "crlf.ts", "dir-only/d.ts", "x/dir-only/d.ts", "y/deep/any.ts", "#hash.ts", "local-only.ts", "x/local-only.ts", "scratch/s.ts",
+    "x/scratch/keep.ts", "nested/one.ts", "x/nested/one.ts", "keep/one.ts", "plain.ts",
+  ];
+  function jscpdOwnReading(dir: string, root: string): string[] {
+    const out = join(root, "own-report");
+    const home = join(root, "empty-home");
+    mkdirSync(home, { recursive: true });
+    const bin = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", ".bin", "jscpd");
+    const child = spawnSync(bin, [".", "--reporters", "json", "--output", out, "--threshold", "100", "--silent", "--noTips"], {
+      cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    expect(child.status).toBe(0);
+    return sourcesOf(JSON.parse(readFileSync(join(out, "jscpd-report.json"), "utf8")) as { statistics: unknown });
+  }
+  it.each([["in order", false], ["reversed", true]] as const)("applies the target's own .gitignore and .git/info/exclude as jscpd's own reading did, lines %s", (_label, reversed) => {
+    const { root, target: dir } = target(FILES);
+    const lines = (list: string[]) => (reversed ? [...list].reverse() : list).join("\n");
+    writeFileSync(join(dir, ".gitignore"), lines(GITIGNORE));
+    mkdirSync(join(dir, ".git", "info"), { recursive: true });
+    writeFileSync(join(dir, ".git", "info", "exclude"), lines(EXCLUDE));
+    const own = jscpdOwnReading(dir, root);
+    expect(measure(dir).sources).toEqual(own);
+    // Not vacuous: each conversion leaves out what it should and keeps what it should. jscpd's .gitignore reading applies
+    // a middle-slash line at any depth; its .git/info/exclude reading anchors it at the root.
+    expect(own).toEqual(expect.arrayContaining(["src/a.ts", "keep/one.ts", "plain.ts", "x/rooted/r.ts", "x/nested/one.ts"]));
+    for (const left of ["src/b.ts", "rooted/r.ts", "pkg/c.ts", "x/pkg/c.ts", "src/m.stub.ts", "keep.stub.ts", "local-only.ts", "nested/one.ts", "scratch/s.ts", "x/scratch/keep.ts", "y/deep/any.ts", "crlf.ts"]) {
+      expect(own).not.toContain(left);
+    }
+  });
+
+  it("applies none of the target's own rules when the client's jscpd configuration turns gitignore off", () => {
+    const { target: dir } = target(["src/a.ts", "src/b.ts"]);
+    writeFileSync(join(dir, ".gitignore"), "b.ts\n");
+    expect(measure(dir).sources).toEqual(["src/a.ts"]);
+    writeFileSync(join(dir, ".jscpd.json"), JSON.stringify({ gitignore: false }));
+    expect(measure(dir).sources).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
+  it.each([".gitignore", ".git/info/exclude"])("refuses a %s that leads outside the target, in words, before jscpd starts", (file) => {
+    const { root, target: dir } = target(["src/a.ts", "src/b.ts"]);
+    writeFileSync(join(root, "operator-rules"), "b.ts\n");
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    symlinkSync(join(root, "operator-rules"), join(dir, file));
+    const fake = join(root, "jscpd.cjs");
+    writeFileSync(fake, `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(join(root, "started"))}, "1");\n`);
+    chmodSync(fake, 0o755);
+    let reason: string | undefined;
+    try {
+      runJscpd(dir, { timeoutMs: 30_000, sourceFileCount: () => 2, jscpdBin: fake });
+    } catch (error) {
+      reason = jscpdFailureReason(error, dir);
+    }
+    expect(reason).toBe(`the project's ${file} is not a regular file inside the scanned folder, so the duplication pass was not run; replace it with a regular file or remove it`);
+    expect(existsSync(join(root, "started"))).toBe(false);
   });
 });
