@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js
 import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
+import { M3_EXPORT_NOT_PRODUCED_EXIT } from "./hotspot-scan.js";
 import { renderReport } from "../report-template/render.mjs";
 import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "./lighthouse.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
@@ -1796,6 +1797,68 @@ describe("M3 derives ran from a real vitals parse, never a no-op exit (#314)", (
     const bare = await status(AUDIT_RUNNERS, empty(""), "M3");
     expect(bare?.status).toBe("requires-live-run");
     expect(bare?.reason).not.toMatch(/M3-(UNREAD|ALIAS)-00/);
+  });
+
+  // Operator ruling 2026-11-29: with --out the CLI now exits M3_EXPORT_NOT_PRODUCED_EXIT on an empty capture and writes its
+  // reasons to stderr. The runner tells that exit status, not "non-zero" in general, from a failed scan.
+  it("reads the CLI's export-not-produced exit as the same not-assessed result, with the rows, and any other non-zero exit as a failure", async () => {
+    const rows = "  M3-UNREAD-00: the operating system refused read access to: src/secret.ts.\n  M3-ALIAS-00: src/app.ts (symbolic link resolves outside the scanned tree).";
+    const exiting = (code: number): Partial<RunContext> => ({
+      exec: async (_command, argv, opts) => argv.join(" ").includes("hotspot-scan.ts")
+        ? probeExec(process.execPath, ["-e", `process.stderr.write(${JSON.stringify(`\n⚠ M3 EMPTY CAPTURE: 0 current files ranked\n  Current signal availability: currentHealth=failed/0\n${rows}\n✗ M3 export NOT produced\n`)}); process.exit(${code});`], opts)
+        : cleanRun(argv),
+    });
+    const empty = await status(AUDIT_RUNNERS, exiting(M3_EXPORT_NOT_PRODUCED_EXIT), "M3");
+    expect(empty?.status).toBe("requires-live-run");
+    expect(empty?.reason).toContain("current live Vitals capture ranked 0 files");
+    expect(empty?.reason).toContain("currentHealth=failed/0");
+    expect(empty?.reason).toContain("M3-UNREAD-00: the operating system refused read access to: src/secret.ts");
+    expect(empty?.reason).toContain("M3-ALIAS-00: src/app.ts (symbolic link resolves outside the scanned tree)");
+    const crashed = await status(AUDIT_RUNNERS, exiting(1), "M3");
+    expect(crashed?.status).toBe("requires-live-run");
+    expect(crashed?.reason).not.toContain("current live Vitals capture ranked 0 files");
+    expect(crashed?.reason).toContain("exited non-zero (exit code 1)");
+  });
+
+  // The CLI's row format and this parser are one definition (src/hotspot-scan.ts); this runs the real CLI on a link-out fixture
+  // through the runner's own read of it, so a change on either side that the shared constants would hide still fails here.
+  it("carries the rows of the real CLI's stdout (no --out) and stderr (--out) for a link-out target into the not-assessed reason", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-m3-real-cli-"));
+    try {
+      const target = join(root, "target");
+      const outside = join(root, "outside.ts");
+      const home = join(root, "home");
+      mkdirSync(join(target, "src"), { recursive: true });
+      mkdirSync(home);
+      writeFileSync(outside, "export const outside = 1;\n");
+      const repo = fileURLToPath(new URL("..", import.meta.url));
+      const run = (...args: string[]) => new Promise<void>((resolve, reject) => {
+        const child = spawn("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+        child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${args.join(" ")} exited ${code}`))));
+      });
+      writeFileSync(join(target, "src", "app.ts"), "export const a = 1;\n");
+      await run("init", "-q");
+      await run("add", ".");
+      await run("commit", "-qm", "one");
+      writeFileSync(join(target, "src", "app.ts"), "export const a = 2;\n");
+      await run("commit", "-qam", "two");
+      rmSync(join(target, "src", "app.ts"));
+      symlinkSync(outside, join(target, "src", "app.ts"));
+      const realCli = (captureDir: string | undefined): Partial<RunContext> => ({
+        targetDir: target,
+        ...(captureDir ? { captureDir } : {}),
+        exec: async (_command, argv, opts) => argv.join(" ").includes("hotspot-scan.ts")
+          ? probeExec(join(repo, "node_modules", ".bin", "tsx"), argv.slice(2), { ...opts, cwd: repo, env: { HOME: home } })
+          : cleanRun(argv),
+      });
+      for (const captureDir of [undefined, join(root, "capture")]) {
+        if (captureDir) mkdirSync(captureDir);
+        const m3 = await status(AUDIT_RUNNERS, realCli(captureDir), "M3");
+        expect(m3?.status, String(captureDir)).toBe("requires-live-run");
+        expect(m3?.reason, String(captureDir)).toContain("M3-ALIAS-00:");
+        expect(m3?.reason, String(captureDir)).toContain("src/app.ts (symbolic link resolves outside the scanned tree)");
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   // #515: M3 surfaces its top-K ranking so runAudit can hand it to the assembler for cross-module

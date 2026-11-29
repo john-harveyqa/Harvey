@@ -645,3 +645,14 @@ export function buildM3PassArtifact(params: {
     rankedCount: params.rankedCount,
   });
 }
+
+// GitLab #2388: what the hotspot-scan CLI says, and how the M3 runner reads it, when a capture ranks nothing and a requested
+// export (--out, --artifacts-dir) therefore cannot be written. One definition on both sides, so a change to the line format
+// or the exit code cannot pass one side's test and break the other.
+/** Exit status of the CLI for that outcome; 1 is its other runtime failures and 2 a usage error, so the runner can tell it apart. */
+export const M3_EXPORT_NOT_PRODUCED_EXIT = 3;
+/** The rows that name what the scan was not permitted to read or followed no further. */
+export const M3_DISCLOSURE_ROW_IDS = ["M3-UNREAD-00", "M3-ALIAS-00"] as const;
+export const m3DisclosureLine = (row: Pick<Finding, "id" | "evidence">): string => `  ${row.id}: ${row.evidence.replace(/\s+/g, " ")}`;
+export const parseM3DisclosureLines = (output: string): string[] =>
+  [...output.matchAll(new RegExp(`^ {2}(${M3_DISCLOSURE_ROW_IDS.join("|")}): ([^\\n]+)$`, "gm"))].map((row) => `${row[1]}: ${row[2]}`);

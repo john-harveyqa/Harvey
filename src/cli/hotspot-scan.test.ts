@@ -13,6 +13,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { M3_EXPORT_NOT_PRODUCED_EXIT } from "../hotspot-scan.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "hotspot-scan.ts");
@@ -269,10 +270,21 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     const successfulArtifact = readFileSync(outPath);
     const successfulPass = readFileSync(join(cache, "M3.pass.json"));
     writeFileSync(join(target, ".emit-empty"), "");
-    const stdout = run();
+    // GitLab #2388 (operator ruling 2026-11-29): a requested export that an empty capture cannot produce fails the run.
+    let stdout = "";
+    let stderr = "";
+    try {
+      run();
+      expect.unreachable("an empty capture with --out must exit non-zero");
+    } catch (error) {
+      const failed = error as { status: number; stdout: string; stderr: string };
+      expect(failed.status).toBe(M3_EXPORT_NOT_PRODUCED_EXIT);
+      stdout = failed.stdout;
+      stderr = failed.stderr;
+    }
     expect(stdout).toContain("Vitals history cache: retained");
-    expect(stdout).toContain("M3 EMPTY CAPTURE");
-    expect(stdout).toContain("currentHealth=failed/0");
+    expect(stderr).toContain("M3 EMPTY CAPTURE");
+    expect(stderr).toContain("currentHealth=failed/0");
     expect(readFileSync(cachePath)).toEqual(successfulHistory);
     expect(readFileSync(outPath)).toEqual(successfulArtifact);
     expect(readFileSync(join(cache, "M3.pass.json"))).toEqual(successfulPass);
@@ -295,6 +307,70 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
       rmSync(probe, { recursive: true, force: true });
     }
   })();
+  // GitLab #2388, operator ruling 2026-11-29: nothing ranked and an export asked for fails the run (exit
+  // M3_EXPORT_NOT_PRODUCED_EXIT) with the reasons on stderr, writes nothing and leaves an earlier file at the path alone.
+  const vcs = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "ignore" });
+  const runCli = (args: string[], home: string) => spawnSync(join(REPO_ROOT, "node_modules", ".bin", "tsx"), [CLI, ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+  // One churning source file, then replaced by `replace`; the reduced tier (an empty HOME has no Vitals) ranks nothing.
+  const zeroRankedTarget = (replace: (target: string, outside: string) => void) => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-outside-"));
+    const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-link-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-cache-"));
+    const home = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-home-"));
+    dirs.push(outside, target, cache, home);
+    writeFileSync(join(outside, "marker.ts"), "export const outside = 1;\n");
+    mkdirSync(join(target, "src"));
+    writeFileSync(join(target, "src", "app.ts"), "export const a = 1;\n");
+    vcs(target, "init", "-q");
+    vcs(target, "add", ".");
+    vcs(target, "commit", "-qm", "one");
+    writeFileSync(join(target, "src", "app.ts"), "export const a = 2;\n");
+    vcs(target, "commit", "-qam", "two");
+    replace(target, outside);
+    return { target, outside, cache, home };
+  };
+  const linkOut = (target: string, outside: string) => {
+    rmSync(join(target, "src", "app.ts"));
+    symlinkSync(join(outside, "marker.ts"), join(target, "src", "app.ts"));
+  };
+
+  it("fails with the M3-ALIAS-00 reason, writes nothing and keeps an earlier export when the reduced tier ranks zero files and --out was asked", () => {
+    const { target, outside, cache, home } = zeroRankedTarget(linkOut);
+    const outPath = join(cache, "M3.json");
+    writeFileSync(outPath, '{"earlier":"export"}\n');
+    const earlier = readFileSync(outPath);
+    const run = runCli([target, "--out", outPath, "--history-cache", cache], home);
+    expect(run.status, run.stderr).toBe(M3_EXPORT_NOT_PRODUCED_EXIT);
+    expect(run.stderr).toContain("M3 EMPTY CAPTURE: 0 current files ranked");
+    expect(run.stderr).toContain("M3 export NOT produced");
+    expect(run.stderr).toMatch(/^ {2}M3-ALIAS-00: .*src\/app\.ts \(symbolic link resolves outside the scanned tree\)/m);
+    expect(run.stderr + run.stdout).not.toContain(outside);
+    expect(readFileSync(outPath), "an earlier export is left byte-identical").toEqual(earlier);
+    // The pass artifact is the same kind of requested export.
+    const passRun = runCli([target, "--artifacts-dir", cache, "--history-cache", cache], home);
+    expect(passRun.status, passRun.stderr).toBe(M3_EXPORT_NOT_PRODUCED_EXIT);
+    expect(existsSync(join(cache, "M3.pass.json"))).toBe(false);
+  });
+
+  it("exits 0 and states the rows on stdout when nothing is ranked and no export was asked", () => {
+    const { target, cache, home } = zeroRankedTarget(linkOut);
+    const run = runCli([target, "--history-cache", cache], home);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/^ {2}M3-ALIAS-00: .*src\/app\.ts \(symbolic link resolves outside the scanned tree\)/m);
+  });
+
+  // The other half of the row filter: a mode-000 file is named in M3-UNREAD-00. Skipped where this process can read a
+  // mode-000 file (root), since the fixture would then rank it.
+  it.skipIf(readsModeZero)("fails with the M3-UNREAD-00 reason when the only churning file is mode 000 and --out was asked", () => {
+    const { target, cache, home } = zeroRankedTarget((dir) => chmodSync(join(dir, "src", "app.ts"), 0));
+    const outPath = join(cache, "M3.json");
+    const run = runCli([target, "--out", outPath, "--history-cache", cache], home);
+    chmodSync(join(target, "src", "app.ts"), 0o644);
+    expect(run.status, run.stderr).toBe(M3_EXPORT_NOT_PRODUCED_EXIT);
+    expect(run.stderr).toMatch(/^ {2}M3-UNREAD-00: .*src\/app\.ts/m);
+    expect(existsSync(outPath)).toBe(false);
+  });
+
   it.skipIf(!realVitals || readsModeZero)("completes over a mode-000 tracked file, tsconfig.json and directory, with and without Git, and names each in M3-UNREAD-00", () => {
     const branchy = (name: string) => `export function ${name}(a: number, b: number) {\n  if (a > 1) {\n    for (let i = 0; i < b; i++) {\n      if (i % 2) { a += i; } else { a -= 1; }\n    }\n    return a * 2;\n  }\n  return a;\n}\n`;
     for (const withGit of [true, false]) {
@@ -452,34 +528,6 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(artifact.availability.currentHealth).toMatchObject({ status: "not-assessed", reason: "the reduced tier does not compute Vitals file health" });
     expect(artifact.findings.find((finding) => finding.id === "M3-AVAILABILITY-00")?.evidence).toContain("Current health: not-assessed");
     expect(artifact.findings.filter((finding) => finding.id === "M3-ALIAS-00").map((finding) => finding.evidence).join("\n")).toContain("src/app.ts (symbolic link resolves outside the scanned tree)");
-  });
-
-  // GitLab #2388: the only churning source file is a tracked link out of the tree, so the reduced tier ranks nothing and
-  // writes no artifact. The link's row used to go with it; the CLI now states it on stdout for the M3 runner to carry.
-  it("states the M3-ALIAS-00 row on stdout when the reduced tier ranks zero files", () => {
-    const outside = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-outside-"));
-    const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-link-"));
-    const cache = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-cache-"));
-    const home = mkdtempSync(join(tmpdir(), "harvey-hotspot-zero-home-"));
-    dirs.push(outside, target, cache, home);
-    writeFileSync(join(outside, "marker.ts"), "export const outside = 1;\n");
-    mkdirSync(join(target, "src"));
-    writeFileSync(join(target, "src", "app.ts"), "export const a = 1;\n");
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
-    git("init", "-q");
-    git("add", ".");
-    git("commit", "-qm", "one");
-    writeFileSync(join(target, "src", "app.ts"), "export const a = 2;\n");
-    git("commit", "-qam", "two");
-    rmSync(join(target, "src", "app.ts"));
-    symlinkSync(join(outside, "marker.ts"), join(target, "src", "app.ts"));
-    const outPath = join(cache, "M3.json");
-    const stdout = execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", outPath, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
-    expect(stdout).toContain("M3 REDUCED TIER");
-    expect(stdout).toContain("M3 EMPTY CAPTURE: 0 current files ranked");
-    expect(existsSync(outPath), "an empty capture retains, and writes no artifact").toBe(false);
-    expect(stdout).toMatch(/^ {2}M3-ALIAS-00: .*src\/app\.ts \(symbolic link resolves outside the scanned tree\)/m);
-    expect(stdout).not.toContain(outside);
   });
 
   it("fails cache writability preflight before invoking the Vitals report", () => {
