@@ -392,11 +392,14 @@ merge-request pipeline (docs/design/coverage-ratchets.md). The dependencies and 
 schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
 stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
 changes the runtime table or that check, so the table's age never blocks an unrelated one. Scheduled and
-API-triggered pipelines carry workflow `auto_cancel: on_new_commit: none` (GitLab #1740): the project's
-auto_cancel_pending_pipelines setting otherwise cancels a pipeline still waiting for the runner as soon as a
-merge to the same ref creates a newer one, and a job that has not started counts as interruptible whatever its
-`interruptible:` value, so only the workflow keyword helps. A cancelled pipeline runs no job and sends no failure
-email. Merge-request and push pipelines keep the default so stale runs still yield. Provider-specific
+API-triggered pipelines carry workflow `auto_cancel: on_new_commit: none` (GitLab #1740). The project's
+auto_cancel_pending_pipelines setting is disabled since 2026-11-29 (operator ruling), so no pipeline is
+cancelled because a newer one exists. The workflow keyword stays as a guard: if the setting is ever enabled
+again, it cancels a pipeline still waiting for the runner as soon as a merge to the same ref creates a newer
+one, and a job that has not started counts as interruptible whatever its `interruptible:` value, so only the
+workflow keyword protects schedules. A cancelled pipeline runs no job and sends no failure email.
+Merge-request and push pipelines carry no such keyword; with the setting disabled a stale one runs to the
+end unless it is cancelled by hand. Provider-specific
 GitHub issue gates and alerts remain blocked until GitLab adapters preserve complete pagination,
 identity binding, mutation behavior, and negative controls.
 

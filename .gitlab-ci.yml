@@ -13,12 +13,14 @@ workflow:
     # other schedule is inert.
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
-    # project setting auto_cancel_pending_pipelines cancels a pipeline when a newer one is created
-    # on the same ref, and a job that has not started counts as interruptible whatever its
-    # `interruptible:` says, so on a busy day every merge to main cancelled a scheduled pipeline
-    # still waiting for the single owned-linux runner: no job ran and no failure alert fired. The
-    # `auto_cancel` below is read from the OLD pipeline when the newer one arrives. Merge-request
-    # and push pipelines keep the default so a stale run still yields to a newer one. The api rule
+    # project setting auto_cancel_pending_pipelines is disabled since 2026-11-29 (operator ruling,
+    # #1740). These rules stay as a guard in case it is enabled again: the setting cancels a
+    # pipeline when a newer one is created on the same ref, and a job that has not started counts
+    # as interruptible whatever its `interruptible:` says, so on a busy day every merge to main
+    # cancelled a scheduled pipeline still waiting for the single owned-linux runner: no job ran
+    # and no failure alert fired. The `auto_cancel` below is read from the OLD pipeline when the
+    # newer one arrives. Merge-request and push pipelines carry no such rule; with the setting
+    # disabled a stale run finishes unless it is cancelled by hand. The api rule
     # sits before the default-branch rule because an API pipeline on main also has CI_COMMIT_BRANCH.
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
       auto_cancel:
