@@ -1,0 +1,265 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+// @ts-expect-error: a plain ESM tool with no type declarations, imported for its one export.
+import { run } from "./local-yield.mjs";
+
+// GitLab #2375: local test runs yield to the hosted CI that shares this machine.
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const TOOL = join(REPO_ROOT, "tools", "local-yield.mjs");
+const scratch: string[] = [];
+afterEach(() => {
+  for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+type Job = { id: number; name: string; status: string; ref?: string; pipeline?: { id: number } };
+type Read = { jobs: Job[] } | { error: string };
+
+function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number; blocked?: Record<number, { blocked: boolean } | { error: string }> } = {}) {
+  const logs: string[] = [];
+  const execs: string[][] = [];
+  const envs: Array<Record<string, string | undefined>> = [];
+  const reads = [...(options.reads ?? [])];
+  let clock = 0;
+  let readsMade = 0;
+  const pipelineReads: number[] = [];
+  const deps = {
+    env: { ...(options.budgetMinutes === undefined ? {} : { HARVEY_LOCAL_YIELD_WAIT_MINUTES: String(options.budgetMinutes) }), ...options.env },
+    platform: options.platform ?? "darwin",
+    log: (line: string) => logs.push(line),
+    activeJobs: async () => {
+      readsMade++;
+      return reads.length > 1 ? reads.shift()! : (reads[0] ?? { jobs: [] });
+    },
+    blockedPipeline: async (pipeline: number) => {
+      pipelineReads.push(pipeline);
+      return options.blocked?.[pipeline] ?? { blocked: false };
+    },
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+    now: () => clock,
+    pollMs: 60_000,
+    exec: async (command: string[], env: Record<string, string | undefined>) => {
+      execs.push(command);
+      envs.push(env);
+      return 0;
+    },
+  };
+  return { deps, logs, execs, envs, readsMade: () => readsMade, pipelineReads };
+}
+
+const verifyJob: Job = { id: 101, name: "light:verify", status: "running", ref: "refs/merge-requests/7/head", pipeline: { id: 55 } };
+
+describe("local-yield (GitLab #2375)", () => {
+  it("runs the command untouched and silent under CI, so hosted light:verify neither waits on itself nor changes", async () => {
+    for (const key of ["CI", "GITLAB_CI", "GITHUB_ACTIONS"]) {
+      const h = harness({ env: { [key]: "true" }, reads: [{ jobs: [verifyJob] }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-hosted", "--", "verify-guard", "pnpm", "verify:steps"], h.deps)).toBe(0);
+      expect(h.execs).toEqual([["verify-guard", "pnpm", "verify:steps"]]);
+      expect(h.logs).toEqual([]);
+      expect(h.readsMade()).toBe(0);
+    }
+  });
+
+  it("runs at macOS background priority (taskpolicy -b) and only reads GitLab when asked to wait", async () => {
+    const h = harness({ reads: [{ jobs: [verifyJob] }] });
+    expect(await run(["--", "vitest", "run", "src/a.test.ts"], h.deps)).toBe(0);
+    expect(h.execs).toEqual([["taskpolicy", "-b", "vitest", "run", "src/a.test.ts"]]);
+    expect(h.readsMade()).toBe(0);
+    expect(h.logs.join("\n")).toMatch(/background priority \(taskpolicy -b\)/);
+  });
+
+  it("says so and runs at normal priority off macOS", async () => {
+    const h = harness({ platform: "linux" });
+    await run(["--", "vitest", "run"], h.deps);
+    expect(h.execs).toEqual([["vitest", "run"]]);
+    expect(h.logs.join("\n")).toMatch(/not macOS \(linux\)/);
+  });
+
+  it("prints that the opt-out was used, and then neither waits nor lowers priority", async () => {
+    const h = harness({ env: { HARVEY_LOCAL_YIELD: "off" }, reads: [{ jobs: [verifyJob] }], budgetMinutes: 0 });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps)).toBe(0);
+    expect(h.execs).toEqual([["pnpm", "verify:steps"]]);
+    expect(h.readsMade()).toBe(0);
+    expect(h.logs).toEqual([expect.stringMatching(/HARVEY_LOCAL_YIELD=off is set, so this run neither waits for hosted CI nor lowers its priority/)]);
+  });
+
+  it("waits while a hosted light:verify runs, naming the job and the deadline, then starts when it clears", async () => {
+    const h = harness({ reads: [{ jobs: [verifyJob] }, { jobs: [verifyJob] }, { jobs: [] }], budgetMinutes: 30 });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps)).toBe(0);
+    expect(h.readsMade()).toBe(3);
+    const text = h.logs.join("\n");
+    expect(text).toMatch(/waiting: light:verify \(job 101, running, pipeline 55, ref refs\/merge-requests\/7\/head\) is running or queued/);
+    expect(text).toMatch(/until 1970-01-01T00:30:00\.000Z \(30 min\); set HARVEY_LOCAL_YIELD=off to run now/);
+    expect(text).toMatch(/hosted CI is clear after 120s; starting/);
+    expect(h.logs.filter((line) => line.includes("waiting:"))).toHaveLength(1);
+    expect(h.execs).toEqual([["taskpolicy", "-b", "pnpm", "verify:steps"]]);
+  });
+
+  it("waits for heavy jobs and the coverage run too, but not for the cheap jobs", async () => {
+    for (const name of ["heavy:cli", "heavy:connected", "schedule:coverage-light"]) {
+      const h = harness({ reads: [{ jobs: [{ id: 1, name, status: "running" }] }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(75);
+    }
+    const cheap = harness({ reads: [{ jobs: ["ci:migration-contract", "light:delivery", "light:site-build", "ci:ready"].map((name, id) => ({ id, name, status: "running" })) }], budgetMinutes: 0 });
+    expect(await run(["--wait-for-hosted", "--", "x"], cheap.deps)).toBe(0);
+    expect(cheap.execs).toHaveLength(1);
+  });
+
+  it("waits for a watched job that is queued for the runner, not only one already running (MR !376 review 376-R1-2)", async () => {
+    for (const status of ["pending", "waiting_for_resource", "preparing"]) {
+      const h = harness({ reads: [{ jobs: [{ ...verifyJob, status }] }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps), status).toBe(75);
+      expect(h.logs.join("\n")).toContain(`light:verify (job 101, ${status}, pipeline 55`);
+      expect(h.execs).toEqual([]);
+    }
+  });
+
+  it("waits for a created job that can run, but not for one held behind an unplayed ci:ready", async () => {
+    const created = { ...verifyJob, status: "created" };
+    const runnable = harness({ reads: [{ jobs: [created] }], budgetMinutes: 0, blocked: { 55: { blocked: false } } });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], runnable.deps)).toBe(75);
+    expect(runnable.pipelineReads).toEqual([55]);
+
+    // A merge request whose ci:ready nobody has played keeps light:verify in `created` for days.
+    const gated = harness({ reads: [{ jobs: [created, { ...created, id: 102, name: "heavy:cli" }] }], budgetMinutes: 0, blocked: { 55: { blocked: true } } });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], gated.deps)).toBe(0);
+    expect(gated.pipelineReads).toEqual([55]);
+    expect(gated.logs.join("\n")).not.toMatch(/waiting:|REFUSING/);
+    expect(gated.execs).toEqual([["taskpolicy", "-b", "pnpm", "verify:steps"]]);
+
+    const unreadable = harness({ reads: [{ jobs: [created] }], budgetMinutes: 0, blocked: { 55: { error: "glab api exited 1" } } });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], unreadable.deps)).toBe(0);
+    expect(unreadable.logs.join("\n")).toMatch(/WARNING: could not tell whether light:verify \(job 101, created, pipeline 55.*\(glab api exited 1\); not waiting for it/);
+  });
+
+  it("does not wait for finished or unstarted-by-rule jobs of the watched names", async () => {
+    const h = harness({ reads: [{ jobs: ["manual", "success", "failed", "canceled", "skipped"].map((status, id) => ({ id, name: "light:verify", status, pipeline: { id: 9 } })) }], budgetMinutes: 0 });
+    expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(0);
+    expect(h.pipelineReads).toEqual([]);
+  });
+
+  it("refuses with exit 75 at the deadline rather than compete, and runs nothing", async () => {
+    const h = harness({ reads: [{ jobs: [verifyJob] }], budgetMinutes: 2 });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps)).toBe(75);
+    expect(h.execs).toEqual([]);
+    expect(h.logs.join("\n")).toMatch(/REFUSING to start: light:verify \(job 101.*still running or queued after 120s, the 2 min deadline\. .*HARVEY_LOCAL_YIELD=off/);
+  });
+
+  it("fails open with a printed warning when GitLab cannot be read", async () => {
+    const h = harness({ reads: [{ error: "glab api exited 1" }], budgetMinutes: 0 });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps)).toBe(0);
+    expect(h.logs.join("\n")).toMatch(/WARNING: could not read hosted CI jobs \(glab api exited 1\); proceeding without waiting/);
+    expect(h.execs).toEqual([["taskpolicy", "-b", "pnpm", "verify:steps"]]);
+  });
+
+  it("marks the wrapped command's environment as inside the wrapper, except under CI where the environment is passed unchanged", async () => {
+    const local = harness();
+    await run(["--", "pnpm", "verify:guarded"], local.deps);
+    expect(local.envs[0]!.HARVEY_LOCAL_YIELD_ACTIVE).toBe("1");
+    const optedOut = harness({ env: { HARVEY_LOCAL_YIELD: "off" } });
+    await run(["--", "pnpm", "verify:guarded"], optedOut.deps);
+    expect(optedOut.envs[0]!.HARVEY_LOCAL_YIELD_ACTIVE).toBe("1");
+    const ci = harness({ env: { CI: "true" } });
+    await run(["--", "pnpm", "verify:guarded"], ci.deps);
+    expect(ci.envs[0]).toEqual({ CI: "true" });
+  });
+
+  it("--notice says a directly run inner link of `pnpm verify` does not yield, and stays silent inside the wrapper or under CI", async () => {
+    const direct = harness();
+    expect(await run(["--notice", "verify:steps"], direct.deps)).toBe(0);
+    expect(direct.logs).toEqual([expect.stringMatching(/^local-yield: `pnpm verify:steps` does not yield: it runs the full gate at normal priority without waiting for hosted CI\. `pnpm verify` is the yielding entry/)]);
+    expect(direct.execs).toEqual([]);
+    for (const env of [{ HARVEY_LOCAL_YIELD_ACTIVE: "1" }, { CI: "true" }, { GITLAB_CI: "true" }]) {
+      const quiet = harness({ env });
+      expect(await run(["--notice", "verify:guarded"], quiet.deps)).toBe(0);
+      expect(quiet.logs, JSON.stringify(env)).toEqual([]);
+    }
+    expect(await run(["--notice"], harness().deps)).toBe(2);
+    expect(await run(["--notice", "a", "b"], harness().deps)).toBe(2);
+  });
+
+  it("refuses a missing command or an unknown option with exit 2", async () => {
+    for (const argv of [[], ["--"], ["vitest"], ["--wait", "--", "vitest"]]) {
+      const h = harness();
+      expect(await run(argv, h.deps)).toBe(2);
+      expect(h.execs).toEqual([]);
+    }
+  });
+});
+
+describe("local-yield as launched (GitLab #2375)", () => {
+  function fakeGlab(body: string): string {
+    const bin = mkdtempSync(join(tmpdir(), "local-yield-bin-"));
+    scratch.push(bin);
+    writeFileSync(join(bin, "glab"), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, "glab"), 0o755);
+    return bin;
+  }
+  const launch = (args: string[], env: Record<string, string>) =>
+    spawnSync(process.execPath, [TOOL, ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } });
+
+  it("passes the command's exit status through", () => {
+    const result = launch(["--", process.execPath, "-e", "process.exit(3)"], {});
+    expect(result.status).toBe(3);
+  });
+
+  it("reads active jobs through glab and refuses on a running light:verify (stub glab, no network)", () => {
+    const bin = fakeGlab(`echo '[{"id":9,"name":"light:verify","status":"running","ref":"main","pipeline":{"id":4}}]'`);
+    const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
+    expect(result.status).toBe(75);
+    expect(result.stderr).toMatch(/REFUSING to start: light:verify \(job 9, running, pipeline 4, ref main\)/);
+  });
+
+  // The stub answers the project jobs list (which must ask for the queued scopes) and pipeline 4's manual jobs.
+  const twoPathGlab = (manual: string) =>
+    fakeGlab([
+      `case "$2" in`,
+      `  projects/87481294/pipelines/4/jobs\\?scope\\[\\]=manual*) echo '${manual}' ;;`,
+      `  *scope\\[\\]=pending*scope\\[\\]=waiting_for_resource*scope\\[\\]=created*) echo '[{"id":9,"name":"light:verify","status":"created","ref":"refs/merge-requests/7/head","pipeline":{"id":4}}]' ;;`,
+      `  *) exit 9 ;;`,
+      `esac`,
+    ].join("\n"));
+
+  it("as launched, a created light:verify behind an unplayed ci:ready does not hold a local run; a runnable one does", () => {
+    const env = (bin: string) => ({ PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
+    const gated = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], env(twoPathGlab(`[{"id":8,"name":"ci:ready","status":"manual","allow_failure":false}]`)));
+    expect(gated.status, gated.stderr).toBe(0);
+    expect(gated.stderr).not.toMatch(/WARNING|REFUSING/);
+    const runnable = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], env(twoPathGlab(`[]`)));
+    expect(runnable.status, runnable.stderr).toBe(75);
+    expect(runnable.stderr).toMatch(/REFUSING to start: light:verify \(job 9, created, pipeline 4/);
+    // A manual job that may fail does not hold the pipeline, so the created job behind it can run.
+    const optional = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], env(twoPathGlab(`[{"id":8,"name":"manual:optional","status":"manual","allow_failure":true}]`)));
+    expect(optional.status, optional.stderr).toBe(75);
+  });
+
+  it("as launched, `--notice` prints its line only outside the wrapper and outside CI", () => {
+    const direct = launch(["--notice", "verify:guarded"], {});
+    expect(direct.status).toBe(0);
+    expect(direct.stderr).toMatch(/`pnpm verify:guarded` does not yield/);
+    expect(launch(["--notice", "verify:guarded"], { CI: "true" }).stderr).toBe("");
+    expect(launch(["--notice", "verify:guarded"], { HARVEY_LOCAL_YIELD_ACTIVE: "1" }).stderr).toBe("");
+  });
+
+  it("fails open, printing only glab's exit status, when glab fails", () => {
+    const bin = fakeGlab(`echo 'secret-looking glab output' >&2; echo 'not json'; exit 4`);
+    const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toMatch(/WARNING: could not read hosted CI jobs \(glab api exited 4\)/);
+    expect(result.stderr).not.toMatch(/secret-looking/);
+  });
+
+  it("is what `pnpm verify`, `pnpm test` and `pnpm test:file` launch, and the inner verify links announce themselves", () => {
+    const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts as Record<string, string>;
+    expect(scripts.verify).toBe("node tools/local-yield.mjs --wait-for-hosted -- pnpm verify:guarded");
+    expect(scripts["verify:guarded"]).toBe("node tools/local-yield.mjs --notice verify:guarded && verify-guard pnpm verify:steps");
+    expect(scripts["verify:steps"]).toMatch(/^node tools\/local-yield\.mjs --notice verify:steps && pnpm typecheck:measured && /);
+    expect(scripts.test).toBe("node tools/local-yield.mjs -- vitest run --passWithNoTests");
+    expect(scripts["test:file"]).toBe("node tools/local-yield.mjs -- vitest run");
+  });
+});

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
+  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
 import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
@@ -206,6 +206,28 @@ describe("checkManifest against a real tree", () => {
     expect(() => parseManifest(JSON.stringify({ version: 3, commit: COMMIT, paths: {}, listings: {}, tests: {} }))).toThrow(/no contents/);
     expect(() => parseManifest(JSON.stringify({ version: 3, commit: COMMIT, paths: {}, listings: {}, contents: {}, tests: { t: { imports: [] } } }))).toThrow(/no reads array/);
     expect(() => buildManifest({}, "/", new Set(), "fixture", "not-a-sha")).toThrow(/full sha/);
+  });
+});
+
+describe("testReaders (GitLab #2375): the light-suite files that read one path", () => {
+  const M = manifest({
+    "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"], reads: ["package.json"], lists: ["tools"] }),
+    "src/b.test.ts": row({ imports: ["src/b.test.ts", "src/b.ts"], children: ["package.json"] }),
+    "src/c.test.ts": row({ imports: ["src/c.test.ts"], repo: ["git status"] }),
+    "src/d.test.ts": row({ imports: ["src/d.test.ts", "src/a.ts"] }),
+  });
+
+  it("lists a toolchain file's readers, which selectTests itself would only report as FULL", () => {
+    expect(selectTests(M, changed(["package.json", "M"]), isSuite).kind).toBe("full");
+    expect([...testReaders(M, "package.json", false).keys()]).toEqual(["src/a.test.ts", "src/b.test.ts"]);
+    expect(testReaders(M, "package.json").get("src/c.test.ts")).toEqual(["runs `git status` in the repo (every change)"]);
+    expect(testReaders(M, "src/a.ts", false).get("src/d.test.ts")).toEqual(["import"]);
+  });
+
+  it("a path the trace never saw is a new file, so a test listing its directory reads it; a traced one is not listed", () => {
+    expect([...testReaders(M, "tools/new-wrapper.mjs", false).keys()]).toEqual(["src/a.test.ts"]);
+    expect(testReaders(M, "tools/new-wrapper.mjs", false).get("src/a.test.ts")).toEqual(["added under listed tools/"]);
+    expect([...testReaders(M, "src/b.ts", false).keys()]).toEqual(["src/b.test.ts"]);
   });
 });
 

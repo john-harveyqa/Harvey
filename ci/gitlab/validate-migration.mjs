@@ -158,13 +158,15 @@ const exactScripts = new Map([
     'if grep -q artifactErrors "$renovate_log"; then echo "dependency:renovate: Renovate reported artifactErrors (see the WARN block above), so a merge request may carry package.json without its lockfile (GitLab #2216); failing the job so the schedule does not read green"; exit 1; fi',
     'ci/gitlab/cgroup-memory-readout.sh oom-kills dependency:renovate',
   ]],
+  // GitLab #2375: the blocking manual gate the merge request's full pipeline waits for; it runs nothing else.
+  ["ci:ready", ['echo "ci:ready played; light:verify, light:delivery and light:site-build now run on $CI_COMMIT_SHA (GitLab #2375)"']],
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
   ["deploy:production", ["ci/gitlab/deploy-production.sh"]],
 ]);
 // Node-image jobs keep package setup privileged but execute their entire body
 // in one nonroot shell, including inherited shell state and failure status.
 for (const [name, commands] of exactScripts) {
-  if (["dependency:renovate", "macos:arm64-capability-preflight", "deploy:production"].includes(name)) continue;
+  if (["ci:ready", "dependency:renovate", "macos:arm64-capability-preflight", "deploy:production"].includes(name)) continue;
   exactScripts.set(name, ["ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n" + commands.join("\n") + "\nHARVEY_CI_SCRIPT"]);
 }
 // heavy:connected installs psql as root first (apt), before its unprivileged body: the product's
@@ -543,6 +545,15 @@ expectRejected("journey-runners loses its browser libraries", config, map, sourc
 expectRejected("semgrep fixture drift runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("semgrep fixture drift blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("semgrep fixture drift stops running the drift check", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].script = [c["schedule:semgrep-fixture-drift"].script[0].replace(/^pnpm semgrep-fixture-drift\n/m, "")]; });
+// GitLab #2375: a merge request's full pipeline waits for the blocking manual ci:ready, so cheap jobs alone never read `success`.
+for (const job of ["light:verify", "light:delivery", "light:site-build"]) {
+  expectRejected(`${job} starts on every merge-request push again`, config, map, sourceWorkflows, (c) => { c[job].needs = []; });
+}
+expectRejected("ready gate allowed to fail, so a pipeline of cheap jobs reads success", config, map, sourceWorkflows, (c) => { c["ci:ready"].rules[0].allow_failure = true; });
+expectRejected("ready gate runs by itself on push", config, map, sourceWorkflows, (c) => { delete c["ci:ready"].rules[0].when; });
+expectRejected("ready gate removed", config, map, sourceWorkflows, (c) => { delete c["ci:ready"]; });
+expectRejected("ready gate reaches main", config, map, sourceWorkflows, (c) => { c["ci:ready"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH", when: "manual", allow_failure: false }); });
+expectRejected("light:verify loses its resource group", config, map, sourceWorkflows, (c) => { delete c["light:verify"].resource_group; });
 // GitLab #1042: every job with independent gates keeps the `gate <id>` wrapper on each of them and
 // the verdict that claims them; stripping the wrappers restores the first-failure masking shape.
 for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity", "schedule:coverage-light"]) {
@@ -554,4 +565,4 @@ console.log(`GitLab migration contract valid: ${map.workflows.length} workflows 
 // GitLab #1105: say which automatic jobs a pipeline may lack and why, so their absence is read as a
 // path filter and not as a suite that ran. Every other automatic job runs on every merge-request
 // and default-branch pipeline whatever the diff touches; light:verify has no skip path.
-console.log(`Path-filtered automatic jobs (GitLab #1105), absent from a pipeline whose diff misses their domain and never a green no-op: ${pathFilteredJobs().map(({ job, paths }) => `${job} [${paths.join(", ")}]`).join("; ")}. light:verify and every other automatic job run on every merge-request and default-branch pipeline.`);
+console.log(`Path-filtered automatic jobs (GitLab #1105), absent from a pipeline whose diff misses their domain and never a green no-op: ${pathFilteredJobs().map(({ job, paths }) => `${job} [${paths.join(", ")}]`).join("; ")}. light:verify and every other automatic job run on every merge-request and default-branch pipeline. On a merge request, light:verify, light:delivery and light:site-build start only once the blocking manual ci:ready job is played (GitLab #2375).`);

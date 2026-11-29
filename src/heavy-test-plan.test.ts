@@ -79,6 +79,11 @@ function assertRunnerBudget(matrix: ReturnType<typeof shardSelectedWorkloads>): 
 }
 
 
+// A command that hands off to ANOTHER command is a wrapper, not an inventory producer: through a pnpm
+// script (#1429), or through a tools/ wrapper's `-- <command>` (GitLab #2375: tools/local-yield.mjs runs
+// `vitest run` or `pnpm verify:guarded` at background priority and produces nothing itself).
+const HANDS_OFF = /(?:^|\s)(?:pnpm\s+[A-Za-z0-9:._-]+|--\s+\S)/;
+
 function inventorySourceInputs(): string[] {
   const root = process.cwd();
   const manifest = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> };
@@ -103,7 +108,7 @@ function inventorySourceInputs(): string[] {
         const command = Object.hasOwn(manifest.scripts, node.text) ? manifest.scripts[node.text] : undefined;
         // A command that hands off to another pnpm script contributes only its WRAPPER path, which
         // is not part of the inventory closure — see the note on `delegates` below. #1429.
-        const handsOff = command !== undefined && /(?:^|\s)pnpm\s+[A-Za-z0-9:._-]+/.test(command);
+        const handsOff = command !== undefined && HANDS_OFF.test(command);
         for (const match of handsOff ? [] : (command?.matchAll(/(?:src|tools)\/[\w/.-]+\.[cm]?[jt]sx?\b/g) ?? [])) {
           if (existsSync(match[0])) pending.push(match[0]);
         }
@@ -128,7 +133,7 @@ function inventorySourceInputs(): string[] {
     // the first of these: `node tools/verify-guard.mjs pnpm verify:steps` matched the entry shape
     // (it is now the shared `verify-guard` bin, which does not) and was then required to own census workloads it has nothing to do with. Shell chaining was
     // already excluded for the same reason; delegation is the same idea through a different token.
-    const delegates = /(?:^|\s)pnpm\s+[A-Za-z0-9:._-]+/.test(command.slice(entry ? command.indexOf(entry) + entry.length : 0));
+    const delegates = HANDS_OFF.test(command.slice(entry ? command.indexOf(entry) + entry.length : 0));
     if (entry && !/(?:&&|\|\||[|;])/.test(command) && !delegates) inputs.add(entry);
   }
   return [...inputs].sort();

@@ -16,12 +16,12 @@ afterEach(() => { for (const dir of created.splice(0)) rmSync(dir, { recursive: 
  * version otherwise leaks that version into the child and the asserted URL (MEASURED 2026-11-01,
  * MR !131 pipeline 3013480365).
  */
-function cli(args: string[], env: Record<string, string> = {}): { code: number | null; stdout: string; stderr: string } {
+function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): { code: number | null; stdout: string; stderr: string } {
   const clean = { ...process.env };
   for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
   delete clean.HARVEY_TEST_DEPS_TRACE;
   delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
-  const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args], { cwd: ROOT, encoding: "utf8", env: { ...clean, ...env } });
+  const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args], { cwd, encoding: "utf8", env: { ...clean, ...env } });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -156,6 +156,45 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(cli(["--check", "run"])).toMatchObject({ code: 1, stderr: "--check takes no command, --full or --base\n" });
     expect(cli(["generate", "--base", "HEAD"])).toMatchObject({ code: 1, stderr: "--base is only valid with select or run\n" });
     expect(cli(["--bogus"])).toMatchObject({ code: 1, stderr: "unknown argument --bogus\n" });
+  });
+
+  it("`readers <path>` lists the light-suite files whose measured inputs include the path, one per line (GitLab #2375)", () => {
+    const { root, manifest } = fixtureRepo();
+    const found = cli(["readers", "data.txt", "--root", root, "--manifest", manifest], {}, root);
+    expect(found).toMatchObject({ code: 0, stdout: "a.test.ts\n" });
+    expect(found.stderr).toMatch(/1 light-suite file\(s\) read data\.txt .*\n {2}a\.test\.ts <- read at runtime/);
+    expect(cli(["readers", ".gitignore", "--root", root, "--manifest", manifest], {}, root)).toMatchObject({ code: 0, stdout: "" });
+    const missing = cli(["readers", "data.txt", "--root", root, "--manifest", join(root, "absent.json")], {}, root);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toMatch(/pnpm test-deps:fetch.*git grep -l/);
+    expect(cli(["readers", "--root", root])).toMatchObject({ code: 1, stderr: "readers takes exactly one repository path and no --check, --full or --base\n" });
+  });
+
+  // Defect review 376-R3-1: every path the manifest did not name read as a new file, so an absolute or misspelled
+  // path exited 0 with a short list that missed real readers.
+  it("`readers` gives an absolute path, or one relative to a subfolder, the same answer as the repository-relative form", () => {
+    const { root, manifest } = fixtureRepo();
+    const relativeForm = cli(["readers", "data.txt", "--root", root, "--manifest", manifest], {}, root);
+    expect(relativeForm).toMatchObject({ code: 0, stdout: "a.test.ts\n" });
+    expect(cli(["readers", join(root, "data.txt"), "--root", root, "--manifest", manifest])).toEqual(relativeForm);
+    mkdirSync(join(root, "sub"));
+    expect(cli(["readers", "../data.txt", "--root", root, "--manifest", manifest], {}, join(root, "sub"))).toEqual(relativeForm);
+  });
+
+  it("`readers` refuses a path outside the repository", () => {
+    const { root, manifest } = fixtureRepo();
+    const outside = cli(["readers", join(ROOT, "package.json"), "--root", root, "--manifest", manifest], {}, root);
+    expect(outside).toMatchObject({ code: 1, stdout: "" });
+    expect(outside.stderr).toContain("is not a path inside the repository");
+  });
+
+  it("`readers` refuses a path neither the manifest nor git knows, and answers it once the file exists", () => {
+    const { root, manifest } = fixtureRepo();
+    const typo = cli(["readers", "dta.txt", "--root", root, "--manifest", manifest], {}, root);
+    expect(typo).toMatchObject({ code: 1, stdout: "" });
+    expect(typo.stderr).toContain("dta.txt is in neither the manifest nor git's tracked and unignored files");
+    writeFileSync(join(root, "dta.txt"), "");
+    expect(cli(["readers", "dta.txt", "--root", root, "--manifest", manifest], {}, root)).toMatchObject({ code: 0, stdout: "" });
   });
 
   // GitLab #1530: a signalled `test-deps run` left its vitest workers running (PPID 1) for close to an

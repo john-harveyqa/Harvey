@@ -30,7 +30,8 @@ Execution posture
 
 Merge requests and default-branch pushes automatically run the migration-contract check, the full
 light suite, shipping HTML/PDF acceptance, disclosure/conditional-scan gates with negative controls,
-and the site build when relevant paths change. Git history is complete (GIT_DEPTH=0), Node and pnpm
+and the site build when relevant paths change; on a merge request the light suite, the acceptance
+and the site build wait for the manual ci:ready job (below, GitLab #2375). Git history is complete (GIT_DEPTH=0), Node and pnpm
 match the committed pins, and automatic Linux jobs require the owned-linux, linux, and docker
 runner tags, except ci:migration-contract, policy:disclosure-and-conditional-scans, light:site-build,
 light:runtime-freshness and schedule:freshness, which require only owned-light (GitLab #1481, #1492,
@@ -47,6 +48,44 @@ policy:disclosure-and-conditional-scans carry needs: [] (GitLab #1492) because n
 from the validate stage: they start with the pipeline instead of queueing behind
 ci:migration-contract. Merge gating is unchanged, since a pipeline succeeds only when every job
 does, and validate-migration.mjs asserts the needs shape.
+
+Merge-request pipelines start in two steps (GitLab #2375). The runners are Colima VMs on the same Mac
+that local agents run tests on, and on 2026-11-28 ten hosted checks failed on load alone, every one
+in files its change did not touch, while each review-round push started another full pipeline. A
+push to a merge request now runs only the cheap jobs: ci:migration-contract,
+policy:disclosure-and-conditional-scans and, when its paths change, light:runtime-freshness.
+light:verify, light:delivery and light:site-build need ci:ready, a blocking manual job (`when: manual`,
+`allow_failure: false`) that the supervisor plays once the reviews are clean (in the pipeline's page,
+or `glab api --method POST projects/:id/jobs/<ci:ready job id>/play`). Until it is played and every
+job after it passes, the pipeline's status is `manual`, not `success` (MEASURED 2026-11-29 on pipeline
+3128111479 once its cheap jobs had passed: ci:ready `manual`, the three gated jobs `created`, the
+pipeline `manual` with GitLab's display text "Blocked", the merge request's detailed_merge_status
+`ci_still_running`), and the project's only_allow_merge_if_pipeline_succeeds (true, MEASURED
+2026-11-28, with allow_merge_on_skipped_pipeline unset) refuses the merge, so a pipeline of cheap jobs
+alone can never make a merge request mergeable.
+The merge requirement is unchanged: a green pipeline on the head, with every job in it. A new push
+creates a new pipeline with a new unplayed ci:ready; the project's auto_cancel_pending_pipelines
+(enabled, MEASURED 2026-11-28) cancels the superseded pipeline's interruptible jobs, and every
+merge-request job is interruptible, so a stale light:verify stops instead of finishing. The need is
+optional, so main, schedules and Web/API (HARVEY_RUN_JOB) pipelines, which have no ci:ready, start
+their jobs at once exactly as before. Test selection is unchanged: light:verify still runs in a
+merge_request_event pipeline and selects against that pipeline's diff base. A Renovate merge request
+gets the same two steps; Renovate never automerges here, so a reviewer plays ci:ready as for any other.
+Tooling that watches a merge-request pipeline must read a `manual` status (shown as "Blocked") as
+"waiting for ci:ready", not as finished and not as failed. Cancelling a merge request's pipeline (for example
+to stop it competing with another) cancels its cheap jobs and its unplayed ci:ready too, and nothing
+re-creates it until the next push. To start one again without a push, create a fresh merge-request
+pipeline, `glab api -X POST projects/:id/merge_requests/<iid>/pipelines`, then play its ci:ready
+(`glab ci trigger <ci:ready job id>`).
+light:verify also carries `resource_group: light-verify`, so at most one runs in the project at a time
+whatever the runners allow (owned-linux is itself limit = 1, MEASURED 2026-11-28). The group's process
+mode is a project setting, not YAML, and defaults to unordered; newest_first lets a post-merge main
+run take the slot ahead of older merge-request runs, which the merge has already made stale under
+the semi-linear merge method. Locally, `pnpm verify` goes through tools/local-yield.mjs, which waits
+(with a printed reason and deadline) while this project has a light:verify, heavy:* or
+schedule:coverage-light job running or queued (pending, preparing, waiting_for_resource, or created
+in a pipeline with no unplayed blocking manual job, so a merge request waiting for ci:ready holds
+nothing), and runs local tests at macOS background priority; under CI it runs the command unchanged.
 
 Per-job memory budget on owned-light (GitLab #1872). The 1200m limit is the job container's own
 (cgroup v2 memory.max = 1258291200 bytes, MEASURED inside job 18243231008), and a job that reaches it

@@ -420,6 +420,40 @@ export function selectTests(
     const reason = alwaysFullReason(change.path);
     if (reason) return { kind: "full", reason: `${change.path} changed (${reason})` };
   }
+  const { files, covered } = dependents(manifest, changed);
+  const uncoveredAllowed: Array<{ path: string; reason: string }> = [];
+  for (const change of changed) {
+    if (change.status !== "D" && isSuiteTest(change.path)) {
+      if (!manifest.tests[change.path]) return { kind: "full", reason: `${change.path} is a light-suite test with no manifest row (manifest stale)` };
+      covered.add(change.path);
+      continue;
+    }
+    if (covered.has(change.path)) continue;
+    const allowed = affectsNothingReason(change.path, affectsNothing);
+    if (allowed) { uncoveredAllowed.push({ path: change.path, reason: allowed }); continue; }
+    return { kind: "full", reason: `${change.path} ${change.status === "D" ? "was removed and" : "changed and"} no light-suite test depends on it (not on the reviewed affects-nothing list)` };
+  }
+  return { kind: "selected", total: Object.keys(manifest.tests).length, files, uncoveredAllowed };
+}
+
+/**
+ * The light-suite files whose measured inputs include `path`, with why (GitLab #2375): the same edges
+ * the selection reads, without its always-FULL rules, so an executor can run exactly the readers of a
+ * toolchain file such as package.json one at a time instead of the whole suite. A path the trace
+ * never saw is a new file, so the tests that list its directory read it too. `everyChange` is false
+ * to leave out the rows that depend on every change (`repo` and `opaque` markers).
+ */
+export function testReaders(manifest: Manifest, path: string, everyChange = true): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const status = Object.hasOwn(manifest.paths, path) ? "M" : "A";
+  for (const [test, reasons] of dependents(manifest, [{ path, status }]).files) {
+    const kept = reasons.filter((reason) => everyChange || reason.path !== "*");
+    if (kept.length > 0) out.set(test, kept.map((reason) => reason.why));
+  }
+  return out;
+}
+
+function dependents(manifest: Manifest, changed: readonly ChangedPath[]): { files: Map<string, SelectionReason[]>; covered: Set<string> } {
   const files = new Map<string, SelectionReason[]>();
   const covered = new Set<string>();
   const add = (test: string, path: string, why: string): void => {
@@ -453,19 +487,7 @@ export function selectTests(
     for (const marker of row.repo) add(test, "*", `runs \`${marker}\` in the repo (every change)`);
     for (const marker of row.opaque) add(test, "*", `spawns ${marker}, an untraced reader (every change)`);
   }
-  const uncoveredAllowed: Array<{ path: string; reason: string }> = [];
-  for (const change of changed) {
-    if (change.status !== "D" && isSuiteTest(change.path)) {
-      if (!manifest.tests[change.path]) return { kind: "full", reason: `${change.path} is a light-suite test with no manifest row (manifest stale)` };
-      covered.add(change.path);
-      continue;
-    }
-    if (covered.has(change.path)) continue;
-    const allowed = affectsNothingReason(change.path, affectsNothing);
-    if (allowed) { uncoveredAllowed.push({ path: change.path, reason: allowed }); continue; }
-    return { kind: "full", reason: `${change.path} ${change.status === "D" ? "was removed and" : "changed and"} no light-suite test depends on it (not on the reviewed affects-nothing list)` };
-  }
-  return { kind: "selected", total: Object.keys(manifest.tests).length, files, uncoveredAllowed };
+  return { files, covered };
 }
 
 /** Where the base to diff against comes from, or why the run is full before any diff is read. */
