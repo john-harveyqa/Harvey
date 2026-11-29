@@ -1,0 +1,429 @@
+// GitLab #2350: a child that runs the client's own code gets an allowlisted environment, never the operator's.
+// Three parts: the builder itself; the discovery ratchet over every child_process call the audited spawn policy
+// (src/secret-spawn-policy.json, conserved against the source by src/secret-spawn-guard.test.ts) records; and the
+// journey runner's seam. The other seams are tested beside their own code (fix/verify, mutation-scan, the mutation
+// workspace runner, lighthouse-scan, the next-auth mint, the corpus package manager).
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
+import { spawnBoundedJourneyTask } from "./journey-run-exec.js";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const FAKE = "harvey-fake-engagement-token-2350";
+
+describe("clientChildEnv (GitLab #2350)", () => {
+  const parent = { PATH: "/usr/bin:/bin", HOME: "/home/operator", LANG: "en_US.UTF-8", HARVEY_FAKE_ENGAGEMENT_TOKEN: FAKE, DATABASE_URL: "postgres://op:pw@prod/db", npm_config__authToken: "npm-token", HTTPS_PROXY: "http://user:pw@proxy:8080", NODE_ENV: "production" };
+
+  it("keeps the allowlisted parent names and drops every other parent variable", () => {
+    expect({ ...clientChildEnv(parent) }).toEqual({ PATH: "/usr/bin:/bin", HOME: "/home/operator", LANG: "en_US.UTF-8" });
+  });
+
+  it("adds grants verbatim, lets a grant win over a parent value and leaves out an undefined one", () => {
+    expect({ ...clientChildEnv(parent, { DATABASE_URL: "postgres://standup/db", PATH: "/granted", TZ: undefined }) }).toEqual({ PATH: "/granted", HOME: "/home/operator", LANG: "en_US.UTF-8", DATABASE_URL: "postgres://standup/db" });
+  });
+
+  it("passes the names the operator lists, and only those", () => {
+    const env = clientChildEnv({ ...parent, [CLIENT_ENV_PASSTHROUGH]: " HTTPS_PROXY, DATABASE_URL ,," });
+    expect(env.HTTPS_PROXY).toBe(parent.HTTPS_PROXY);
+    expect(env.DATABASE_URL).toBe(parent.DATABASE_URL);
+    expect(env.HARVEY_FAKE_ENGAGEMENT_TOKEN).toBeUndefined();
+    expect(env[CLIENT_ENV_PASSTHROUGH]).toBeUndefined();
+  });
+
+  it("refuses a passthrough entry that is not a variable name", () => {
+    expect(() => clientChildEnv({ ...parent, [CLIENT_ENV_PASSTHROUGH]: "DATABASE_URL,$(id)" })).toThrow(/"\$\(id\)"/);
+  });
+
+  // src/corpus-dependency-preparation.ts builds its installs' environment from these names; the package-manager launcher
+  // cuts that environment to the allowlist, so every one of them must survive the cut.
+  it("keeps every name the corpus dependency preparation hands its installs", () => {
+    const names = ["CI", "HOME", "PATH", "TMPDIR", "COREPACK_ENV_FILE", "COREPACK_HOME", "COREPACK_DEFAULT_TO_LATEST", "COREPACK_ENABLE_PROJECT_SPEC", "COREPACK_ENABLE_STRICT", "COREPACK_ENABLE_NETWORK", "COREPACK_ENABLE_AUTO_PIN", "COREPACK_NPM_REGISTRY", "COREPACK_INTEGRITY_KEYS", "PNPM_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "LOCALAPPDATA"];
+    const source = readFileSync(join(ROOT, "src/corpus-dependency-preparation.ts"), "utf8");
+    const listed = /const SELECTOR_ENVIRONMENT = \[([^\]]*)\]/.exec(source)?.[1];
+    expect(listed, "SELECTOR_ENVIRONMENT moved; update this test").toBeDefined();
+    expect([...listed!.matchAll(/"([A-Z_]+)"/g)].map((match) => match[1]).every((name) => names.includes(name!))).toBe(true);
+    const env = clientChildEnv(Object.fromEntries(names.map((name) => [name, `value-${name}`])));
+    expect(Object.keys(env).sort()).toEqual([...names].sort());
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The discovery ratchet. Every child_process call is a row of the audited spawn policy, and the spawn guard fails until a
+// new call has one. Here every row's `path#symbol` must be classified: a child that runs client code (its environment
+// must be built by a reviewed builder, below), a wrapper whose call sites are classified by the program they start, or a
+// child that runs only Harvey's own code or a tool on client files as data. A new spawn in a new function fails until it
+// is classified. Not caught: a second spawn added inside a function already classified as Harvey-only.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Builders whose result is the whole environment of a client-code child. */
+const BUILDERS = new Set(["clientChildEnv", "knipChildEnv"]);
+
+/** The inventory (criterion 1): each child that runs client code by design, what it runs and what it is granted. */
+const CLIENT_CODE: Record<string, { runs: string; grants: string }> = {
+  "src/fix/verify.ts#runCommand.<callback:Promise:0>": { runs: "the client's verify commands (its CI steps, test and build scripts) through /bin/sh", grants: "HARVEY_CLIENT_VERIFY_COMMAND, the program itself" },
+  "src/cli/mutation-scan.ts#attemptRootScopedRun.<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker at its workspace root (its .npmrc, lifecycle scripts)", grants: "nothing" },
+  "src/cli/mutation-scan.ts#<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker into the target", grants: "nothing" },
+  "src/cli/mutation-scan.ts#runSuite": { runs: "the client's test runner (stub check)", grants: "the TZ/LANG/LC_ALL values the target declares for its suite (detectTestEnv)" },
+  "src/cli/mutation-scan.ts#runStryker": { runs: "Stryker from the client's node_modules, running its suite", grants: "the target-declared test values" },
+  "src/cli/mutation-scan.ts#runLineCoverage": { runs: "the client's test runner under coverage", grants: "the target-declared test values" },
+  "src/cli/mutation-scan.ts#compareMutantWithNativeVitest": { runs: "the client's vitest", grants: "the target-declared test values" },
+  "src/mutation-workspace-runner.ts#command": { runs: "a workspace's vitest discovery and baseline, and Harvey's mutation CLI that runs its tests", grants: "the workspace-declared test values, CI=true, and TSX_TSCONFIG_PATH for Harvey's own CLI" },
+  "src/journey-run-exec.ts#spawnBoundedJourneyTask.<callback:Promise:0>": { runs: "the client's end-to-end suite", grants: "the environment admission built (src/journey-run-admission.ts): toolchain PATH, a task TMPDIR, fixed CI/colour/locale values, HOME and browser caches, operator-approved names, the report path" },
+  "src/pentest/live-standup.ts#createLiveStandUp.runApp": { runs: "the target's start script (and, through the stand-up's sh, its install and build)", grants: "the disposable stack's app values (Supabase URL and keys, local service URLs, a forced custom-auth secret), PORT, HOSTNAME, CI" },
+  "src/pentest/prisma-standup.ts#createPrismaLiveStandUp.runApp": { runs: "the target's start script (and its install, build and Prisma CLI through sh)", grants: "the disposable database URL in every name the app reads, NEXTAUTH_SECRET, .env.example placeholders, a forced custom-auth secret, PORT, HOSTNAME, CI" },
+  "src/pentest/next-auth-session.ts#mintNextAuthSession": { runs: "node -e resolving the target's own next-auth", grants: "HARVEY_MINT_NEXTAUTH_SECRET, the signing secret" },
+  "src/cli/lighthouse-scan.ts#resolveTarget": { runs: "the target's npm build and start/preview scripts", grants: "nothing" },
+  "src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>": { runs: "the target's package manager and install (lifecycle scripts)", grants: "the caller's preparation environment cut to the allowlist, Harvey's NODE_OPTIONS preload and HARVEY_MANAGER_TRACE" },
+  "src/cli/quality-scan.ts#execKnip": { runs: "knip, which evaluates the client's configuration files (GitLab #2349)", grants: "knipChildEnv: its own PATH, HOME and TMPDIR, the locale" },
+};
+
+const CLIENT_PROGRAMS = new Set(["npm", "npx", "node", "yarn", "bun", "corepack", "pnpm"]);
+const HARVEY_TOOLS = new Set(["psql", "curl", "docker", "supabase", "lsof", "git", "bash"]);
+
+/** Wrappers that start both kinds of child: each call site is classified by the literal program it starts. */
+const WRAPPERS: Record<string, { reason: string; files: Record<string, string[]> }> = {
+  "src/pentest/live-standup.ts#createStandUpCommands.sh": {
+    reason: "the stand-ups' command runner: psql, curl, docker, supabase, lsof, git and Harvey's own pentest CLI, and the target's npm install, npm build and npx prisma",
+    files: { "src/pentest/live-standup.ts": ["Sh"], "src/pentest/prisma-standup.ts": ["Sh"], "src/pentest/app-bind.ts": ["Run"] },
+  },
+};
+
+const GIT = "git, with the client checkout as data; git's own reading of a client .git/config is GitLab #2348";
+const HARVEY_REPO = "runs in or on Harvey's own repository";
+const SCANNER = "a scanner binary reading client files as data";
+const FORGE = "a forge CLI (glab or gh) on Harvey's own tracker";
+const HARVEY_CLI = "Harvey's own CLI; the client-code children it starts are classified at their own spawn";
+const NOT_CLIENT_CODE: Record<string, string> = {
+  "src/cli/breadth-sweep.ts#runScanner": HARVEY_CLI,
+  "src/cli/corpus-drift.ts#runMutationScan": HARVEY_CLI,
+  "src/cli/corpus-m8.ts#<module>": HARVEY_CLI,
+  "src/cli/cpu-bound-child-test-support.ts#startCpuBoundedChild": "test support: starts the owned tests' own programs",
+  "src/cli/dry-run-drift.ts#changedPaths": HARVEY_REPO,
+  "src/cli/dry-run.ts#buildScratchTarget": "git in Harvey's scratch copy of its own calibration target",
+  "src/cli/dry-run.ts#generateDryRun": "git in Harvey's scratch copy of its own calibration target",
+  "src/cli/dry-run.ts#main": "a scanner --version probe",
+  "src/cli/environment-dependency-census.ts#generateInOwnProcess": HARVEY_REPO,
+  "src/cli/environment-dependency-census.ts#git": HARVEY_REPO,
+  "src/cli/epic.ts#openEditor": "the operator's own EDITOR on an operator file",
+  "src/cli/escape-rate.ts#glab": FORGE,
+  "src/cli/escape-rate.ts#mergeCount": HARVEY_REPO,
+  "src/cli/fixture-drift.ts#gitleaksDrift.<callback:requireBinary:1>": "a scanner --version probe",
+  "src/cli/fixture-drift.ts#gitleaksDrift.rerun": "Harvey's own fixture builder script",
+  "src/cli/fixture-drift.ts#jscpdDrift.<callback:requireBinary:1>": "a scanner --version probe",
+  "src/cli/fixture-drift.ts#jscpdDrift.rerun": "jscpd on Harvey's own calibration fixture",
+  "src/cli/fixture-drift.ts#knipDrift.<callback:requireBinary:1>": "a scanner --version probe",
+  "src/cli/fixture-drift.ts#knipDrift.rerun": "knip on Harvey's own synthetic seed",
+  "src/cli/fixture-drift.ts#semgrepDrift.<callback:requireBinary:1>": "a scanner --version probe",
+  "src/cli/fixture-drift.ts#semgrepDrift.rerun": "Harvey's own fixture builder script",
+  "src/cli/fixture-drift.ts#strykerDrift": "npm ci in Harvey's own calibration test-quality fixture",
+  "src/cli/fixture-drift.ts#strykerDrift.rerun": "Stryker in Harvey's own calibration test-quality fixture",
+  "src/cli/fixture-drift.ts#trufflehogDrift.<callback:requireBinary:1>": "a scanner --version probe",
+  "src/cli/genai-admission-census.ts#<module>": GIT,
+  "src/cli/genai-admission-census.ts#tallyFor": GIT,
+  "src/cli/guard-mutation-census.ts#main.<callback:Promise:0>": FORGE,
+  "src/cli/hotspot-scan.ts#buildReducedReport": GIT,
+  "src/cli/osv-fixture-drift.ts#osvVersion": "a scanner --version probe",
+  "src/cli/osv-fixture-drift.ts#runOsvScanner": "osv-scanner on Harvey's own calibration lockfile",
+  "src/cli/path-scope-census.ts#git": HARVEY_REPO,
+  "src/cli/recapture-trufflehog-fixtures.ts#<module>": "a scanner --version probe",
+  "src/cli/relay-census.ts#<module>": FORGE,
+  "src/cli/review-replay.ts#git": HARVEY_REPO,
+  "src/cli/review-replay.ts#glab": FORGE,
+  "src/cli/review-replay.ts#runReviewer.<callback:Promise:0>": "claude on a checkout of Harvey's own repository",
+  "src/cli/review-scope.ts#gitIn.<anonymous-function>": HARVEY_REPO,
+  "src/cli/secbench-tree.ts#build": "npm with Harvey-written package.json and --ignore-scripts or --package-lock-only: no client file or script",
+  "src/cli/superseded-acceptance-census.ts#<module>": FORGE,
+  "src/cli/test-deps.ts#git": HARVEY_REPO,
+  "src/cli/test-deps.ts#lightSuite": HARVEY_REPO,
+  "src/cli/validate-acceptance.ts#currentRepo": FORGE,
+  "src/cli/validate-acceptance.ts#gh": FORGE,
+  "src/cli/validate-alert-paths.ts#<module>": HARVEY_REPO,
+  "src/cli/validate-alert-paths.ts#runGh.<callback:retrying:0>": FORGE,
+  "src/cli/validate-free-recall.ts#<module>": GIT,
+  "src/cli/validate-free-recall.ts#runMechanicalTier": HARVEY_CLI,
+  "src/cli/validate-memory.ts#gitRaw": HARVEY_REPO,
+  "src/cli/validate-reasons.ts#blameLine": HARVEY_REPO,
+  "src/cli/validate-reasons.ts#branchCommits": HARVEY_REPO,
+  "src/cli/validate-reasons.ts#commitsSince": HARVEY_REPO,
+  "src/cli/validate-reasons.ts#ghOutput": FORGE,
+  "src/cli/validate-reasons.ts#runFalsifier": "falsifier programs recorded in Harvey's own repository",
+  "src/cli/validate-source-recall.ts#<module>": GIT,
+  "src/cli/validate-source-recall.ts#git": GIT,
+  "src/cli/validate-supervised-declines.ts#gh": FORGE,
+  "src/cli/validate-test-only-exports.ts#runKnip": "knip on Harvey's own repository",
+  "src/cli/verified-source-policy.ts#trackedFiles.git": GIT,
+  "src/corpus-dependency-preparation.ts#discoverKnipExecutableConfigs.<callback:Promise:0>": "Harvey's discovery script importing only knip's own modules; it reads client configuration as JSON",
+  "src/corpus-drift-relevance.ts#git": GIT,
+  "src/corpus-drift-relevance.ts#prefetchBlobs": GIT,
+  "src/corpus-mechanical-readiness.ts#currentHarnessReceipt": HARVEY_REPO,
+  "src/corpus-mechanical-readiness.ts#currentMechanicalTargetProvenanceAdapter.git": GIT,
+  "src/corpus-mechanical-readiness.ts#materializePinnedTrackedTree": GIT,
+  "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget": GIT,
+  "src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>": HARVEY_CLI,
+  "src/coverage-census.ts#git": HARVEY_REPO,
+  "src/disposable-target.ts#gitSentinel": GIT,
+  "src/disposable-target.ts#gitSentinel.flatten": GIT,
+  "src/doctrine.ts#checkoutDrift.git": HARVEY_REPO,
+  "src/doctrine.ts#supervisedFiles": HARVEY_REPO,
+  "src/environment-dependency-census-discovery.ts#readCensusSnapshot.git": HARVEY_REPO,
+  "src/fix/execute.ts#applyDiff.<callback:Promise:0>": GIT,
+  "src/fix/execute.ts#git": GIT,
+  "src/fix/gate.ts#targetCommit": GIT,
+  "src/fix/materialize-calibration.ts#git": "git in Harvey's own generated calibration worktree",
+  "src/fix/syntax-checkers.ts#runChecker": "gofmt or rustfmt parsing a client file as data",
+  "src/fix/transport.ts#defaultRunner": GIT,
+  "src/fix/verify-harness.ts#withBaselineWorktree.git": GIT,
+  "src/grouped-spawn.ts#runInOwnGroup.<callback:Promise:0>": "its only caller, src/cli/test-deps.ts, runs Harvey's own vitest",
+  "src/guard-mutation-process.ts#runGuardCommand": HARVEY_REPO,
+  "src/heavy-test-plan.mjs#main": HARVEY_REPO,
+  "src/history-publication-inspection.ts#git": GIT,
+  "src/history-publication-inspection.ts#readObjects.<callback:Promise:0>": GIT,
+  "src/history-publication-inspection.ts#scan": SCANNER,
+  "src/local-verify.ts#capture": HARVEY_REPO,
+  "src/local-verify.ts#run": HARVEY_REPO,
+  "src/probe-exec.ts#executeChild.<callback:Promise:0>": "run-audit's probe runner: every ctx.exec call starts pnpm with a Harvey script (checked below)",
+  "src/process-group-cpu.ts#processGroupCpuMs.<callback:Promise:0>": "the system ps",
+  "src/python-child.ts#runIsolatedPython": "python3 -I running Harvey's own program text",
+  "src/python-child.ts#runIsolatedPythonAsync.<callback:Promise:0>": "python3 -I running Harvey's own program text",
+  "src/review-threads.ts#createGlabApi.run": FORGE,
+  "src/scan/built-bundle-secrets.ts#runBounded.<callback:Promise:0>": SCANNER,
+  "src/scan/corpus-clone.ts#cloneAtPin": GIT,
+  "src/scan/corpus-clone.ts#cloneAtPin.git": GIT,
+  "src/scan/corpus-clone.ts#cloneAtPinCached": GIT,
+  "src/scan/corpus-clone.ts#isFreshClone": GIT,
+  "src/scan/dependencies.ts#runOsvScanner": SCANNER,
+  "src/scan/duplication.ts#runJscpd": SCANNER,
+  "src/scan/git-history-secret-gate.ts#git": "git in Harvey's own generated history fixture",
+  "src/scan/git-history-secret-gate.ts#runTruffleHogGitJson": SCANNER,
+  "src/scan/git-probe.ts#gitRepoRootStatus": GIT,
+  "src/scan/knip-calibration.ts#scoreKnipCalibration": HARVEY_CLI,
+  "src/scan/knip-sandbox.ts#detectKnipSandbox": "node -e 0 under sandbox-exec, probing the sandbox",
+  "src/scan/knip-sandbox.ts#nodeImageFiles": "node -e 0, listing the images Node loads",
+  "src/scan/mechanical-phase-cache.ts#binaryVersion": "a scanner --version probe",
+  "src/scan/mechanical-phase-cache.ts#resolveGitTree": GIT,
+  "src/scan/rule-corpus-pairing.ts#pairUnits": HARVEY_REPO,
+  "src/scan/scan-scope.ts#gitWorkTreeState": GIT,
+  "src/scan/scan-scope.ts#trackedFiles": GIT,
+  "src/scan/secrets.ts#runGitleaks": SCANNER,
+  "src/scan/secrets.ts#runTruffleHogJson": SCANNER,
+  "src/scan/semgrep-pin.ts#semgrepEngineMismatch": "a scanner --version probe",
+  "src/scan/semgrep-pin.ts#venvVersion": "a scanner --version probe",
+  "src/scan/semgrep.ts#execSemgrep": SCANNER,
+  "src/scan/semgrep.ts#execSemgrepAsync.<callback:Promise:0>": SCANNER,
+  "src/scan/semgrep.ts#fetchRegistryPack": "curl fetching a Semgrep registry pack",
+  "src/scan/semgrep.ts#validateRegistryPackConfigs": SCANNER,
+  "src/scan/supabase-splinter.ts#runSplinter": "psql running Harvey's own SQL against the stand-up database",
+  "src/trackers/fix-diff.ts#defaultRunner.<callback:Promise:0>": GIT,
+  "src/vitals-history.ts#gitText": GIT,
+  "src/vitals-history.ts#knowledgePopulations": GIT,
+  "src/vitals-history.ts#prepareVitalsRun": GIT,
+  "src/readiness-process-containment.ts#template:OBSERVER": "Harvey's own observer program text inside the readiness container",
+};
+
+interface PolicyRow { path: string; symbol: string; callKey: string }
+interface Policy { entries: PolicyRow[]; templates?: { templateKey: string }[] }
+const policy = JSON.parse(readFileSync(join(ROOT, "src/secret-spawn-policy.json"), "utf8")) as Policy;
+const CALL_KEY = /^.*:(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork):([0-9a-f]{16}):\d+$/;
+const sources = new Map<string, ts.SourceFile>();
+const sourceOf = (path: string): ts.SourceFile => {
+  let source = sources.get(path);
+  if (!source) {
+    source = ts.createSourceFile(path, readFileSync(join(ROOT, path), "utf8"), ts.ScriptTarget.Latest, true);
+    sources.set(path, source);
+  }
+  return source;
+};
+const printer = ts.createPrinter({ removeComments: true });
+const unwrap = (node: ts.Expression): ts.Expression => {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)) node = node.expression;
+  return node;
+};
+function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
+  visit(node);
+  ts.forEachChild(node, (child) => walk(child, visit));
+}
+
+/** The calls in `path` whose printed text has the spawn guard's call-key digest. */
+function callsByDigest(path: string, digest: string): ts.CallExpression[] {
+  const source = sourceOf(path), found: ts.CallExpression[] = [];
+  walk(source, (node) => {
+    if (ts.isCallExpression(node) && createHash("sha256").update(printer.printNode(ts.EmitHint.Unspecified, node, source).trim()).digest("hex").slice(0, 16) === digest) found.push(node);
+  });
+  return found;
+}
+
+/** Why `expression` is not an environment built by a reviewed builder, or undefined when it is. */
+function notBuilt(path: string, expression: ts.Expression | undefined, seen = new Set<string>()): string | undefined {
+  if (!expression) return "no env option, so the child inherits the parent's whole environment";
+  const node = unwrap(expression);
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && BUILDERS.has(node.expression.text)) {
+    const grants = node.arguments[1];
+    return grants && /\bprocess\.env\b/.test(grants.getText()) ? "a grant reads process.env" : undefined;
+  }
+  if (ts.isIdentifier(node) && !seen.has(node.text)) {
+    const declarations: ts.VariableDeclaration[] = [];
+    walk(sourceOf(path), (candidate) => { if (ts.isVariableDeclaration(candidate) && ts.isIdentifier(candidate.name) && candidate.name.text === node.text) declarations.push(candidate); });
+    if (declarations.length === 0) return `${node.text} is not a variable this file builds`;
+    for (const declaration of declarations) {
+      const reason = notBuilt(path, declaration.initializer, new Set([...seen, node.text]));
+      if (reason) return `${node.text}: ${reason}`;
+    }
+    return undefined;
+  }
+  return `env is \`${node.getText().slice(0, 80)}\`, not a call to ${[...BUILDERS].join(" or ")}`;
+}
+
+function envOption(call: ts.CallExpression): ts.Expression | undefined {
+  const options = call.arguments.slice(1).map(unwrap).find(ts.isObjectLiteralExpression);
+  const property = options?.properties.find((member) => member.name !== undefined && ts.isIdentifier(member.name) && member.name.text === "env");
+  if (property && ts.isPropertyAssignment(property)) return property.initializer;
+  if (property && ts.isShorthandPropertyAssignment(property)) return property.name;
+  return undefined;
+}
+
+/** Every call of a wrapper in `path`: a callee named `sh`, or a parameter whose declared type is one of `types`. */
+function wrapperCalls(path: string, types: string[]): ts.CallExpression[] {
+  const calls: ts.CallExpression[] = [];
+  const typedParameter = (call: ts.CallExpression, name: string): boolean => {
+    for (let node: ts.Node | undefined = call.parent; node; node = node.parent) {
+      if (ts.isFunctionLike(node) && node.parameters.some((parameter) => ts.isIdentifier(parameter.name) && parameter.name.text === name && parameter.type !== undefined && ts.isTypeReferenceNode(parameter.type) && types.includes(parameter.type.typeName.getText()))) return true;
+    }
+    return false;
+  };
+  walk(sourceOf(path), (node) => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === "sh" || typedParameter(node, node.expression.text))) calls.push(node);
+  });
+  return calls;
+}
+
+/** The first three literal argv tokens, read through a variable when every declaration of it in the file agrees. */
+function leadingArgs(path: string, args: ts.Expression | undefined): string[] {
+  const literal = (node: ts.Expression | undefined): string[] | undefined => node && ts.isArrayLiteralExpression(node) ? node.elements.slice(0, 3).map((element) => (ts.isStringLiteralLike(element) ? element.text : "")) : undefined;
+  if (!args || !ts.isIdentifier(args)) return literal(args) ?? [];
+  const found = new Set<string>();
+  walk(sourceOf(path), (node) => { if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === args.text) found.add(JSON.stringify(literal(node.initializer && unwrap(node.initializer)) ?? [])); });
+  return found.size === 1 ? JSON.parse([...found][0]!) as string[] : [];
+}
+
+function wrapperCallProblem(path: string, call: ts.CallExpression): string | undefined {
+  const at = `${path}:${sourceOf(path).getLineAndCharacterOfPosition(call.getStart()).line + 1}`;
+  const program = call.arguments[0] && unwrap(call.arguments[0]);
+  if (!program || !ts.isStringLiteralLike(program)) return `${at}: the program is not a string literal, so it cannot be classified`;
+  const leading = leadingArgs(path, call.arguments[1] && unwrap(call.arguments[1]));
+  const harveyCli = program.text === "pnpm" && leading[0] === "exec" && leading[1] === "tsx" && (leading[2] ?? "").startsWith("src/cli/");
+  if (HARVEY_TOOLS.has(program.text) || harveyCli) return undefined;
+  if (!CLIENT_PROGRAMS.has(program.text)) return `${at}: ${program.text} is neither a reviewed tool nor a client program`;
+  const problem = notBuilt(path, call.arguments[3]);
+  return problem ? `${at}: ${program.text} runs client code but ${problem}` : undefined;
+}
+
+describe("client-code children get a built environment (GitLab #2350 discovery ratchet)", () => {
+  const rows = policy.entries;
+  const keys = new Set([...rows.map((row) => `${row.path}#${row.symbol}`), ...(policy.templates ?? []).map((row) => row.templateKey)]);
+
+  it("reads a populated spawn policy", () => {
+    expect(rows.length).toBeGreaterThan(100);
+  });
+
+  it("classifies every spawn the audited policy records, and nothing it does not", () => {
+    const classified = [CLIENT_CODE, WRAPPERS, NOT_CLIENT_CODE].flatMap((table) => Object.keys(table));
+    expect(classified.length, "a key is classified twice").toBe(new Set(classified).size);
+    expect([...keys].filter((key) => !classified.includes(key)), "classify each new spawn: CLIENT_CODE, WRAPPERS or NOT_CLIENT_CODE").toEqual([]);
+    expect(classified.filter((key) => !keys.has(key)), "stale classification: no policy row has this key").toEqual([]);
+  });
+
+  it("builds the environment of every client-code spawn with a reviewed builder", () => {
+    const problems: string[] = [];
+    for (const row of rows.filter((entry) => `${entry.path}#${entry.symbol}` in CLIENT_CODE)) {
+      const digest = CALL_KEY.exec(row.callKey)?.[1];
+      const calls = digest ? callsByDigest(row.path, digest) : [];
+      if (calls.length === 0) problems.push(`${row.callKey}: no call in ${row.path} has this digest`);
+      for (const call of calls) {
+        const problem = notBuilt(row.path, envOption(call));
+        if (problem) problems.push(`${row.callKey}: ${problem}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("builds the environment of every wrapper call that starts a client program", () => {
+    const problems: string[] = [];
+    let examined = 0;
+    for (const wrapper of Object.values(WRAPPERS)) {
+      for (const [path, types] of Object.entries(wrapper.files)) {
+        const calls = wrapperCalls(path, types);
+        examined += calls.length;
+        for (const call of calls) {
+          const problem = wrapperCallProblem(path, call);
+          if (problem) problems.push(problem);
+        }
+      }
+    }
+    expect(examined, "the wrapper census went blind").toBeGreaterThan(20);
+    expect(problems).toEqual([]);
+  });
+
+  it("starts nothing but pnpm through run-audit's probe runner", () => {
+    const path = "src/audit-runners.ts";
+    const programs: string[] = [];
+    walk(sourceOf(path), (node) => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "exec" && node.expression.expression.getText() === "ctx") {
+        const program = node.arguments[0] && unwrap(node.arguments[0]);
+        programs.push(program && ts.isStringLiteralLike(program) ? program.text : program?.getText() ?? "<none>");
+      }
+    });
+    expect(programs.length).toBeGreaterThan(5);
+    expect(programs.filter((program) => program !== "pnpm")).toEqual([]);
+  });
+
+  // The ratchet's own failing direction, on the shapes it must refuse.
+  it.each([
+    ["no env option", "spawn(\"npm\", [\"test\"], { cwd: dir });", "inherits"],
+    ["a parent spread", "spawn(\"npm\", [\"test\"], { cwd: dir, env: { ...process.env, CI: \"1\" } });", "not a call to"],
+    ["a builder whose grant reads process.env", "spawn(\"npm\", [\"test\"], { env: clientChildEnv(process.env, process.env) });", "grant reads process.env"],
+    ["a variable holding a parent spread", "const env = { ...process.env }; spawn(\"npm\", [\"test\"], { env });", "env: env is"],
+  ])("refuses %s", (_shape, text, expected) => {
+    const path = `fixture-${createHash("sha256").update(text).digest("hex").slice(0, 8)}.ts`;
+    sources.set(path, ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true));
+    const call = [...(function* find(node: ts.Node): Generator<ts.CallExpression> { if (ts.isCallExpression(node) && node.expression.getText() === "spawn") yield node; for (const child of node.getChildren()) yield* find(child); })(sourceOf(path))][0]!;
+    expect(notBuilt(path, envOption(call))).toContain(expected);
+  });
+
+  it("refuses a client program started through the stand-up runner without a built environment", () => {
+    const path = "fixture-wrapper.ts";
+    sources.set(path, ts.createSourceFile(path, 'type Sh = () => void;\nfunction f(run: Sh) { sh("npm", ["run", "build"], dir); run("npx", ["prisma"], dir, { ...process.env }); run("pnpm", ["exec", "tsx", "src/cli/pentest.ts"], process.cwd(), env); sh(program, []); sh("make", []); }', ts.ScriptTarget.Latest, true));
+    const problems = wrapperCalls(path, ["Sh"]).map((call) => wrapperCallProblem(path, call));
+    expect(problems).toEqual([
+      expect.stringContaining("npm runs client code but no env option"),
+      expect.stringContaining("npx runs client code but env is"),
+      undefined,
+      expect.stringContaining("not a string literal"),
+      expect.stringContaining("make is neither"),
+    ]);
+  });
+});
+
+describe("the journey runner's child sees only the admitted environment (GitLab #2350)", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("hides a parent credential from the client's suite", async () => {
+    vi.stubEnv("HARVEY_FAKE_ENGAGEMENT_TOKEN", FAKE);
+    const cwd = mkdtempSync(join(tmpdir(), "harvey-journey-env-")); dirs.push(cwd);
+    const observed = await spawnBoundedJourneyTask({
+      bin: process.execPath,
+      args: ["-e", "process.stdout.write(`token=${process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN ?? 'hidden'} approved=${process.env.APPROVED_NAME}`)"],
+      cwd, env: { PATH: process.env.PATH ?? "", APPROVED_NAME: "approved-value" }, reportPath: null,
+    }, { timeoutMs: 30_000, killGraceMs: 1_000, retainBytes: 4_096 });
+    expect(observed.state).toBe("exited");
+    expect(observed.stdout.head.toString("utf8")).toBe("token=hidden approved=approved-value");
+  });
+});

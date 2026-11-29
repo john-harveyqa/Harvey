@@ -1194,6 +1194,24 @@ describe("mutation invocation comparison (#2139)", () => {
   });
 });
 
+// GitLab #2350: Stryker from the target's node_modules runs the client's suite, so it must not see the operator's
+// environment. The stand-in records what it can see into a file outside the target (a write inside fails the run).
+describe("mutation-scan's Stryker child sees no parent credential (GitLab #2350, child process)", () => {
+  it("hides a parent credential from the target's Stryker and keeps the target-declared test values", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "TZ=Pacific/Honolulu vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    writeFakeStrykerBinaryHonoringConfig(repo);
+    const markers = mkdtempSync(join(tmpdir(), "harvey-m8-env-")); dirs.push(markers);
+    const marker = join(markers, "stryker-env");
+    const stryker = join(repo, "node_modules", ".bin", "stryker");
+    writeFileSync(stryker, readFileSync(stryker, "utf8").replace("process.exit(0);", `fs.writeFileSync(${JSON.stringify(marker)}, \`token=\${process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN ?? "hidden"} tz=\${process.env.TZ}\`);\nprocess.exit(0);`));
+    const { status } = await runCli(repo, [], { HARVEY_FAKE_ENGAGEMENT_TOKEN: "harvey-fake-engagement-token-2350" });
+    expect(status).toBe(0);
+    expect(readFileSync(marker, "utf8")).toBe("token=hidden tz=Pacific/Honolulu");
+  });
+});
+
 // #820: the json reporter's output path is read back from the Stryker config that actually ran
 // (falling back to a glob search of cwd) instead of an unconditional hardcoded
 // reports/mutation/mutation.json — these fake stryker binaries write their report wherever the

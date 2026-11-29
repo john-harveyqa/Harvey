@@ -68,6 +68,8 @@ describe("runCommand", () => {
     expect(bad.exitCode).toBe(3);
   });
 
+  // GitLab #2350: the client's program sees its own command and the shared client-child allowlist, never a parent
+  // variable outside it. Before the fix the program printed `parent=inherited-parent-value`.
   it("keeps discovered multiline workflow programs in the environment through baseline and fixed checks", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-command-transport-")));
     const workflows = join(dir, ".github/workflows");
@@ -109,7 +111,7 @@ describe("runCommand", () => {
       expect(evidence.clientChecks).toHaveLength(1);
       for (const run of [...baseline.values(), ...evidence.clientChecks]) {
         expect(run).toMatchObject({ command, cwd: dir, exitCode: 0 });
-        expect(run.outputTail).toBe(`${literal}\ncwd=${dir}\nparent=inherited-parent-value\n`);
+        expect(run.outputTail).toBe(`${literal}\ncwd=${dir}\nparent=\n`);
       }
       expect(spawn).toHaveBeenCalledTimes(2);
       for (const result of vi.mocked(spawn).mock.results) {
@@ -122,11 +124,9 @@ describe("runCommand", () => {
         const options = typeof call[1] === "object" && !Array.isArray(call[1]) ? call[1] : call[2];
         expect(options).toEqual(expect.objectContaining({
           cwd: dir,
-          env: expect.objectContaining({
-            HARVEY_CLIENT_VERIFY_COMMAND: command,
-            HARVEY_CLIENT_TEST_PARENT: "inherited-parent-value",
-          }),
+          env: expect.objectContaining({ HARVEY_CLIENT_VERIFY_COMMAND: command, PATH: process.env.PATH }),
         }));
+        expect(Object.keys((options as { env: object }).env)).not.toContain("HARVEY_CLIENT_TEST_PARENT");
       }
       expect(process.env.HARVEY_CLIENT_VERIFY_COMMAND).toBe("stale-parent-program-must-not-run");
     } finally {

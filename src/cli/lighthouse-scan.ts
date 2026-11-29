@@ -61,6 +61,7 @@ import { join, resolve } from "node:path";
 import { Browser, detectBrowserPlatform, install as installBrowser, resolveBuildId } from "@puppeteer/browsers";
 import { launch, type LaunchedChrome, type Options as LaunchOptions } from "chrome-launcher";
 import runLighthouse from "lighthouse";
+import { clientChildEnv } from "../client-child-env.js";
 import type { Finding } from "../findings.js";
 import { lighthouseRunErrorReason, lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding, parseLighthouseFindings, serveCommand, SPILLED_BASE_DISCLOSURE, type LighthousePageResult, type LighthouseResult } from "../lighthouse.js";
 import { tryChromeCandidates, type ChromeCandidate } from "../lighthouse-chrome-candidates.js";
@@ -344,14 +345,15 @@ async function resolveTarget(): Promise<{ base: string; cleanup: () => void }> {
 
   const targetDir = resolve(targetArg!);
   console.error(`building target (npm run build) in ${targetDir} …`);
-  const build = spawnSync("npm", ["run", "build"], { cwd: targetDir, stdio: "inherit" });
+  // GitLab #2350: the build and the server run the target's own scripts, so they get the client-child allowlist.
+  const build = spawnSync("npm", ["run", "build"], { cwd: targetDir, env: clientChildEnv(process.env), stdio: "inherit" });
   if (build.status !== 0) throw new Error(`\`npm run build\` in ${targetDir} exited ${build.status ?? "with a signal"} — no servable build to audit`);
 
   // Vite has no `start` script — its build is served by `vite preview --port` (#577).
   const framework = detectTargetFramework(targetDir);
   const serve = serveCommand(framework, port);
   console.error(`starting target (${serve.label}) [framework: ${framework}] …`);
-  const server = spawn("npm", serve.args, { cwd: targetDir, stdio: "inherit" });
+  const server = spawn("npm", serve.args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: "inherit" });
   const base = `http://localhost:${port}`;
   const cleanup = () => {
     if (!server.killed) server.kill("SIGTERM");

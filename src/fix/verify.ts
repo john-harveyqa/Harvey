@@ -5,6 +5,7 @@
 // The harness runs commands itself; a subagent *claiming* green is worth nothing.
 
 import { spawn } from "node:child_process";
+import { clientChildEnv } from "../client-child-env.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
 import { environmentCredentialValues, redactSecretsTail } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
@@ -72,8 +73,9 @@ export interface VerificationEvidence {
 // was a second, private pattern list that missed most shapes the shared redactor hides (non-http userinfo, Stripe,
 // Slack, PEM and PGP blocks, passwd/pwd). The shared one already holds every rule the private list had (the http
 // userinfo and query rules, the GitHub, OpenAI-style, AWS and JWT tokens, the credential words), so nothing is kept
-// here; src/fix/verify.test.ts fails if a credential pattern list reappears under src/fix/. The client's command
-// inherits this process's environment, so it can print an engagement cookie or a database password that matches no
+// here; src/fix/verify.test.ts fails if a credential pattern list reappears under src/fix/. The client's command no
+// longer inherits this process's environment (GitLab #2350), but it can still print a value it read from a variable
+// the operator passed through or from a file, such as an engagement cookie or a database password that matches no
 // pattern: those values are hidden too, as a probe child's output is (src/audit-runners.ts, GitLab #1848).
 // GitLab #2188: only the last 50 lines are kept, and redactSecretsTail reads a bounded window of a long capture.
 function scrubbedTail(text: string, lines: number): string {
@@ -147,7 +149,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
     // group while retaining its stdout/stderr fds, and `close` then waits until that descendant
     // exits. The timer below stops waiting, closes Harvey's pipe readers, and settles the evidence
     // row itself, settling the evidence at the timer boundary (#1797).
-    const child = spawn(shell, shellArgs, { cwd, env: { ...process.env, HARVEY_CLIENT_VERIFY_COMMAND: command } });
+    const child = spawn(shell, shellArgs, { cwd, env: clientChildEnv(process.env, { HARVEY_CLIENT_VERIFY_COMMAND: command }) });
     let captured = "";
     let timedOut = false;
     let settled = false;
