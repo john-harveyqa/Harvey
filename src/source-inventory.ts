@@ -155,10 +155,12 @@ function diagnosticCauses(diagnostics: readonly TS.Diagnostic[]): ClientText {
  * What a path is to the compiler's reads:
  * - `outside`: spelled outside the boundary; read as a regular file (#2257 records whether it should be read at all);
  * - `inside`: the target's own file, read through readBytesInside;
- * - `dependency`: inside by its spelling, and the first component that leaves the boundary is a package entry,
- *   `node_modules/<name>` or `node_modules/@scope/<name>` (npm link, a `file:` dependency, a store outside the root).
- *   Read as a regular file, as main read it (GitLab !348 348-R1-1). node_modules itself, or a directory above it, is
- *   never that entry, so a node_modules linked to somewhere else is not a way to read out of the target;
+ * - `dependency`: inside by its spelling, and the first component that leaves the boundary is a dependency folder: a
+ *   package entry, `node_modules/<name>` or `node_modules/@scope/<name>` (npm link, a `file:` dependency, a store
+ *   outside the root), or a `node_modules` folder itself at any depth (a shared or cached install; operator ruling on
+ *   GitLab #2354, which narrowed !348's hold). Read as a regular file, as main read it (GitLab !348 348-R1-1). Every
+ *   `node_modules` is already a fixed dependency boundary of the inventory, so reading through one adds no product
+ *   source; a directory above it that leaves the target is not one, and stays a `link`;
  * - `link`: inside by its spelling, leaving through any other link; absent to the compiler, and the link is named;
  * - `unreadable`: inside, and the audit may not read it (GitLab #2218); absent, named by M1-UNREAD-00.
  */
@@ -214,16 +216,17 @@ function targetReads(boundary: string): TargetReads {
     }
     return undefined;
   };
-  const packageEntry = (link: string): boolean => {
+  const dependencyFolder = (link: string): boolean => {
     const parent = dirname(link);
-    return basename(parent) === "node_modules" || (basename(parent).startsWith("@") && basename(dirname(parent)) === "node_modules");
+    return basename(link) === "node_modules" || basename(parent) === "node_modules"
+      || (basename(parent).startsWith("@") && basename(dirname(parent)) === "node_modules");
   };
   const kinds = new Map<string, CompilerPathKind>();
   const classify = (path: string): CompilerPathKind => {
     let kind = kinds.get(path);
     if (kind === undefined) {
       const link = inside(path) ? escapingLink(path) : undefined;
-      kind = !inside(path) ? "outside" : link ? (packageEntry(link) ? "dependency" : "link") : unreadable(path) ? "unreadable" : "inside";
+      kind = !inside(path) ? "outside" : link ? (dependencyFolder(link) ? "dependency" : "link") : unreadable(path) ? "unreadable" : "inside";
       kinds.set(path, kind);
     }
     return kind;

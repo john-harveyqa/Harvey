@@ -13,7 +13,9 @@ import { readNamesSafe } from "./fs-walk.js";
 const registry = loadHeavyRegistry();
 const allIds = registry.workloads.map((workload) => workload.id);
 const censusOwners = ["effectiveness-registry", "effectiveness-delivery"];
-const quickScanOwners = ["quick-scan", "quick-scan-inventory", "quick-scan-workspace", "quick-scan-python", "quick-scan-data-evidence"];
+const quickScanOwners = ["quick-scan", "quick-scan-inventory", "quick-scan-inventory-boundary", "quick-scan-workspace", "quick-scan-python", "quick-scan-data-evidence"];
+// GitLab #2338: the inventory suite is two files, and no lane may carry both.
+const INVENTORY_FILES = ["src/cli/quick-scan-inventory.test.ts", "src/cli/quick-scan-inventory-boundary.test.ts"];
 const quickScanFiles = readNamesSafe("src/cli").filter((name) => /^quick-scan.*\.test\.ts$/.test(name)
   && readFileSync(`src/cli/${name}`, "utf8").includes("describe.skipIf(!MECHANICAL_BINARIES_PRESENT)")).map((name) => `src/cli/${name}`).sort();
 
@@ -198,6 +200,13 @@ describe("heavy PR impact planner", () => {
     ]);
     expect(selectHeavyWorkloads(registry, ["src/audit-report.ts"]).selected).toEqual(["run-audit", "quick-scan", "quick-scan-inventory", "mutation-scan", ...censusOwners]);
     expect(selectHeavyWorkloads(registry, ["src/health-scorecard.ts"]).selected).toEqual(["run-audit", ...quickScanOwners, ...censusOwners]);
+    // GitLab #2325: the CLI tests that pin the duplication pass's refusals and M4 rows.
+    expect(selectHeavyWorkloads(registry, ["src/scan/duplication.ts"]).selected).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "quality-scan", ...censusOwners]);
+    // 370-R1-2: the CLI tests that pin the #2354 linked-node_modules rule and the inventory's alias gaps.
+    expect(selectHeavyWorkloads(registry, ["src/source-inventory.ts"]).selected).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "mutation-scan", "quality-scan", ...censusOwners]);
+    for (const path of ["src/scan/knip-settings.ts", "src/scan/glob-spelling-bound.ts", "src/scan/knip-sandbox.ts"]) {
+      expect(selectHeavyWorkloads(registry, [path]).selected, path).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "quality-scan", ...censusOwners]);
+    }
     expect(selectHeavyWorkloads(registry, ["src/fix/schedule.ts"]).selected).toEqual([
       "fix-calibration-acceptance",
       "fix-detector-rerun",
@@ -319,17 +328,14 @@ describe("heavy PR impact planner", () => {
     expect(four.matrix.include.find((group) => group.workloadIds.includes("run-audit"))?.workloadIds).toEqual(["run-audit"]);
   });
 
-  it.each(["scoped", "full"])("isolates both long suites and conserves the four-lane %s population", (mode) => {
+  it.each(["scoped", "full"])("isolates run-audit, splits the inventory across lanes and conserves the four-lane %s population", (mode) => {
     const plan = buildHeavyPlan(registry, ["src/health-scorecard.ts", "src/corpus-cache-preflight.test.ts"], {
       maxShards: 4, ...(mode === "full" ? { forceFull: true } : {}),
     });
     expect(plan.mode).toBe(mode);
     expect(plan.matrix.include).toHaveLength(4);
-    for (const id of ["run-audit", "quick-scan-inventory"]) {
-      const lane = plan.matrix.include.find((group) => group.workloadIds.includes(id));
-      expect(lane?.workloadIds).toEqual([id]);
-      expect(lane?.gates).toEqual([]);
-    }
+    expect(plan.matrix.include.find((group) => group.workloadIds.includes("run-audit"))?.workloadIds).toEqual(["run-audit"]);
+    for (const group of plan.matrix.include) expect(group.files.filter((file) => INVENTORY_FILES.includes(file)).length, `shard ${group.shard}`).toBeLessThanOrEqual(1);
     const ids = plan.matrix.include.flatMap((group) => group.workloadIds);
     expect(ids.sort()).toEqual([...plan.selected].sort());
     expect(new Set(ids).size).toBe(plan.selected.length);
@@ -348,13 +354,13 @@ describe("heavy PR impact planner", () => {
   });
 
   it("discovers every quick-scan heavy file and routes all shared inputs to every owner", () => {
-    expect(quickScanFiles).toHaveLength(5);
+    expect(quickScanFiles).toHaveLength(6);
     assertQuickScanCoverage(registry);
     expect(HEAVY_CLI_TESTS).toEqual(expect.arrayContaining(quickScanFiles));
     expect(HEAVY_CLI_TESTS).not.toContain("src/cli/quick-scan-test-support.test.ts");
     for (const path of [
       "src/cli/quick-scan.ts", "src/quick-scan.ts", "src/health-scorecard.ts", "src/quality-scan.ts",
-      "src/cli/quick-scan-test-support.ts", "src/guard-mutation-process.ts", ...quickScanFiles,
+      "src/cli/quick-scan-test-support.ts", "src/guard-mutation-process.ts", "src/python-child.ts", ...quickScanFiles,
     ]) {
       expect(selectHeavyWorkloads(registry, [path]).selected, path).toEqual(expect.arrayContaining(quickScanOwners));
     }
@@ -498,7 +504,7 @@ describe("heavy PR impact planner", () => {
         "src/scan/supply-chain.ts", "src/unstructured-claims-baseline.ts", "targets/calibration/GROUND-TRUTH.md",
         "targets/calibration/package-lock.json",
       ],
-      selected: ["quick-scan", "quick-scan-inventory", "validate-calibration", ...censusOwners, "corpus-cache-preflight"],
+      selected: ["quick-scan", "quick-scan-inventory", "quick-scan-inventory-boundary", "validate-calibration", ...censusOwners, "corpus-cache-preflight"],
     },
     { name: "unrelated documentation", paths: ["docs/design/operator-notes.md"], selected: [] },
   ])("the shipped CLI routes $name from git into GITHUB_OUTPUT", ({ paths, selected }) => {
@@ -598,6 +604,13 @@ describe("GitLab heavy:cli shard contract", () => {
 
   it("every planned shard, plus the measured fixed job overhead, is at most 75% of the job limit", () => {
     expect(heavyShardBudgetBreaches(registry, shardHeavyTests(HEAVY_CLI_JOB.shardCount), HEAVY_CLI_JOB.limitSeconds, HEAVY_SHARD_BUDGET_FRACTION)).toEqual([]);
+  });
+
+  // GitLab #2338: the inventory suite as one file held a shard alone and still hit the job limit under load.
+  it("puts the two inventory files on different shards at the CI width", () => {
+    const shards = shardHeavyTests(HEAVY_CLI_JOB.shardCount);
+    expect(INVENTORY_FILES.every((file) => HEAVY_CLI_TESTS.includes(file))).toBe(true);
+    expect(shards.map((files) => files.filter((file) => INVENTORY_FILES.includes(file)).length).filter((count) => count > 0)).toEqual([1, 1]);
   });
 
   it("fails when a plan does not fit: fewer shards, a shorter limit, or a heavier file", () => {

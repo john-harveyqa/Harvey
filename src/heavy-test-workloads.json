@@ -98,7 +98,7 @@
     {
       "id": "quick-scan-inventory",
       "testFile": "src/cli/quick-scan-inventory.test.ts",
-      "weightSeconds": 983,
+      "weightSeconds": 539,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -125,7 +125,45 @@
         "src/audit-runners.ts",
         "src/conservation-ledger.ts",
         "src/findings.ts",
-        "src/sarif.ts"
+        "src/sarif.ts",
+        "src/scan/duplication.ts",
+        "src/source-inventory.ts",
+        "src/scan/knip-settings.ts",
+        "src/scan/glob-spelling-bound.ts",
+        "src/scan/knip-sandbox.ts"
+      ]
+    },
+    {
+      "id": "quick-scan-inventory-boundary",
+      "testFile": "src/cli/quick-scan-inventory-boundary.test.ts",
+      "weightSeconds": 544,
+      "paths": [
+        "src/cli/quick-scan.ts",
+        "src/cli/quick-scan.test.ts",
+        "src/quick-scan-dependency-rollup.ts",
+        "src/quick-scan.ts",
+        "src/quick-scan.test.ts",
+        "src/health-scorecard.ts",
+        "src/health-scorecard.test.ts",
+        "src/cli/quality-scan.ts",
+        "src/cli/quality-scan.test.ts",
+        "src/quality-scan.ts",
+        "src/clone-severity.ts",
+        "src/quality-scan.test.ts",
+        "src/diverged-clones.ts",
+        "src/diverged-clones.test.ts",
+        "src/cli/quick-scan-",
+        "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts",
+        "src/process-group-cpu.ts",
+        "src/python-child.ts",
+        "src/findings.ts",
+        "src/sarif.ts",
+        "src/scan/duplication.ts",
+        "src/source-inventory.ts",
+        "src/scan/knip-settings.ts",
+        "src/scan/glob-spelling-bound.ts",
+        "src/scan/knip-sandbox.ts"
       ]
     },
     {
@@ -244,7 +282,8 @@
         "src/audit-report.ts",
         "src/audit-runner.ts",
         "src/audit-runners.ts",
-        "src/fs-walk.ts"
+        "src/fs-walk.ts",
+        "src/source-inventory.ts"
       ]
     },
     {
@@ -268,7 +307,9 @@
         "report-template/render.mjs",
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
-        "src/scan/knip-sandbox.ts"
+        "src/scan/knip-sandbox.ts",
+        "src/scan/duplication.ts",
+        "src/source-inventory.ts"
       ]
     },
     {
@@ -776,6 +817,37 @@
         "suiteSeconds": 1278,
         "overheadSeconds": 50,
         "source": "GitLab pipeline 3090917862 (branch run 2)"
+      },
+      {
+        "id": 18459141286,
+        "shard": 1,
+        "wallSeconds": 836,
+        "suiteSeconds": 753,
+        "overheadSeconds": 83,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+      },
+      {
+        "id": 18459141287,
+        "shard": 2,
+        "wallSeconds": 1334,
+        "suiteSeconds": 1278,
+        "overheadSeconds": 56,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+      },
+      {
+        "id": 18459141288,
+        "shard": 3,
+        "wallSeconds": 1005,
+        "suiteSeconds": 948,
+        "overheadSeconds": 57,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+      },
+      {
+        "id": 18459141289,
+        "shard": 4,
+        "wallSeconds": 1294,
+        "suiteSeconds": 1241,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
       }
     ],
     "workloads": [
@@ -796,8 +868,13 @@
       },
       {
         "id": "quick-scan-inventory",
-        "observedSeconds": 982.214,
-        "jobId": 18196478422
+        "observedSeconds": 538.411,
+        "jobId": 18459141288
+      },
+      {
+        "id": "quick-scan-inventory-boundary",
+        "observedSeconds": 543.628,
+        "jobId": 18459141287
       },
       {
         "id": "quick-scan-workspace",
@@ -891,12 +968,13 @@
       "pipelines": [
         3087967560,
         3090039715,
-        3090917862
+        3090917862,
+        3127908210
       ],
-      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67,261c704bb1e5a913276ea8b2d5180d26026de831",
+      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67,261c704bb1e5a913276ea8b2d5180d26026de831,a9738fd21666a7056b61b9e3747d789a617bfed3",
       "capturedAt": "2026-11-19T20:22:23Z",
       "event": "schedule,api",
-      "method": "Each workload weightSeconds is the ceiling of the largest wall time of that test file in the sampled jobs (the 2026-11-19 nightly and two on-demand runs of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest."
+      "method": "Each workload weightSeconds is the ceiling of the largest wall time of that test file in the sampled jobs (the 2026-11-19 nightly and two on-demand runs of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest. The quick-scan-inventory and quick-scan-inventory-boundary weights (GitLab #2338, split into two files) come from the on-demand heavy run of MR !370 (pipeline 3127908210), by the same rule: each file's wall time in its job's .vitest-heavy-shard-N.json."
     }
   }
 }

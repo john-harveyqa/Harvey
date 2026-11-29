@@ -139,12 +139,10 @@ export function shardSelectedWorkloads(registry, selectedIds, maxShards = 3) {
   const count = Math.min(maxShards, selected.length);
   const bins = Array.from({ length: count }, (_, index) => ({ shard: index + 1, weight: 0, workloads: [] }));
   const ordered = [...selected].sort((a, b) => b.weightSeconds - a.weightSeconds || a.testFile.localeCompare(b.testFile));
-  // The inventory suite expanded beyond the population behind its historical scheduling sample.
-  // Give it its own lane without displacing run-audit or treating that sample as an upper bound.
-  const reserved = [
-    ...(count >= 4 ? ordered.filter((workload) => workload.id === "run-audit") : []),
-    ...(count >= 4 ? ordered.filter((workload) => workload.id === "quick-scan-inventory") : []),
-  ];
+  // run-audit keeps a lane of its own from four lanes up. The inventory suite is two files since
+  // GitLab #2338 (as one file it held a lane alone and still hit the job limit under load), and
+  // the weights spread them like any other file.
+  const reserved = count >= 4 ? ordered.filter((workload) => workload.id === "run-audit") : [];
   reserved.forEach((workload, index) => {
     bins[index].workloads.push(workload);
     bins[index].weight = Number.POSITIVE_INFINITY;
@@ -159,18 +157,14 @@ export function shardSelectedWorkloads(registry, selectedIds, maxShards = 3) {
     bins[lightest].weight += workload.weightSeconds;
   }
 
-  // With both long suites isolated, put independent scored gates on the other populated lanes.
-  // For smaller plans retain the original weighted gate assignment, including reserved run-audit.
+  // Scored gates go to the lightest lane by weight, reserved run-audit included.
   const scheduled = bins.map((bin) => ({
     ...bin,
     weight: bin.workloads.reduce((sum, workload) => sum + workload.weightSeconds, 0),
     gates: [],
   }));
-  const gateLanes = reserved.some((workload) => workload.id === "quick-scan-inventory")
-    ? scheduled.filter((bin) => !bin.workloads.some((workload) => reserved.includes(workload)))
-    : scheduled;
   for (const gate of [...registry.gates].sort((a, b) => b.weightSeconds - a.weightSeconds || a.id.localeCompare(b.id))) {
-    const lightest = gateLanes.reduce((candidate, bin) => bin.weight < candidate.weight ? bin : candidate);
+    const lightest = scheduled.reduce((candidate, bin) => bin.weight < candidate.weight ? bin : candidate);
     lightest.gates.push(gate.id);
     lightest.weight += gate.weightSeconds;
   }
@@ -196,8 +190,8 @@ export function buildHeavyPlan(registry, changedPaths, options = {}) {
     return { ...selection, matrix, digest };
   }
   // A scoped population pays one runner per useful parallel lane, not one runner per test file.
-  // Four or fewer workloads still fit in two lanes. Larger inventory selections need a fourth
-  // lane to preserve both long-suite isolations while distributing the remaining files and gates.
+  // Four or fewer workloads still fit in two lanes. Larger inventory selections take a fourth
+  // lane, so run-audit keeps its own and the two inventory files land on different ones.
   const scopedLimit = selection.selected.length === 1 ? 1 : selection.selected.length <= 4 ? 2
     : selection.selected.includes("quick-scan-inventory") ? 4 : 3;
   const plannedShards = selection.mode === "full" ? maxShards : Math.min(maxShards, scopedLimit);

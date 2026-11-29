@@ -39,11 +39,14 @@ describe("heavy CLI test sharding", () => {
     expect(withRunAudit!.length, "run-audit must share its shard at three runners").toBeGreaterThan(1);
   });
 
-  it("gives the expanded inventory its own fourth lane without displacing run-audit", () => {
+  // GitLab #2338: the inventory suite as one file held a fourth lane alone and still hit the job limit under load.
+  it("keeps run-audit alone at four runners and puts the two inventory files on different shards", () => {
     const shards = shardHeavyTests(4);
-    for (const file of ["src/cli/run-audit.test.ts", "src/cli/quick-scan-inventory.test.ts"]) {
-      expect(shards.find((shard) => shard.includes(file))).toEqual([file]);
-    }
+    expect(shards.find((shard) => shard.includes("src/cli/run-audit.test.ts"))).toEqual(["src/cli/run-audit.test.ts"]);
+    const inventory = ["src/cli/quick-scan-inventory.test.ts", "src/cli/quick-scan-inventory-boundary.test.ts"];
+    const lanes = inventory.map((file) => shards.findIndex((shard) => shard.includes(file)));
+    expect(lanes.every((lane) => lane >= 0)).toBe(true);
+    expect(lanes[0]).not.toBe(lanes[1]);
     expect(shards.flat().sort()).toEqual([...HEAVY_CLI_TESTS].sort());
     expect(shards.every((shard) => shard.length > 0)).toBe(true);
     expect(shardHeavyTests(4)).toEqual(shards);
