@@ -224,39 +224,53 @@ describe("ws GHSA-37g9-w4hg-h9qr, curated while OSV carries no record of it", ()
   });
 });
 
-// GitLab #2248: three axios advisories published 2026-11-24 (CVSS 4.0 8.3), High, no CVE id, OSV answered 404.
+// GitLab #2248 and #2387: eight axios advisories (CVSS 4.0 8.2 or 8.3), High, no CVE id, OSV answered 404.
 // Without these entries no target's OSV pass reports them and a client on an old axios is told nothing.
-describe("axios GHSA-37m8-qm4g-gxcg, GHSA-g987-ghpm-49w8 and GHSA-wwgw-vggh-5g74, curated while OSV carries no record", () => {
+describe("axios repository advisories, curated while OSV carries no record", () => {
   const ids = (v: string) => checkKnownDependencyCVEs({ axios: v }).map((f) => f.id).sort();
-  const proxy = ["DEP-GHSA-g987-ghpm-49w8", "DEP-GHSA-wwgw-vggh-5g74"];
+  const want = (...ghsas: string[]) => ghsas.map((g) => `DEP-GHSA-${g}`).sort();
+  const npm = "37m8-qm4g-gxcg", noProxy = "g987-ghpm-49w8", native = "wwgw-vggh-5g74";
+  const redirect = "96x6-9jq2-jqcp", unsub = "6746-99mh-37fc", formData = "2m9r-3c99-8x45", multipart = "hxh7-q3v4-r388", rate = "r7r7-378m-mqq3";
+  const line1 = [noProxy, native, redirect, formData, multipart, rate];
 
   it.each([
     ["0.16.2", []],
-    ["0.17.0", ["DEP-GHSA-wwgw-vggh-5g74"]],
-    ["0.19.0", proxy],
-    ["0.31.0", ["DEP-GHSA-37m8-qm4g-gxcg", ...proxy]],
-    ["0.34.0", ["DEP-GHSA-37m8-qm4g-gxcg", ...proxy]],
+    ["0.17.0", [native]],
+    ["0.19.0", [noProxy, native]],
+    ["0.25.0", [noProxy, native, redirect]],
+    ["0.27.0", [noProxy, native, redirect, multipart]],
+    ["0.28.0", [noProxy, native, redirect, formData, multipart]],
+    ["0.31.0", [npm, noProxy, native, redirect, formData, multipart]],
+    ["0.34.0", [npm, noProxy, native, redirect, formData, multipart]],
     ["0.35.0", []],
-    ["1.0.0", proxy],
-    ["1.7.2", proxy],
-    ["1.20.9", proxy],
+    ["1.0.0", line1],
+    ["1.7.5", line1],
+    ["1.7.6", [...line1, unsub]],
+    ["1.20.9", [...line1, unsub]],
     ["1.21.0", []],
   ])("axios@%s draws %j", async (version, expected) => {
-    expect(ids(version)).toEqual(expected);
+    expect(ids(version)).toEqual(want(...expected));
   });
 
   it("reaches the report at high tier with the advisory's own fix text", () => {
-    const row = checkKnownDependencyCVEs({ axios: "1.7.2" }).find((f) => f.id === "DEP-GHSA-wwgw-vggh-5g74");
-    expect(row?.precisionTier).toBe("high");
-    expect(row?.severity).toBe("High");
-    expect(row?.fix).toContain("1.21.0");
+    for (const ghsa of [native, redirect, unsub, formData, multipart, rate]) {
+      const row = checkKnownDependencyCVEs({ axios: "1.7.6" }).find((f) => f.id === `DEP-GHSA-${ghsa}`);
+      expect(row?.precisionTier).toBe("high");
+      expect(row?.severity).toBe("High");
+      expect(row?.fix).toContain("1.21.0");
+    }
   });
 
   it("restates every release line as a claim against its repository advisory", () => {
-    const lines = (advisory: string) => CURATED_CLAIMS.filter((claim) => claim.advisory === advisory);
-    expect(lines("GHSA-37m8-qm4g-gxcg").map((c) => [c.introduced, c.fixed])).toEqual([["0.31.0", "0.35.0"]]);
-    expect(lines("GHSA-g987-ghpm-49w8").map((c) => [c.introduced, c.fixed])).toEqual([["0.19.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
-    expect(lines("GHSA-wwgw-vggh-5g74").map((c) => [c.introduced, c.fixed])).toEqual([["0.17.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    const lines = (advisory: string) => CURATED_CLAIMS.filter((claim) => claim.advisory === advisory).map((c) => [c.introduced, c.fixed]);
+    expect(lines(`GHSA-${npm}`)).toEqual([["0.31.0", "0.35.0"]]);
+    expect(lines(`GHSA-${noProxy}`)).toEqual([["0.19.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    expect(lines(`GHSA-${native}`)).toEqual([["0.17.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    expect(lines(`GHSA-${redirect}`)).toEqual([["0.25.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    expect(lines(`GHSA-${unsub}`)).toEqual([["1.7.6", "1.21.0"]]);
+    expect(lines(`GHSA-${formData}`)).toEqual([["0.28.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    expect(lines(`GHSA-${multipart}`)).toEqual([["0.27.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    expect(lines(`GHSA-${rate}`)).toEqual([["1.0.0", "1.21.0"]]);
     const all = CURATED_CLAIMS.filter((claim) => claim.pkg === "axios");
     expect(all.every((claim) => claim.kept === "osv-missing" && claim.repoAdvisory?.endsWith(`/${claim.advisory}`))).toBe(true);
   });

@@ -449,6 +449,72 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     source: "https://github.com/axios/axios/security/advisories/GHSA-wwgw-vggh-5g74",
     repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-wwgw-vggh-5g74",
   },
+  // GitLab #2387: five more axios advisories published by axios/axios on 2026-11-28, no CVE id yet. Ranges are
+  // each repository advisory's own `vulnerable_version_range`, verbatim (MEASURED 2026-11-29,
+  // api.github.com/repos/axios/axios/security-advisories); all five rate high, CVSS 4.0 8.2. Kept `osv-missing`:
+  // api.osv.dev/v1/vulns/<GHSA> answered 404 for all five on 2026-11-29. Each is exploitable only under the
+  // conditions its summary states; the declared range is what Harvey can read, so the summary says what else
+  // must hold. Retire each once OSV serves it; osv-staleness fails the entry the day it does.
+  {
+    name: "axios",
+    ranges: [{ introduced: "0.25.0", fixed: "0.35.0" }, { introduced: "1.0.0", fixed: "1.21.0" }],
+    id: "GHSA-96x6-9jq2-jqcp",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Credentials forwarded to attacker-controlled subdomains (GHSA-96x6-9jq2-jqcp, CVSS 4.0 8.2): the Node HTTP adapter delegates redirects to follow-redirects, which treats a subdomain as credential-safe, so a caller-supplied `Authorization` or `Cookie` header is sent on to a strict subdomain when a trusted host redirects there. Exploitable when the app follows redirects, supplies those headers by hand, and an attacker can induce a redirect to a subdomain they control or observe. Affects axios 0.25.0 through 0.34.0 and 1.0.0 through 1.20.0.",
+    fix: "Upgrade axios to >= 1.21.0 (or >= 0.35.0 on the 0.x line). Until then do not send a hand-set `Authorization` or `Cookie` header on a request that follows redirects.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-96x6-9jq2-jqcp",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-96x6-9jq2-jqcp",
+  },
+  {
+    name: "axios",
+    ranges: [{ introduced: "1.7.6", fixed: "1.21.0" }],
+    id: "GHSA-6746-99mh-37fc",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Prototype-polluted `unsubscribe` crashes fetch signal cleanup (GHSA-6746-99mh-37fc, CVSS 4.0 8.2): with the fetch adapter and a real `AbortSignal` in `config.signal`, axios looks `unsubscribe` up through the prototype chain, so a separate prototype-pollution bug that sets `Object.prototype.unsubscribe` to a truthy non-function makes signal cleanup throw an uncaught `TypeError` that terminates a Node.js process. Affects axios 1.7.6 through 1.20.0.",
+    fix: "Upgrade axios to >= 1.21.0. Until then fix the prototype pollution itself, or avoid the fetch adapter with `config.signal`.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-6746-99mh-37fc",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-6746-99mh-37fc",
+  },
+  {
+    name: "axios",
+    ranges: [{ introduced: "0.28.0", fixed: "0.35.0" }, { introduced: "1.0.0", fixed: "1.21.0" }],
+    id: "GHSA-2m9r-3c99-8x45",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Large FormData array indices cause denial of service during JSON conversion (GHSA-2m9r-3c99-8x45, CVSS 4.0 8.2): converting an iterable `FormData` or HTML form to JSON turns a field name such as `a[1000000]` into a sparse array of that length that is then serialized synchronously with `JSON.stringify()`, blocking the event loop and exhausting CPU and memory. Exploitable when an attacker influences a field name and the effective `Content-Type` contains `application/json`. Affects axios 0.28.0 through 0.34.0 and 1.0.0 through 1.20.0.",
+    fix: "Upgrade axios to >= 1.21.0 (or >= 0.35.0 on the 0.x line). Until then reject untrusted FormData field names with large numeric path components.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-2m9r-3c99-8x45",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-2m9r-3c99-8x45",
+  },
+  {
+    name: "axios",
+    ranges: [{ introduced: "0.27.0", fixed: "0.35.0" }, { introduced: "1.0.0", fixed: "1.21.0" }],
+    id: "GHSA-hxh7-q3v4-r388",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Multipart serializer exhausts memory for unbounded array-like objects (GHSA-hxh7-q3v4-r388, CVSS 4.0 8.2): a top-level object key ending in `[]` is treated as array-like and axios trusts its numeric `length`, so a small attacker-controlled object makes the default `toFormData` visitor allocate a huge array before the request is dispatched, which no timeout or response-size limit prevents. Exploitable when an application forwards attacker-influenced object structure into an axios serializer. Affects axios 0.27.0 through 0.34.0 and 1.0.0 through 1.20.0.",
+    fix: "Upgrade axios to >= 1.21.0 (or >= 0.35.0 on the 0.x line). Until then validate the structure of any untrusted object before passing it to axios as request data.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-hxh7-q3v4-r388",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-hxh7-q3v4-r388",
+  },
+  {
+    name: "axios",
+    ranges: [{ introduced: "1.0.0", fixed: "1.21.0" }],
+    id: "GHSA-r7r7-378m-mqq3",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Rate limiting can starve the event loop below 2 bytes per second (GHSA-r7r7-378m-mqq3, CVSS 4.0 8.2): with the Node HTTP adapter and a positive `maxRate` component below 2, a chunk of 101 bytes or more is rescheduled through `process.nextTick()` without being consumed, so a malicious server (downloads) or attacker-influenced upload data stops the process serving timers and requests until it is restarted. Affects axios 1.0.0 through 1.20.0.",
+    fix: "Upgrade axios to >= 1.21.0. Until then do not configure a `maxRate` component below 2 bytes per second.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-r7r7-378m-mqq3",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-r7r7-378m-mqq3",
+  },
   // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
   // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
   // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED

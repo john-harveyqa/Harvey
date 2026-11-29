@@ -633,9 +633,15 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
     // it is the one curated row the patched manifest now draws (GROUND-TRUTH §B10: later advisories are legitimate).
     // GitLab #2248: axios@1.8.2 clears GHSA-jr5f-v2jv-69x6 but is inside the 1.x ranges of two axios advisories
     // published 2026-11-24 (fixed 1.21.0, curated because OSV had no record), so they are later advisories too.
+    // GitLab #2387: five more axios advisories published 2026-11-28 (fixed 1.21.0), all with 1.8.2 inside a 1.x range.
     expect(findings.filter((f) => f.location.startsWith(patchedLabel)).map((f) => f.id).sort()).toEqual([
+      "DEP-GHSA-2m9r-3c99-8x45#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-37g9-w4hg-h9qr#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-6746-99mh-37fc#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-96x6-9jq2-jqcp#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-g987-ghpm-49w8#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-hxh7-q3v4-r388#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-r7r7-378m-mqq3#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-wwgw-vggh-5g74#fixtures/b10-patched-deps/package.json",
     ]);
     expect(findings.filter((f) => f.location.includes("b10-patched-deps/package-lock.json")).map((f) => f.id).sort()).toEqual([

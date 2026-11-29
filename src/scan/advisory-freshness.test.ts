@@ -116,7 +116,7 @@ describe("idConventionDrift (#1527)", () => {
   // and then idConventionDrift names the CVE alias.
   it("reads the production claims' id, which is CVE-keyed today except osv-missing advisories with no CVE yet", () => {
     const ghsaKeyed = CURATED_CLAIMS.filter((c) => c.id?.startsWith("GHSA-"));
-    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-37g9-w4hg-h9qr", "GHSA-37m8-qm4g-gxcg", "GHSA-g987-ghpm-49w8", "GHSA-wwgw-vggh-5g74"]);
+    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-2m9r-3c99-8x45", "GHSA-37g9-w4hg-h9qr", "GHSA-37m8-qm4g-gxcg", "GHSA-6746-99mh-37fc", "GHSA-96x6-9jq2-jqcp", "GHSA-g987-ghpm-49w8", "GHSA-hxh7-q3v4-r388", "GHSA-r7r7-378m-mqq3", "GHSA-wwgw-vggh-5g74"]);
     expect(ghsaKeyed.every((c) => c.kept === "osv-missing")).toBe(true);
     expect(CURATED_CLAIMS.every((c) => c.id !== undefined)).toBe(true);
   });
