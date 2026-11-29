@@ -511,6 +511,51 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     expect(clone!.evidence).toMatch(/^= \[REDACTED\]; \/ export const other0 = compute\(0, "neighbour_0"\);/);
   });
 
+  // 383-S3-1, operator ruling 2026-11-29 ("One more round, fail closed"): a credential name whose value is not handled on
+  // its own line leaves the whole code clone unquoted. The verifier's four shapes printed the value at e9e6a3c76.
+  const codeTail = filler.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`).join("\n");
+  const pyTail = filler.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`).join("\n");
+  const UNHANDLED: Array<[string, string, string?]> = [
+    ["src/wrapped.ts", `export const signingKey =\n  "${MARKER}";\n${codeTail}`],
+    ["src/passphrase.ts", `const webhookPassphrase =\n  "${MARKER}";\n${codeTail}`],
+    ["src/object.ts", `const cfg = {\n  privateKey:\n    "${MARKER}",\n};\n${codeTail}`],
+    ["src/short.ts", `const password =\n  "MK5x";\n${codeTail}`],
+    // The key differs between the copies and the value is on the next line, so no name is in the clone at all.
+    ["src/keyless.ts", `export const stagingKey =\n  "${MARKER}";\n${codeTail}`, `export const prodKey =\n  "${MARKER}";\n${codeTail}`],
+    // The whole first line differs, so the clone can start at the value itself.
+    ["src/startsvalue.ts", `export const stagingSigningKey =\n  "${MARKER}";\n${codeTail}`, `let prodWebhookPassphrase =\n  "${MARKER}";\n${codeTail}`],
+    ["src/template.ts", `const password = \`\n${MARKER}\n\`;\n${codeTail}`],
+    ["src/triple.py", `PASSWORD = """\n${MARKER}\n"""\n${pyTail}`],
+    ["src/comment.ts", `// signing key: ${MARKER}\n${codeTail}`],
+  ];
+  const UNHANDLED_ROWS: Array<[string, Array<[string, string, string?]>]> = [...UNHANDLED.map((row): [string, Array<[string, string, string?]>] => [row[0], [row]]), ["every unhandled shape in one run", UNHANDLED]];
+  it.each(UNHANDLED_ROWS)("quotes no text from a code clone of %s whose credential value is not on the name's line", (_label, files) => {
+    const report = scanned(files);
+    expect(report.duplicates.filter((dup) => dup.fragment.includes(MARKER) || dup.fragment.includes("MK5x")).length).toBeGreaterThanOrEqual(files.length);
+    const findings = jscpdToFindings(report);
+    for (const dup of report.duplicates.filter((d) => d.fragment.includes(MARKER) || d.fragment.includes("MK5x"))) {
+      const clone = clonesOf(findings).find((finding) => finding.location.startsWith(`${dup.firstFile.name}:${dup.firstFile.start}-`))!;
+      expect(clone.evidence).toMatch(/^The cloned text is not quoted \(format: (typescript|python)\): it names a credential/);
+      // No text at all from this clone: neither the value nor an ordinary token next to it.
+      expect(clone.evidence).not.toContain(NEIGHBOUR);
+    }
+    for (const document of documentsOf(findings)) for (const text of [MARKER, "MK5x"]) expect(document).not.toContain(text);
+  });
+
+  // The names a line shows are given no value there (NOT_A_VALUE in src/quality-scan.ts): read as an object, typed, a
+  // declaration's own name, an import. Each row holds one shape, so a clone with it keeps its preview.
+  const GIVEN_NO_VALUE: Array<[string, string, string]> = [
+    ["a member read", "src/member.ts", `if (password.length < 8) return false;\n${codeTail}`],
+    ["a typed parameter", "src/typed.ts", `export function verify(password: string, attempts: number): boolean {\n${codeTail}`],
+    ["a declaration's name", "src/declared.ts", `export class AuthService {\n${codeTail}`],
+    ["an import", "src/imported.py", `from auth import login\n${pyTail}`],
+  ];
+  it.each(GIVEN_NO_VALUE)("keeps the preview of a code clone whose credential name is %s", (_label, path, text) => {
+    const [clone] = clonesOf(jscpdToFindings(scanned([[path, text]])));
+    expect(clone!.evidence).toMatch(/^(?!The cloned text is not quoted)/);
+    expect(clone!.evidence).toContain("neighbour_0");
+  });
+
   // 383-R2-1: a code clone that starts at a bare separator is ordinary code. These print exactly as jscpd quoted them.
   const READABLE: Array<[string, string, string]> = [
     ["src/counter.ts", "const count = useState(0);", "const total = useState(0);"],

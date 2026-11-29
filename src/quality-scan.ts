@@ -417,23 +417,80 @@ const NUMBER_KEY = /([\p{L}\p{N}_$.-]+)["']?\s*(?:=>|[:=])\s*$/u;
 // is not in the text (MEASURED: `= "<value>";` in TypeScript).
 const KEYLESS_START = /^\s*(?:=>|=(?!=)|:(?!:))/;
 
-/** A code clone's text with each literal that follows a credential name blanked. Nothing else changes. */
-function codeEvidenceText(fragment: string): string {
-  return fragment.split("\n").map((line, index) => {
-    const keyless = index === 0 && KEYLESS_START.test(line);
-    return line.replace(LITERAL, (match: string, quote: string | undefined, offset: number) => {
-      const before = line.slice(0, offset);
-      if (quote !== undefined) return keyless || credentialName(before) ? REDACTED : match;
-      const key = NUMBER_KEY.exec(before);
-      const keylessValue = keyless && /^\s*(?:=>|[:=])\s*$/.test(before);
-      return keylessValue || (key !== null && credentialName(key[1]!)) ? REDACTED : match;
-    });
-  }).join("\n");
+// 383-S3-1, operator ruling 2026-11-29 ("One more round, fail closed"): the blanking above reads one line at a time, so a
+// value on a later line than its name (a formatter-wrapped `signingKey =`, a template or triple-quoted body, a comment)
+// printed. A code clone is therefore quoted only when every credential name in it is handled on its own line: a literal
+// after it on that line was blanked, or the line shows the name is given no value there (NOT_A_VALUE). Anything else
+// leaves the whole clone unquoted, as for a data file.
+const NOT_A_VALUE: ReadonlyArray<(line: string, start: number, end: number) => boolean> = [
+  // Read as an object, not assigned: `password.length`, `credentials?.user`.
+  (line, _start, end) => /^\??\./.test(line.slice(end)),
+  // Typed, not given a value: `check(password: string)`, `privateKey?: Buffer;`. A primitive type, or a capitalised name
+  // of letters closed by type punctuation. A lowercase word (`auth: authMiddleware`) or a capitalised word ending the line
+  // (`signing key: Abc123`) could be a value, so neither counts.
+  (line, _start, end) => /^\??:\s*(?:(?:string|number|boolean|any|unknown|bigint)\b|[A-Z][A-Za-z]*(?:\[\])?\s*[,;)>|{<])/.test(line.slice(end)) && !/=(?![=>])/.test(line.slice(end)),
+  // A declaration's own name: `function checkPassword(`, `def check_password(`, `class AuthService`, `interface Credentials`.
+  (line, start) => /\b(?:function|def|fn|func|class|interface|type|enum|struct|trait)\s+$/.test(line.slice(0, start)),
+  // An import: `import { authMiddleware } from`, `from auth import login`.
+  (line) => /^\s*(?:import\b|from\s+\S+\s+import\b)/.test(line),
+];
+// After a credential name, a string body that continues below: a template literal (an odd count of backticks), a Python
+// triple quote, or a heredoc.
+const BODY_OPENER = /"""|'''|<<[~-]?(["']?)[A-Za-z_][\w]*\1/;
+const WORD = /[\p{L}\p{N}_$]+/gu;
+
+/** Where `line` names a credential: each word credentialName accepts, alone or with the word before it (`signing key`). */
+function credentialNames(line: string): Array<{ start: number; end: number }> {
+  const names: Array<{ start: number; end: number }> = [];
+  let previous: RegExpExecArray | undefined;
+  for (const word of line.matchAll(WORD)) {
+    const pair = previous && /^\s+$/.test(line.slice(previous.index + previous[0].length, word.index)) ? `${previous[0]} ${word[0]}` : undefined;
+    if (credentialName(word[0]) || (pair !== undefined && credentialName(pair))) names.push({ start: pair !== undefined && !credentialName(word[0]) ? previous!.index : word.index, end: word.index + word[0].length });
+    previous = word as RegExpExecArray;
+  }
+  return names;
 }
 
-function notQuotedEvidence(dup: JscpdDuplicate): string {
+/**
+ * A code clone's text with each literal that follows a credential name blanked, or undefined when a credential name in
+ * it is left unhandled (383-S3-1): the clone is then not quoted.
+ */
+function codeEvidenceText(fragment: string): string | undefined {
+  const lines = fragment.split("\n");
+  // A first line that is only its separator, or that starts with a literal: the clone began after a line or key that
+  // differs between the copies, so whatever named the value is not in the text.
+  if (/^\s*(?:(?:=>|:=|=|:)\s*$|(?:\b[rbfuRBFU]{1,2})?["'`\d])/.test(lines[0] ?? "")) return undefined;
+  const quoted: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    const keyless = index === 0 && KEYLESS_START.test(line);
+    const blanked: Array<{ from: number; to: number }> = [];
+    quoted.push(line.replace(LITERAL, (match: string, quote: string | undefined, offset: number) => {
+      const before = line.slice(0, offset);
+      const key = NUMBER_KEY.exec(before);
+      const keylessValue = keyless && /^\s*(?:=>|[:=])\s*$/.test(before);
+      const blank = quote !== undefined ? keyless || credentialName(before) : keylessValue || (key !== null && credentialName(key[1]!));
+      if (blank) blanked.push({ from: offset, to: offset + match.length });
+      return blank ? REDACTED : match;
+    }));
+    // A comment gives a name no value in code, so no exception applies to it.
+    const comment = /^\s*(?:\/\/|\/\*|\*|#|--|<!--)/.test(line);
+    for (const { start, end } of credentialNames(line)) {
+      // A name inside a literal this pass blanked is gone from the quote with it.
+      if (blanked.some(({ from, to }) => start >= from && end <= to)) continue;
+      const after = line.slice(end);
+      if (BODY_OPENER.test(after) || (after.split("`").length - 1) % 2 === 1) return undefined;
+      if (!blanked.some(({ from }) => from >= end) && (comment || !NOT_A_VALUE.some((rule) => rule(line, start, end)))) return undefined;
+    }
+  }
+  return quoted.join("\n");
+}
+
+function notQuotedEvidence(dup: JscpdDuplicate, code: boolean): string {
   const kind = /^[a-z0-9][a-z0-9+#.-]{0,29}$/i.test(dup.format ?? "") ? `format: ${dup.format}` : "format not named";
-  return `The cloned text is not quoted for this kind of file (${kind}). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably, so this finding identifies the clone by its two files and line ranges instead: the copies match over ${dup.lines} lines (${dup.tokens} tokens).`;
+  const why = code
+    ? `The cloned text is not quoted (${kind}): it names a credential in a way the line-by-line redaction does not cover (a value on the next line, a multi-line string or a comment), where a quote could show the credential's value`
+    : `The cloned text is not quoted for this kind of file (${kind}). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably`;
+  return `${why}, so this finding identifies the clone by its two files and line ranges instead: the copies match over ${dup.lines} lines (${dup.tokens} tokens).`;
 }
 
 // jscpd's json reporter always writes duplicates in discovery order, not
@@ -454,8 +511,10 @@ export function jscpdToFindings(report: JscpdReport): Finding[] {
     // GitLab #2330: redacted whole and before the cut, so a value the cut would shorten is still recognised. MEASURED on
     // main 933480f09: a cloned `password: <value>` YAML line printed in quality-scan's findings, the rendered report and
     // the SARIF.
-    const quoted = CODE_FORMATS.has(dup.format) ? redactSecrets(codeEvidenceText(dup.fragment)) : undefined;
-    const evidence = quoted === undefined ? notQuotedEvidence(dup)
+    const code = CODE_FORMATS.has(dup.format);
+    const text = code ? codeEvidenceText(dup.fragment) : undefined;
+    const quoted = text === undefined ? undefined : redactSecrets(text);
+    const evidence = quoted === undefined ? notQuotedEvidence(dup, code)
       : (quoted.length > FRAGMENT_PREVIEW_LEN ? `${quoted.slice(0, FRAGMENT_PREVIEW_LEN)}…` : quoted).replace(/\n/g, " / ");
     // #1095: same-file clones are scored on the same terms; only the wording differs, because
     // "extract into a shared module" is the wrong instruction for two copies inside one file and
