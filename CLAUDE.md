@@ -117,13 +117,15 @@ Report concrete defects with file and line references, prioritizing correctness,
 
 ## Verification
 
-Run the path-sensitive local gate before every push:
+Run the path-sensitive local gate before every push, unless you are a delegated sweep executor:
 
 ```bash
 pnpm verify:changed
 ```
 
 It compares against the merge base of `origin/main` (override with `HARVEY_VERIFY_BASE`). `origin/main` is now the GitLab main, so the comparison is correct. Only root operating Markdown, `docs/**/*.md`, and `.codex/agents/*.toml` take the focused path; any source, test, manifest, workflow, generated artifact, mixed, empty, or unknown change set runs `pnpm verify` with `HARVEY_TEST_SELECTION_BASE` set to that merge base, so its test step runs the light-suite files whose measured inputs changed (GitLab #1603, `src/cli/test-deps.ts`) and every other step in full.
+
+A delegated sweep executor leaves the full light suite to the hosted pipeline (GitLab #2375): it runs each test file it changed on its own with `pnpm test:file <path>`, and the non-test verify steps one by one (`.claude/agents/sweep-executor.md`, safeguard 4). A change to a manifest or shared config also runs, the same way, the light-suite files that read it: `tools/harvey-tsx src/cli/test-deps.ts readers <path>` lists them from main's test-dependency manifest (`pnpm test-deps:fetch` first when none is on disk), and `git grep -l` for the file's name stands in only when no manifest can be had. `pnpm verify` waits while this project has a hosted `light:verify` or heavy job running or queued, and runs at macOS background priority (`tools/local-yield.mjs`; `HARVEY_LOCAL_YIELD=off` skips both and says so). On a merge request the full pipeline starts when the supervisor plays its `ci:ready` job (`ci/gitlab/README.txt`).
 
 At sweep start, read `docs/runbooks/sweep-supervisor-checks.md` ("At sweep start") and run its checks: every pipeline schedule's last run, the defect-escape rate, and the review-replay cases owed for traced escapes. A bug that a merged change introduced is filed with two lines on the issue, `Introduced-by: !N` and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none` (#1922).
 
