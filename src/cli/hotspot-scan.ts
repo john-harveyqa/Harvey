@@ -460,7 +460,10 @@ if (hotspotsOutPath) {
   );
 }
 
-const usableCapture = availability.currentHealth.status === "examined" && ranked.length > 0;
+// GitLab #2320: the reduced tier never computes Vitals file health, so its currentHealth is always not-assessed BY DESIGN.
+// Gating the export on "examined" dropped the whole tier's artifact and every disclosure row; the not-assessed reason
+// travels inside the artifact (M3-AVAILABILITY-00 and `availability`) instead.
+const usableCapture = (availability.currentHealth.status === "examined" || reduced) && ranked.length > 0;
 const availabilitySummary = Object.entries(availability)
   .map(([signal, result]) => `${signal}=${result.status}/${result.unitsExamined}`)
   .join(", ");
