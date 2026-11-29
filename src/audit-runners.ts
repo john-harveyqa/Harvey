@@ -414,7 +414,7 @@ const m10CauseLine = (output: string): string | undefined => /^M10-CAUSE: ([A-Za
 // target's own Prisma CLI failed under the allowlisted environment. Quoted into the M10 row, redacted and with run
 // paths made relative, so the client report says which source produced the map and the operator learns the lever.
 const m10DataMapSources = (ctx: ExcerptContext, stderr: string): string[] =>
-  [...stderr.matchAll(/^M10-DATAMAP-SOURCE: (.+)$/gm)].map((match) => recordedReason(ctx, match[1]!.slice(0, 1000)));
+  [...stderr.matchAll(/^M10-DATAMAP-SOURCE: (.+)$/gm)].map((match) => recordedReason(ctx, match[1]!).slice(0, 1000));
 
 /** `<phrase>: <excerpt>`. An output-limited child's output is a prefix of a run that never finished,
  *  so it is not quoted. */

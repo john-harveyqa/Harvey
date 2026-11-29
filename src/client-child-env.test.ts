@@ -378,14 +378,12 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
   });
 
   it("starts nothing but pnpm through run-audit's probe runner", () => {
-    const path = "src/audit-runners.ts";
-    const programs: string[] = [];
-    walk(sourceOf(path), (node) => {
-      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "exec" && node.expression.expression.getText() === "ctx") {
-        const program = node.arguments[0] && unwrap(node.arguments[0]);
-        programs.push(program && ts.isStringLiteralLike(program) ? program.text : program?.getText() ?? "<none>");
-      }
+    const { calls, unread } = stepCalls("src/audit-runners.ts");
+    const programs = calls.filter((call) => call.expression.getText() === "ctx.exec").map((call) => {
+      const program = call.arguments[0] && unwrap(call.arguments[0]);
+      return program && ts.isStringLiteralLike(program) ? program.text : program?.getText() ?? "<none>";
     });
+    expect(unread).toEqual([]);
     expect(programs.length).toBeGreaterThan(5);
     expect(programs.filter((program) => program !== "pnpm")).toEqual([]);
   });
@@ -487,6 +485,20 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/report-pdf-acceptance.mjs#run": { calls: 1, reason: "Harvey's own report renderer, a tsx one-liner over Harvey's baseline module, and python3 running Harvey's report-pdf-inspect.py, all on Harvey's own fixture report" },
   "tools/report-pdf-acceptance.mjs#execText": { calls: 1, reason: "the system ps" },
   "tools/stryker-ts7-acceptance.mjs#<module>": { calls: 1, reason: "Harvey's own mutation-scan CLI on Harvey's own fixture" },
+};
+
+/**
+ * Calls under tools/ whose PROGRAM is not written at the call (a parameter, a variable, an element of one): wrappers,
+ * like the src/ ratchet's WRAPPERS. Each says where its program comes from; where it is a parameter, every call of the
+ * wrapper in its file must hand it one of the reviewed programs (argument `index`), so a new caller that hands it a
+ * target binary fails until reviewed. A client-code call (TOOLS_CLIENT_CODE) is held to the builder instead.
+ */
+const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string; index: number; programs: string[] } }> = {
+  "tools/funes-memory.ts#requireFunesVersion": { program: "its executable parameter", callers: { name: "requireFunesVersion", index: 1, programs: ["executable"] } },
+  "tools/funes-memory.ts#runFunes": { program: "funesExecutable(): the operator's FUNES_BIN, else funes on PATH" },
+  "tools/local-yield.mjs#runChild": { program: "the command after `--` on the yield wrapper's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["command", '["taskpolicy", "-b", ...command]'] } },
+  "tools/report-pdf-acceptance.mjs#run": { program: "its command parameter", callers: { name: "run", index: 0, programs: ["process.execPath", "python"] } },
+  "tools/report-pdf-acceptance.mjs#execText": { program: "its command parameter", callers: { name: "execText", index: 0, programs: ['"ps"'] } },
 };
 
 /** Files classified whole: every line of a shell script can start a program, and the tracer wraps child_process. */
@@ -597,6 +609,48 @@ function argvWords(call: ts.Node, argv: ts.Expression | undefined): string[] {
   return declarations.length === 1 && declarations[0]!.initializer ? literal(unwrap(declarations[0]!.initializer)) : [];
 }
 
+/**
+ * run-audit's steps in `path`: every direct `ctx.exec(...)` and `runCli(...)` call, and every reason the census refuses
+ * the file (review 384-S2-2): `exec` or `runCli` reached any other way (destructured from a context, held in a variable,
+ * handed to a helper, called on another name, indexed by a string), and, as a backstop over the comment-free code, any
+ * mention of either name that is not an identifier or string text this walk accounted for. A regular expression's own
+ * `.exec` is not a step.
+ */
+function stepCalls(path: string): { calls: ts.CallExpression[]; unread: string[] } {
+  const source = sourceOf(path);
+  const at = (node: ts.Node) => `${path}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+  const calls: ts.CallExpression[] = [], unread: string[] = [];
+  const NAMES = ["exec", "runCli"] as const;
+  const seen: Record<string, number> = { exec: 0, runCli: 0 };
+  const calledAs = (callee: ts.Node): boolean => ts.isCallExpression(callee.parent) && callee.parent.expression === callee;
+  walk(source, (node) => {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) || ts.isRegularExpressionLiteral(node)) {
+      for (const name of NAMES) seen[name]! += (node.text.match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length;
+      if (ts.isStringLiteralLike(node) && (NAMES as readonly string[]).includes(node.text) && ts.isElementAccessExpression(node.parent) && node.parent.argumentExpression === node) unread.push(`${at(node)}: ${node.text} is reached by a string index, which this census does not read`);
+      return;
+    }
+    if (!ts.isIdentifier(node) || !(NAMES as readonly string[]).includes(node.text)) return;
+    seen[node.text]!++;
+    const parent = node.parent;
+    if (node.text === "runCli") {
+      if (ts.isVariableDeclaration(parent) && parent.name === node) return;
+      if (calledAs(node)) return void calls.push(node.parent as ts.CallExpression);
+      return void unread.push(`${at(node)}: runCli is used other than as a direct call`);
+    }
+    if (ts.isPropertyAccessExpression(parent) && parent.name === node && calledAs(parent)) {
+      if (ts.isRegularExpressionLiteral(unwrap(parent.expression))) return;
+      if (parent.expression.getText() === "ctx") return void calls.push(parent.parent as ts.CallExpression);
+    }
+    unread.push(`${at(node)}: exec is reached in a shape this census does not read (only a direct ctx.exec(...) call is a step)`);
+  });
+  const code = printer.printFile(source);
+  for (const name of NAMES) {
+    const printed = (code.match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length;
+    if (printed !== seen[name]) unread.push(`${path}: ${name} appears ${printed} time(s) in the code but only ${seen[name]} where this census looked`);
+  }
+  return { calls, unread };
+}
+
 /** The relative source imports of `path`, resolved to repository paths. */
 function sourceImports(path: string): string[] {
   const resolved: string[] = [];
@@ -649,33 +703,62 @@ describe("client-code children outside src/ get a built environment (GitLab #239
     expect(problems).toEqual([]);
   });
 
+  // Round 2: a wrapper is classified once at its definition, so its callers are read here.
+  it("names the program of every call under tools/, and reads every caller of a wrapper that takes its program", () => {
+    const problems: string[] = [];
+    const wrapped = new Set<string>();
+    for (const path of files.filter((file) => SOURCE.test(file) && !(file in TOOLS_FILES))) {
+      for (const { key, call } of childProcessCalls(path).calls) {
+        const program = call.arguments[0] && unwrap(call.arguments[0]);
+        if (program && (ts.isStringLiteralLike(program) || program.getText() === "process.execPath")) continue;
+        if (key in TOOLS_CLIENT_CODE) continue;
+        if (!(key in TOOLS_WRAPPERS)) { problems.push(`${key}: its program is \`${program?.getText() ?? "<none>"}\`, not written at the call; classify it in TOOLS_WRAPPERS`); continue; }
+        wrapped.add(key);
+      }
+    }
+    for (const [key, { callers }] of Object.entries(TOOLS_WRAPPERS)) {
+      if (!wrapped.has(key)) problems.push(`${key}: stale TOOLS_WRAPPERS row`);
+      if (!callers) continue;
+      const path = key.split("#")[0]!;
+      let seen = 0;
+      walk(sourceOf(path), (node) => {
+        if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== callers.name) return;
+        seen++;
+        const program = node.arguments[callers.index]?.getText() ?? "<none>";
+        if (!callers.programs.includes(program)) problems.push(`${path}:${sourceOf(path).getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${callers.name} is handed the program \`${program}\`, which TOOLS_WRAPPERS does not list for ${key}`);
+      });
+      if (seen === 0) problems.push(`${key}: no call of ${callers.name} in ${path}; the caller census went blind`);
+    }
+    expect(problems).toEqual([]);
+  });
+
   it("runs only code under src/ and tools/, or code that starts no program, from run-audit's own steps", () => {
     const scripts = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts;
-    const entries = new Set(["src/cli/run-audit.ts"]), problems: string[] = [];
+    const entries = new Set(["src/cli/run-audit.ts"]);
+    const { calls, unread } = stepCalls("src/audit-runners.ts");
+    const problems = [...unread];
     let steps = 0;
-    walk(sourceOf("src/audit-runners.ts"), (node) => {
-      if (!ts.isCallExpression(node)) return;
+    for (const node of calls) {
       const callee = node.expression.getText();
-      if (callee !== "ctx.exec" && callee !== "runCli") return;
       // runCli's own body hands on the script its callers name; each runCli call is read below instead.
-      if (callee === "ctx.exec" && enclosingSymbol(node) === "runCli") return;
+      if (callee === "ctx.exec" && enclosingSymbol(node) === "runCli") continue;
       steps++;
       const at = `src/audit-runners.ts:${sourceOf("src/audit-runners.ts").getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
       const words = callee === "runCli"
         ? [node.arguments[1] && ts.isStringLiteralLike(node.arguments[1]) ? node.arguments[1].text : ""]
         : argvWords(node, node.arguments[1]);
       const [first, second, third] = words.filter((word) => !word.startsWith("--"));
-      if (first === "exec" && second === "tsx" && third?.startsWith("src/")) { entries.add(third); return; }
-      if (first === undefined || first === "") return void problems.push(`${at}: the script ${callee} runs is not a literal this census can read; spell its argv as an array literal or a const holding one`);
+      if (first === "exec" && second === "tsx" && third?.startsWith("src/")) { entries.add(third); continue; }
+      if (first === undefined || first === "") { problems.push(`${at}: the script ${callee} runs is not a literal this census can read; spell its argv as an array literal or a const holding one`); continue; }
       const script = scripts[first];
-      if (!script) return void problems.push(`${at}: pnpm ${first} is not a package.json script`);
+      if (!script) { problems.push(`${at}: pnpm ${first} is not a package.json script`); continue; }
       const operands = script.split(/\s+/).filter((word) => existsSync(join(ROOT, word)));
       if (operands.length === 0) problems.push(`${at}: pnpm ${first} runs \`${script}\`, which names no file this test can read`);
       for (const operand of operands) {
         if (SOURCE.test(operand)) entries.add(operand);
         else if (!(operand in TOOLS_FILES)) problems.push(`${at}: pnpm ${first} runs ${operand}, which is neither source nor classified in TOOLS_FILES`);
       }
-    });
+    }
     expect(steps, "the run-audit step census went blind").toBeGreaterThan(10);
     expect([...entries]).toEqual(expect.arrayContaining(["tools/pii-classify.mjs", "src/cli/grade-journeys.ts"]));
     const reached = new Set<string>(), queue = [...entries];
@@ -685,7 +768,8 @@ describe("client-code children outside src/ get a built environment (GitLab #239
       reached.add(path);
       queue.push(...sourceImports(path));
     }
-    const outside = [...reached].filter((path) => !path.startsWith("src/") && !path.startsWith("tools/"));    for (const path of outside) if (STARTS_PROGRAMS.test(readFileSync(join(ROOT, path), "utf8"))) problems.push(`${path}: run-audit loads it and it can start a program, but no spawn census covers it`);
+    const outside = [...reached].filter((path) => !path.startsWith("src/") && !path.startsWith("tools/"));
+    for (const path of outside) if (STARTS_PROGRAMS.test(readFileSync(join(ROOT, path), "utf8"))) problems.push(`${path}: run-audit loads it and it can start a program, but no spawn census covers it`);
     expect(reached.size, "the import walk went blind").toBeGreaterThan(100);
     expect(problems).toEqual([]);
   });
@@ -746,6 +830,53 @@ describe("client-code children outside src/ get a built environment (GitLab #239
     const words: string[][] = [];
     walk(sourceOf(path), (node) => { if (ts.isCallExpression(node) && node.expression.getText() === "ctx.exec") words.push(argvWords(node, node.arguments[1])); });
     expect(words).toEqual([["--silent", "quick-scan", ""], ["grade-journeys", "", "--out", ""], [], [], ["", "x"]]);
+  });
+
+  // Review 384-S2-2: each shape sits beside one read ctx.exec call; before the review only `ctx.exec(...)` and
+  // `runCli(...)` call text was selected, so every other shape here passed in silence.
+  it("refuses every way of reaching a step's exec but a direct ctx.exec call", () => {
+    const path = "fixture-step-shapes.ts";
+    sources.set(path, ts.createSourceFile(path, [
+      'function read(ctx) { return ctx.exec("pnpm", ["quick-scan"]); }',
+      'function destructured(ctx) { const { exec } = ctx; return exec("pnpm", ["x"]); }',
+      'function aliased(ctx) { const run = ctx.exec; return run("pnpm", ["x"]); }',
+      "function passed(ctx) { return step(ctx.exec); }",
+      'function renamed(context) { return context.exec("pnpm", ["x"]); }',
+      'function indexed(ctx) { return ctx["exec"]("pnpm", ["x"]); }',
+      "const viaCli = runCli;",
+      "const cause = /M10/.exec(out);",
+    ].join("\n"), ts.ScriptTarget.Latest, true));
+    const { calls, unread } = stepCalls(path);
+    expect(calls.map((call) => sourceOf(path).getLineAndCharacterOfPosition(call.getStart()).line + 1)).toEqual([1]);
+    expect(unread).toEqual([
+      expect.stringContaining(":2: exec is reached in a shape"),
+      expect.stringContaining(":2: exec is reached in a shape"),
+      expect.stringContaining(":3: exec is reached in a shape"),
+      expect.stringContaining(":4: exec is reached in a shape"),
+      expect.stringContaining(":5: exec is reached in a shape"),
+      expect.stringContaining(":6: exec is reached by a string index"),
+      expect.stringContaining(":7: runCli is used other than as a direct call"),
+    ]);
+  });
+
+  // The probes live in src/audit-runners.ts. A file that takes a RunContext elsewhere could run a step this census never
+  // reads, so each one is reviewed here and only the probes file may call a context's exec.
+  it("reads steps only where run-audit's probes live, and reviews every other file that takes a RunContext", () => {
+    const RUN_CONTEXT_FILES: Record<string, string> = {
+      "src/audit-runners.ts": "the probes: every step is read by stepCalls",
+      "src/audit-runner.ts": "declares RunContext and runs the registry",
+      "src/cli/run-audit.ts": "builds run-audit's context; its exec is probeExec with the run's receipt",
+      "src/cli/validate-conservation.ts": "builds the calibration gate's context with probeExec",
+      "src/audit-pass-artifact.ts": "reads a context's pass-artifact fields, never its exec",
+      "src/dynamic-validate.ts": "names RunContext.exec in a comment",
+      "src/probe-exec.ts": "the exec implementation itself",
+    };
+    const found = readRecursiveSafe(join(ROOT, "src")).map((file) => `src/${file}`)
+      .filter((path) => SOURCE.test(path) && !/\.test\.[cm]?[jt]sx?$/.test(path) && !/(?:^|\/)(?:__tests__|__fixtures__|node_modules)\//.test(path))
+      .filter((path) => readFileSync(join(ROOT, path), "utf8").includes("RunContext"));
+    expect(found.sort()).toEqual(Object.keys(RUN_CONTEXT_FILES).sort());
+    const elsewhere = found.filter((path) => path !== "src/audit-runners.ts").flatMap((path) => stepCalls(path).calls.map((call) => `${path}: ${call.getText().slice(0, 60)}`));
+    expect(elsewhere).toEqual([]);
   });
 });
 
