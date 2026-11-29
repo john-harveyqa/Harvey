@@ -2200,7 +2200,7 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
     expect(connections).toBe(0);
     const reduced = findings.find((finding) => finding.id === "M5-98")?.evidence ?? "";
     // The probe is live: on a sandboxed host it ran and reports every denial in the operator's log; without a sandbox it
-    // never ran. Its text never reaches the client row.
+    // never ran. Its failure text is not copied into the M5-98 row.
     expect(text).not.toContain("P2349");
     if (sandboxed) expect(log).toContain("P2349 t=absent w=EPERM r=EPERM n=EPERM");
     else expect(reduced).toContain("no sandbox: ");
@@ -2276,9 +2276,10 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
     expect(text).not.toContain("dyld");
   }, 240_000);
 
-  // 373-S1-2 (GitLab #2371): the sandbox does not stop a configuration reading another process's command line, so what
-  // knip prints never reaches a client row. The planted configuration has the reviewer's shape: it throws, or prints to
-  // stdout, a marker with paths outside the target.
+  // 373-S1-2 (GitLab #2371): the sandbox does not stop a configuration reading another process's command line. knip's
+  // stderr and failure text never reach an M5-98 or M5-00 row; its report still becomes findings, and the configuration
+  // can write it (GitLab #2371). The planted configuration has the reviewer's shape: it throws, or prints a marker with
+  // paths outside the target to stdout where it is not a valid report.
   it.each([
     ["throws", "throw new Error(leak);"],
     ["prints to the report stream", "process.stdout.write(leak); export default {};"],
