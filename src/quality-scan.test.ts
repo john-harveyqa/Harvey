@@ -455,8 +455,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   }
 
   // Several formats in one run as well as each alone: the redaction is per clone, never remembered across them.
-  it.each([...FORMATS.map(([path, text]) => [path, [[path, text]]] as const), ["every format in one run", FORMATS] as const])("quotes no credential from a cloned %s, in the findings, the rendered report or the SARIF", (_label, files) => {
-    const report = scanned([...files]);
+  const ROWS: Array<[string, Array<[string, string]>]> = [...FORMATS.map(([path, text]): [string, Array<[string, string]>] => [path, [[path, text]]]), ["every format in one run", FORMATS]];
+  it.each(ROWS)("quotes no credential from a cloned %s, in the findings, the rendered report or the SARIF", (_label, files) => {
+    const report = scanned(files);
     const findings = jscpdToFindings(report);
     const clones = findings.filter((finding) => finding.title.startsWith("Duplicated code"));
     expect(clones).toHaveLength(files.length);
@@ -474,7 +475,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   it("leaves the duplication measurement as it was: percentage, line counts and file pairs", () => {
     const report = scanned(FORMATS);
     const unredacted: JscpdReport = { ...report, duplicates: report.duplicates.map((dup) => ({ ...dup, fragment: "no credential here" })) };
-    const withoutEvidence = (list: ReturnType<typeof jscpdToFindings>) => list.map(({ evidence: _evidence, ...rest }) => rest);
+    const withoutEvidence = (list: ReturnType<typeof jscpdToFindings>) => list.map((finding) => ({ ...finding, evidence: "" }));
     expect(withoutEvidence(jscpdToFindings(report))).toEqual(withoutEvidence(jscpdToFindings(unredacted)));
     expect(duplicationSummary(report)).toEqual(duplicationSummary(unredacted));
     expect(duplicationSummary(report).duplicatedLines).toBeGreaterThan(0);
