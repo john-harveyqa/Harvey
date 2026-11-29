@@ -45,7 +45,7 @@ import type { Finding } from "../findings.js";
 import { writePassArtifact } from "../audit-pass-artifact.js";
 import { checkUnassessedAliases, checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import type { UnassessedAlias } from "../scan/scan-scope.js";
-import { buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
+import { buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, m3DisclosureLine, M3_DISCLOSURE_ROW_IDS, M3_EXPORT_NOT_PRODUCED_EXIT, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
 import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding, type PreparedVitalsRun, type VitalsHistoryBinding } from "../vitals-history.js";
 
 // #808: the vitals version src/hotspot-scan.ts's VitalsReport shape is verified against (#94/#369).
@@ -468,6 +468,16 @@ const availabilitySummary = Object.entries(availability)
   .map(([signal, result]) => `${signal}=${result.status}/${result.unitsExamined}`)
   .join(", ");
 
+// GitLab #2388, operator ruling 2026-11-29: an export that was asked for (--out or --artifacts-dir) and that a capture
+// ranking nothing leaves unwritten fails the run, exit M3_EXPORT_NOT_PRODUCED_EXIT (3: 1 is this CLI's other runtime failures, 2 a usage error), and leaves any earlier file alone.
+// The reasons go to stderr, which is all a non-zero exit hands the M3 runner (src/probe-exec.ts keeps stderr over stdout).
+// Without a requested export the same lines stay on stdout and the run exits 0.
+const exportMissed = !usableCapture && ranked.length === 0 && Boolean(outPath || artifactsDirPath);
+const say = exportMissed ? console.error : console.log;
+if (!usableCapture) {
+  for (const row of findings.filter((finding) => (M3_DISCLOSURE_ROW_IDS as readonly string[]).includes(finding.id))) say(m3DisclosureLine(row));
+}
+
 if (outPath && usableCapture) {
   const partialReasons: string[] = [];
   if (reduced) partialReasons.push("vitals plugin unavailable — reduced M3 tier: churn×complexity ranking only, no coupling/knowledge-risk/AI-provenance");
@@ -497,8 +507,8 @@ if (outPath && usableCapture) {
   }
   console.log(`\nM3 artifact → ${outPath} — merge \`findings\` (and \`crossReferenced.findings\`) into the engagement findings.json for report-template/`);
 } else if (outPath) {
-  console.log(`\n⚠ M3 EMPTY CAPTURE: ${ranked.length} current files ranked; retained any existing M3 artifact at ${outPath}`);
-  console.log(`  Current signal availability: ${availabilitySummary}`);
+  say(`\n⚠ M3 EMPTY CAPTURE: ${ranked.length} current files ranked; retained any existing M3 artifact at ${outPath}`);
+  say(`  Current signal availability: ${availabilitySummary}`);
 }
 
 if (artifactsDirPath && usableCapture) {
@@ -507,7 +517,11 @@ if (artifactsDirPath && usableCapture) {
   const path = writePassArtifact(artifactsDirPath, passArtifact);
   console.log(`\nM3 pass artifact → ${path} (run-audit --artifacts-dir ${artifactsDirPath} derives M3 ran from it)`);
 } else if (artifactsDirPath) {
-  console.log(`\n⚠ M3 EMPTY CAPTURE: retained any existing M3 pass artifact in ${artifactsDirPath}`);
+  say(`\n⚠ M3 EMPTY CAPTURE: retained any existing M3 pass artifact in ${artifactsDirPath}`);
 }
 
 prepared?.cleanup();
+if (exportMissed) {
+  console.error(`✗ M3 export NOT produced: the capture ranked 0 files, so ${[outPath, artifactsDirPath].filter(Boolean).join(" and ")} ${outPath && artifactsDirPath ? "were" : "was"} not written; an earlier file there is untouched. Exiting ${M3_EXPORT_NOT_PRODUCED_EXIT}.`);
+  process.exit(M3_EXPORT_NOT_PRODUCED_EXIT);
+}

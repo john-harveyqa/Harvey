@@ -30,6 +30,7 @@ import type { Finding } from "./findings.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
+import { M3_EXPORT_NOT_PRODUCED_EXIT, parseM3DisclosureLines } from "./hotspot-scan.js";
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
@@ -1085,11 +1086,16 @@ const m3: ModuleRunner = {
     // #530: surface the pass artifact's top-K ranking so the cross-module enrichment (#515) fires
     // in the common vitals-off-PATH flow too, not only when M3 was captured in-process.
     const pass = findFreshPass(ctx, "M3");
-    if (ok && ranked === 0 && /M3 hotspot table/.test(output)) {
+    // GitLab #2388: asked for --out and given nothing to rank, the CLI exits M3_EXPORT_NOT_PRODUCED_EXIT and writes only stderr (the table header is on
+    // stdout, so `ranked` is unread then); that exit status is the same measured empty attempt.
+    const emptyFailure = !ok && receipt?.outcome.state === "exited" && receipt.outcome.exitCode === M3_EXPORT_NOT_PRODUCED_EXIT;
+    if ((ok && ranked === 0 && /M3 hotspot table/.test(output)) || emptyFailure) {
       const currentAvailability = output.match(/Current signal availability: ([^\n]+)/)?.[1];
+      // GitLab #2388: the CLI states the unreadable-path and link rows it built when it ranks nothing (it writes no artifact then).
+      const disclosed = parseM3DisclosureLines(output);
       return {
         kind: "not-assessed",
-        reason: withRejectedPass(`the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}`, pass.fresh ? undefined : pass.reason),
+        reason: withRejectedPass(`the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}${disclosed.length ? `; ${disclosed.join("; ")}` : ""}`, pass.fresh ? undefined : pass.reason),
         provenance: "MEASURED",
         falsifier: command,
       };
