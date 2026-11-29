@@ -46138,7 +46138,7 @@
       "startLine": 14,
       "highlight": 16,
       "lines": [
-        "// any signed-in user can delete any account. Its exact boundary near-miss is",
+        "// denies on currentUser (GitLab #2281), so any caller can delete any account. Its near-miss is",
         "// actions-owner-compared.ts (this shape WITH the guard).",
         "export async function deleteAccount(input: unknown) {",
         "  const currentUser = await getCurrentUser();",
@@ -68965,7 +68965,7 @@
       "startLine": 14,
       "highlight": 16,
       "lines": [
-        "// any signed-in user can delete any account. Its exact boundary near-miss is",
+        "// denies on currentUser (GitLab #2281), so any caller can delete any account. Its near-miss is",
         "// actions-owner-compared.ts (this shape WITH the guard).",
         "export async function deleteAccount(input: unknown) {",
         "  const currentUser = await getCurrentUser();",

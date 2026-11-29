@@ -9,9 +9,9 @@ const UpdateRoleSchema = z.object({
   role: z.string(),
 });
 
-// Modelled on proposit's user-actions.ts (#221): the action authenticates the caller and
-// even validates its input, but the row it updates is chosen by the CLIENT-supplied userId.
-// A well-formed uuid belonging to someone else passes both the session check and the schema.
+// Modelled on proposit's user-actions.ts (#221): the action reads the caller's session and
+// even validates its input, but the row it updates is chosen by the CLIENT-supplied userId,
+// and nothing denies on the read (GitLab #2281): any well-formed uuid passes the schema.
 export async function updateMemberRole(input: unknown) {
   const currentUser = await getCurrentUser();
   const { userId, role } = UpdateRoleSchema.parse(input);

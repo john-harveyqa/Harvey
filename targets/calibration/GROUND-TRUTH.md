@@ -2260,12 +2260,14 @@ finding for that action is SUBSUMED (one code defect, one finding). Entries in
 
 | id | location | detection | tier |
 |---|---|---|---|
-| P-AUTHN-CLIENT-OWNER | `app/actions-owner.ts` | `detectClientSuppliedOwnerId` — `updateProfileName()` authenticates and schema-validates, then `.eq("user_id", userId)` with the client's `userId` instead of the session's | review |
+| P-AUTHN-CLIENT-OWNER | `app/actions-owner.ts` | `detectClientSuppliedOwnerId` — `updateProfileName()` reads the session and schema-validates, then `.eq("user_id", userId)` with the client's `userId` instead of the session's | review |
 | P-AUTHN-CLIENT-OWNER-DELETE | `app/actions-delete.ts` | same detector, a second real instance exercising the DELETE verb and the `account_id` ownership column (#427 parity — two positives across different mutation-verb/column surfaces) | review |
+| P-AUTHN-READ-UNDENIED-UPDATE | `app/actions-owner.ts` | `detectServerActionAuthAndValidation` (GitLab #2281, operator ruling 2026-11-27) — the same action binds `currentUser` and never denies on it, so a caller with no session reaches the write: "writes data without denying a caller who has no session" | review |
+| P-AUTHN-READ-UNDENIED-DELETE | `app/actions-delete.ts` | same, the DELETE-verb parity row | review |
 | P-SVC-NOAUTH-BARE-ID | `app/actions-svc-bareid.ts` | #465 bare-id shape — no auth, service-role client, `.eq("id", userId)` with the client's `userId` (proposit's `updateUserProfileAction`); subsumes the generic missing-auth finding | review |
 | P-SVC-NOAUTH-INSERT-OWNER | `app/actions-svc-insert.ts` | #465 INSERT-value shape — no auth, service-role client, `.insert({ user_id: userId })` (proposit's `acceptInvitationAction`); subsumes the generic missing-auth finding | review |
-| N-AUTHN-SESSION-OWNER | `app/actions-owner-session.ts` | negative — identical shape, but the `.eq("user_id", …)` value reads off `currentUser.id` (session-bound), so `collectSessionBoundNames` clears it | — |
-| N-AUTHN-OWNER-COMPARED | `app/actions-owner-compared.ts` | negative — the client-supplied `accountId` IS used in `.eq()`, but `currentUser.id !== accountId` throws first; `hasOwnershipComparison` clears it | — |
+| N-AUTHN-SESSION-OWNER | `app/actions-owner-session.ts` | negative — identical shape, but the `.eq("user_id", …)` value reads off `currentUser.id` (session-bound), so `collectSessionBoundNames` clears it; the data-write check is silent too, because that property read throws for an absent caller inside the write's own builder chain, before the query is sent (GitLab #2281) | — |
+| N-AUTHN-OWNER-COMPARED | `app/actions-owner-compared.ts` | negative — the client-supplied `accountId` IS used in `.eq()`, but `!currentUser \|\| currentUser.id !== accountId` throws first; `hasOwnershipComparison` clears it, and that throw is the denial the data-write check needs (GitLab #2281) | — |
 | N-RLS-CLIENT-BARE-ID | `app/actions-rls-bareid.ts` | negative — same no-auth + bare `.eq("id", …)` syntax as P-SVC-NOAUTH-BARE-ID but on the plain RLS client (proposit's `updateOrganisationLogo`); the widened shape stays silent, the generic missing-auth finding fires unsubsumed | — |
 | N-SVC-INSERT-SESSION-OWNER | `app/actions-svc-insert-session.ts` | negative — same service-role insert shape but `user_id: user.id` reads off the session; also pins `INSERT_OWNER_COLUMN`'s boundary (the client-chosen `organisation_id` is a container column, not an owner-identity column) | — |
 

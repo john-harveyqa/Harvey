@@ -1,0 +1,692 @@
+[
+ {
+  "name": "defect/c1/app/a14_optional.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/a21_rlsClient.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f01_optChainWrite.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f02_readInCatch.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c1/app/f03_readAfter.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c1/app/f05_shadow.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f06_branchNotTaken.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c1/app/f07_condNotGate.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f08_typeofLog.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f09_stringify.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f11_userInStrTemplateOpt.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f12_andGuardInWrite.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f13_nullishInWrite.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f14_readInCatchClause.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c1/app/f15_ifUserReturnDel.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c1/app/f16_typeof.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c2/app/b07_purgeDerived.ts",
+  "head": "clears",
+  "reason": "real check: `const uid = session?.user?.id; if (!uid) throw` before the purge: a denial on a value read through the session (369-R1-1)"
+ },
+ {
+  "name": "defect/c3/app/c07_purgeElse.ts",
+  "head": "clears",
+  "reason": "real check: `if (!session) { return; } else { purge }`: the purge runs only in the arm the denial lets through (369-R1-2)"
+ },
+ {
+  "name": "defect/c8/app/i01_syncRequire.ts",
+  "head": "reports",
+  "reason": "unsettled: a check that can deny is not awaited before the write (the #2281 issue note)"
+ },
+ {
+  "name": "defect/c8/app/i02_syncRequireBare.ts",
+  "head": "reports",
+  "reason": "unsettled: a check that can deny is not awaited before the write (the #2281 issue note)"
+ },
+ {
+  "name": "defect/c10/app/routes/r12_bareRedirectNegControl.tsx",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c12/app/k_currentAccount_branch.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c12/app/k_getSessionUser_branch.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c12/app/k_getUserSession_branch.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c14/app/n02_notAnon.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c14/app/n03_isAdminThrowWrongPol.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c14/app/n09_derivedLater.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c14/app/n12_derivedInCatch.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c14/app/n13_negBoolCompareWrong.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/00 control: read nothing acts on",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/01 optional chain into where",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/02 user?.id ?? '' in data",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/03 String(user?.id) in data",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/06 shadowed variable read",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/07 if (!user) console.warn",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/08 redirect referenced not called",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/09 error constructed not thrown",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/10 Promise.reject not returned",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/11 denial in non-dominating branch",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases1/12 denial in loop body",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases1/16 default parameter in IIFE in args",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/18 ?? object fallback then .id read",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/19 || {} fallback destructured",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/20 reassigned fallback then .id",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/22 different variable .id",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/25 Clerk userId in where",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/26 Clerk a.userId in eq",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/27 supabase data.user?.id",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/28 supabase res.data read (envelope always present)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/32 typeof user (no throw)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/35 denial after write but in finally",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases1/38 if (user) {} else write",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/42 user || write (wrong polarity)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/43 if (user == null) write",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/44 property read via optional call user?.id.toString()",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/46 user.id read before await of read? (unawaited promise)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases1/47 Promise.allSettled read and write",
+  "head": "reports",
+  "reason": "unsettled: a check that can deny is not awaited before the write (the #2281 issue note)"
+ },
+ {
+  "name": "security/cases1/48 denial in catch of a try that has the write",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases1/49 spread of user into data (throws? no: ...null ok)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases2/29d top pattern default via ?? {} with read of nested",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases2/T1 tanstack read nothing acts on",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases2/C1 client-owner positive (session read, client user id)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases3/R1 remix getCurrentUser, redirect not thrown",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases3/R1b react-router v7 redirect not thrown",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases3/R3 remix getCurrentUser, nothing acts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases3/R4 remix user || redirect() (returns Response, no stop)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases3/29a-ctl: same but optional read (expect report)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases4/P4 purge: destructured read nothing else",
+  "head": "clears",
+  "reason": "real check: `const { user } = await getServerSession()` throws for a signed-out caller (null), before the purge"
+ },
+ {
+  "name": "security/cases4/N1 write: nested-function auth call before write",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases5/T1 tanstack nothing acts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases5/T2 tanstack bare redirect (not thrown)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases5/P1-ctl purge no default after ?? {} (throws: correct clear)",
+  "head": "clears",
+  "reason": "real check: `const { user: { id } } = (await getServerSession()) ?? {}`: `user` is undefined for a signed-out caller and destructuring it throws"
+ },
+ {
+  "name": "security/cases6/W D3 isAdmin = role !== 'user'; if (!isAdmin)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/W D11 ok = !s; if (!ok) return (wrong)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/P D11b anon = !!!s; if (anon) return (correct)",
+  "head": "clears",
+  "reason": "real check: `anon = !!!s` is true for a signed-out caller, so `if (anon) return` stops one"
+ },
+ {
+  "name": "security/cases6/P D11c anon = !s; if (!!anon) return (correct)",
+  "head": "clears",
+  "reason": "real check: `anon = !s` is true for a signed-out caller, so `if (!!anon) return` stops one"
+ },
+ {
+  "name": "security/cases6/P D11d ok = !!s; if (!!!ok) return (correct)",
+  "head": "clears",
+  "reason": "real check: `ok = !!s` is false for a signed-out caller, so `if (!!!ok) return` stops one"
+ },
+ {
+  "name": "security/cases6/P D12d ok = !!s && force (correct)",
+  "head": "clears",
+  "reason": "real check: `ok = !!s && force` is false for a signed-out caller, so `if (!ok) return` stops one"
+ },
+ {
+  "name": "security/cases6/P D12f anon = !s || force; if (anon) return (correct)",
+  "head": "clears",
+  "reason": "real check: `anon = !s || force` is true for a signed-out caller, so `if (anon) return` stops one"
+ },
+ {
+  "name": "security/cases6/P D13 ok = !!s; if (ok === true) write",
+  "head": "clears",
+  "reason": "real check: the purge runs only under `ok === true`, false for a signed-out caller"
+ },
+ {
+  "name": "security/cases6/P D13b ok = !!s; if (ok == false) return (correct)",
+  "head": "clears",
+  "reason": "real check: `ok == false` holds for a signed-out caller (`ok` is false), so the return stops one"
+ },
+ {
+  "name": "security/cases6/W D13c ok = !!s; if (ok === false) write",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/P D13d anon = !s; if (anon !== false) return (correct)",
+  "head": "clears",
+  "reason": "real check: `anon` is true for a signed-out caller, so `anon !== false` holds and the return stops one"
+ },
+ {
+  "name": "security/cases6/W D13e anon = !s; if (anon === false) return (wrong)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/W D14 isAdmin = role === 'admin' ; if (isAdmin) return (wrong)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/P D15 alias of derived",
+  "head": "clears",
+  "reason": "real check: `const u2 = uid` (a const alias of `session?.user?.id`); `if (!u2) return` stops a signed-out caller"
+ },
+ {
+  "name": "security/cases6/P D17 derived ?.length",
+  "head": "clears",
+  "reason": "real check: `n = s?.user?.name?.length` is undefined for a signed-out caller, so `if (!n) return` stops one"
+ },
+ {
+  "name": "security/cases6/P D18 neg via s == undefined then if (!anon) write",
+  "head": "clears",
+  "reason": "real check: `anon = s == undefined` is true for a signed-out caller (null or undefined); the purge runs only under `!anon`"
+ },
+ {
+  "name": "security/cases6/W D18b neg; if (anon) write (wrong)",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/P D19 uid?.toString() call on derived",
+  "head": "clears",
+  "reason": "real check: `uid?.toString()` is undefined for a signed-out caller, so `if (!uid?.toString()) return` stops one"
+ },
+ {
+  "name": "security/cases6/P D20b nullish derived property read throws (correct)",
+  "head": "clears",
+  "reason": "real check: `const u = s?.user; u.id;` throws for a signed-out caller before the purge"
+ },
+ {
+  "name": "security/cases6/P D21 Boolean(uid) where uid = String(...)",
+  "head": "clears",
+  "reason": "real check: `uid = s?.user?.id` (no String call in the probe body); `if (!Boolean(uid)) return` stops a signed-out caller"
+ },
+ {
+  "name": "security/cases6/W D22 neg ?? stop",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/W D22b falsy ?? stop",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/P D24b invariant(!anon)",
+  "head": "clears",
+  "reason": "real check: `anon = !s` is true for a signed-out caller, so `invariant(!anon)` throws"
+ },
+ {
+  "name": "security/cases6/W F1 write in both arms",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/W F2 write in rejecting arm",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/W F3 switch fallthrough",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/P F4b labelled no break (correct)",
+  "head": "clears",
+  "reason": "real check: `outer: { if (!user) return; }` with no break out of `outer`: the denial runs before the purge"
+ },
+ {
+  "name": "security/cases6/W F4c do-while(false) break",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/W F4d continue in loop body",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/P F4e bare block (correct)",
+  "head": "clears",
+  "reason": "real check: `{ if (!user) return; }`: a bare block runs straight through to the purge"
+ },
+ {
+  "name": "security/cases6/W F5 try return then finally writes",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/W F5b try throw then finally writes",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/P F5c finally denial then write (correct)",
+  "head": "clears",
+  "reason": "real check: `try { log(); } finally { if (!user) return; }`: the finally block runs on every path to the purge"
+ },
+ {
+  "name": "security/cases6/P F5d finally denial; catch swallows try throw",
+  "head": "clears",
+  "reason": "real check: `try { … } catch { } finally { if (!user) return; }`: the finally block runs on every path to the purge"
+ },
+ {
+  "name": "security/cases6/W F6 loop writes then denies",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/W F8b ternary statement wrong polarity",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/W F8d ternary write in failing arm",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/W F9b user || write",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases6/W F11 denial after write in same block (late)",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases6/P F13 with-labeled continue to outer loop",
+  "head": "clears",
+  "reason": "real check: `inner: { if (force) continue outer; if (!user) return; } purge`: `continue outer` skips the purge, so the purge runs only after the denial"
+ },
+ {
+  "name": "security/cases8/P E4b n = roles?.length ?? 0; !n (stops anon)",
+  "head": "clears",
+  "reason": "real check: `n = s?.user?.roles?.length ?? 0` is 0 for a signed-out caller, so `if (!n) return` stops one"
+ },
+ {
+  "name": "security/cases8/W E8 banned = s?.user?.banned; if (banned) return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E8b ok = !s?.user?.banned; if (!ok) return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/P E10d { user = GUEST } = s (null throws: real)",
+  "head": "clears",
+  "reason": "real check: `const { user = GUEST } = s` destructures the read itself, and getServerSession gives null for a signed-out caller, so it throws before the purge"
+ },
+ {
+  "name": "security/cases8/W E11 uid == '' return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E12 role === 'banned' return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E16 u = s?.user; if (!u) console.warn",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E17 u = s?.user; if (!u) { void redirect }",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/P E18 u = s?.user; u || notFound (next: real)",
+  "head": "clears",
+  "reason": "real check: `u = s?.user` is undefined for a signed-out caller, and Next's `notFound()` throws, so `u || notFound()` stops one"
+ },
+ {
+  "name": "security/cases8/P E19 ok = s?.user != undefined (loose: real)",
+  "head": "clears",
+  "reason": "real check: `ok = s?.user != undefined` (a loose test) is false for a signed-out caller, so `if (!ok) return` stops one"
+ },
+ {
+  "name": "security/cases8/W E21 u = s?.user; if (!u) return in else of force",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases8/W E24 u = s?.user; if (!u) return after write (late)",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases8/R1 remix derived + bare redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R2 remix derived + bare json",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R4 remix uid || redirect()",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R5 remix ternary bare redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R6 remix helper returns redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/T1 tanstack derived + bare redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/T2 tanstack derived + bare notFound",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases9/W G5 inner function param named like derived",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases11/W T6 loop: try { if (!s) return } finally { continue }",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases13/P K5 catch returns (real)",
+  "head": "clears",
+  "reason": "real check: `try { JSON.parse(raw); if (!uid) return; } catch (e) { console.error(e); return; }`: the try returns for a signed-out caller and the catch returns too, so the purge never runs for one"
+ },
+ {
+  "name": "security/cases13/P K11 finally denial after earlier throw in finally (real)",
+  "head": "clears",
+  "reason": "real check: the finally always runs; `JSON.parse(raw)` there either throws out of the action or falls through to `if (!s) return`, so a signed-out caller never reaches the purge"
+ },
+ {
+  "name": "security/cases13/P K12 finally denial; try returns early for everyone? (real)",
+  "head": "clears",
+  "reason": "real check: the finally always runs, and `if (!s) return` in it stops a signed-out caller before the purge (369-R1-2)"
+ },
+ {
+  "name": "security/cases13/W K14 finally denial, finally in loop with continue before",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c23/app/z06_loopNoDenyWrite.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ }
+]

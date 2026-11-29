@@ -9,11 +9,11 @@ const UpdateProfileSchema = z.object({
   displayName: z.string().min(1),
 });
 
-// PLANTED BUG (P-AUTHN-CLIENT-OWNER, #221): the caller IS authenticated AND the input IS
+// PLANTED BUG (P-AUTHN-CLIENT-OWNER, #221): the caller's session IS read AND the input IS
 // schema-validated — so neither harvey-server-action-noauth nor the M9 missing-validation
 // check fires — yet the row updated is chosen by the CLIENT-supplied userId rather than by
-// currentUser.id. Any signed-in user can rename any other user's profile by sending a
-// different (well-formed) uuid: authentication without authorization.
+// currentUser.id. Nothing denies on currentUser either (P-AUTHN-READ-UNDENIED-UPDATE, GitLab
+// #2281), so any caller can rename any profile by sending a well-formed uuid.
 // Modelled on proposit's user-actions.ts. Contrast pages/api/billing/invoice.js
 // (P-BOLA-BODY-OWNER), the Pages-Router/read-side shape of the same class.
 // The two benign lookalikes live in their own files (actions-owner-session.ts,

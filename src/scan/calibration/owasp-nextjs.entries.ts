@@ -468,7 +468,7 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     location: "src/owasp-nextjs/actions/revalidate-action-compare-client.ts",
     match: ["before its caller check runs"],
     expectedTier: "review",
-    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-1): `if ((await getServerSession())?.user?.id === ownerId) revalidateTag(tag)` with `ownerId` a parameter. An anonymous caller who omits it gets undefined === undefined and the purge runs. Reported at origin/main f1ded855 and silent at the !356 round-1 head a3bb93e2, whose comparison rule accepted any non-nullish operand; the purge check now counts a comparison as proof of a caller only against a literal (presence in src/detectors/app-router.ts).",
+    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-1): `if ((await getServerSession())?.user?.id === ownerId) revalidateTag(tag)` with `ownerId` a parameter. An anonymous caller who omits it gets undefined === undefined and the purge runs. Reported at origin/main f1ded855 and silent at the !356 round-1 head a3bb93e2, whose comparison rule accepted any non-nullish operand; the purge check now counts a comparison as proof of a caller only against a literal (presence in src/detectors/app-router.ts). GitLab #2281 (369-R2-1): the comparison is with a client value, a test this pass does not classify, so the finding keeps main's title, 'before its caller check runs', with evidence saying the pass cannot tell whether what the action does with the read stops a caller who has none.",
   },
   {
     id: "P-OWASP-NEXTJS-REVALIDATE-ACTION-SUPABASE-ENVELOPE",
@@ -477,9 +477,9 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     cls: "Server Action that guards a purge on the truthiness of supabase getUser()'s data envelope",
     module: "M9",
     location: "src/owasp-nextjs/actions/revalidate-action-supabase-envelope.ts",
-    match: ["before its caller check runs"],
+    match: ["without denying a caller who has no session"],
     expectedTier: "review",
-    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-1): `const { data } = await supabase.auth.getUser(); if (data) revalidateTag(tag)`. Per the documented supabase-js API (read, not run live), getUser() resolves to `{ data: { user }, error }` for a signed-out caller, so `data` is always truthy. Silent at origin/main f1ded855 and at the round-1 head a3bb93e2; the purge check now reads supabase getUser()/getSession() and Clerk auth() as envelope readers whose caller is `data.user` / `data.session` / `userId` (envelopeOf).",
+    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-1): `const { data } = await supabase.auth.getUser(); if (data) revalidateTag(tag)`. Per the documented supabase-js API (read, not run live), getUser() resolves to `{ data: { user }, error }` for a signed-out caller, so `data` is always truthy. Silent at origin/main f1ded855 and at the round-1 head a3bb93e2; the purge check now reads supabase getUser()/getSession() and Clerk auth() as envelope readers whose caller is `data.user` / `data.session` / `userId` (envelopeOf). GitLab #2281 (369-S1-3): nothing in the action denies on the read, so no caller check runs later either; the finding is titled 'purges a cache tag the client supplies without denying a caller who has no session' instead of 'before its caller check runs', and this row's match key moved with it.",
   },
   {
     id: "P-OWASP-NEXTJS-REVALIDATE-ACTION-WRONG-POLARITY",
@@ -488,9 +488,9 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     cls: "Server Action whose session denial throws only for a signed-in non-admin, so an anonymous caller reaches the purge",
     module: "M9",
     location: "src/owasp-nextjs/actions/revalidate-action-wrong-polarity.ts",
-    match: ["before its caller check runs"],
+    match: ["without denying a caller who has no session"],
     expectedTier: "review",
-    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-2): `if (session && session.user.role !== \"admin\") throw …; revalidateTag(tag)`. A null session skips the throw. Silent at origin/main f1ded855 and at the round-1 head a3bb93e2, which credited any branch on the session that could throw; the purge check now credits a stopping branch only when an absent caller takes it (absence/presence in src/detectors/app-router.ts).",
+    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-2): `if (session && session.user.role !== \"admin\") throw …; revalidateTag(tag)`. A null session skips the throw. Silent at origin/main f1ded855 and at the round-1 head a3bb93e2, which credited any branch on the session that could throw; the purge check now credits a stopping branch only when an absent caller takes it (absence/presence in src/detectors/app-router.ts). GitLab #2281 (369-S1-3): nothing in the action denies on the read, so no caller check runs later either; the finding is titled 'purges a cache tag the client supplies without denying a caller who has no session' instead of 'before its caller check runs', and this row's match key moved with it.",
   },
   {
     id: "N-OWASP-NEXTJS-ACTION-WRITE-IN-AUTH-WRAPPER",
