@@ -13,12 +13,14 @@ workflow:
     # other schedule is inert.
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
-    # project setting auto_cancel_pending_pipelines cancels a pipeline when a newer one is created
-    # on the same ref, and a job that has not started counts as interruptible whatever its
-    # `interruptible:` says, so on a busy day every merge to main cancelled a scheduled pipeline
-    # still waiting for the single owned-linux runner: no job ran and no failure alert fired. The
-    # `auto_cancel` below is read from the OLD pipeline when the newer one arrives. Merge-request
-    # and push pipelines keep the default so a stale run still yields to a newer one. The api rule
+    # project setting auto_cancel_pending_pipelines is disabled since 2026-11-29 (operator ruling,
+    # #1740). These rules stay as a guard in case it is enabled again: the setting cancels a
+    # pipeline when a newer one is created on the same ref, and a job that has not started counts
+    # as interruptible whatever its `interruptible:` says, so on a busy day every merge to main
+    # cancelled a scheduled pipeline still waiting for the single owned-linux runner: no job ran
+    # and no failure alert fired. The `auto_cancel` below is read from the OLD pipeline when the
+    # newer one arrives. Merge-request and push pipelines carry no such rule; with the setting
+    # disabled a stale run finishes unless it is cancelled by hand. The api rule
     # sits before the default-branch rule because an API pipeline on main also has CI_COMMIT_BRANCH.
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
       auto_cancel:
@@ -188,8 +190,9 @@ light:verify:
       optional: true
   # GitLab #2375: one light:verify at a time across the project, whatever the runners' own limits
   # (owned-linux is also limit = 1 today, MEASURED 2026-11-28). The group's process mode is a project
-  # setting, not YAML; set to newest_first, a post-merge main run takes the slot ahead of older
-  # merge-request runs still waiting, which a merge has made stale anyway (ci/gitlab/README.txt).
+  # setting, not YAML; set to newest_ready_first (GitLab #2389), the newest job that is ready takes
+  # the slot, so a post-merge main run goes ahead of older merge-request runs still waiting
+  # (ci/gitlab/README.txt).
   resource_group: light-verify
   # GitLab #2145: main's traced run ended once with exit 137 and the log said nothing else. This job runs on
   # the owned-linux runner, whose job container holds 3 GiB (runner config `memory = "3g"`), not on the

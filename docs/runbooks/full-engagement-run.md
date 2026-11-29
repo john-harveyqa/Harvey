@@ -347,7 +347,13 @@ runs under it; one that doesn't gets a config scaffolded for its detected runner
 `--install` — an implicit install runs the target's package lifecycle scripts, so this needs
 explicit operator consent, never a default (open follow-up: the orchestrator's own M8 probe
 cannot yet pass `--install` through, #523 — run `mutation-scan` directly for the full pass, as
-above). A scoped run (covering less than the configured mutate globs) records `partial` with the
+above). Every step that runs the target's own code (its suite, Stryker, installs, build, start,
+Prisma CLI, the next-auth mint) gets only an allowlisted environment (`src/client-child-env.ts`),
+not the operator's. Nothing passes by default: a variable the target's suite or build genuinely
+needs (a proxy, a client database URL, a registry token) must be named in
+`HARVEY_CLIENT_ENV_PASSTHROUGH=NAME1,NAME2` (GitLab #2350, #2392). When the target's Prisma CLI
+fails under that environment, the M10 row says the data map came from Harvey's own schema parser
+and names this setting (GitLab #2391). A scoped run (covering less than the configured mutate globs) records `partial` with the
 scope named, never gets banked as the module's full measurement (#504); a suite that fails its
 own unmutated dry run surfaces as a distinct env-fragile-suite verdict rather than a generic void
 (#503). Bank the result:
