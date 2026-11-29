@@ -64,9 +64,10 @@ pipeline `manual` with GitLab's display text "Blocked", the merge request's deta
 2026-11-28, with allow_merge_on_skipped_pipeline unset) refuses the merge, so a pipeline of cheap jobs
 alone can never make a merge request mergeable.
 The merge requirement is unchanged: a green pipeline on the head, with every job in it. A new push
-creates a new pipeline with a new unplayed ci:ready; the project's auto_cancel_pending_pipelines
-(enabled, MEASURED 2026-11-28) cancels the superseded pipeline's interruptible jobs, and every
-merge-request job is interruptible, so a stale light:verify stops instead of finishing. The need is
+creates a new pipeline with a new unplayed ci:ready. The project's auto_cancel_pending_pipelines is
+disabled (operator ruling 2026-11-29, GitLab #1740), so a superseded pipeline is NOT cancelled for
+you: its cheap jobs finish, and its unplayed ci:ready simply stays unplayed. Cancel a superseded
+pipeline by hand if its light:verify is already running. The need is
 optional, so main, schedules and Web/API (HARVEY_RUN_JOB) pipelines, which have no ci:ready, start
 their jobs at once exactly as before. Test selection is unchanged: light:verify still runs in a
 merge_request_event pipeline and selects against that pipeline's diff base. A Renovate merge request
@@ -79,9 +80,11 @@ pipeline, `glab api -X POST projects/:id/merge_requests/<iid>/pipelines`, then p
 (`glab ci trigger <ci:ready job id>`).
 light:verify also carries `resource_group: light-verify`, so at most one runs in the project at a time
 whatever the runners allow (owned-linux is itself limit = 1, MEASURED 2026-11-28). The group's process
-mode is a project setting, not YAML, and defaults to unordered; newest_first lets a post-merge main
-run take the slot ahead of older merge-request runs, which the merge has already made stale under
-the semi-linear merge method. Locally, `pnpm verify` goes through tools/local-yield.mjs, which waits
+mode is a project setting, not YAML, and is set to newest_ready_first (operator ruling 2026-11-29,
+GitLab #2389): of the jobs that are ready to run, the newest takes the slot, so a post-merge main run
+goes ahead of older merge-request runs. The two ordered modes were measured to stall: newest_first
+and oldest_first each wait on the head of the list even when that job belongs to a pipeline whose
+ci:ready was never played. Locally, `pnpm verify` goes through tools/local-yield.mjs, which waits
 (with a printed reason and deadline) while this project has a light:verify, heavy:* or
 schedule:coverage-light job running or queued (pending, preparing, waiting_for_resource, or created
 in a pipeline with no unplayed blocking manual job, so a merge request waiting for ci:ready holds

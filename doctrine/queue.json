@@ -2808,5 +2808,21 @@
     "approvedAt": "2026-11-29",
     "appliedAt": "2026-11-29",
     "appliedHash": "a7cd2694e321e67d5d504be765bf301e04b0b2c9727153f77908e07d55bacd33"
+  },
+  {
+    "id": "DD-0179",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "above). A scoped run (covering less than the configured mutate globs) records `partial` with the",
+    "recommended": "above). Every step that runs the target's own code (its suite, Stryker, installs, build, start,\nPrisma CLI, the next-auth mint) gets only an allowlisted environment (`src/client-child-env.ts`),\nnot the operator's. Nothing passes by default: a variable the target's suite or build genuinely\nneeds (a proxy, a client database URL, a registry token) must be named in\n`HARVEY_CLIENT_ENV_PASSTHROUGH=NAME1,NAME2` (GitLab #2350, #2392). When the target's Prisma CLI\nfails under that environment, the M10 row says the data map came from Harvey's own schema parser\nand names this setting (GitLab #2391). A scoped run (covering less than the configured mutate globs) records `partial` with the",
+    "claim": "Steps that run the target's own code get only an allowlisted environment; nothing passes by default; HARVEY_CLIENT_ENV_PASSTHROUGH names what must pass; a failing target Prisma CLI is disclosed in the M10 row",
+    "provenance": "MEASURED 2026-11-29 — !380 (15d443c8), !384 (e9258ed0) merged; operator ruling on #2392 'Nothing by default (Recommended)'; exact wording approved by the operator 2026-11-29 ('Approve as written', shown verbatim in the sweep's question dialog)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-29",
+    "status": "applied",
+    "approvedWording": "above). Every step that runs the target's own code (its suite, Stryker, installs, build, start,\nPrisma CLI, the next-auth mint) gets only an allowlisted environment (`src/client-child-env.ts`),\nnot the operator's. Nothing passes by default: a variable the target's suite or build genuinely\nneeds (a proxy, a client database URL, a registry token) must be named in\n`HARVEY_CLIENT_ENV_PASSTHROUGH=NAME1,NAME2` (GitLab #2350, #2392). When the target's Prisma CLI\nfails under that environment, the M10 row says the data map came from Harvey's own schema parser\nand names this setting (GitLab #2391). A scoped run (covering less than the configured mutate globs) records `partial` with the",
+    "approvedBy": "operator (\"Approve as written\", 2026-11-29, runbook sentence for #2392 shown verbatim)",
+    "approvedAt": "2026-11-29",
+    "appliedAt": "2026-11-29",
+    "appliedHash": "c923326e9c802aa2eb0b2fc2eafc9ce780767166d12b1aa55df0d4bd2d36246f"
   }
 ]
