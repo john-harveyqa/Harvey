@@ -17,6 +17,7 @@ import type { Finding } from "../findings.js";
 import { digestObservedPaths, readCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { readRecursiveSafe } from "../fs-walk.js";
+import { toSarif } from "../sarif.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import { detectKnipSandbox } from "../scan/knip-sandbox.js";
@@ -1828,6 +1829,46 @@ describe("quality-scan CLI — jscpd is not poisoned by an unrelated CWD's .giti
     // that's the exact symptom this test guards against regressing to.
     expect(findings.find((f) => f.id === "M4-99")).toBeUndefined();
   }, 30000);
+});
+
+// GitLab #2315: jscpd applied the operator's global git excludes file and every .gitignore above the target. MEASURED on
+// main 933480f09: either one naming a copy took the clone out of M4 (0%, one file compared).
+describe("quality-scan CLI — the M4 measure does not depend on the operator's git configuration or folders above the target (#2315)", () => {
+  it("reports the clone whatever the operator's global excludes and an ancestor .gitignore list", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2315-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "upload", "target");
+    write(repo, "package.json", JSON.stringify({ name: "m4-2315", private: true }));
+    write(repo, "src/a.ts", CLONED_BLOCK);
+    write(repo, "src/b.ts", CLONED_BLOCK);
+    writeFileSync(join(fixture, "upload", ".gitignore"), "b.ts\n");
+    writeFileSync(join(fixture, "operator-excludes"), "a.ts\n");
+    writeFileSync(join(fixture, "operator-gitconfig"), `[core]\n\texcludesFile = ${join(fixture, "operator-excludes")}\n`);
+    const findings = await runCli(repo, ["--timeout", "60"], undefined, { ...process.env, GIT_CONFIG_GLOBAL: join(fixture, "operator-gitconfig") });
+    expect(findings.find((f) => f.id === "M4-99")).toBeUndefined();
+    expect(findings.some((f) => f.title === "Duplicated code: src/a.ts ↔ src/b.ts" || f.title === "Duplicated code: src/b.ts ↔ src/a.ts")).toBe(true);
+  }, 120_000);
+});
+
+// GitLab #2330: a clone finding quoted the cloned block verbatim. MEASURED on main 933480f09: two identical YAML files
+// holding the made-up line below gave M4-01 quoting it, and it printed in the rendered report and the SARIF.
+describe("quality-scan CLI — clone evidence carries no credential from a cloned configuration file (#2330)", () => {
+  it("redacts the value in M4-01 and in the report and SARIF built from the findings", async () => {
+    const MARKER = "FAKEMARKERpw0x7Q9z";
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2330-"));
+    dirs.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "m4-2330", private: true }));
+    write(repo, "src/index.ts", "export function main(): number {\n  return 1;\n}\n");
+    const yaml = ["database:", "  host: db.internal.example", "  user: app_service", `  password: ${MARKER}`, ...Array.from({ length: 14 }, (_, i) => `  setting_${i}: value_${i}`)].join("\n");
+    write(repo, "config/a.yaml", `${yaml}\n`);
+    write(repo, "config/b.yaml", `${yaml}\n`);
+    const findings = await runCli(repo, ["--timeout", "60"]);
+    const clone = findings.find((f) => f.title === "Duplicated code: config/a.yaml ↔ config/b.yaml" || f.title === "Duplicated code: config/b.yaml ↔ config/a.yaml");
+    expect(clone?.evidence).toContain("password: [REDACTED]");
+    expect(JSON.stringify(findings)).not.toContain(MARKER);
+    expect(buildHtml({ meta: META, findings })).not.toContain(MARKER);
+    expect(JSON.stringify(toSarif(findings, { coverage: [] }, {}))).not.toContain(MARKER);
+  }, 120_000);
 });
 
 // #1050: briefs/audit-modules.md names unused DEPENDENCIES as part of M5's dead-code output. knip
