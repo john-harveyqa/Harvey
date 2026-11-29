@@ -68,6 +68,19 @@ caveat (a target whose covered tests import a generated client, unlike this one,
 M7 Lighthouse/bundle builds under `--ignore-scripts` are also still unmeasured — a `next build`
 can depend on postinstall codegen in ways M5/M8 did not here.
 
+### A checkout you do not trust
+
+Harvey runs on the operator's machine with the operator's environment. These parts of a run can still execute code or commands that the client's checkout supplies. Until each named issue is closed, run them against a checkout you do not trust only in a disposable environment that carries no engagement credentials:
+
+- Git commands that read the checkout's own `.git` directory, among them the M3 hotspot scan's Vitals tier and the static detectors' file listing: a `.git/config` that came with the checkout can name commands git runs (`core.fsmonitor`, filter drivers, hooks) (GitLab #2348). A fresh `git clone` of the client's repository carries neither that configuration nor its hooks: clone it, and audit the clone.
+- Steps that run the client's own code by design (fix verification, M8 mutation runs, M2 live stand-ups, M7 Lighthouse builds) pass that code the operator's whole environment, or more (GitLab #2350).
+- A relative or empty entry in PATH (`.`, or an empty entry such as `a::b`) lets an executable committed in the client's tree run in place of the real one when Harvey starts a child of that name inside the tree; this was measured with `git` in the M3 hotspot scan (GitLab #2353). Remove such entries from PATH before a run.
+- A credential with no recognisable shape that a client's test prints during an M8 mutation run is not redacted and can reach the report (GitLab #2367).
+
+The M5 dead-code engine (knip) runs the client's configuration files as code, but since GitLab #2349 only inside a sandbox: on macOS, Seatbelt with no network, no credentials, writes only to a folder deleted after the run, and file reads limited to the checkout, the node_modules and manifest files above it, knip's own packages, the Node binary and its libraries, and named system folders. On a host with no sandbox it runs no client configuration unless `--trusted-checkout` is given, which is for Harvey's own fixtures and pinned corpus only. The sandboxed configuration can still read other processes' command lines, and text it learns can reach the names of M5 findings (GitLab #2371), so do not run other engagements' tools beside an M5 run of a checkout you do not trust.
+
+The Python helpers no longer run code from the client's checkout (GitLab #2321): every Python child runs `python3 -I` with a minimal environment, so a file in the client's tree named after a Python module is not imported, and `tools/harvey-tsx` names Harvey's own `tsconfig.json` instead of reading one from the directory it is started in. Start Harvey from the Harvey checkout, not from inside the client's tree, all the same.
+
 If the target is a monorepo, `npm install` at the workspace root is normally sufficient (pnpm/npm
 workspaces hoist), but confirm — a workspace with its own lockfile needs its own install.
 

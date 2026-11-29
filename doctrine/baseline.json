@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "b38474495164d8d6c8f7c32a603d7050bfeab1d36998d1fb49a57addb5e6c8d7",
-    "entryId": "DD-0155",
-    "at": "2026-11-23"
+    "sha": "d280ee43cf38e5f9b4d976141c8273cf0b9f1cec89f48a46dffac58a6c1a87c6",
+    "entryId": "DD-0170",
+    "at": "2026-11-29"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "d883d65505a75aaaad0efe2c4b731a436b56bede4126e94076ef6dbf56ecf762",
@@ -20,9 +20,9 @@
     "at": "2026-11-22"
   },
   "docs/runbooks/connected-access-hardening.md": {
-    "sha": "6c169c3db6e59fff2c2e938effc3ee647f13ec182ba3bc292b3843035f1d3474",
-    "entryId": "DD-0009",
-    "at": "2026-10-18"
+    "sha": "fb949aaa97ee39acab0042579bde4f36726a714fd7feb8ac4a464813f027da1c",
+    "entryId": "DD-0173",
+    "at": "2026-11-29"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
     "sha": "5fc8e69eb79ad4da58e831a289ff4cbc0e0e8840f9dcb68086b844db02bf6aa6",
@@ -40,9 +40,9 @@
     "at": "2026-10-31"
   },
   "docs/runbooks/engagement-prerequisites.md": {
-    "sha": "8f9291767f520c7a02ede3f4d1fc5aa49bb5ba107496ac590f0501f487e34299",
-    "entryId": "DD-0163",
-    "at": "2026-11-26"
+    "sha": "f17f9449f086022bf40bbbd9a431c805229797b35b3fe4d9819999008e9aef54",
+    "entryId": "DD-0165",
+    "at": "2026-11-29"
   },
   "docs/runbooks/false-decline-audit.md": {
     "sha": "96e8a46f7c71fa04fcef5b86cc9f5d8cf84694c0187d8778911598b791dce286",
@@ -50,14 +50,14 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "f5071d5be98900ed78eeda6e3bf9fbe0aaae1e236b7284851e4fc94d674a4739",
-    "entryId": "DD-0161",
-    "at": "2026-11-24"
+    "sha": "088a7b0e92db65c73d965ea5a02ef6e7b0904a1ce448341ab30d63ca68b5a99e",
+    "entryId": "DD-0168",
+    "at": "2026-11-29"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "4e212f2b549e5e2908198d4f21cd292d03ecf3439cf8eb60f67c1e06fc304728",
-    "entryId": "DD-0016",
-    "at": "2026-10-18"
+    "sha": "b870eaef6f6418fe7349b3acd47e92654787f2e3b3d043a69e91df4f092b1c74",
+    "entryId": "DD-0174",
+    "at": "2026-11-29"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "66b4459baed6ec710e5631763a9b799a6a7cace251fc83156c88d6f881a69a65",
