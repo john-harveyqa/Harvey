@@ -142,9 +142,34 @@ ci:migration-contract:
       gates_verdict migration-contract migration-contract-tests
       HARVEY_CI_SCRIPT
 
-# light:verify, light:delivery, light:site-build and policy:disclosure-and-conditional-scans carry
-# needs: [] (GitLab #1492): none consumes a validate-stage artifact, so they start with the pipeline
-# instead of queueing behind ci:migration-contract. light:runtime-freshness is also test-stage but
+# GitLab #2375: a merge request no longer starts the full pipeline on every push. The hosted runners
+# share one Mac with local agents, and on 2026-11-28 ten hosted checks failed on load alone while
+# review-round pushes each started a full light:verify. On a merge request only the cheap jobs run on
+# push (ci:migration-contract, policy:disclosure-and-conditional-scans, light:runtime-freshness);
+# light:verify, light:delivery and light:site-build need this manual job, which the supervisor plays
+# once the reviews are clean. It is a BLOCKING manual job (allow_failure: false), so until it is
+# played and every job after it passes, the pipeline reads `blocked`, never `success`, and
+# only_allow_merge_if_pipeline_succeeds keeps the merge request unmergeable: a pipeline of cheap jobs
+# alone cannot merge anything. Main, schedules and Web/API pipelines have no ci:ready, and the
+# optional need lets their jobs start at once, as before.
+ci:ready:
+  stage: test
+  tags:
+    - owned-light
+  needs: []
+  before_script: []
+  cache: []
+  script:
+    - 'echo "ci:ready played; light:verify, light:delivery and light:site-build now run on $CI_COMMIT_SHA (GitLab #2375)"'
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: manual
+      allow_failure: false
+
+# light:verify, light:delivery and light:site-build need only the optional ci:ready (GitLab #2375), and
+# policy:disclosure-and-conditional-scans carries needs: [] (GitLab #1492): none consumes a validate-stage
+# artifact, so they start with the pipeline (on a merge request, once ci:ready is played) instead of
+# queueing behind ci:migration-contract. light:runtime-freshness is also test-stage but
 # keeps the default stage ordering. Pipeline success still needs every job.
 # light:verify also runs on main from a HARVEY_SCHEDULE_KIND=light weekly schedule (#1613): the test
 # selector (src/test-deps.ts) returns FULL on schedule pipelines, so this is the merge-independent
@@ -158,7 +183,14 @@ light:verify:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-  needs: []
+  needs:
+    - job: ci:ready
+      optional: true
+  # GitLab #2375: one light:verify at a time across the project, whatever the runners' own limits
+  # (owned-linux is also limit = 1 today, MEASURED 2026-11-28). The group's process mode is a project
+  # setting, not YAML; set to newest_first, a post-merge main run takes the slot ahead of older
+  # merge-request runs still waiting, which a merge has made stale anyway (ci/gitlab/README.txt).
+  resource_group: light-verify
   # GitLab #2145: main's traced run ended once with exit 137 and the log said nothing else. This job runs on
   # the owned-linux runner, whose job container holds 3 GiB (runner config `memory = "3g"`), not on the
   # owned-light machine the issue named. The body keeps verify's exit status and prints the container's own memory
@@ -193,7 +225,9 @@ light:verify:
 light:delivery:
   extends: .automatic
   stage: test
-  needs: []
+  needs:
+    - job: ci:ready
+      optional: true
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
@@ -239,7 +273,9 @@ light:site-build:
   tags:
     - owned-light
   stage: test
-  needs: []
+  needs:
+    - job: ci:ready
+      optional: true
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
