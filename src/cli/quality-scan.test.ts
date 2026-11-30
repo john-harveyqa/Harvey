@@ -1929,6 +1929,121 @@ const META = {
 };
 const rendered = (findings: Finding[]): string => buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 
+// GitLab #2395 (operator ruling 2026-11-29): M4 applies only the audited folder's own ignore rules, so a `.gitignore` above
+// the target inside the client's checkout is not applied, and the report says so. The walk stops at the checkout root the
+// operator named (--checkout-root); above it is the operator's machine, which a client document never names.
+describe("quality-scan CLI — ignore rules above the audited folder are disclosed (#2395)", () => {
+  const OPERATOR_FOLDER = "operator-notes-q7z";
+  type Shape = { git?: boolean; link?: boolean; nested?: boolean; noIgnore?: boolean };
+  /** The checkout, the target folder in it, and the findings file. `nested` puts the checkout in an outer repository. */
+  function fixture(shape: Shape): { top: string; checkout: string; app: string; output: string } {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2395-")));
+    dirs.push(top);
+    const checkout = shape.nested ? join(top, OPERATOR_FOLDER, "acme") : top;
+    if (shape.nested) {
+      mkdirSync(join(top, ".git"));
+      mkdirSync(join(top, OPERATOR_FOLDER), { recursive: true });
+      writeFileSync(join(top, ".gitignore"), "operator-private/\n");
+      writeFileSync(join(top, OPERATOR_FOLDER, ".gitignore"), "operator-private/\n");
+    }
+    mkdirSync(checkout, { recursive: true });
+    if (shape.git) mkdirSync(join(checkout, ".git"));
+    if (!shape.noIgnore) writeFileSync(join(checkout, ".gitignore"), "build/\n");
+    const app = join(checkout, "apps", "web");
+    for (const file of ["src/a.ts", "src/b.ts", "build/c.ts", "build/d.ts"]) {
+      mkdirSync(join(app, file, ".."), { recursive: true });
+      writeFileSync(join(app, file), CLONED_BLOCK);
+    }
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "m4-2395", private: true }));
+    if (shape.link) {
+      mkdirSync(join(checkout, "packages", "ui", "src"), { recursive: true });
+      writeFileSync(join(checkout, "packages", "ui", "src", "button.ts"), "export const b = 1;\n");
+      symlinkSync("../../../packages/ui/src", join(app, "src", "ui"), "dir");
+    }
+    return { top, checkout, app, output: join(top, "findings.json") };
+  }
+  async function run(target: string, output: string, checkout?: string): Promise<{ row: Finding | undefined; findings: Finding[]; text: string }> {
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", TRUSTED, "--out", output, ...(checkout ? ["--checkout-root", checkout] : [])], REPO_ROOT);
+    const text = readFileSync(output, "utf8");
+    const findings = JSON.parse(text) as Finding[];
+    return { row: findings.find((finding) => finding.id === "M4-CONFIG-00"), findings, text };
+  }
+  const GENERIC = "Ignore rules above the audited folder, if any exist, were not applied to this measurement, so build output, generated files or vendored code inside the folder may have been compared";
+  const SENTENCE = `the ignore rules above it, inside the client's checkout, were not applied: ".gitignore" (paths from the checkout's root)`;
+
+  it.each([["a checkout with no .git", {}], ["a checkout that is a Git repository", { git: true }]] as const)(
+    "a per-app target below %s names the checkout's root .gitignore in the findings and the rendered report, and build output is compared",
+    async (_name, shape) => {
+      const { checkout, app, output, top } = fixture(shape);
+      const { row, findings, text } = await run(app, output, checkout);
+      expect(row?.evidence).toContain(SENTENCE);
+      expect(row?.evidence).not.toContain("if any exist");
+      expect(rendered(findings)).toContain(`M4-CONFIG-00 ${row!.title} — ${row!.evidence}`);
+      // What the row warns about happened: the root's `build/` rule was not applied, so its files were compared.
+      expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
+      expect(text).not.toContain(top);
+    }, 120_000);
+
+  // Operator ruling 2026-11-30 (395-R2-1): with no checkout folder known Harvey looks at nothing above the folder, and says
+  // conditionally that rules above it, if any, were not applied.
+  it("a subfolder with no .git of its own and no checkout root gets the generic sentence, naming no file and no path above it", async () => {
+    const { app, output, top } = fixture({ git: true });
+    const { row, findings, text } = await run(app, output);
+    expect(row?.evidence).toContain(GENERIC);
+    expect(row?.evidence).not.toContain(".gitignore");
+    expect(row?.title).toBe("the ignore rules above the audited folder not applied");
+    expect(rendered(findings)).toContain(`M4-CONFIG-00 ${row!.title} — ${row!.evidence}`);
+    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
+    expect(text).not.toContain(top);
+  }, 120_000);
+
+  it("a target with a .git of its own and no checkout root discloses nothing", async () => {
+    const { app, output } = fixture({});
+    mkdirSync(join(app, ".git"));
+    expect((await run(app, output)).row).toBeUndefined();
+  }, 120_000);
+
+  it("a checkout root with no ignore file between it and the target discloses nothing: Harvey looked and found none", async () => {
+    const { checkout, app, output } = fixture({ noIgnore: true });
+    expect((await run(app, output, checkout)).row).toBeUndefined();
+  }, 120_000);
+
+  it("a target that is the checkout root applies its .gitignore and discloses nothing", async () => {
+    const { checkout, output } = fixture({});
+    for (const file of ["src/a.ts", "src/b.ts", "build/c.ts", "build/d.ts"]) {
+      mkdirSync(join(checkout, file, ".."), { recursive: true });
+      writeFileSync(join(checkout, file), CLONED_BLOCK);
+    }
+    writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "m4-2395", private: true }));
+    const { row, findings } = await run(checkout, output, checkout);
+    expect(row).toBeUndefined();
+    expect(findings.some((finding) => finding.location.startsWith("build/"))).toBe(false);
+  }, 120_000);
+
+  // 395-S1-1: the client's code arrived without .git and was unpacked inside the operator's own repository.
+  it.each([["no checkout root", false], ["a checkout root", true]] as const)(
+    "never names a folder above the checkout when it is unpacked inside an operator repository (%s)",
+    async (_name, withRoot) => {
+      const { checkout, app, output } = fixture({ nested: true });
+      const { row, findings, text } = await run(withRoot ? app : checkout, output, withRoot ? checkout : undefined);
+      expect(row?.evidence).toContain(withRoot ? SENTENCE : GENERIC);
+      for (const document of [text, rendered(findings)]) {
+        expect(document).not.toContain(OPERATOR_FOLDER);
+        expect(document).not.toContain("operator-private");
+        expect(document).not.toContain("larger Git repository");
+      }
+    }, 120_000);
+
+  // 395-R1-1: an inventory gap (a link out of the target) does not stop jscpd, so its figure keeps its disclosure.
+  it("keeps the disclosure beside an inventory gap that did not stop the duplication pass", async () => {
+    const { checkout, app, output } = fixture({ link: true });
+    const { row, findings } = await run(app, output, checkout);
+    expect(findings.some((finding) => finding.id === "M4-99")).toBe(true);
+    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
+    expect(row?.evidence).toContain(SENTENCE);
+  }, 120_000);
+});
+
 // GitLab #2324: a client knip setting made knip read a folder next to the target and name its file in the client's M5
 // findings (MEASURED on main: "M5-01 | Unused file: ../knip-sibling/operator-secret.ts"), and a plugin `config` glob made
 // knip load and run a file outside the target. Real knip runs behind a wrapper that logs every file-system call it makes

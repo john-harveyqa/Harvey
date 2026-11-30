@@ -244,22 +244,50 @@ export function jscpdSettingsNotAppliedSentence(names: readonly string[]): strin
   return `Settings in the project's jscpd configuration (.jscpd.json or the jscpd key of package.json) this scan did not apply: ${shown}. The duplication result was measured as if they were absent, because the scan chooses where the duplication engine reads and writes and which of its clones are reported.`;
 }
 
-export function jscpdSettingsFinding(names: readonly string[]): Finding | undefined {
-  const evidence = jscpdSettingsNotAppliedSentence(names);
-  if (!evidence) return undefined;
+const IGNORE_FILES_SHOWN = 5;
+
+/**
+ * GitLab #2395 (operator ruling 2026-11-29): the `.gitignore` files above the audited folder, inside the checkout the operator
+ * named, which this scan does not apply (src/scan/duplication.ts). The paths are relative to the checkout's root and bounded.
+ */
+function jscpdIgnoreAboveTargetSentence(files: readonly string[] | "unchecked"): string | undefined {
+  // Operator ruling 2026-11-30: with no checkout folder known Harvey does not look above the folder, so it says what a
+  // reader needs and asserts nothing about what exists there.
+  if (files === "unchecked") return "This scan applies only the audited folder's own ignore rules. Ignore rules above the audited folder, if any exist, were not applied to this measurement, so build output, generated files or vendored code inside the folder may have been compared, which can raise the duplication percentage and the number of clones reported.";
+  if (files.length === 0) return undefined;
+  const shown = files.slice(0, IGNORE_FILES_SHOWN).map((file) => {
+    const quoted = JSON.stringify(file);
+    return quoted.length <= 60 ? quoted : `${quoted.slice(0, 56)}..."`;
+  }).join(", ") + (files.length > IGNORE_FILES_SHOWN ? `, and ${files.length - IGNORE_FILES_SHOWN} more` : "");
+  return `This scan applies only the audited folder's own ignore rules, so the ignore rules above it, inside the client's checkout, were not applied: ${shown} (paths from the checkout's root). Build output, generated files or vendored code that those files ignore, where it is present in the folder, may have been compared, which can raise the duplication percentage and the number of clones reported.`;
+}
+
+export function jscpdSettingsFinding(names: readonly string[], ignoreFilesAbove: readonly string[] | "unchecked" = []): Finding | undefined {
+  const settings = jscpdSettingsNotAppliedSentence(names);
+  const above = jscpdIgnoreAboveTargetSentence(ignoreFilesAbove);
+  if (!settings && !above) return undefined;
+  const settingsTitle = `${names.length} setting(s) in the project's jscpd configuration`;
+  const aboveTitle = "the ignore rules above the audited folder";
+  const impacts = [
+    ...(settings ? ["The M4 duplication percentage and clone findings in this report do not reflect these settings. The settings that choose which files and clones are compared (pattern, ignore, minimum and maximum sizes, formats, mode, and the .gitignore and symbolic-link switches) are applied when they keep the scan inside the project."] : []),
+    ...(above ? ["The M4 duplication percentage and clone findings in this report were measured without the ignore rules above the audited folder, so files those rules ignore may be included in the comparison."] : []),
+  ];
+  const fixes = [
+    ...(settings ? ["No change is needed for this audit. To narrow which files are compared, use an ignore entry or a pattern relative to the project root."] : []),
+    ...(above ? ["To keep build output out of the comparison, list it in the audited folder's own .gitignore or in an ignore entry of its jscpd configuration, or audit from the checkout's root, then rerun M4."] : []),
+  ];
   return {
     id: "M4-CONFIG-00",
-    title: `${names.length} setting(s) in the project's jscpd configuration not applied`,
+    title: `${settings && above ? `${settingsTitle} and ${aboveTitle}` : settings ? settingsTitle : aboveTitle} not applied`,
     severity: "Info",
     confidence: "N/A",
     category: "Maintainability",
     taxonomy: "M4 — Duplication",
     location: "(repo-wide)",
     status: "Open",
-    evidence,
-    impact:
-      "The M4 duplication percentage and clone findings in this report do not reflect these settings. The settings that choose which files and clones are compared (pattern, ignore, minimum and maximum sizes, formats, mode, and the .gitignore and symbolic-link switches) are applied when they keep the scan inside the project.",
-    fix: "No change is needed for this audit. To narrow which files are compared, use an ignore entry or a pattern relative to the project root.",
+    evidence: [settings, above].filter(Boolean).join(" "),
+    impact: impacts.join(" "),
+    fix: fixes.join(" "),
     value: 1,
     ease: 3,
     safety: 5,

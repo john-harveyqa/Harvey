@@ -45,6 +45,7 @@ import type { Finding } from "../findings.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
+import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
@@ -988,8 +989,11 @@ const unresolvedUnlistedImportPaths = new Set<string>();
 // per-workspace re-anchoring is needed. See the header for why duplication is measured whole-repo.
 // GitLab #2316: the client's jscpd settings the run did not apply, named in M4-CONFIG-00.
 let jscpdSettingsNotApplied: readonly string[] = [];
+// GitLab #2395: a source-inventory gap above does not stop jscpd, so the figure it gives is still disclosed.
+let jscpdMeasured = false;
 try {
   const run = runJscpd(targetDir);
+  jscpdMeasured = true;
   jscpdSettingsNotApplied = run.settingsNotApplied;
   jscpdReports.push(run);
 } catch (err) {
@@ -1224,7 +1228,13 @@ if (knipReport) {
 // header for why this is its own walk rather than reusing countSourceFiles/securityPathFiles).
 const jscpdGlobMatches = tallyJscpdIgnoredFiles(targetDir);
 const jscpdScopeDisclosure = jscpdIgnoreScopeFinding(jscpdGlobMatches);
-const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied);
+// GitLab #2395: the ignore rules above the target, which M4 does not apply, are disclosed in the same row: the files inside
+// the named checkout when there is one, else (operator ruling 2026-11-30) a sentence that looks at nothing above the target,
+// unless the target is itself a repository root, where jscpd's own walk used to stop.
+const ignoreFilesAbove: readonly string[] | "unchecked" = !jscpdMeasured ? []
+  : checkoutRoot !== undefined ? ignoreFilesAboveTarget(targetDir, checkoutRoot)
+  : existsSync(join(targetDir, ".git")) ? [] : "unchecked";
+const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied, ignoreFilesAbove);
 const knipSettingsDisclosure = knipSettingsFinding([...knipSettingsNotAppliedNames].sort());
 
 const findings: Finding[] = [
@@ -1268,7 +1278,8 @@ console.error(
   `M4 duplication: ${dup.percentage}% (${dup.duplicatedLines}/${dup.totalLines} lines) — ${jscpdReport.duplicates.length} clone cluster(s), ${dup.subThresholdCloneCount} sub-threshold small clone(s) disclosed in M4-00 (#365), ${dup.selfFileCloneCount} sub-threshold self-file clone(s) disclosed in M4-SELF-00 (#1080/#1095), ${divergedFindings.filter((f) => f.taxonomy !== "M4 — Duplication").length} diverged security-path clone famil(ies) (#360, review tier), ${divergedFindings.filter((f) => f.taxonomy === "M4 — Duplication").length} data-only duplicate famil(ies) (#1804)` +
     (jscpdGaps.length ? `, whole-repo scan incomplete (#544, see M4-99)` : "") +
     (jscpdScopeDisclosure ? `, ${jscpdGlobMatches.reduce((sum, m) => sum + m.count, 0)} file(s) excluded by ignore globs disclosed in M4-SCOPE-00 (#1080)` : "") +
-    (jscpdSettingsDisclosure ? `, ${jscpdSettingsNotApplied.length} jscpd setting(s) not applied disclosed in M4-CONFIG-00 (GitLab #2316)` : "") +
+    (jscpdSettingsNotApplied.length ? `, ${jscpdSettingsNotApplied.length} jscpd setting(s) not applied disclosed in M4-CONFIG-00 (GitLab #2316)` : "") +
+    (ignoreFilesAbove === "unchecked" ? `, ignore rules above the target not applied (none looked for), disclosed in M4-CONFIG-00 (GitLab #2395)` : ignoreFilesAbove.length ? `, ${ignoreFilesAbove.length} ignore file(s) above the target not applied, disclosed in M4-CONFIG-00 (GitLab #2395)` : "") +
     (divergedScopeDisclosure ? `, diverged-clone pass covered ${narrowFiles.length}/${eligibleFileCount} eligible files (#1080, see M4-97)` : "") +
     (wholeRepoDiverged ? `, ${wholeRepoDivergedFindings.filter((f) => f.id !== "M4-98" && f.taxonomy !== "M4 — Duplication").length} diverged clone(s) outside the security path (#809, review tier)` : ""),
 );
