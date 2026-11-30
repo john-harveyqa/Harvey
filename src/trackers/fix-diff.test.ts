@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cloneClientRepository } from "../client-git.js";
 import type { Finding, SuggestedFix } from "../findings.js";
 import { findingToTicket } from "./findings-to-tickets.js";
 import { renderFixSection, verifySuggestedFix } from "./fix-diff.js";
@@ -11,6 +12,9 @@ import { renderFixSection, verifySuggestedFix } from "./fix-diff.js";
 // command — the mechanical ground truth #825 asks for, not a mock of it. The scenario mirrors M8:
 // `calc.js` ships a surviving mutant (add returns a-b); the suggested diff fixes it; the effect
 // command is the test that only passes once the mutant is dead.
+// GitLab #2348: `git apply` writes, so src/client-git.ts runs it only in a repository it cloned from the client, as
+// src/fix/execute.ts does before calling verifySuggestedFix. The fixture is built in `seed` and verified in such a clone.
+let root: string;
 let dir: string;
 
 function git(args: string[]): void {
@@ -18,7 +22,9 @@ function git(args: string[]): void {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "harvey-fixdiff-"));
+  root = mkdtempSync(join(tmpdir(), "harvey-fixdiff-"));
+  dir = join(root, "seed");
+  mkdirSync(dir);
   git(["init"]);
   git(["config", "user.email", "t@t.co"]);
   git(["config", "user.name", "t"]);
@@ -26,9 +32,14 @@ beforeEach(() => {
   writeFileSync(join(dir, ".env"), "SECRET=1\n"); // a denylisted file that a diff could still apply against
   git(["add", "."]);
   git(["commit", "-m", "seed"]);
+  const seed = dir;
+  dir = join(root, "clone");
+  cloneClientRepository(seed, dir);
+  git(["config", "user.email", "t@t.co"]);
+  git(["config", "user.name", "t"]);
 });
 
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 // A unified diff that flips the mutant (a-b) back to the correct a+b.
 const CORRECT_DIFF = [

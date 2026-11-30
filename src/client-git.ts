@@ -12,7 +12,7 @@
 //      off. Anything that writes (checkout, apply) runs only in a repository this process cloned from the client with
 //      cloneClientRepository: a clone copies no configuration, hook or include from its source.
 //   2. Every git child here, read or write:
-//      - is refused when the installed git cannot be shown to honour the overrides below (git 2.31 added the
+//      - is refused unless the installed git is first shown to honour the overrides below (git 2.31 added the
 //        GIT_CONFIG_COUNT channel; older git would ignore it silently and protect nothing);
 //      - reads no system or global configuration and gets an empty HOME Harvey owns, so no operator file is reachable
 //        through `~` and a client `~/` path expands harmlessly; the operator's own safe.directory entries and global
