@@ -341,7 +341,7 @@ const PATH_SPECIFIER = /^(?:\.{1,2}(?:\/|$)|\/)/;
  * GitLab #2351: like the TypeScript compiler, knip follows a project's tsconfig.json or jsconfig.json (`extends`,
  * `compilerOptions.baseUrl`, `paths`, `rootDirs`, `typeRoots`, `references`, `files`, `include`) and its relative or
  * absolute imports wherever they point, with no knip setting involved, so it can read files outside the audit target.
- * Every file under `target` that does so, read before knip starts (so knip's child cannot change the answer), sorted.
+ * Every file under `target` that does so, read before knip starts, so nothing knip's child does changes the answer; sorted.
  * Not walked: node_modules, .git, links (a link out is refused on its own, outwardKnipLinks) and paths `excluded`
  * answers true for (the product inventory's exclusions). A package named by a bare specifier resolves into a
  * node_modules folder and is not counted: those are read above the target by design (clientReadAccess).
