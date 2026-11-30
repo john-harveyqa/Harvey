@@ -421,6 +421,24 @@ else {
     await expect(run).rejects.toMatchObject({ code: 3 });
   });
 
+  // No git at all is an answer ("not a repository" to the scan), not a refusal: the launcher throws ENOENT as git's own
+  // execFileSync does, so no git-refusal disclosure claims that a missing git refused the checkout.
+  it("throws ENOENT when no git is on PATH, which the scan reads as no repository rather than a refusal", () => {
+    const root = scratch();
+    const empty = join(root, "no-git");
+    mkdirSync(empty);
+    const caught = withEnv({ PATH: empty }, () => {
+      try {
+        runClientGit(root, ["rev-parse", "--show-toplevel"]);
+      } catch (error) {
+        return error as { code?: string };
+      }
+      return undefined;
+    });
+    expect(caught?.code).toBe("ENOENT");
+    expect(withEnv({ PATH: empty }, () => gitRefusalOf(root))).toBeUndefined();
+  });
+
   // 398-S1-3: every override travels in GIT_CONFIG_COUNT pairs, which a git older than 2.31 ignores without error.
   it("refuses, before running anything in a checkout, a git too old for the overrides or one that ignores them", () => {
     for (const [version, honours, refusal] of [["2.30.2", true, /older than 2\.31/], ["2.54.0", false, /did not honour the configuration override channel/]] as const) {

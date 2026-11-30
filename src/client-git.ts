@@ -112,10 +112,12 @@ const OPERATOR: Record<string, OperatorGit> = {};
 /** Repositories this process cloned from a client checkout: the only ones a writing subcommand may run in. */
 const OWN_CLONES: string[] = [];
 
+// A missing git is thrown as git's own ENOENT, which callers read as "no repository"; any other failure is no answer.
 const operatorRead = (args: string[]): string | undefined => {
   try {
     return execFileSync(GIT, args, { cwd: neutralCwd(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") throw error;
     return undefined;
   }
 };
@@ -129,12 +131,12 @@ function operatorGit(): OperatorGit {
   const key = JSON.stringify(["PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"].map((name) => process.env[name]));
   const known = OPERATOR[key];
   if (known) return known;
+  const safeDirectories = (operatorRead(["config", "--type=path", "--null", "--get-all", "safe.directory"]) ?? "").split("\0").filter(Boolean);
   // One exit handler removes every HOME made here, however many keys the process sees.
   if (Object.keys(OPERATOR).length === 0) process.once("exit", () => {
     for (const { home } of Object.values(OPERATOR)) rmSync(home, { recursive: true, force: true });
   });
   const home = mkdtempSync(join(tmpdir(), "harvey-git-home-"));
-  const safeDirectories = (operatorRead(["config", "--type=path", "--null", "--get-all", "safe.directory"]) ?? "").split("\0").filter(Boolean);
   const configured = operatorRead(["config", "--type=path", "--get", "core.excludesFile"])?.trim();
   const xdg = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? "", ".config"), "git", "ignore");
   const excludesFile = configured || (process.env.HOME && existsSync(xdg) ? xdg : undefined);
