@@ -1012,7 +1012,9 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     // Inside the sandbox the knip arguments follow sandbox-exec's profile, the Node binary and knip's entry script.
     const knipArgs = (call: { bin: string; args: string[] }) => call.bin.endsWith("/knip") ? call.args : call.args.slice(call.args.findIndex((arg) => /\/knip(?:\/bin\/knip\.js)?$/.test(arg)) + 1);
     expect(calls.map((call) => knipArgs(call).map((arg) => basename(arg)))).toEqual(members.map(() => ["-c", ".knip.harvey.json", "--reporter", "json", "--no-exit-code"]));
-    expect(calls.map((call) => call.rootReads)).toEqual(members.map(() => 1));
+    // Two reads before the first child, none after: the product inventory's, and M5-SCOPE-00's scan of the target's
+    // imports (GitLab #2351). A rebuild per child would make the count climb from one child to the next.
+    expect(calls.map((call) => call.rootReads)).toEqual(members.map(() => 2));
     const findings = JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
     expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort())
       .toEqual(members.map((member) => `${member}/src/dead.ts`));
