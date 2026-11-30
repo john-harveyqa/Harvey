@@ -1234,9 +1234,9 @@ function failClosed(asMain: string, mainRanges: readonly [number, number][]): st
 // GitLab #1848: credentials the operator declared for this run that no variable name marks
 // (run-audit's --readiness-authorizations values). Held to 8 or more characters, as a secret-named variable's
 // value is: an approved variable can hold `true` or `test`, and blanking those would garble client rows.
-let declaredCredentials: readonly string[] = [];
+const declaredCredentials: string[] = [];
 export function setDeclaredCredentials(values: readonly string[]): void {
-  declaredCredentials = values.filter((value) => value.length >= MIN_BARE_SECRET);
+  declaredCredentials.splice(0, declaredCredentials.length, ...values.filter((value) => value.length >= MIN_BARE_SECRET));
 }
 
 /** Every credential value this process holds: the declared ones and the environment's (GitLab #1848, #2367). */
