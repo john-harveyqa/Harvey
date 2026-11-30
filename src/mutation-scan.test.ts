@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import {
   applyReportedMutation,
@@ -1237,6 +1237,48 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
       expect([...verdict.detail!].filter(char => "\u0000\u0007\u202E".includes(char))).toEqual([]);
     }
     expect(marked.detail).toContain("pay.test.ts");
+  });
+
+  // GitLab #2367: a credential Harvey holds that has no recognisable shape is found only by its value. The five shapes the
+  // security review of !372 measured passing through unchanged; made-up values, each under a secret-named variable.
+  describe("hides a held credential of no recognisable shape (GitLab #2367)", () => {
+    const SHAPES: Record<string, string> = {
+      "32-character hex": "9f3c1a7e5b2d4f60a8c3e1b7d5f2a490",
+      "40-character base64": "Qm9ndXNGYWtlQmFzZTY0VG9rZW5Gb3JIYXJ2ZXk=",
+      UUID: "3f6b2c1e-9a4d-4e8b-b7c2-5d1f0a9e8c37",
+      "20-character mixed case": "KxPqRtWvYzAbCdEfGhJk",
+      "26-letter lowercase": "qwertyuiopasdfghjklzxcvbnm",
+    };
+    const failing = (message: string): string => `12:07:12 (1) ERROR DryRunExecutor One or more tests failed in the initial test run:\n\tcharges the card\n\t\t${message}\n12:07:12 (1) ERROR Stryker There were failed tests in the initial test run.\n`;
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each(Object.entries(SHAPES))("a %s value", (_shape, value) => {
+      expect(detectDryRunFailure(failing(`expected '${value}' to be undefined`)).detail).toContain(value);
+      vi.stubEnv("STRIPE_API_TOKEN", value);
+      const detail = detectDryRunFailure(failing(`expected '${value}' to be undefined`)).detail!;
+      expect(detail).toBe("charges the card: expected '[REDACTED]' to be undefined");
+    });
+
+    // The cut at 4,096 characters falls ten characters into the value: cut first, neither half is the value.
+    it("a value the diagnostic's cut would split", () => {
+      const value = SHAPES["26-letter lowercase"]!;
+      vi.stubEnv("STRIPE_API_TOKEN", value);
+      const message = `expected '${"x".repeat(4_096 - 10 - "charges the card: expected '".length)}${value}' to be undefined`;
+      const detail = detectDryRunFailure(failing(message)).detail!;
+      expect(detail).toHaveLength(4_096);
+      expect(detail).not.toContain(value.slice(0, 10));
+      expect(detail.endsWith("x[REDACTED]")).toBe(true);
+    });
+
+    // Nine values held at once take the redactor's automaton (more than eight); each order of the message is read.
+    it.each([["in the order held"], ["in reverse"]])("every one of nine held values in one message, %s", (order) => {
+      const values = [...Object.values(SHAPES), "Zq7Wm2Xk9Lp4Rt6Yv8Nb", "7c2e9b4a1f6d3e8c5a0b9d2f4e6a8c1b", "mnbvcxzlkjhgfdsapoiuytrewq", "0b7e2c9a-5f1d-4c3e-8a6b-2e9d7f1c4a58"];
+      values.forEach((value, i) => vi.stubEnv(`HARVEY_FIXTURE_${i}_SECRET`, value));
+      const quoted = order === "in reverse" ? [...values].reverse() : values;
+      const detail = detectDryRunFailure(failing(`got ${quoted.join(" and ")}`)).detail!;
+      for (const value of values) expect(detail).not.toContain(value);
+      expect(detail).toBe(`charges the card: got ${quoted.map(() => "[REDACTED]").join(" and ")}`);
+    });
   });
 
   it("emits an M8-03 finding naming the applied env and the failing test", () => {

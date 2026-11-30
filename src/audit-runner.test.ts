@@ -25,6 +25,7 @@ import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
 import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
@@ -1243,6 +1244,44 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(m8?.status).toBe("partial");
     expect(m8?.reason).toMatch(/dry run FAILED/);
     expect(m8?.reason).toMatch(/format-date\.test\.ts/);
+  });
+
+  // GitLab #2367: mutation-scan runs in its own process, which does not hold the credentials declared to run-audit (no
+  // variable name marks them), so a failing client test that printed one reaches its artifact as it was. The probe hides
+  // it by value before the row, the findings and every assembled document. Made-up values; the rows are main's producers'.
+  it("M8 hides a declared credential the mutation child wrote, in the row, the findings, the document, SARIF and report.html", async () => {
+    const declared = "Zq9declaredMutationValue";
+    const dir = mkdtempSync(join(tmpdir(), "mutation-declared-"));
+    setDeclaredCredentials([declared]);
+    try {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ workspaces: ["apps/rag"] }));
+      mkdirSync(join(dir, "apps/rag/src"), { recursive: true });
+      writeFileSync(join(dir, "apps/rag/package.json"), JSON.stringify({ name: "rag" }));
+      writeFileSync(join(dir, "apps/rag/src/unit.ts"), "export const unit = 1");
+      const workspace = planMutationWorkspaces(dir).workspaces.find(row => row.directory === "apps/rag")!;
+      const detail = `charges the card: expected '${declared}' to be undefined`;
+      const artifact = {
+        findings: [dryRunFailureFinding(detail, []), mutationWorkspaceFinding(workspace, "dry-run-failed", `Stryker's initial dry run failed (first failure: ${detail}).`)],
+        moduleRecord: dryRunFailureModuleRecord(detail, []),
+      };
+      const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const row = result.recorded.find(entry => entry.module === "M8");
+      expect(row).toMatchObject({ status: "partial", reason: expect.stringContaining("charges the card: expected '[REDACTED]' to be undefined") });
+      expect(result.findingsByModule.M8?.map(finding => finding.id)).toEqual(expect.arrayContaining(["M8-03", expect.stringMatching(/^M8-WORKSPACE-/)]));
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+      expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("charges the card: expected");
+      expect(html).toContain("[REDACTED]");
+      const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }));
+      for (const text of [JSON.stringify(row), JSON.stringify(result.findingsByModule.M8), JSON.stringify(document), sarif, html]) expect(text).not.toContain(declared);
+    } finally {
+      setDeclaredCredentials([]);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // #523: --install (provisioning Stryker into the target, running its npm lifecycle scripts) is

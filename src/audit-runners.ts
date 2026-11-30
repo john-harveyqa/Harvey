@@ -40,7 +40,11 @@ import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
+import { heldCredentials, redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "./secret-redact.js";
+
+// The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
+// excerpts here; run-audit and its tests set them through this module, as before.
+export { setDeclaredCredentials } from "./secret-redact.js";
 
 const impl = (
   file: string,
@@ -357,20 +361,11 @@ const M9_STATIC_PRODUCERS = Object.freeze(STATIC_DETECT_PRODUCERS.filter((produc
 const withRejectedPass = (base: string, reason: string | undefined): string =>
   reason ? `${base} A pass artifact was found but rejected: ${reason}` : base;
 
-// GitLab #1848: credentials the operator declared for this run that no variable name marks
-// (run-audit's --readiness-authorizations values). Held to 8 or more characters, as a secret-named variable's
-// value is: an approved variable can hold `true` or `test`, and blanking those would garble client rows.
-let declaredCredentials: readonly string[] = [];
-export function setDeclaredCredentials(values: readonly string[]): void {
-  declaredCredentials = values.filter((value) => value.length >= 8);
-}
-
 // A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699),
 // and redacted by value for every credential the process holds: a child inherits the environment, so it can echo
 // an engagement cookie that matches no pattern (GitLab #1848). GitLab #2155: the run's target root is written
 // `<target>`, and a temp scratch path stably, so the same failure reads the same on every run.
 type ExcerptContext = Pick<RunContext, "targetDir">;
-const heldCredentials = (): string[] => [...declaredCredentials, ...environmentCredentialValues(process.env)];
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output), heldCredentials()), limit, ctx.targetDir);
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
@@ -1690,7 +1685,11 @@ const m8: ModuleRunner = {
     const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...installArg, ...(outPath ? ["--out", outPath] : [])]);
     if (!ok) return done(mutationBlocked(`${command} ${childFailure(ctx, output, receipt)}`));
     const artifact = readArtifact(ctx, outPath);
-    const verdict = mutationVerdict(artifact ?? output);
+    // GitLab #2367: mutation-scan redacts the client's test output by the values its own process holds, and the
+    // credentials declared to run-audit are held only in this one, so its note and rows are redacted here by them too.
+    const held = heldCredentials();
+    const childVerdict = mutationVerdict(artifact ?? output);
+    const verdict = childVerdict.kind === "partial" || childVerdict.kind === "no-suite" ? { ...childVerdict, note: redactConfiguredSecrets(childVerdict.note, held) } : childVerdict;
     if (verdict.kind === "unknown") return done(mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(ctx, output)}`));
     // #1045: the per-module §3b measurement rides out on its own channel — findings carry the
     // survivor narratives, but the Module/Line-cov/Mutation-score/Surviving table lives only in
@@ -1699,7 +1698,7 @@ const m8: ModuleRunner = {
     // withholding it would hide a real measurement rather than qualify it.
     const testQuality = testQualityFromArtifact(artifact);
     const tq = testQuality ? { testQuality } : {};
-    const findings = [...artifactFindings(artifact), ...staticFindings];
+    const findings = [...(redactJsonStrings(artifactFindings(artifact), held) as Finding[]), ...staticFindings];
     // #1109: the unit is the test-intent tier's file count — the tier that runs on EVERY rung of the
     // ladder, so all four verdicts carry a comparable number. When the mutation tier produced a real
     // Stryker report its mutant total is the better unit for that row (it is what was measured), and

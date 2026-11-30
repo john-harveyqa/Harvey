@@ -27,6 +27,7 @@ import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { runAudit, type RunContext } from "../audit-runner.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { renderReport } from "../../report-template/render.mjs";
+import { toSarif } from "../sarif.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "mutation-scan.ts");
@@ -1211,6 +1212,104 @@ describe("mutation-scan's Stryker child sees no parent credential (GitLab #2350,
     const { status } = await runCli(repo, [], { HARVEY_FAKE_ENGAGEMENT_TOKEN: "harvey-fake-engagement-token-2350" });
     expect(status).toBe(0);
     expect(readFileSync(marker, "utf8")).toBe("token=hidden tz=Pacific/Honolulu");
+  });
+});
+
+// GitLab #2367: a credential Harvey holds that has no recognisable shape, which the operator passed to the client's suite,
+// is printed by a failing test in Stryker's dry run. Only its value finds it. The stand-in Stryker reads it from the
+// environment the CLI gave it, as a client test interpolating it would. The audit process here holds none of the values,
+// so what reaches the row and the report is what the mutation child wrote. Made-up values.
+describe("mutation-scan keeps a held credential of no recognisable shape out of M8 (GitLab #2367, child process)", () => {
+  const SHAPES: Record<string, string> = {
+    "32-character hex": "9f3c1a7e5b2d4f60a8c3e1b7d5f2a490",
+    "40-character base64": "Qm9ndXNGYWtlQmFzZTY0VG9rZW5Gb3JIYXJ2ZXk=",
+    UUID: "3f6b2c1e-9a4d-4e8b-b7c2-5d1f0a9e8c37",
+    "20-character mixed case": "KxPqRtWvYzAbCdEfGhJk",
+    "26-letter lowercase": "qwertyuiopasdfghjklzxcvbnm",
+  };
+  const PREFIX = "charges the card: expected '";
+
+  // `message` names each held variable as {NAME}; the stand-in replaces it with the variable's value.
+  async function m8Through(held: Record<string, string>, message: string): Promise<Record<string, string>> {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    const binDir = join(repo, "node_modules", ".bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "stryker"), `#!/usr/bin/env node
+const message = ${JSON.stringify(message)}.replace(/\\{(\\w+)\\}/g, (_, name) => process.env[name] ?? "UNSET");
+process.stderr.write("12:07:12 (1) ERROR DryRunExecutor One or more tests failed in the initial test run:\\n\\tcharges the card\\n\\t\\t" + message + "\\n12:07:12 (1) ERROR Stryker There were failed tests in the initial test run.\\n");
+process.exit(1);
+`);
+    chmodSync(join(binDir, "stryker"), 0o755);
+    const outPath = join(repo, "m8-out.json");
+    const run = await new Promise<{ status: number; stderr: string }>((resolveRun, reject) => {
+      const child = spawn(process.execPath, ["--import", "tsx", CLI, repo, "--out", outPath], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ...held, HARVEY_CLIENT_ENV_PASSTHROUGH: Object.keys(held).join(",") },
+      });
+      let stderr = "";
+      child.stdout.resume();
+      child.stderr.on("data", chunk => { stderr += String(chunk); });
+      child.on("error", reject);
+      child.on("close", status => resolveRun({ status: status ?? 1, stderr }));
+    });
+    expect(run.status).toBe(0);
+    const artifact = JSON.parse(readFileSync(outPath, "utf8")) as { finding: Finding; moduleRecord: { status: string; note: string } };
+    expect(artifact.finding.id).toBe("M8-03");
+    const context: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: false }, captureDir: repo,
+      exists: existsSync, readFindings: () => [], readArtifact: () => artifact,
+      exec: async (_command, args) => args.includes("mutation-scan")
+        ? { ok: true, output: JSON.stringify(artifact) }
+        : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+    };
+    const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
+      ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this redaction fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+    });
+    const delivered = await runAudit(runners, context);
+    const row = delivered.recorded.find(entry => entry.module === "M8")!;
+    expect(row).toMatchObject({ status: "partial", reason: expect.stringContaining("charges the card: ") });
+    const meta: ReportMeta = { client: "Synthetic", subtitle: "Held credential", date: "2026-11-30", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Redaction", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta);
+    const htmlPath = join(repo, "report.html");
+    await renderReport(document, { htmlPath });
+    return {
+      "M8-03 finding": JSON.stringify(artifact.finding),
+      "module note": artifact.moduleRecord.note,
+      stderr: run.stderr,
+      "M8 row": JSON.stringify(row),
+      "delivered findings": JSON.stringify(delivered.findings),
+      document: JSON.stringify(document),
+      SARIF: JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })),
+      "report.html": readFileSync(htmlPath, "utf8"),
+    };
+  }
+
+  function expectHidden(texts: Record<string, string>, forbidden: readonly string[]): void {
+    expect(texts["module note"]).toContain("charges the card: ");
+    expect(texts["module note"]).toContain("[REDACTED]");
+    expect(texts["module note"]).not.toContain("UNSET");
+    expect(texts.stderr).toContain("[REDACTED]");
+    for (const [where, text] of Object.entries(texts)) for (const value of forbidden) expect({ where, leaked: text.includes(value) }).toEqual({ where, leaked: false });
+  }
+
+  it.each(Object.entries(SHAPES))("a %s value", async (_shape, value) => {
+    expectHidden(await m8Through({ STRIPE_API_TOKEN: value }, `expected '{STRIPE_API_TOKEN}' to be undefined`), [value]);
+  });
+
+  // The diagnostic's cut at 4,096 characters falls ten characters into the value: cut first, neither half is the value.
+  it("a value the diagnostic's cut would split", async () => {
+    const value = SHAPES["26-letter lowercase"]!;
+    const filler = "x".repeat(4_096 - 10 - PREFIX.length);
+    expectHidden(await m8Through({ STRIPE_API_TOKEN: value }, `expected '${filler}{STRIPE_API_TOKEN}' to be undefined`), [value, value.slice(0, 10)]);
+  });
+
+  // Nine values held at once take the redactor's automaton (more than eight); each order of the message is read.
+  it.each([["in the order held"], ["in reverse"]])("every one of nine held values in one run, %s", async (order) => {
+    const values = [...Object.values(SHAPES), "Zq7Wm2Xk9Lp4Rt6Yv8Nb", "7c2e9b4a1f6d3e8c5a0b9d2f4e6a8c1b", "mnbvcxzlkjhgfdsapoiuytrewq", "0b7e2c9a-5f1d-4c3e-8a6b-2e9d7f1c4a58"];
+    const held = Object.fromEntries(values.map((value, i) => [`HARVEY_FIXTURE_${i}_SECRET`, value]));
+    const names = Object.keys(held).map(name => `{${name}}`);
+    expectHidden(await m8Through(held, `got ${(order === "in reverse" ? names.reverse() : names).join(" and ")}`), values);
   });
 });
 
