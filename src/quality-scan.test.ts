@@ -774,7 +774,8 @@ describe("jscpdSettingsFinding (#2316)", () => {
   it("names the ignore files above the audited folder, and the rendered report carries the row whole", () => {
     const finding = jscpdSettingsFinding([], [".gitignore", "apps/.gitignore"])!;
     expect(finding).toMatchObject({ id: "M4-CONFIG-00", title: "the ignore rules above the audited folder not applied" });
-    expect(finding.evidence).toContain('the ignore rules above it were not applied: ".gitignore", "apps/.gitignore" (paths from that repository\'s root)');
+    expect(finding.evidence).toContain(`the ignore rules above it, inside the client's checkout, were not applied: ".gitignore", "apps/.gitignore" (paths from the checkout's root)`);
+    expect(finding.evidence).not.toContain("Git repository");
     expect(finding.evidence).toContain("Build output, generated files or vendored code that those files ignore");
     expect(finding.evidence).toContain("raise the duplication percentage");
     expect(finding.evidence).not.toContain("jscpd configuration");
@@ -785,7 +786,7 @@ describe("jscpdSettingsFinding (#2316)", () => {
     const both = jscpdSettingsFinding(["store"], [".gitignore"])!;
     expect(both.title).toBe("1 setting(s) in the project's jscpd configuration and the ignore rules above the audited folder not applied");
     expect(both.evidence).toContain('this scan did not apply: "store".');
-    expect(both.evidence).toContain('the ignore rules above it were not applied: ".gitignore"');
+    expect(both.evidence).toContain(`the ignore rules above it, inside the client's checkout, were not applied: ".gitignore"`);
     const many = jscpdSettingsFinding([], Array.from({ length: 8 }, (_, i) => `d${i}/.gitignore`))!;
     expect(many.evidence).toContain(', and 3 more (paths from');
     expect(many.evidence).not.toContain("d5/.gitignore");

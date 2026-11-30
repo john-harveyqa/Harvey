@@ -1929,48 +1929,98 @@ const META = {
 };
 const rendered = (findings: Finding[]): string => buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 
-// GitLab #2395 (operator ruling 2026-11-29): M4 applies only the audited folder's own ignore rules, so a repository's root
-// .gitignore above a subfolder target is not applied, and the report says so. A fake repository is a `.git` folder.
+// GitLab #2395 (operator ruling 2026-11-29): M4 applies only the audited folder's own ignore rules, so a `.gitignore` above
+// the target inside the client's checkout is not applied, and the report says so. The walk stops at the checkout root the
+// operator named (--checkout-root); above it is the operator's machine, which a client document never names.
 describe("quality-scan CLI — ignore rules above the audited folder are disclosed (#2395)", () => {
-  function repoFixture(shape: "subfolder" | "own-root" | "no-repo"): { target: string; output: string } {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2395-")));
-    dirs.push(root);
-    const target = shape === "subfolder" ? join(root, "apps", "web") : root;
-    if (shape !== "no-repo") mkdirSync(join(root, ".git"));
-    writeFileSync(join(root, ".gitignore"), "build/\n");
-    for (const file of ["src/a.ts", "src/b.ts", "build/c.ts", "build/d.ts"]) {
-      mkdirSync(join(target, file, ".."), { recursive: true });
-      writeFileSync(join(target, file), CLONED_BLOCK);
+  const OPERATOR_FOLDER = "operator-notes-q7z";
+  type Shape = { git?: boolean; link?: boolean; nested?: boolean };
+  /** The checkout, the target folder in it, and the findings file. `nested` puts the checkout in an outer repository. */
+  function fixture(shape: Shape): { top: string; checkout: string; app: string; output: string } {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2395-")));
+    dirs.push(top);
+    const checkout = shape.nested ? join(top, OPERATOR_FOLDER, "acme") : top;
+    if (shape.nested) {
+      mkdirSync(join(top, ".git"));
+      mkdirSync(join(top, OPERATOR_FOLDER), { recursive: true });
+      writeFileSync(join(top, ".gitignore"), "operator-private/\n");
+      writeFileSync(join(top, OPERATOR_FOLDER, ".gitignore"), "operator-private/\n");
     }
-    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "m4-2395", private: true }));
-    return { target, output: join(root, "findings.json") };
+    mkdirSync(checkout, { recursive: true });
+    if (shape.git) mkdirSync(join(checkout, ".git"));
+    writeFileSync(join(checkout, ".gitignore"), "build/\n");
+    const app = join(checkout, "apps", "web");
+    for (const file of ["src/a.ts", "src/b.ts", "build/c.ts", "build/d.ts"]) {
+      mkdirSync(join(app, file, ".."), { recursive: true });
+      writeFileSync(join(app, file), CLONED_BLOCK);
+    }
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "m4-2395", private: true }));
+    if (shape.link) {
+      mkdirSync(join(checkout, "packages", "ui", "src"), { recursive: true });
+      writeFileSync(join(checkout, "packages", "ui", "src", "button.ts"), "export const b = 1;\n");
+      symlinkSync("../../../packages/ui/src", join(app, "src", "ui"), "dir");
+    }
+    return { top, checkout, app, output: join(top, "findings.json") };
   }
-  async function disclosure(shape: "subfolder" | "own-root" | "no-repo"): Promise<{ row: Finding | undefined; findings: Finding[]; text: string }> {
-    const { target, output } = repoFixture(shape);
-    await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT);
+  async function run(target: string, output: string, checkout?: string): Promise<{ row: Finding | undefined; findings: Finding[]; text: string }> {
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", TRUSTED, "--out", output, ...(checkout ? ["--checkout-root", checkout] : [])], REPO_ROOT);
     const text = readFileSync(output, "utf8");
     const findings = JSON.parse(text) as Finding[];
     return { row: findings.find((finding) => finding.id === "M4-CONFIG-00"), findings, text };
   }
+  const SENTENCE = `the ignore rules above it, inside the client's checkout, were not applied: ".gitignore" (paths from the checkout's root)`;
 
-  it("a subfolder of a repository with a root .gitignore names it, in the findings and the rendered report, and build output is compared", async () => {
-    const { row, findings, text } = await disclosure("subfolder");
-    expect(row?.evidence).toContain('the ignore rules above it were not applied: ".gitignore" (paths from that repository\'s root)');
-    expect(rendered(findings)).toContain(`M4-CONFIG-00 ${row!.title} — ${row!.evidence}`);
-    // What the row warns about happened: the root's `build/` rule was not applied, so its files were compared.
-    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
-    // Only the path relative to the repository root is named, never the operator's absolute folder.
-    expect(text).not.toContain("harvey-quality-2395-");
+  it.each([["a checkout with no .git", {}], ["a checkout that is a Git repository", { git: true }]] as const)(
+    "a per-app target below %s names the checkout's root .gitignore in the findings and the rendered report, and build output is compared",
+    async (_name, shape) => {
+      const { checkout, app, output, top } = fixture(shape);
+      const { row, findings, text } = await run(app, output, checkout);
+      expect(row?.evidence).toContain(SENTENCE);
+      expect(rendered(findings)).toContain(`M4-CONFIG-00 ${row!.title} — ${row!.evidence}`);
+      // What the row warns about happened: the root's `build/` rule was not applied, so its files were compared.
+      expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
+      expect(text).not.toContain(top);
+    }, 120_000);
+
+  it("a target the operator pointed Harvey at, with no checkout root, discloses nothing even inside a repository", async () => {
+    const { app, output } = fixture({ git: true });
+    expect((await run(app, output)).row).toBeUndefined();
   }, 120_000);
 
-  it("a target that is its own repository root applies its .gitignore and discloses nothing", async () => {
-    const { row, findings } = await disclosure("own-root");
+  it("a target that is the checkout root applies its .gitignore and discloses nothing", async () => {
+    const { checkout, output } = fixture({});
+    for (const file of ["src/a.ts", "src/b.ts", "build/c.ts", "build/d.ts"]) {
+      mkdirSync(join(checkout, file, ".."), { recursive: true });
+      writeFileSync(join(checkout, file), CLONED_BLOCK);
+    }
+    writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "m4-2395", private: true }));
+    const { row, findings } = await run(checkout, output, checkout);
     expect(row).toBeUndefined();
-    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(false);
+    expect(findings.some((finding) => finding.location.startsWith("build/"))).toBe(false);
   }, 120_000);
 
-  it("a target with no repository above it discloses nothing", async () => {
-    expect((await disclosure("no-repo")).row).toBeUndefined();
+  // 395-S1-1: the client's code arrived without .git and was unpacked inside the operator's own repository.
+  it.each([["no checkout root", false], ["a checkout root", true]] as const)(
+    "never names a folder above the checkout when it is unpacked inside an operator repository (%s)",
+    async (_name, withRoot) => {
+      const { checkout, app, output } = fixture({ nested: true });
+      const { row, findings, text } = await run(withRoot ? app : checkout, output, withRoot ? checkout : undefined);
+      if (withRoot) expect(row?.evidence).toContain(SENTENCE);
+      else expect(row).toBeUndefined();
+      for (const document of [text, rendered(findings)]) {
+        expect(document).not.toContain(OPERATOR_FOLDER);
+        expect(document).not.toContain("operator-private");
+        expect(document).not.toContain("larger Git repository");
+      }
+    }, 120_000);
+
+  // 395-R1-1: an inventory gap (a link out of the target) does not stop jscpd, so its figure keeps its disclosure.
+  it("keeps the disclosure beside an inventory gap that did not stop the duplication pass", async () => {
+    const { checkout, app, output } = fixture({ link: true });
+    const { row, findings } = await run(app, output, checkout);
+    expect(findings.some((finding) => finding.id === "M4-99")).toBe(true);
+    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
+    expect(row?.evidence).toContain(SENTENCE);
   }, 120_000);
 });
 

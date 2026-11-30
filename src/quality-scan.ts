@@ -247,8 +247,8 @@ export function jscpdSettingsNotAppliedSentence(names: readonly string[]): strin
 const IGNORE_FILES_SHOWN = 5;
 
 /**
- * GitLab #2395 (operator ruling 2026-11-29): the audited folder sits inside a larger Git repository, whose `.gitignore` files
- * above it this scan does not apply (src/scan/duplication.ts). The paths are relative to that repository's root and bounded.
+ * GitLab #2395 (operator ruling 2026-11-29): the `.gitignore` files above the audited folder, inside the checkout the operator
+ * named, which this scan does not apply (src/scan/duplication.ts). The paths are relative to the checkout's root and bounded.
  */
 export function jscpdIgnoreAboveTargetSentence(files: readonly string[]): string | undefined {
   if (files.length === 0) return undefined;
@@ -256,7 +256,7 @@ export function jscpdIgnoreAboveTargetSentence(files: readonly string[]): string
     const quoted = JSON.stringify(file);
     return quoted.length <= 60 ? quoted : `${quoted.slice(0, 56)}..."`;
   }).join(", ") + (files.length > IGNORE_FILES_SHOWN ? `, and ${files.length - IGNORE_FILES_SHOWN} more` : "");
-  return `The audited folder sits inside a larger Git repository, and this scan applies only the folder's own ignore rules, so the ignore rules above it were not applied: ${shown} (paths from that repository's root). Build output, generated files or vendored code that those files ignore, where it is present in the folder, may have been compared, which can raise the duplication percentage and the number of clones reported.`;
+  return `This scan applies only the audited folder's own ignore rules, so the ignore rules above it, inside the client's checkout, were not applied: ${shown} (paths from the checkout's root). Build output, generated files or vendored code that those files ignore, where it is present in the folder, may have been compared, which can raise the duplication percentage and the number of clones reported.`;
 }
 
 export function jscpdSettingsFinding(names: readonly string[], ignoreFilesAbove: readonly string[] = []): Finding | undefined {

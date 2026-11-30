@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ignoreFilesAboveTarget } from "./ignore-above-target.js";
 
-// GitLab #2395: which of the enclosing repository's .gitignore files M4 leaves unapplied. Fake repositories: a `.git` folder
-// is all the walk looks for.
+// GitLab #2395: which `.gitignore` files inside the client's checkout M4 leaves unapplied. The walk never goes above the
+// checkout root; a `.git` folder is irrelevant to it.
 describe("ignoreFilesAboveTarget (#2395)", () => {
   const roots: string[] = [];
   afterEach(() => {
@@ -25,37 +25,39 @@ describe("ignoreFilesAboveTarget (#2395)", () => {
     return join(root, rel);
   };
 
-  it("names the repository root's .gitignore for a subfolder target", () => {
-    const root = tree([".git/HEAD", ".gitignore", "apps/web/app.ts"]);
-    expect(ignoreFilesAboveTarget(dir(root, "apps/web"))).toEqual([".gitignore"]);
+  it("names the checkout root's .gitignore for a per-app target, with or without a .git", () => {
+    const plain = tree([".gitignore", "apps/web/app.ts"]);
+    expect(ignoreFilesAboveTarget(dir(plain, "apps/web"), plain)).toEqual([".gitignore"]);
+    const repo = tree([".git/HEAD", ".gitignore", "apps/web/app.ts"]);
+    expect(ignoreFilesAboveTarget(dir(repo, "apps/web"), repo)).toEqual([".gitignore"]);
   });
 
-  it("names every .gitignore between the target and the root, root first, in the same run as a sibling target", () => {
-    const root = tree([".git/HEAD", ".gitignore", "apps/.gitignore", "apps/web/.gitignore", "tools/cli/x.ts"]);
+  it("names every .gitignore between the target and the checkout root, root first, for several targets in one run", () => {
+    const root = tree([".gitignore", "apps/.gitignore", "apps/web/.gitignore", "tools/cli/x.ts"]);
     const web = dir(root, "apps/web");
     const cli = dir(root, "tools/cli");
     // The target's own .gitignore is applied by M4, so it is not listed; a folder with no file of its own is skipped.
-    expect(ignoreFilesAboveTarget(web)).toEqual([".gitignore", "apps/.gitignore"]);
-    expect(ignoreFilesAboveTarget(cli)).toEqual([".gitignore"]);
-    expect(ignoreFilesAboveTarget(web)).toEqual([".gitignore", "apps/.gitignore"]);
+    expect(ignoreFilesAboveTarget(web, root)).toEqual([".gitignore", "apps/.gitignore"]);
+    expect(ignoreFilesAboveTarget(cli, root)).toEqual([".gitignore"]);
+    expect(ignoreFilesAboveTarget(web, root)).toEqual([".gitignore", "apps/.gitignore"]);
   });
 
-  it("names nothing for a target that is its own repository root, even inside another repository", () => {
-    const outer = tree([".git/HEAD", ".gitignore"]);
-    const inner = dir(outer, "vendor/inner");
-    mkdirSync(join(inner, ".git"));
-    expect(ignoreFilesAboveTarget(inner)).toEqual([]);
+  it("never looks above the checkout root, even when a Git repository and ignore files sit there", () => {
+    const outer = tree([".git/HEAD", ".gitignore", "work/clients/.gitignore", "work/clients/acme/app.ts"]);
+    const checkout = join(outer, "work", "clients", "acme");
+    expect(ignoreFilesAboveTarget(checkout, checkout)).toEqual([]);
+    expect(ignoreFilesAboveTarget(dir(outer, "work/clients/acme/apps/web"), checkout)).toEqual([]);
+    // With the root one folder up, that folder's file is the checkout's own and is named relative to it.
+    expect(ignoreFilesAboveTarget(checkout, join(outer, "work", "clients"))).toEqual([".gitignore"]);
   });
 
-  it("treats a .git file (a worktree or submodule checkout) as a repository root", () => {
-    const root = tree([".git", ".gitignore", "pkg/a.ts"]);
-    expect(ignoreFilesAboveTarget(dir(root, "pkg"))).toEqual([".gitignore"]);
+  it("walks nothing when no checkout root is known", () => {
+    const outer = tree([".git/HEAD", ".gitignore", "work/acme/app.ts"]);
+    expect(ignoreFilesAboveTarget(join(outer, "work", "acme"), undefined)).toEqual([]);
   });
 
-  it("names nothing when no folder above the target is a repository root, or none above holds a .gitignore", () => {
-    const loose = tree([".gitignore", "apps/web/a.ts"]);
-    expect(ignoreFilesAboveTarget(dir(loose, "apps/web"))).toEqual([]);
-    const bare = tree([".git/HEAD", "apps/web/a.ts"]);
-    expect(ignoreFilesAboveTarget(dir(bare, "apps/web"))).toEqual([]);
+  it("names nothing for a root the target is not inside", () => {
+    const root = tree([".gitignore", "a/x.ts", "b/y.ts"]);
+    expect(ignoreFilesAboveTarget(join(root, "a"), join(root, "b"))).toEqual([]);
   });
 });

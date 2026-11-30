@@ -1,27 +1,29 @@
-// GitLab #2395: M4 applies only the audited folder's own ignore rules (GitLab #2315, src/scan/duplication.ts). When the
-// folder is a subfolder of a Git repository, the repository's `.gitignore` files above it are therefore not applied, and the
-// build output they name can be compared. This names those files so the deliverable can say so. It reads nothing from them:
-// they are outside the audit target, and their paths relative to the repository root are all the disclosure needs.
+// GitLab #2395: M4 applies only the audited folder's own ignore rules (GitLab #2315, src/scan/duplication.ts). Before #2315
+// jscpd 4.3.0 walked up from the scan folder to the first folder holding `.git`, or to the filesystem root when none did,
+// applying every `.gitignore` on the way; now none above the folder is applied, so build output they name can be compared.
+// This names the ones inside the client's checkout so the deliverable can say so. It never looks above the checkout root
+// the operator named (`--checkout-root`): a folder above it is the operator's machine, not the client's code, and its names
+// must not reach a client document. Without a checkout root the target is the folder the operator pointed Harvey at, so
+// nothing above it is Harvey's to look at. It reads none of the files: their paths relative to the checkout root are all
+// the disclosure needs.
 
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
 /**
- * The `.gitignore` files above `dir`, up to and including the root of the Git repository that encloses it, as paths relative
- * to that root (root first). Empty when `dir` is itself a repository root (it holds `.git`) or no folder above it does, which
- * is where jscpd's own walk upward stopped before GitLab #2315.
+ * The `.gitignore` files that exist between `checkoutRoot` (inclusive) and `dir` (exclusive), as paths relative to the
+ * checkout root, root first. Empty when no checkout root is known, or when `dir` is the checkout root.
  */
-export function ignoreFilesAboveTarget(dir: string): string[] {
-  const start = realpathSync(dir);
-  if (existsSync(join(start, ".git"))) return [];
-  const between: string[] = [];
-  for (let current = dirname(start); ; current = dirname(current)) {
-    between.push(current);
-    if (existsSync(join(current, ".git"))) {
-      return between.reverse()
-        .filter((folder) => existsSync(join(folder, ".gitignore")))
-        .map((folder) => relative(current, join(folder, ".gitignore")).split("\\").join("/"));
-    }
+export function ignoreFilesAboveTarget(dir: string, checkoutRoot: string | undefined): string[] {
+  if (checkoutRoot === undefined) return [];
+  const root = realpathSync(checkoutRoot);
+  const above: string[] = [];
+  for (let current = dirname(realpathSync(dir)); ; current = dirname(current)) {
+    // The guard keeps a root the target is not inside from walking to the filesystem root.
+    const outside = relative(root, current);
+    if (outside === ".." || outside.startsWith("../")) return [];
+    if (existsSync(join(current, ".gitignore"))) above.push(relative(root, join(current, ".gitignore")).split("\\").join("/"));
+    if (current === root) return above.reverse();
     if (dirname(current) === current) return [];
   }
 }

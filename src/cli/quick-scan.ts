@@ -43,7 +43,6 @@ import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLangu
 import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
-import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
@@ -272,7 +271,7 @@ function declaresTestScript(dir: string): boolean {
   }
 }
 
-function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: readonly string[]): Pick<ScorecardInput, "duplication" | "duplicationGap" | "duplicationFindings" | "duplicationSettingsNotApplied" | "duplicationIgnoreFilesAbove"> {
+function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: readonly string[]): Pick<ScorecardInput, "duplication" | "duplicationGap" | "duplicationFindings" | "duplicationSettingsNotApplied"> {
   try {
     const report = runJscpd(dir, { timeoutMs: JSCPD_TIMEOUT_MS, sourceFileCount: () => sourceFileCount, ignoreGlobs });
     const { percentage, duplicatedLines, totalLines } = duplicationSummary(report);
@@ -280,7 +279,6 @@ function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: r
       duplication: { percentage, duplicatedLines, totalLines },
       duplicationFindings: jscpdToFindings(report),
       duplicationSettingsNotApplied: report.settingsNotApplied,
-      duplicationIgnoreFilesAbove: ignoreFilesAboveTarget(dir),
     };
   } catch (err) {
     // Every failure becomes a stated reason on the row, never a silent clean 0%. Decision (GitLab #2253): jscpd's own

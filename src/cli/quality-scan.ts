@@ -989,8 +989,11 @@ const unresolvedUnlistedImportPaths = new Set<string>();
 // per-workspace re-anchoring is needed. See the header for why duplication is measured whole-repo.
 // GitLab #2316: the client's jscpd settings the run did not apply, named in M4-CONFIG-00.
 let jscpdSettingsNotApplied: readonly string[] = [];
+// GitLab #2395: a source-inventory gap above does not stop jscpd, so the figure it gives is still disclosed.
+let jscpdMeasured = false;
 try {
   const run = runJscpd(targetDir);
+  jscpdMeasured = true;
   jscpdSettingsNotApplied = run.settingsNotApplied;
   jscpdReports.push(run);
 } catch (err) {
@@ -1226,7 +1229,7 @@ if (knipReport) {
 const jscpdGlobMatches = tallyJscpdIgnoredFiles(targetDir);
 const jscpdScopeDisclosure = jscpdIgnoreScopeFinding(jscpdGlobMatches);
 // GitLab #2395: the repository's ignore files above the target, which M4 does not apply, are named in the same row.
-const ignoreFilesAbove = jscpdGaps.length ? [] : ignoreFilesAboveTarget(targetDir);
+const ignoreFilesAbove = jscpdMeasured ? ignoreFilesAboveTarget(targetDir, checkoutRoot) : [];
 const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied, ignoreFilesAbove);
 const knipSettingsDisclosure = knipSettingsFinding([...knipSettingsNotAppliedNames].sort());
 
