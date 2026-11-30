@@ -3,7 +3,7 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
-import { quoteCodeClone, REDACTED, type Withheld } from "./clone-evidence.js";
+import { isUnreadCodeFormat, quoteCodeClone, REDACTED, type Withheld } from "./clone-evidence.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { redactSecrets } from "./secret-redact.js";
@@ -403,16 +403,20 @@ function selfFileCloneDisclosureFinding(selfClones: JscpdDuplicate[]): Finding {
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
 const NOT_QUOTED_BECAUSE: Record<Withheld, string> = {
   "incomplete-literal": "a string or comment in the copied text is not complete (the copy starts or ends partway through one, or a quote mark has no partner), so the check that hides credential values had no sure way to tell this copy's strings from its code",
-  "uncertain-start": "the copy starts at a closing brace and also holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
+  "uncertain-start": "the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
+  "uncertain-start-at-opener": "the copy starts where the code embedded in a multi-line string would start and later holds such a string, so the check that hides credential values had no sure way to tell whether this copy starts inside one",
   "unpaired-brackets": "the brackets in the copied text do not pair up (a closing bracket does not match the bracket open before it), so the check that hides credential values had no sure way to tell where this copy's statements begin and end",
 };
 
 // 383-R4-1: one sentence per reason, each stating only what happened to this clone.
 function notQuotedEvidence(dup: JscpdDuplicate, withheld: Withheld | undefined): string {
   const kind = /^[a-z0-9][a-z0-9+#.-]{0,29}$/i.test(dup.format ?? "") ? `format: ${dup.format}` : "format not named";
+  // 383-R5-2: source code in a language with no lexer here is not a data file, and is not told it is one.
   const why = withheld !== undefined
     ? `The cloned text is not quoted (${kind}): ${NOT_QUOTED_BECAUSE[withheld]}`
-    : `The cloned text is not quoted for this kind of file (${kind}). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably`;
+    : isUnreadCodeFormat(dup.format) && !DATA_UNDER_A_CODE_FORMAT.test(dup.firstFile.name) && !DATA_UNDER_A_CODE_FORMAT.test(dup.secondFile.name)
+      ? `The cloned text is not quoted (${kind}): this is source code in a language whose string and comment syntax this report does not read yet, and code is quoted only after the credential values in it have been hidden`
+      : `The cloned text is not quoted for this kind of file (${kind}). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably`;
   return `${why}, so this finding identifies the clone by its two files and line ranges instead: the copies match over ${dup.lines} lines (${dup.tokens} tokens).`;
 }
 
@@ -421,7 +425,7 @@ function notQuotedEvidence(dup: JscpdDuplicate, withheld: Withheld | undefined):
 function hiddenNote(named: boolean, headless: boolean): string {
   const hidden = [
     ...(named ? ["each string, number and comment in a statement that names a credential"] : []),
-    ...(headless ? ["each string and number in the statement the copy opens partway through, whose name is outside the copied text"] : []),
+    ...(headless ? ["each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text"] : []),
   ];
   return `(Hidden as ${REDACTED} in this quote: ${hidden.join("; and ")}.)`;
 }

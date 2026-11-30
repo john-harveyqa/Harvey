@@ -516,7 +516,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   // 383-S3-1: a value that is not on its name's line. Five rounds judged lines and each printed some of these; the
   // statement that names the credential now owns every literal in it, through continuation lines and into its body.
   const NOTE_NAMED = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential.)";
-  const NOTE_HEADLESS = "(Hidden as [REDACTED] in this quote: each string and number in the statement the copy opens partway through, whose name is outside the copied text.)";
+  const NOTE_HEADLESS = "(Hidden as [REDACTED] in this quote: each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text.)";
   const codeTail = filler.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`).join("\n");
   const pyTail = filler.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`).join("\n");
   const javaTail = `class Fill {\n${filler.map((i) => `  static final String NEIGHBOUR_${i} = compute(${i}, "neighbour_${i}");`).join("\n")}\n}`;
@@ -630,6 +630,24 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     expect(finding!.evidence).toContain("stripe = [REDACTED]");
     expect(finding!.evidence).not.toContain(MARKER.slice(0, 8));
     expect(finding!.evidence.endsWith("…")).toBe(true);
+  });
+
+  // 383-R5-2: source code in a language src/clone-evidence.ts has no lexer for quotes no text, and the finding says
+  // that this is why. It is not told it is a configuration or data file.
+  it.each([
+    ["ruby", "app/models/signer.rb", [`SIGNING_KEY = "${MARKER}"`, ...filler.map((i) => `setting_${i} = compute(${i}, "neighbour_${i}")`)].join("\n")],
+    ["php", "app/Signer.php", ["<?php", `$signingKey = "${MARKER}";`, ...filler.map((i) => `$setting${i} = compute(${i}, "neighbour_${i}");`)].join("\n")],
+  ])("tells a cloned %s file that its language is not read yet, and quotes none of it", (format, path, text) => {
+    const report = scanned([[path, text]]);
+    expect(report.duplicates.some((dup) => dup.format === format && dup.fragment.includes(MARKER))).toBe(true);
+    const findings = jscpdToFindings(report);
+    for (const clone of clonesOf(findings)) {
+      expect(clone.evidence).toMatch(new RegExp(`^The cloned text is not quoted \\(format: ${format}\\): this is source code in a language whose string and comment syntax this report does not read yet, and code is quoted only after the credential values in it have been hidden, so this finding identifies the clone by its two files and line ranges instead: the copies match over \\d+ lines \\(\\d+ tokens\\)\\.$`));
+    }
+    for (const document of documentsOf(findings)) {
+      expect(document).toContain("does not read yet");
+      for (const gone of [MARKER, NEIGHBOUR, "Configuration, data, markup"]) expect(document).not.toContain(gone);
+    }
   });
 
   it("quotes no text when the report names no format", () => {

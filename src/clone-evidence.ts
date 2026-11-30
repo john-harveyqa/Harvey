@@ -19,13 +19,8 @@ export const REDACTED = "[REDACTED]";
 
 type Lang = "js" | "python" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure";
 
-// jscpd format names (@jscpd/tokenizer getSupportedFormats) whose lexical rules are written out below. Any other format quotes no text. Left out on
-// purpose (each quoted text at b06df5c2): ruby, perl, crystal, elixir, coffeescript, livescript (heredocs, percent and
-// sigil literals, bare-word values); scala, swift, d, groovy, zig, vala, haxe (string forms this lexer does not model:
-// XML literals, `#"…"#`, `q"{…}"`, slashy and `\\` line strings); lua, julia, r, nim, erlang, haskell, ocaml, fsharp,
-// elm, purescript, reason, rescript, vbnet (statements that end without a terminator or a bracket, so a value is not
-// delimited); dart, objectivec, solidity, apex, flow, n4js (no lexer written). The earlier exclusions stand: markup
-// mixes (php, vue, svelte, astro, erb, ejs, aspnet), shell and configuration languages, query languages.
+// jscpd format names (@jscpd/tokenizer getSupportedFormats) whose lexical rules are written out below. Any other
+// format quotes no text.
 const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
   javascript: { lang: "js", jsx: true }, jsx: { lang: "js", jsx: true }, typescript: { lang: "js" }, tsx: { lang: "js", jsx: true },
   python: { lang: "python" }, go: { lang: "go" }, java: { lang: "java" }, kotlin: { lang: "kotlin" }, csharp: { lang: "csharp" },
@@ -34,18 +29,57 @@ const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
 };
 
 
+// 383-R5-2: jscpd formats that are source code in a language this module has no lexer for. Their clones quote no
+// text, and the finding says that this is the reason, not that the file is data. First the 32 that b06df5c2 quoted:
+// ruby, perl, crystal, elixir, coffeescript, livescript (heredocs, percent and sigil literals, bare-word values);
+// scala, swift, d, groovy, zig, vala, haxe (string forms not modelled here: XML literals, `#"…"#`, `q"{…}"`, slashy and
+// `\\` line strings); lua, julia, r, nim, erlang, haskell, ocaml, fsharp, elm, purescript, reason, rescript, vbnet
+// (statements that end with neither a terminator nor a bracket, so a value is not delimited); dart, objectivec,
+// solidity, apex, flow, n4js (no lexer written). Then the other programming languages jscpd names, php and the
+// component formats (vue, svelte, astro) among them. A format on neither list (configuration, data, markup, templates,
+// query languages, a name jscpd adds later) keeps the data-file sentence.
+const UNREAD_CODE: ReadonlySet<string> = new Set([
+  "ruby", "perl", "crystal", "elixir", "coffeescript", "livescript", "scala", "swift", "d", "groovy", "zig", "vala", "haxe",
+  "lua", "julia", "r", "nim", "erlang", "haskell", "ocaml", "fsharp", "elm", "purescript", "reason", "rescript", "vbnet",
+  "dart", "objectivec", "solidity", "apex", "flow", "n4js",
+  "php", "vue", "svelte", "astro", "bash", "powershell", "batch", "awk", "tcl", "vim", "abap", "actionscript", "ada", "apl",
+  "applescript", "arduino", "armasm", "asm6502", "nasm", "autohotkey", "autoit", "basic", "visual-basic", "cobol", "eiffel",
+  "factor", "fortran", "gdscript", "glsl", "hlsl", "wgsl", "opencl", "idris", "agda", "lisp", "scheme", "racket", "matlab",
+  "odin", "pascal", "processing", "prolog", "qsharp", "smalltalk", "unrealscript", "verilog", "vhdl", "wolfram", "xojo",
+]);
+
+/** Whether `format` is source code in a language this module does not read (the clone is then not quoted, and says so). */
+export function isUnreadCodeFormat(format: string | undefined): boolean {
+  return format !== undefined && UNREAD_CODE.has(format);
+}
+
 /**
  * Why a code clone is not quoted: a literal or comment that is not complete, brackets that do not pair up, or a start
  * that reads equally well as code and as the inside of a multi-line string.
  */
-export type Withheld = "incomplete-literal" | "unpaired-brackets" | "uncertain-start";
+export type Withheld = "incomplete-literal" | "unpaired-brackets" | "uncertain-start" | "uncertain-start-at-opener";
 
-// A copy that starts at `}` may start at the end of an interpolation inside a multi-line string (MEASURED 2026-11-29:
-// jscpd starts a clone at the `}` of a `${…}` whose content differs between the files). When the copy also ends inside a
-// later one, every quote mark pairs up and the string's text reads as code. These openers mark the literals that can
-// do that; with one of them after an opening `}` the lexer's starting state is not known, and the quote is withheld.
-const MULTILINE_INTERPOLATED: Partial<Record<Lang, RegExp>> = {
-  js: /^`/, kotlin: /^"""/, python: /^[a-z]{0,2}(?:"""|''')/i, csharp: /^(?:[@$]+"|""")/,
+// 383-S3-1, the lexer's state at the first character. The lexer starts in code. A copy can instead start inside an
+// interpolation of a string that runs over lines (MEASURED 2026-11-29: jscpd starts a clone directly after the token
+// that differs, which can be a token inside `${…}`). The interpolation's code is then read correctly, up to the `}`
+// that closes it, which has no opener in the copy; after it the string's text reads as words until the string's closer,
+// which reads as an opener. When the copy also ends inside a later string of that kind every delimiter pairs up, and
+// nothing else marks the mistake. So the starting state is established as "in code" only when that reading is ruled
+// out: the quote is withheld when a closing `}` with no opener in the copy is followed, anywhere later, by a literal
+// that can run over lines in a language that interpolates such literals. The same holds when the copy starts AT an
+// interpolation's opener (the text before it differs): `{` in Python and C#, `$name` in Kotlin; a `${` outside a
+// string is refused by the lexer itself.
+//   JavaScript and TypeScript: backtick templates, nested ones included.
+//   Python: triple-quoted strings (an f-string's `{…}`, the nested forms of 3.12 included).
+//   Kotlin: `"""` raw strings (`${…}` and `$name`).
+//   C#: raw `"""…"""` strings. (A verbatim string's closer is one `"`, which reads as the opener of a string that
+//   has to end on its line: the odd-quote rule below.)
+// A string that ends at its line end needs no such rule in any language: a copy that starts inside one leaves an odd
+// number of quote marks on its first line, which the lexer refuses as an incomplete literal. Go, Java, Rust, C, C++ and
+// Clojure have no interpolation (Rust's `format!` holes are text inside one plain string token), and jscpd never
+// starts a copy inside a string token it reads whole.
+const RUNS_OVER_LINES: Partial<Record<Lang, RegExp>> = {
+  js: /^`/, kotlin: /^"""/, python: /^[a-z]{0,2}(?:"""|''')/i, csharp: /^\$*"""/,
 };
 
 interface CloneQuote {
@@ -170,6 +204,9 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
   const n = src.length;
   let indent = 0;
   let last = -1; // the last token that is not a comment
+  // 383-R5-1: where a regular-expression scan that found no closing `/` stopped. Up to there a `/` is punctuation
+  // with no second scan, so a line of `/[` costs one pass, not one pass per `/`.
+  let noRegexBefore = 0;
   const push = (kind: number, from: number, to: number): void => {
     k.push(kind); s.push(from); e.push(to); ind.push(indent);
     p.push(kind === PUNCT ? src.slice(from, to) : "");
@@ -226,7 +263,7 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
     // A comment closer with no opener: the copy starts inside a block comment.
     if (slashComments && ch === "*" && src[i + 1] === "/") return undefined;
     if (lang === "csharp" && (ch === "@" || ch === "$")) {
-      const prefix = /(?:@\$?|\$+@?)(?=")/y;
+      const prefix = /(?:@\$?|\${1,16}@?)(?=")/y;
       prefix.lastIndex = i;
       const found = prefix.exec(src);
       if (found) {
@@ -265,7 +302,7 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
     if (lang === "js" && ch === "/") {
       const before = last < 0 ? NL : k[last]!;
       const allowed = before === NL || (before === PUNCT && !REGEX_NOT_AFTER.has(p[last]!)) || (before === WORD && REGEX_AFTER_WORD.has(src.slice(s[last]!, e[last]!)));
-      if (allowed) {
+      if (allowed && i >= noRegexBefore) {
         let j = i + 1, inClass = false, end = -1;
         for (; j < n && src[j] !== "\n"; j++) {
           meter.steps++;
@@ -282,6 +319,7 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
           i = end;
           continue;
         }
+        noRegexBefore = j;
       }
     }
     if (isWord(c, ch)) {
@@ -410,7 +448,7 @@ const JS_DIRECTIVE = new Set(["use client", "use server", "use strict", "use cac
 const CONTINUES = new Set(["else", "catch", "finally", "while", "from", "as", "satisfies", "instanceof", "in", "of", "is", "by", "where", "get", "set", "until"]);
 const PYTHON_HEADER = new Set(["def", "class", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "async", "match", "case"]);
 
-interface Walk { failed?: Withheld; unmatched: number[]; jsx: boolean; literals: number[]; parent: number[]; named: number[]; headless: boolean[]; alias: number[] }
+interface Walk { failed?: Withheld; unmatched: number[]; /** The first `}` with no opener in the copy, or -1. */ strayBrace: number; jsx: boolean; literals: number[]; parent: number[]; named: number[]; headless: boolean[]; alias: number[] }
 
 /**
  * One pass over the tokens: groups them into statements and records each literal with its statement. `virtual` holds the
@@ -420,7 +458,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   const { k, s, e, p, ind } = tokens;
   const count = k.length;
   const model = lang === "python" ? "python" : lang === "go" ? "go" : lang === "clojure" ? "lisp" : "brace";
-  const out: Walk = { unmatched: [], jsx: false, literals: [], parent: [], named: [], headless: [], alias: [] };
+  const out: Walk = { unmatched: [], strayBrace: -1, jsx: false, literals: [], parent: [], named: [], headless: [], alias: [] };
   const { parent, named, headless, alias, literals } = out;
   // The next token at or after each index that is neither a comment nor a line end.
   const nextSig = new Int32Array(count + 1).fill(-1);
@@ -699,6 +737,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
         // A closer with no opener in the copy: the copy starts inside that bracket.
         if (virtual) { out.failed = "unpaired-brackets"; return out; }
         out.unmatched.push(punct === ")" ? IN_ROUND : punct === "]" ? IN_SQUARE : model === "lisp" ? IN_LISP_BRACE : BLOCK);
+        if (punct === "}" && out.strayBrace < 0) out.strayBrace = t;
         endSeg(false);
         continue;
       }
@@ -739,13 +778,25 @@ export function quoteCodeClone(fragment: string, format: string | undefined, met
   const { lang, jsx } = FORMATS[format]!;
   const tokens = lex(fragment, lang, meter);
   if (!tokens) return { withheld: "incomplete-literal", named: -1, headless: -1 };
-  const opening = tokens.k.findIndex((kind) => kind !== COMMENT && kind !== NL);
-  const multiline = MULTILINE_INTERPOLATED[lang];
-  if (multiline && opening >= 0 && tokens.p[opening] === "}" && tokens.k.some((kind, t) => kind === STR && multiline.test(fragment.slice(tokens.s[t]!, tokens.s[t]! + 5)))) {
-    return { withheld: "uncertain-start", named: -1, headless: -1 };
-  }
   const probe = walk(fragment, tokens, lang, jsx === true, undefined, false, meter);
   if (probe.failed) return { withheld: probe.failed, named: -1, headless: -1 };
+  const runsOverLines = RUNS_OVER_LINES[lang];
+  if (runsOverLines) {
+    // Where a reading "the copy starts inside an interpolation" would have the interpolation end or begin.
+    const opening = tokens.k.findIndex((kind) => kind !== COMMENT && kind !== NL);
+    const atOpener = opening >= 0 && (lang === "kotlin"
+      ? tokens.k[opening] === WORD && fragment[tokens.s[opening]!] === "$"
+      : (lang === "python" || lang === "csharp") && tokens.p[opening] === "{");
+    const from = probe.strayBrace >= 0 ? probe.strayBrace : atOpener ? opening : -1;
+    if (from >= 0) {
+      for (let t = from + 1; t < tokens.k.length; t++) {
+        meter.steps++;
+        if (tokens.k[t] === STR && runsOverLines.test(fragment.slice(tokens.s[t]!, tokens.s[t]! + 8))) {
+          return { withheld: probe.strayBrace >= 0 ? "uncertain-start" : "uncertain-start-at-opener", named: -1, headless: -1 };
+        }
+      }
+    }
+  }
   const { failed, literals, parent, named, headless, alias } = walk(fragment, tokens, lang, jsx === true, probe.unmatched, probe.jsx, meter);
   if (failed) return { withheld: failed, named: -1, headless: -1 };
 
