@@ -636,7 +636,7 @@ function execKnip(
     refuseKnipReportOutside(report, dir, boundary);
     // GitLab #2371, 396-R1-2: the configuration can write this report itself. Names the project holds are kept as written;
     // any other name is redacted, and a result naming no file in the project is dropped and counted.
-    const stat = (relPath: string): ReturnType<typeof statSafe> => {
+    const reportedFile = (relPath: string): ReturnType<typeof statSafe> => {
       try {
         return statSafe(resolve(dir, relPath));
       } catch {
@@ -646,11 +646,11 @@ function execKnip(
     const texts = new Map<string, string | undefined>();
     const fileText = (relPath: string): string | undefined => {
       if (!texts.has(relPath)) {
-        texts.set(relPath, (stat(relPath)?.size ?? Infinity) <= KNIP_CITED_FILE_LIMIT ? readFileInsideOrUndefined(boundary, resolve(dir, relPath)) : undefined);
+        texts.set(relPath, (reportedFile(relPath)?.size ?? Infinity) <= KNIP_CITED_FILE_LIMIT ? readFileInsideOrUndefined(boundary, resolve(dir, relPath)) : undefined);
       }
       return texts.get(relPath);
     };
-    const verified = verifiedKnipReport(report, (relPath) => stat(relPath)?.isFile() ?? false, fileText, redactHeld);
+    const verified = verifiedKnipReport(report, (relPath) => reportedFile(relPath)?.isFile() ?? false, fileText, redactHeld);
     return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.dropped };
   } finally {
     for (const cleanup of cleanups) cleanup();
