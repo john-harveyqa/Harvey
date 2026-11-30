@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "./knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "./knip-sandbox.js";
 import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -241,6 +241,24 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
     expect(sentence).toBe("This look was partial: 2 file(s) were not read (source files larger than 1 MiB, or files that failed to read or parse), so other such settings or imports may exist.");
     expect(sentence).not.toContain("No tsconfig");
   });
+
+  // 396-R2-1: a root-written import served inside the target was looked up again for every import in every file, up
+  // every folder level. Each (folder, specifier) is now asked once; the disk checks are counted here.
+  it("asks the disk once per folder and specifier, however often the client's files repeat a root-written import", () => {
+    const base = fresh("harvey-knip-refs-");
+    for (const asset of ["x0.svg", "x1.svg", "x2.svg"]) write(join(base, "public", asset), "<svg/>\n");
+    const deep = join(base, ...Array.from({ length: 30 }, (_, index) => `d${index}`));
+    const imports = Array.from({ length: 1000 }, (_, index) => `import "/x${index % 3}.svg";`).join("\n");
+    for (let file = 0; file < 10; file += 1) write(join(deep, `f${file}.ts`), `${imports}\nexport const f${file} = 1;\n`);
+    let asked = 0;
+    const scan = outwardKnipReferences(base, () => false, (path) => {
+      asked += 1;
+      return existsSync(path);
+    });
+    expect(scan).toEqual({ references: [], unread: 0 });
+    // Three specifiers, each asked at most twice (public/ and the folder) at each of the 31 folder levels.
+    expect(asked).toBeLessThanOrEqual(3 * 31 * 2);
+  });
 });
 
 // 396-R1-1: the pattern redactor's cost grows faster than linearly on long token-shaped runs (GitLab #2396), and knip's
@@ -276,6 +294,25 @@ describe("redactedExcerpt (396-R1-1)", () => {
       return window;
     }, [long]);
     expect(seen).toEqual([10 + long.length + 1]);
+  });
+
+  // 396-S2-1: an earlier redaction shortens the window, so the start of a held value the window's end cut moved before
+  // `keep`, and only its last whitespace-separated piece was withheld.
+  it("keeps no word of a multi-word held value the window's end cuts, after an earlier redaction shortened the text", () => {
+    const phrase = "correct horse battery staple";
+    const jwt = `eyJ${"a".repeat(1400)}.${"b".repeat(1400)}.${"c".repeat(1400)}`;
+    const longHeld = `Zq${"L".repeat(4000)}`;
+    for (const [earlier, held] of [[jwt, [phrase]], [longHeld, [phrase, longHeld]]] as const) {
+      const margin = Math.max(EXCERPT_MARGIN, ...held.map((value) => value.length + 1));
+      const head = `e ${earlier} `;
+      const start = 300 + margin - "correct horse ".length;
+      const gap = start - head.length;
+      const text = `${head}${"z ".repeat(Math.floor(gap / 2))}${" ".repeat(gap % 2)}${phrase} after it`;
+      expect(text.indexOf(phrase)).toBe(start);
+      const out = redactedExcerpt(text, 300, (window) => redactConfiguredSecrets(redactSecrets(window), held), held);
+      for (const word of phrase.split(" ")) expect(out).not.toContain(word);
+      expect(out).toContain("[the rest withheld: it runs on past the part Harvey redacts]");
+    }
   });
 });
 
@@ -317,6 +354,32 @@ describe("verifiedKnipReport (396-R1-2)", () => {
     });
     expect(calls).not.toContain("eyJ".repeat(1000));
     expect(JSON.stringify(report)).toContain("[a name of 3000 characters that the cited file does not hold, withheld]");
+  });
+
+  // 396-R2-1: every name was searched for in a cited file of up to 2 MiB, with nothing bounding how many names a forged
+  // report holds. The characters searched are now counted against KNIP_SEARCH_LIMIT.
+  describe("bounds the search in the cited file", () => {
+    const big = "z".repeat(2 * 1024 * 1024);
+    const bigText = (path: string): string | undefined => (path === "big.ts" ? big : undefined);
+    const searches = Math.floor(KNIP_SEARCH_LIMIT / big.length);
+
+    it("drops and counts the issues that would search past the limit", () => {
+      const issues = Array.from({ length: searches + 8 }, () => ({ file: "big.ts", exports: [{ name: "forged-postgres" }] }));
+      const { report, dropped } = verifiedKnipReport({ files: [], issues }, (path) => path === "big.ts", bigText, redact);
+      expect(dropped).toBe(8);
+      expect(report.issues).toHaveLength(searches);
+      expect(report.issues.every((issue) => JSON.stringify(issue).includes("forged-[REDACTED]"))).toBe(true);
+    });
+
+    it("does not search for a name the redactor leaves as it is", () => {
+      const unchanged = Array.from({ length: searches * 4 }, (_, index) => ({ name: `zq${index}` }));
+      const { report, dropped } = verifiedKnipReport({
+        files: [],
+        issues: [{ file: "big.ts", exports: unchanged }, { file: "package.json", dependencies: [{ name: "postgres" }] }],
+      }, (path) => path === "big.ts" || path === "package.json", (path) => bigText(path) ?? text(path), redact);
+      expect(dropped).toBe(0);
+      expect(report.issues).toEqual([{ file: "big.ts", exports: unchanged }, { file: "package.json", dependencies: [{ name: "postgres" }] }]);
+    });
   });
 });
 

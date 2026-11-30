@@ -2174,7 +2174,7 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     const watch = watchedKnip(fixture, sibling, JSON.stringify({ files: ["src/zq-never-there.ts"], issues: [] }));
     const { findings, report } = await scan(repo, fixture, watch.preload);
     expect(findings.some((finding) => finding.title === "Unused file: src/zq-never-there.ts")).toBe(false);
-    const sentence = "1 result(s) in the dead-code engine's report named no file in the project, so they were not used; the project's configuration code runs inside the engine and can write that report";
+    const sentence = "1 result(s) in the dead-code engine's report named no file in the project, or needed more checking against the project's files than Harvey does for one report, so they were not used; the project's configuration code runs inside the engine and can write that report";
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(sentence);
     expect(report).toContain(sentence);
   }, 180_000);

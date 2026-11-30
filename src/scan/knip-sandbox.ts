@@ -358,7 +358,11 @@ const RELATIVE_SPECIFIER = /^\.{1,2}(?:\/|$)/;
  * folder holding the importing file, inside the target, has it, and is otherwise an `absolute import`, which the
  * sentence says may lead outside: the operator's disk is not asked whether it does.
  */
-export function outwardKnipReferences(target: string, excluded: (relPath: string) => boolean = () => false): OutwardKnipScan {
+export function outwardKnipReferences(
+  target: string,
+  excluded: (relPath: string) => boolean = () => false,
+  pathExists: (path: string) => boolean = existsSync,
+): OutwardKnipScan {
   const root = resolve(target);
   const leaves = (from: string, value: unknown): boolean => {
     if (typeof value !== "string" || value === "") return false;
@@ -397,16 +401,21 @@ export function outwardKnipReferences(target: string, excluded: (relPath: string
     for (const [kind, hit] of kinds) if (hit) found.push({ kind, place });
   };
   // A `/` import a bundler serves from inside the target: from a public/ folder, or from the folder itself, at or above
-  // the importing file and inside the target. Only paths inside the target are asked about.
-  const servedInside = (file: string, specifier: string): boolean => {
-    for (let dir = dirname(file); !outside(root, dir); dir = dirname(dir)) {
-      for (const candidate of [join(dir, "public", specifier), join(dir, specifier)]) {
-        if (!outside(root, candidate) && existsSync(candidate)) return true;
-      }
-      if (dir === root) break;
+  // the importing file and inside the target. Only paths inside the target are asked about. Each (folder, specifier) is
+  // asked once per scan (396-R2-1): a client's source can repeat one import in many files many folders deep.
+  const served = new Map<string, boolean>();
+  const servedFrom = (dir: string, specifier: string): boolean => {
+    if (outside(root, dir)) return false;
+    const key = `${dir}\0${specifier}`;
+    let answer = served.get(key);
+    if (answer === undefined) {
+      answer = [join(dir, "public", specifier), join(dir, specifier)].some((candidate) => !outside(root, candidate) && pathExists(candidate))
+        || (dir !== root && servedFrom(dirname(dir), specifier));
+      served.set(key, answer);
     }
-    return false;
+    return answer;
   };
+  const servedInside = (file: string, specifier: string): boolean => servedFrom(dirname(file), specifier);
   const importReferences = (file: string, place: string): void => {
     let text: string;
     try {
@@ -416,7 +425,7 @@ export function outwardKnipReferences(target: string, excluded: (relPath: string
       return;
     }
     const { importedFiles, referencedFiles } = ts.preProcessFile(text, true, true);
-    const specifiers = [...importedFiles, ...referencedFiles].map(({ fileName }) => fileName);
+    const specifiers = [...new Set([...importedFiles, ...referencedFiles].map(({ fileName }) => fileName))];
     if (specifiers.some((name) => RELATIVE_SPECIFIER.test(name) && outside(root, resolve(dirname(file), name)))) {
       found.push({ kind: "import", place });
     } else if (specifiers.some((name) => name.startsWith("/") && !servedInside(file, name))) {
@@ -481,10 +490,12 @@ export function outwardReferenceSentence({ references, unread }: OutwardKnipScan
  * 396-R1-1: the pattern redactor's cost grows faster than linearly on long token-shaped runs (GitLab #2396; MEASURED
  * 2026-11-30: 84, 362 and 1570 ms over 8, 16 and 32 KiB of `eyJ`), and knip's output, which the client's configuration
  * can write, may be a whole MiB. So only a window of the text is redacted: the `keep` characters that are kept and a
- * margin past them, at least EXCERPT_MARGIN and longer than every held value. A held value that the window's end cuts
- * starts past `keep`, so none of it is kept. A pattern secret longer than the margin could be cut by the window so that
- * no rule matches what is left, so when the text runs on past the window the excerpt fails closed: the run of
- * non-space text that reaches the window's end is dropped, with a note, wherever it starts.
+ * margin past them, at least EXCERPT_MARGIN and longer than every held value. When the text runs on past the window,
+ * what the window's end cut is at the end of the redacted window, where no rule could match it: a held value's cut part
+ * is shorter than the longest held value, and earlier redactions can pull it before `keep` (396-S2-1), and a pattern
+ * secret longer than the margin can lose what its rule matches. So the excerpt fails closed there: it is cut, with a
+ * note, at the longest held value's length before the redacted window's end or at the start of the run of non-space
+ * text that reaches that end, whichever comes first, when either is before `keep`.
  */
 export const EXCERPT_MARGIN = 4096;
 
@@ -493,8 +504,9 @@ export function redactedExcerpt(text: string, keep: number, redact: (window: str
   const window = text.slice(0, keep + margin);
   const redacted = redact(window);
   if (window.length === text.length) return redacted.slice(0, keep);
-  const runStart = redacted.search(/\S*$/);
-  return runStart < keep ? `${redacted.slice(0, runStart)}[the rest withheld: it runs on past the part Harvey redacts]` : redacted.slice(0, keep);
+  const longest = Math.max(0, ...held.map((value) => value.length));
+  const cut = Math.max(0, Math.min(keep, redacted.length - longest, redacted.search(/\S*$/)));
+  return cut < keep ? `${redacted.slice(0, cut)}[the rest withheld: it runs on past the part Harvey redacts]` : redacted.slice(0, keep);
 }
 
 /** A report name longer than this, that the cited file does not hold, is withheld instead of redacted (396-R1-1). */
@@ -510,7 +522,12 @@ const KNIP_NAME_LIMIT = 512;
  * written (the report is the child's output) and the project does not hold go through `redact`, or are withheld when
  * longer than KNIP_NAME_LIMIT. A file or issue whose path names no file in the project is dropped and counted, so the
  * caller discloses it instead of reporting a smaller result as complete.
+ * 396-R2-1: the report and the cited file are both the client's to size, so the search is bounded. A name the redactor
+ * leaves as it is needs no search, and the cited files' characters searched per report stop at KNIP_SEARCH_LIMIT: an
+ * issue that would search past it is dropped and counted with the rest.
  */
+export const KNIP_SEARCH_LIMIT = 64 * 1024 * 1024;
+
 export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ file: string }> }>(
   report: R,
   exists: (relPath: string) => boolean,
@@ -519,9 +536,14 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
 ): { report: R; dropped: number } {
   const files = report.files.filter((path) => exists(path));
   const issues = report.issues.filter((issue) => exists(issue.file));
+  let searched = 0;
+  class SearchLimit extends Error {}
   const name = (value: string, held: string | undefined): string => {
-    if (held !== undefined && held.includes(value)) return value;
-    return value.length > KNIP_NAME_LIMIT ? `[a name of ${value.length} characters that the cited file does not hold, withheld]` : redact(value);
+    const redacted = value.length > KNIP_NAME_LIMIT ? `[a name of ${value.length} characters that the cited file does not hold, withheld]` : redact(value);
+    if (redacted === value || held === undefined) return redacted;
+    searched += held.length;
+    if (searched > KNIP_SEARCH_LIMIT) throw new SearchLimit();
+    return held.includes(value) ? value : redacted;
   };
   const walk = (value: unknown, held: string | undefined): unknown => {
     if (typeof value === "string") return name(value, held);
@@ -529,11 +551,16 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
     if (typeof value !== "object" || value === null) return value;
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => [name(key, held), walk(entry, held)]));
   };
-  const checked = issues.map((issue) => {
+  const checked = issues.flatMap((issue) => {
     const held = text(issue.file);
-    return Object.fromEntries(Object.entries(issue).map(([key, value]) => [key, key === "file" ? value : walk(value, held)]));
+    try {
+      return [Object.fromEntries(Object.entries(issue).map(([key, value]) => [key, key === "file" ? value : walk(value, held)]))];
+    } catch (err) {
+      if (err instanceof SearchLimit) return [];
+      throw err;
+    }
   }) as R["issues"];
-  return { report: { ...report, files, issues: checked }, dropped: report.files.length - files.length + report.issues.length - issues.length };
+  return { report: { ...report, files, issues: checked }, dropped: report.files.length - files.length + report.issues.length - checked.length };
 }
 
 /** Harvey's own calibration target, which Harvey vouches for on every host (373-R1-4). Compared by real path. */

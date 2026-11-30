@@ -708,7 +708,7 @@ interface KnipRunResult {
   populationChange?: string;
   /** The client's knip settings Harvey wrote its own value over (GitLab #2324, M5-CONFIG-00). */
   settingsNotApplied: string[];
-  /** Results in knip's report that named no file in the project, dropped (396-R1-2, M5-00). */
+  /** Results in knip's report that named no file in the project, or past its search limit, dropped (396-R1-2, 396-R2-1, M5-00). */
   unverifiedResults: number;
 }
 
@@ -1100,9 +1100,9 @@ for (const run of knipRuns) {
       ? runKnipDegraded(run.dir, reducedRunReason, runInventory, run.graph, boundary)
       : runKnip(run.dir, runInventory, run.graph, boundary);
     for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
-    // 396-R1-2: results dropped because they named no file in the project make the scope incomplete, never a clean zero.
+    // 396-R1-2, 396-R2-1: results dropped (naming no file in the project, or past the search limit) make the scope incomplete, never a clean zero.
     if (unverifiedResults > 0) {
-      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${unverifiedResults} result(s) in the dead-code engine's report named no file in the project, so they were not used; the project's configuration code runs inside the engine and can write that report` });
+      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${unverifiedResults} result(s) in the dead-code engine's report named no file in the project, or needed more checking against the project's files than Harvey does for one report, so they were not used; the project's configuration code runs inside the engine and can write that report` });
     }
     if (populationChange) {
       for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: populationChange });
