@@ -299,6 +299,7 @@
         "src/audit-report.ts",
         "src/audit-runner.ts",
         "src/audit-runners.ts",
+        "src/sarif.ts",
         "src/fs-walk.ts",
         "src/source-inventory.ts",
         "src/client-child-env.ts"
