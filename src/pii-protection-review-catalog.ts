@@ -34,28 +34,41 @@ export interface ProtectionCatalogOptions {
   boundaryManifest?: string;
 }
 
+// GitLab #2271 — every function, operator, type and relation below is named in pg_catalog, as the scan's own SQL is
+// (GitLab #2229, #2263): the client's database sets the session's search_path (a role or database default), and a
+// public.pg_class view, a public.count or a public.= ahead of pg_catalog's would answer in its place, changing the M10
+// data map and running the target's code as the scanning role. `IN (...)` is written as `= any (array[...])` so its
+// operator can be named. The rule is checked over every statement this file and tools/pii-classify.mjs send
+// (src/scan/supabase.test.ts, "the scan's own SQL names nothing through search_path").
+const RELATION_KINDS = "c.relkind operator(pg_catalog.=) any (array['r','p','v','m','f']::pg_catalog.\"char\"[])";
+const NOT_SYSTEM_SCHEMA = "n.nspname operator(pg_catalog.<>) 'information_schema' AND n.nspname operator(pg_catalog.!~) '^pg_'";
 const SCHEMAS = `/* harvey-m10-schemas-v1 */
-SELECT n.nspname AS schema, count(DISTINCT c.oid)::int AS relations,
- count(a.attnum)::int AS columns
-FROM pg_namespace n
-LEFT JOIN pg_class c ON c.relnamespace=n.oid AND c.relkind IN ('r','p','v','m','f')
-LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
-WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+SELECT n.nspname AS schema, pg_catalog.count(DISTINCT c.oid)::pg_catalog.int4 AS relations,
+ pg_catalog.count(a.attnum)::pg_catalog.int4 AS columns
+FROM pg_catalog.pg_namespace n
+LEFT JOIN pg_catalog.pg_class c ON c.relnamespace operator(pg_catalog.=) n.oid AND ${RELATION_KINDS}
+LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid operator(pg_catalog.=) c.oid AND a.attnum operator(pg_catalog.>) 0 AND NOT a.attisdropped
+WHERE ${NOT_SYSTEM_SCHEMA}
 GROUP BY n.nspname ORDER BY n.nspname`;
+// format_type writes a type with its schema when the search_path does not find that type first, so a target's own
+// `text` type ahead of pg_catalog turned `text` into `pg_catalog.text`, which the classifier's type checks do not read
+// as text (MEASURED 2026-11-29 on PGlite: a free-text column lost its review flag). The pg_catalog prefix is removed,
+// which gives the name format_type writes under a default search_path.
 const COLUMNS = `/* harvey-m10-columns-v1 */
 SELECT n.nspname AS table_schema, c.relname AS table_name, a.attname AS column_name,
- pg_catalog.format_type(a.atttypid,a.atttypmod) AS data_type, c.relkind AS relation_kind
-FROM pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
-JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
-WHERE n.nspname=$1 AND c.relkind IN ('r','p','v','m','f')
+ pg_catalog.regexp_replace(pg_catalog.format_type(a.atttypid,a.atttypmod), '^pg_catalog\\.', '') AS data_type, c.relkind AS relation_kind
+FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace operator(pg_catalog.=) n.oid
+JOIN pg_catalog.pg_attribute a ON a.attrelid operator(pg_catalog.=) c.oid AND a.attnum operator(pg_catalog.>) 0 AND NOT a.attisdropped
+WHERE n.nspname operator(pg_catalog.=) $1 AND ${RELATION_KINDS}
 ORDER BY c.relname,a.attnum`;
 const LABELS = `/* harvey-m10-encryption-config-v1 */
 SELECT n.nspname AS schema,c.relname AS relation,a.attname AS column,s.provider,
- (s.label ~* '^ENCRYPT[[:space:]]+WITH[[:space:]]+KEY') AS encryption_configured
-FROM pg_seclabel s JOIN pg_class c ON s.classoid='pg_class'::regclass AND s.objoid=c.oid
-JOIN pg_namespace n ON c.relnamespace=n.oid
-JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=s.objsubid
-WHERE s.provider='pgsodium' AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'`;
+ (s.label operator(pg_catalog.~*) '^ENCRYPT[[:space:]]+WITH[[:space:]]+KEY') AS encryption_configured
+FROM pg_catalog.pg_seclabel s JOIN pg_catalog.pg_class c ON s.classoid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass AND s.objoid operator(pg_catalog.=) c.oid
+JOIN pg_catalog.pg_namespace n ON c.relnamespace operator(pg_catalog.=) n.oid
+JOIN pg_catalog.pg_attribute a ON a.attrelid operator(pg_catalog.=) c.oid AND a.attnum operator(pg_catalog.=) s.objsubid
+WHERE s.provider operator(pg_catalog.=) 'pgsodium' AND ${NOT_SYSTEM_SCHEMA}`;
+const API_CONFIG = "/* harvey-m10-api-config-v1 */ SELECT pg_catalog.current_setting('pgrst.db_schemas',true) AS schemas";
 
 function failure(label: string): string {
   return `${label} unavailable: query failed or returned an unsupported shape; no absence or clean result is inferred. Falsifier: rerun the named read-only catalog query with complete catalog visibility. Next step: provide its non-secret output and access scope.`;
@@ -128,7 +141,7 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
   let configuration = "operator-supplied --exposed-schemas / PII_EXPOSED_SCHEMAS (not independently verified against the API deployment)";
   if (exposed === undefined) {
     try {
-      const rows = await query("/* harvey-m10-api-config-v1 */ SELECT current_setting('pgrst.db_schemas',true) AS schemas");
+      const rows = await query(API_CONFIG);
       const setting = rows[0]?.schemas;
       if (typeof setting !== "string" || !setting.trim()) throw new Error("unavailable API setting");
       exposed = setting.split(",").map((s) => s.trim()).filter(Boolean);
