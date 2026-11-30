@@ -25,6 +25,7 @@ import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
 import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
@@ -1243,6 +1244,95 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(m8?.status).toBe("partial");
     expect(m8?.reason).toMatch(/dry run FAILED/);
     expect(m8?.reason).toMatch(/format-date\.test\.ts/);
+  });
+
+  // GitLab #2367: mutation-scan runs in its own process, which does not hold the credentials declared to run-audit (no
+  // variable name marks them), so a failing client test that printed one reaches its artifact as it was. The probe hides
+  // it by value before the row, the findings and every assembled document. Made-up values; the rows are main's producers'.
+  it("M8 hides a declared credential the mutation child wrote, in the row, the findings, the document, SARIF and report.html", async () => {
+    const declared = "Zq9declaredMutationValue";
+    const dir = mkdtempSync(join(tmpdir(), "mutation-declared-"));
+    setDeclaredCredentials([declared]);
+    try {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ workspaces: ["apps/rag"] }));
+      mkdirSync(join(dir, "apps/rag/src"), { recursive: true });
+      writeFileSync(join(dir, "apps/rag/package.json"), JSON.stringify({ name: "rag" }));
+      writeFileSync(join(dir, "apps/rag/src/unit.ts"), "export const unit = 1");
+      const workspace = planMutationWorkspaces(dir).workspaces.find(row => row.directory === "apps/rag")!;
+      const detail = `charges the card: expected '${declared}' to be undefined`;
+      const artifact = {
+        findings: [dryRunFailureFinding(detail, []), mutationWorkspaceFinding(workspace, "dry-run-failed", `Stryker's initial dry run failed (first failure: ${detail}).`)],
+        moduleRecord: dryRunFailureModuleRecord(detail, []),
+      };
+      const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const row = result.recorded.find(entry => entry.module === "M8");
+      expect(row).toMatchObject({ status: "partial", reason: expect.stringContaining("charges the card: expected '[REDACTED]' to be undefined") });
+      expect(result.findingsByModule.M8?.map(finding => finding.id)).toEqual(expect.arrayContaining(["M8-03", expect.stringMatching(/^M8-WORKSPACE-/)]));
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+      expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("charges the card: expected");
+      expect(html).toContain("[REDACTED]");
+      const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }));
+      for (const text of [JSON.stringify(row), JSON.stringify(result.findingsByModule.M8), JSON.stringify(document), sarif, html]) expect(text).not.toContain(declared);
+    } finally {
+      setDeclaredCredentials([]);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review 393-S1-2: the test-quality table is built from the same artifact, and its scope note quotes the runner-validity
+  // reason, which carries the client's Vitest failure message. The artifact is redacted once, before any reader.
+  it("M8 hides a declared credential the mutation child wrote in its test-quality table, in the document and report.html", async () => {
+    const declared = "Zq9declaredMutationValue";
+    const dir = mkdtempSync(join(tmpdir(), "mutation-declared-tq-"));
+    setDeclaredCredentials([declared]);
+    try {
+      const artifact = {
+        summary: { overall: { mutationScore: 50, killed: 1, totalMutants: 2 } }, reportRows: [], scope: { verified: true, scoped: false, note: "whole repo" },
+        runnerValidity: { schemaVersion: 1, status: "uncheckable", issues: [{ file: "src/a.ts", mutantId: "1", reason: `Runner reported Survived with 0 completed tests. Native vitest exited 1 after 0 completed tests: expected '${declared}' to be undefined` }] },
+      };
+      const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      expect(result.testQuality?.scopeNote).toContain("Native vitest exited 1 after 0 completed tests: expected '[REDACTED]' to be undefined");
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta, undefined, undefined, result.testQuality);
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("Native vitest exited 1 after 0 completed tests");
+      for (const text of [JSON.stringify(result.recorded.find(entry => entry.module === "M8")), JSON.stringify(result.testQuality), JSON.stringify(document), html]) expect(text).not.toContain(declared);
+    } finally {
+      setDeclaredCredentials([]);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A command receipt is bound to its bytes by its digest, so the redaction leaves it as written: rewritten, it would
+  // read as invalid and void the run. The reason derived from it is redacted after it is read.
+  it("M8 keeps a command receipt holding a declared credential valid, and hides the credential in the reason it gives", async () => {
+    const declared = "Zq9declaredMutationValue";
+    const dir = mkdtempSync(join(tmpdir(), "mutation-declared-receipt-"));
+    setDeclaredCredentials([declared]);
+    try {
+      const receipt = createCommandExecutionReceipt({
+        invocationId: "fixture", command: { executable: "stryker", argv: ["run"], cwd: dir }, target: { identity: "t", value: 1 }, configuration: { identity: "c", value: 1 },
+        toolchain: [{ name: "node", version: process.version }], startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), stdout: "", stderr: "",
+        outcome: { state: "exited", exitCode: 1, signal: null }, artifacts: [{ role: "report", path: join(dir, declared, "mutation.json") }],
+      });
+      const artifact = { executionReceipt: receipt, moduleRecord: { status: "partial", note: "x" } };
+      const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+      const row = (await runAudit(AUDIT_RUNNERS, context)).recorded.find(entry => entry.module === "M8");
+      expect(row?.reason).toContain("Mutation command did not complete an accepted execution");
+      expect(row?.reason).toContain("[REDACTED]");
+      expect(row?.reason).not.toContain("receipt is invalid");
+      expect(JSON.stringify(row)).not.toContain(declared);
+    } finally {
+      setDeclaredCredentials([]);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // #523: --install (provisioning Stryker into the target, running its npm lifecycle scripts) is

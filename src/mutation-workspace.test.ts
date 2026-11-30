@@ -248,7 +248,7 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
   const exited1: Outcome = { state: "exited", exitCode: 1, signal: null };
   const finding = { id: "M8-03", title: "dry run" };
 
-  function states(opts: { outcome: Outcome; stderr: string; finding?: unknown; extraFailure?: boolean; killChild?: boolean }): { state: string; reason: string; finding: string } {
+  function states(opts: { outcome: Outcome; stderr: string; finding?: unknown; extraFailure?: boolean; killChild?: boolean }): { state: string; reason: string; finding: string; output: Record<string, unknown> } {
     const dir = mkdtempSync(join(tmpdir(), "mutation-state-receipt-")); roots.push(dir);
     const receipt = createCommandExecutionReceipt({
       invocationId: randomUUID(), command: { executable: "stryker", argv: [], cwd: dir }, target: { identity: "t", value: 1 }, configuration: { identity: "c", value: 1 },
@@ -267,7 +267,7 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
     const output = runMutationWorkspaces(planMutationWorkspaces(root), { storage, cliPath: cli });
     const row = (output.workspaces as Array<{ id: string; state: string; reason: string }>).find(w => w.id === "workspace:root")!;
     const rendered = (output.findings as Array<{ id: string; title: string; evidence: string }>).find(f => f.id.startsWith("M8-WORKSPACE"))!;
-    return { state: row.state, reason: row.reason, finding: `${rendered.title} | ${rendered.evidence}` };
+    return { state: row.state, reason: row.reason, finding: `${rendered.title} | ${rendered.evidence}`, output };
   }
 
   it("reports an uninstalled Stryker plugin as missing-report, naming the plugin and the action", () => {
@@ -346,6 +346,46 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
     expect(row.finding).not.toContain(secret);
     expect([...`${row.reason}${row.finding}`].filter(char => "\u0000\u0007\u202E".includes(char))).toEqual([]);
     expect(row.reason).toContain("instrumentation compatibility");
+  });
+  // GitLab #2367: a credential Harvey holds that has no recognisable shape, printed by a workspace's failing test, is found
+  // only by its value. The workspace child here echoes it unredacted, as one that does not hold the value would. Made-up values.
+  describe("keeps a held credential of no recognisable shape out of the M8-WORKSPACE reason and finding (GitLab #2367)", () => {
+    const SHAPES: Record<string, string> = {
+      "32-character hex": "9f3c1a7e5b2d4f60a8c3e1b7d5f2a490",
+      "40-character base64": "Qm9ndXNGYWtlQmFzZTY0VG9rZW5Gb3JIYXJ2ZXk=",
+      UUID: "3f6b2c1e-9a4d-4e8b-b7c2-5d1f0a9e8c37",
+      "20-character mixed case": "KxPqRtWvYzAbCdEfGhJk",
+      "26-letter lowercase": "qwertyuiopasdfghjklzxcvbnm",
+    };
+    afterEach(() => { vi.unstubAllEnvs(); });
+    const leakyRow = (message: string): ReturnType<typeof states> => states({ outcome: exited1, stderr: DRY.replace("expected 1 to be undefined", message), finding });
+    const expectHidden = (row: ReturnType<typeof states>, values: readonly string[]): void => {
+      expect(row.state).toBe("dry-run-failed");
+      expect(row.reason).toContain("first failure: instrumentation compatibility: ");
+      expect(row.reason).toContain("[REDACTED]");
+      const output = JSON.stringify(row.output);
+      for (const value of values) for (const text of [row.reason, row.finding, output]) expect(text).not.toContain(value);
+    };
+
+    it.each(Object.entries(SHAPES))("a %s value", (_shape, value) => {
+      vi.stubEnv("STRIPE_API_TOKEN", value);
+      expectHidden(leakyRow(`expected '${value}' to be undefined`), [value]);
+    });
+
+    // The diagnostic's cut at 4,096 characters falls ten characters into the value: cut first, neither half is the value.
+    it("a value the diagnostic's cut would split", () => {
+      const value = SHAPES["26-letter lowercase"]!;
+      vi.stubEnv("STRIPE_API_TOKEN", value);
+      const row = leakyRow(`expected '${"x".repeat(4_096 - 10 - "instrumentation compatibility: expected '".length)}${value}' to be undefined`);
+      expectHidden(row, [value, value.slice(0, 10)]);
+    });
+
+    // Nine values held at once take the redactor's automaton (more than eight); each order of the message is read.
+    it.each([["in the order held"], ["in reverse"]])("every one of nine held values in one message, %s", (order) => {
+      const values = [...Object.values(SHAPES), "Zq7Wm2Xk9Lp4Rt6Yv8Nb", "7c2e9b4a1f6d3e8c5a0b9d2f4e6a8c1b", "mnbvcxzlkjhgfdsapoiuytrewq", "0b7e2c9a-5f1d-4c3e-8a6b-2e9d7f1c4a58"];
+      values.forEach((value, i) => vi.stubEnv(`HARVEY_FIXTURE_${i}_SECRET`, value));
+      expectHidden(leakyRow(`got ${(order === "in reverse" ? [...values].reverse() : values).join(" and ")}`), values);
+    });
   });
   it("keeps runner-invalid without Stryker's own evidence or with a second artifact failure", () => {
     expect(states({ outcome: exited1, stderr: "something else broke\n" }).state).toBe("runner-invalid");

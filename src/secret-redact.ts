@@ -1231,10 +1231,28 @@ function failClosed(asMain: string, mainRanges: readonly [number, number][]): st
   return hideRanges(out, credentialRanges(out));
 }
 
+// GitLab #1848: credentials the operator declared for this run that no variable name marks
+// (run-audit's --readiness-authorizations values). Held to 8 or more characters, as a secret-named variable's
+// value is: an approved variable can hold `true` or `test`, and blanking those would garble client rows.
+const declaredCredentials: string[] = [];
+export function setDeclaredCredentials(values: readonly string[]): void {
+  declaredCredentials.splice(0, declaredCredentials.length, ...values.filter((value) => value.length >= MIN_BARE_SECRET));
+}
+
+/** Every credential value this process holds: the declared ones and the environment's (GitLab #1848, #2367). */
+export function heldCredentials(): string[] {
+  return [...declaredCredentials, ...environmentCredentialValues(process.env)];
+}
+
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into
-// persisted artifacts and the client-rendered report; client test output can carry credentials.
+// persisted artifacts and the client-rendered report; client test output can carry credentials,
+// including a held one of no recognisable shape that only its value finds (GitLab #2367). The
+// whole text is redacted before the cut, so a value the cut would split is still found whole.
+// The pattern rules read the text as printed and the held values are hidden after them (review 393-S1-1): hidden first,
+// a held value that is a credential's anchor (`password`, `Bearer `, an `AKIA` prefix) took the anchor away and the
+// secret after it printed. In this order a held value only adds to what the patterns hide.
 export function safeNativeDiagnostic(value: string): string {
-  return redactSecrets(value).slice(0, 4_096);
+  return redactConfiguredSecrets(redactSecrets(value), heldCredentials()).slice(0, 4_096);
 }
 
 export function redactJsonStrings(value: unknown, configuredSecrets: readonly string[]): unknown {

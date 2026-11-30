@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
 import {
   applyReportedMutation,
   coveredScopeLine,
@@ -1237,6 +1238,86 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
       expect([...verdict.detail!].filter(char => "\u0000\u0007\u202E".includes(char))).toEqual([]);
     }
     expect(marked.detail).toContain("pay.test.ts");
+  });
+
+  // GitLab #2367: a credential Harvey holds that has no recognisable shape is found only by its value. The five shapes the
+  // security review of !372 measured passing through unchanged; made-up values, each under a secret-named variable.
+  describe("hides a held credential of no recognisable shape (GitLab #2367)", () => {
+    const SHAPES: Record<string, string> = {
+      "32-character hex": "9f3c1a7e5b2d4f60a8c3e1b7d5f2a490",
+      "40-character base64": "Qm9ndXNGYWtlQmFzZTY0VG9rZW5Gb3JIYXJ2ZXk=",
+      UUID: "3f6b2c1e-9a4d-4e8b-b7c2-5d1f0a9e8c37",
+      "20-character mixed case": "KxPqRtWvYzAbCdEfGhJk",
+      "26-letter lowercase": "qwertyuiopasdfghjklzxcvbnm",
+    };
+    const failing = (message: string): string => `12:07:12 (1) ERROR DryRunExecutor One or more tests failed in the initial test run:\n\tcharges the card\n\t\t${message}\n12:07:12 (1) ERROR Stryker There were failed tests in the initial test run.\n`;
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each(Object.entries(SHAPES))("a %s value", (_shape, value) => {
+      expect(detectDryRunFailure(failing(`expected '${value}' to be undefined`)).detail).toContain(value);
+      vi.stubEnv("STRIPE_API_TOKEN", value);
+      const detail = detectDryRunFailure(failing(`expected '${value}' to be undefined`)).detail!;
+      expect(detail).toBe("charges the card: expected '[REDACTED]' to be undefined");
+    });
+
+    // The cut at 4,096 characters falls ten characters into the value: cut first, neither half is the value.
+    it("a value the diagnostic's cut would split", () => {
+      const value = SHAPES["26-letter lowercase"]!;
+      vi.stubEnv("STRIPE_API_TOKEN", value);
+      const message = `expected '${"x".repeat(4_096 - 10 - "charges the card: expected '".length)}${value}' to be undefined`;
+      const detail = detectDryRunFailure(failing(message)).detail!;
+      expect(detail).toHaveLength(4_096);
+      expect(detail).not.toContain(value.slice(0, 10));
+      expect(detail.endsWith("x[REDACTED]")).toBe(true);
+    });
+
+    // Nine values held at once take the redactor's automaton (more than eight); each order of the message is read.
+    it.each([["in the order held"], ["in reverse"]])("every one of nine held values in one message, %s", (order) => {
+      const values = [...Object.values(SHAPES), "Zq7Wm2Xk9Lp4Rt6Yv8Nb", "7c2e9b4a1f6d3e8c5a0b9d2f4e6a8c1b", "mnbvcxzlkjhgfdsapoiuytrewq", "0b7e2c9a-5f1d-4c3e-8a6b-2e9d7f1c4a58"];
+      values.forEach((value, i) => vi.stubEnv(`HARVEY_FIXTURE_${i}_SECRET`, value));
+      const quoted = order === "in reverse" ? [...values].reverse() : values;
+      const detail = detectDryRunFailure(failing(`got ${quoted.join(" and ")}`)).detail!;
+      for (const value of values) expect(detail).not.toContain(value);
+      expect(detail).toBe(`charges the card: got ${quoted.map(() => "[REDACTED]").join(" and ")}`);
+    });
+  });
+
+  // Review 393-S1-1: a held value that is a credential's anchor (the word, the scheme, a key prefix) must not take the
+  // anchor away from the pattern rules, or the secret after it prints. Each held value comes from a realistic variable;
+  // the secret after it is made up.
+  describe("a held value only adds to what the pattern rules hide (review 393-S1-1)", () => {
+    const TRIGGERS: Record<string, { held: Record<string, string>; text: string; secret: string }> = {
+      "`password` from a database URL": { held: { DATABASE_URL: "postgres://user:password@localhost:5432/app_test" }, text: "login failed with password=Pr0dS3cretVal", secret: "Pr0dS3cretVal" },
+      "`password` from DB_PASSWORD": { held: { DB_PASSWORD: "password" }, text: "login failed with { password: 'Pr0dS3cretVal' }", secret: "Pr0dS3cretVal" },
+      "a value starting `token=`": { held: { HARVEY_FIXTURE_TOKEN: "token=Qx7vLm2p" }, text: "sent token=Qx7vLm2pRt9wZk4nBy6c upstream", secret: "Rt9wZk4nBy6c" },
+      "a value starting `Bearer `": { held: { HARVEY_FIXTURE_AUTH: "Bearer Qx7vLm2p" }, text: "Authorization: Bearer Qx7vLm2pRt9wZk4nBy6c", secret: "Rt9wZk4nBy6c" },
+      "an AKIA key prefix": { held: { HARVEY_FIXTURE_ACCESS_KEY: "AKIAABCD" }, text: "used key AKIAABCDEFGHIJKLMNOP", secret: "EFGHIJKLMNOP" },
+      "a JWT's first characters": { held: { HARVEY_FIXTURE_SECRET: "eyJhbGci" }, text: "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLTIzNjcifQ.Qx7vLm2pRt9wZk4nBy6cTb1sUe3dVf5g", secret: "Qx7vLm2pRt9wZk4nBy6c" },
+    };
+    const failing = (message: string): string => `One or more tests failed in the initial test run:\n\tlogs in\n\t\t${message}\nThere were failed tests in the initial test run.\n`;
+    const visibleRuns = (text: string): string[] => text.split("[REDACTED]").filter(Boolean);
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each(Object.entries(TRIGGERS))("held %s", (_name, { held, text, secret }) => {
+      expect(redactSecrets(text)).not.toContain(secret);
+      for (const [name, value] of Object.entries(held)) vi.stubEnv(name, value);
+      expect(detectDryRunFailure(failing(text)).detail).not.toContain(secret);
+      expect(safeNativeDiagnostic(text)).not.toContain(secret);
+    });
+
+    // For every text, alone and with every trigger's values held at once: whatever the output shows, the pattern-only
+    // output shows too (each visible run is part of a pattern-only visible run), so no character a pattern hid is visible.
+    it.each([["each text with its own held values"], ["every text with every held value at once"]])("%s", (mode) => {
+      const all = Object.assign({}, ...Object.values(TRIGGERS).map(({ held }) => held)) as Record<string, string>;
+      const extra = ["Note: user postgres:Pr0dS3cretVal@db failed", "password=letterswork and token: Qx7vLm2pRt9wZk4nBy6c", "nothing secret here at all"];
+      for (const text of [...Object.values(TRIGGERS).map(({ text }) => text), ...extra]) {
+        vi.unstubAllEnvs();
+        const held = mode === "every text with every held value at once" ? all : Object.values(TRIGGERS).find((row) => row.text === text)?.held ?? all;
+        for (const [name, value] of Object.entries(held)) vi.stubEnv(name, value);
+        const patternOnly = visibleRuns(redactSecrets(text));
+        for (const run of visibleRuns(safeNativeDiagnostic(text))) expect({ text, run, shownByPatternOnly: patternOnly.some((shown) => shown.includes(run)) }).toEqual({ text, run, shownByPatternOnly: true });
+      }
+    });
   });
 
   it("emits an M8-03 finding naming the applied env and the failing test", () => {

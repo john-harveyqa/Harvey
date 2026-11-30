@@ -126,7 +126,7 @@ import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-
 import { runStubCheck, stubCheckInterruptedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
-import { safeNativeDiagnostic } from "../secret-redact.js";
+import { heldCredentials, redactConfiguredSecrets, safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import {
   coveredScopeLine,
@@ -1302,8 +1302,11 @@ function runStryker(cfgPath: string | undefined, cwd: string = targetDir): Stryk
   const child = spawnSync(strykerBin, strykerArgs, { cwd, encoding: "utf8", env: suiteEnv, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
   const stdout = child.stdout ?? "";
   const stderr = child.stderr ?? "";
-  process.stderr.write(stdout);
-  process.stderr.write(stderr);
+  // GitLab #2367: the echo carries the client's test output, so every credential value this process holds is hidden
+  // in it. By value only: the echo can be 64 MiB, and pattern redaction is quadratic on some long runs (GitLab #2396).
+  const held = heldCredentials();
+  process.stderr.write(redactConfiguredSecrets(stdout, held));
+  process.stderr.write(redactConfiguredSecrets(stderr, held));
   const errorCode = (child.error as NodeJS.ErrnoException | undefined)?.code;
   const outcome = errorCode === "ENOBUFS"
     ? { state: "output-limit-exceeded" as const, exitCode: null, ...(typeof child.status === "number" ? { observedExitCode: child.status } : {}), signal: child.signal, errorCode }
