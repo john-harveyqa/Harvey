@@ -288,22 +288,41 @@ async function sessionMatching(postgres: Postgres, connection: string, targets: 
   throw everyHostFailed(failures, targets.length);
 }
 
-// 371-S2-1, for every session (390-S1-1): postgres.js takes the host LIST from everything after the FIRST `@` of the
-// authority, URI-decoded, and reads it as a list when that text holds a `,`; the password it takes from the URL parser,
-// which ends the userinfo at the LAST `@`. With a list and two or more `@`, the part of the password after the first `@`
-// is read as a host, which would then be looked up, dialled and quoted in an error. Without a `,` the driver takes its
-// one host from the URL parser, so a single-host URL with a raw `@` in the user or password reads as written. `%40` is
-// not an `@` here; `%2C` is a `,` because the driver decodes before it looks.
-export function hostListTakesPassword(connection: string): boolean {
-  const prefix = /^postgres(?:ql)?:\/\//.exec(connection)?.[0];
-  if (!prefix) return false;
-  const authorityEnd = connection.slice(prefix.length).search(/[/?]/);
-  const authorityText = connection.slice(prefix.length, authorityEnd === -1 ? undefined : prefix.length + authorityEnd);
-  if ((authorityText.match(/@/g) ?? []).length < 2) return false;
+// The connection strings the database driver would read part of the user name or password from as a host or a port,
+// which it would then look up, dial and quote in an error. Each reason quotes nothing from the string.
+//
+// HOST_LIST_TAKES_PASSWORD, 371-S2-1, for every session (390-S1-1): postgres.js takes the host LIST from everything
+// after the FIRST `@` of the authority, URI-decoded, and reads it as a list when that text holds a `,`; the password it
+// takes from the URL parser, which ends the userinfo at the LAST `@`. With a list and two or more `@`, the part of the
+// password after the first `@` is read as a host. Without a `,` the driver takes its one host from the URL parser, so a
+// single-host URL with a raw `@` in the user or password reads as written. `%40` is not an `@` here; `%2C` is a `,`
+// because the driver decodes before it looks.
+//
+// USERINFO_HOLDS_DELIMITER, GitLab #2366: the driver ends the authority at the first `/` or `?`, and the URL parser at
+// the first `/`, `?` or `#`, so a user name or password holding one of them ends the authority inside itself: what comes
+// before it is read as the host and port (MEASURED 2026-11-29 on postgres.js 3.4.9: `u:5433,fakedb/x@h` read the hosts
+// `u` and `fakedb` on port 5433, `u:12?c@h` the host `u` on port 12, `u:fk7@pwfrag#xTail@h` the host `pwfrag` with the
+// password `fk7`). An `@` after any of the three is how such a string reads, and a string whose `@` belongs to its
+// database name or a query parameter reads the same, so it is refused too, with the encoding that makes it unambiguous.
+//
+// GitLab #2403: the authority is found as the driver finds it, after the first `://` (from the third character when
+// there is none), whatever the scheme's spelling or case.
+export const PASSWORD_READ_AS_HOST = {
+  HOST_LIST_TAKES_PASSWORD: "the connection string lists several hosts and holds more than one unencoded `@` before its path, so the database driver would read part of the password as a host name; write each `@` in the password as %40 and each `,` as %2C",
+  USERINFO_HOLDS_DELIMITER: "the connection string holds an unencoded `@` after a `/`, `?` or `#`, so the database driver would read the user name or password ahead of that `@` as a host and port; in the user name and password write each `/` as %2F, each `?` as %3F and each `#` as %23, and write an `@` in a query parameter as %40",
+} as const;
+export function passwordReadAsHost(connection: string): keyof typeof PASSWORD_READ_AS_HOST | undefined {
+  if (connection === "") return undefined; // the driver reads no URL from an empty string
+  const rest = connection.slice(connection.indexOf("://") + 3);
+  const delimiter = rest.search(/[/?#]/);
+  if (delimiter !== -1 && rest.includes("@", delimiter)) return "USERINFO_HOLDS_DELIMITER";
+  const authorityEnd = rest.search(/[/?]/);
+  const authorityText = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+  if ((authorityText.match(/@/g) ?? []).length < 2) return undefined;
   try {
-    return decodeURIComponent(authorityText.slice(authorityText.indexOf("@") + 1)).includes(",");
+    return decodeURIComponent(authorityText.slice(authorityText.indexOf("@") + 1)).includes(",") ? "HOST_LIST_TAKES_PASSWORD" : undefined;
   } catch {
-    return false; // the driver refuses a malformed escape itself
+    return undefined; // the driver refuses a malformed escape itself
   }
 }
 
@@ -335,9 +354,8 @@ export const endSession = (sql: PgClient): Promise<void> => sql.end({ timeout: 5
 // the session with a reason. The driver is given the first host alone (see boundedDial), so `resolved`, what the driver
 // read from the string before that, is what a caller reads the host list from.
 export async function openTlsSession(postgres: Postgres, connection: string): Promise<{ sql: PgClient; driverSsl: unknown; tls?: SessionTls; resolved: Record<string, unknown> }> {
-  if (hostListTakesPassword(connection)) {
-    throw new SessionTlsRefused(undefined, "HOST_LIST_TAKES_PASSWORD", "host-spelling", "the connection string lists several hosts and holds more than one unencoded `@` before its path, so the database driver would read part of the password as a host name; write each `@` in the password as %40 and each `,` as %2C");
-  }
+  const readAsHost = passwordReadAsHost(connection);
+  if (readAsHost) throw new SessionTlsRefused(undefined, readAsHost, "host-spelling", PASSWORD_READ_AS_HOST[readAsHost]);
   const first = postgres(connection, SESSION_OPTIONS);
   const resolved = first.options as unknown as { ssl?: unknown; path?: unknown; host: string[]; port: number[] } & Record<string, unknown>;
   const driverSsl = resolved.ssl;

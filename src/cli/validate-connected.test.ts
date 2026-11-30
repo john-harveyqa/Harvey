@@ -71,17 +71,19 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Exit(code); }) as never);
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "PGRST106", hint: "Only the following schemas are exposed: public" }), { status: 406 })));
+  vi.stubEnv("SUPABASE_LOCAL_DB_URL", undefined);
 });
 
 afterEach(() => {
   process.argv = argv;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
-// The exit code, or 0 when the CLI ran to its end without calling process.exit.
-async function runGate(dbUrl: string): Promise<number | undefined> {
-  process.argv = ["node", "validate-connected.ts", "--db", dbUrl, "--rest-url", "http://docker:54321/rest/v1"];
+// The exit code, or 0 when the CLI ran to its end without calling process.exit. With no `dbUrl` the gate runs without --db.
+async function runGate(dbUrl?: string): Promise<number | undefined> {
+  process.argv = ["node", "validate-connected.ts", ...(dbUrl === undefined ? [] : ["--db", dbUrl]), "--rest-url", "http://docker:54321/rest/v1"];
   try {
     await import("./validate-connected.js");
     return 0;
@@ -139,5 +141,31 @@ describe("validate:connected scores the product's default role (262-R1-1)", () =
     const out = printed.join("\n");
     expect(out).toContain("GATE FAIL — --db (role postgres at docker:6543,docker2:6543, database postgres) is not a single-host URL");
     expect(out).not.toContain("S3ntinel-2262-pw");
+  });
+});
+
+// GitLab #2272: the connection string, password included, can come from SUPABASE_LOCAL_DB_URL, which `ps` does not show.
+describe("validate:connected takes its connection string from SUPABASE_LOCAL_DB_URL (GitLab #2272)", () => {
+  const sessions = (prefix: string): string[] => db.opened.filter((c) => c.startsWith(prefix) && c.includes("options="));
+
+  it("with no --db, opens its sessions with the variable's connection string and runs the default path at its host and port", async () => {
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", "postgresql://postgres:Env-2272-pw@docker:6544/postgres");
+    expect(await runGate()).toBe(0);
+    expect(sessions("postgresql://postgres:Env-2272-pw@docker:6544/postgres?")).toHaveLength(2);
+    expect(db.opened.some((c) => c.startsWith("postgresql://supabase_read_only_user:postgres@docker:6544/postgres?"))).toBe(true);
+    expect(db.opened.some((c) => c.includes("127.0.0.1"))).toBe(false);
+    expect(printed.join("\n")).not.toContain("Env-2272-pw");
+  });
+
+  it("control: with neither, the default local stack", async () => {
+    await runGate();
+    expect(sessions("postgresql://postgres:postgres@127.0.0.1:54322/postgres?")).toHaveLength(2);
+  });
+
+  it("--db, when given, wins over the variable", async () => {
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", "postgresql://postgres:Env-2272-pw@docker:6544/postgres");
+    expect(await runGate("postgresql://postgres:postgres@docker:6543/postgres")).toBe(0);
+    expect(sessions("postgresql://postgres:postgres@docker:6543/postgres?")).toHaveLength(2);
+    expect(db.opened.some((c) => c.includes("docker:6544"))).toBe(false);
   });
 });

@@ -7,8 +7,9 @@
 // The listener records every byte it receives, so the claim "no password was sent" is read from the wire, not from the
 // scan's own report. Fake credentials only; nothing here leaves the loopback interface or a Unix socket under /tmp.
 import { execFile, execFileSync } from "node:child_process";
+import dns from "node:dns";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, Socket as NetSocket, type Server, type Socket } from "node:net";
+import { createServer, isIP, Socket as NetSocket, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TLSSocket } from "node:tls";
@@ -764,18 +765,19 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
   // with an unencoded `@` beside a host LIST puts a piece of itself in the list. Such a string is refused up front with a message
   // that quotes nothing from it; and no refusal names a host by its text. FAKE passwords only. Every substring of length 3 or
   // more of the password, typed and decoded, must be absent from the findings, the rendered report, stdout and stderr.
-  const LEAKS: readonly (readonly [string, string, boolean])[] = [
-    ["an unencoded @", "Zq7vXk9@pwTail", true],
-    ["an unencoded @ and a comma", "Zq7vX,k9@pwTail", true],
-    ["a non-ASCII character after an @", "Zq7vXk9@swörd", true],
-    ["a numeric-looking tail after an @ and a comma", "Zq7vXk9@0177,xTail", true],
-    ["a space after an @", "Zq7vXk9@pw Tail", true],
+  // `refused`: which up-front refusal the string meets, if any. GitLab #2366: a slash is refused by the same check.
+  const LEAKS: readonly (readonly [string, string, "list" | "delimiter" | false])[] = [
+    ["an unencoded @", "Zq7vXk9@pwTail", "list"],
+    ["an unencoded @ and a comma", "Zq7vX,k9@pwTail", "list"],
+    ["a non-ASCII character after an @", "Zq7vXk9@swörd", "list"],
+    ["a numeric-looking tail after an @ and a comma", "Zq7vXk9@0177,xTail", "list"],
+    ["a space after an @", "Zq7vXk9@pw Tail", "list"],
     ["a colon", "Zq7vXk9:pwTail", false],
-    ["a slash", "Zq7vXk9/pwTail", false],
+    ["a slash", "Zq7vXk9/pwTail", "delimiter"],
     ["a percent-encoded @", "Zq7vXk9%40pwTail", false],
     ["a non-ASCII character", "Zq7väXk9pwTail", false],
   ];
-  it.each(LEAKS)("a password with %s leaves no part of itself in the findings, the report, stdout or stderr", async (_label, password, overlaps) => {
+  it.each(LEAKS)("a password with %s leaves no part of itself in the findings, the report, stdout or stderr", async (_label, password, refused) => {
     const printed: string[] = [];
     vi.mocked(console.log).mockImplementation((...args: unknown[]) => { printed.push(args.join(" ")); });
     await start({ tls: fixtures.servers.private });
@@ -783,10 +785,10 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const { findings, failure } = await runScan();
     expect(dialledForDatabase()).toEqual([]);
     expect(wire!.connections).toBe(0);
-    if (overlaps) {
+    if (refused) {
       expect(findings).toBeUndefined();
-      expect(failure).toContain("lists several hosts and holds more than one unencoded `@`");
-      expect(failure).toContain("%40");
+      expect(failure).toContain(refused === "list" ? "lists several hosts and holds more than one unencoded `@`" : "holds an unencoded `@` after a `/`, `?` or `#`");
+      expect(failure).toContain(refused === "list" ? "%40" : "%2F");
     }
     const doc = findings ? ({ meta: RENDER_META, findings } as FindingsDocument) : undefined;
     const everything = [failure ?? "", JSON.stringify(findings ?? []), doc ? buildHtml(doc) : "", ...printed, ...lastErrors].join("\n").replaceAll(String(wire!.port), "<port>");
@@ -850,5 +852,116 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const { withReadOnlySession } = await import("./detect-deeper.js");
     await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/host 1 of 1: a numeric IPv4 address not written as four plain decimal numbers in the host list \(the connection string or PGHOST\)/);
     expect(dialled).toEqual([]);
+  });
+});
+
+// GitLab #2366: the driver ends the authority at the first `/` or `?` (the URL parser at a `#` too), so a user name or
+// password holding one of them put what came before it in the host and port: the scan looked the password's text up in
+// DNS, dialled it, and showed it in the connection error. Such a string is refused before any host is read, by the check
+// every session shares (passwordReadAsHost), with a message that quotes nothing from it. DNS lookups are recorded and
+// failed and socket connects recorded, so nothing here leaves the loopback interface; FAKE passwords only. Every
+// substring of length 3 or more of the password, typed and decoded, must be absent from the findings, the rendered
+// report, stdout and stderr.
+describe("a user name or password holding an unencoded /, ? or # is refused before any host is read (GitLab #2366)", () => {
+  let lookups: string[];
+  let dials: string[];
+  beforeEach(() => {
+    lookups = [];
+    dials = [];
+    // An IP literal (the listener's own `listen` passes one through dns.lookup) sends no resolver query, so it goes to
+    // the real lookup unrecorded; every name is recorded and fails at once.
+    const real = dns.lookup;
+    vi.spyOn(dns, "lookup").mockImplementation(((host: string, options: unknown, callback?: unknown) => {
+      if (isIP(host) !== 0) return (real as unknown as (...args: unknown[]) => void)(host, options, callback);
+      lookups.push(host);
+      const cb = (typeof options === "function" ? options : callback) as (e: Error | null) => void;
+      process.nextTick(cb, Object.assign(new Error("getaddrinfo ENOTFOUND (no lookup leaves the #2366 test)"), { code: "ENOTFOUND" }));
+    }) as never);
+    const connect = NetSocket.prototype.connect;
+    vi.spyOn(NetSocket.prototype, "connect").mockImplementation(function (this: NetSocket, ...args: unknown[]) {
+      dials.push(JSON.stringify(args));
+      return (connect as (...a: unknown[]) => NetSocket).apply(this, args);
+    } as never);
+  });
+  // The REST probe's dial to 127.0.0.1:1 (the `--rest-url` every case gives) is not a database connection.
+  const databaseDials = (): string[] => dials.filter((call) => !/"port":"?1"?[,}]/.test(call));
+
+  const REFUSAL = "holds an unencoded `@` after a `/`, `?` or `#`";
+  const PASSWORDS: readonly (readonly [string, string])[] = [
+    ["a / after digits and a comma", "5433,fkzdb/xq"],
+    ["a / before a comma-separated tail", "5433/Xk9,qwTlz"],
+    ["a ? before a comma-separated tail", "5433?Xk9,qwTlz"],
+    ["a # before a comma-separated tail", "5433#Xk9,qwTlz"],
+    ["a / with no digits ahead of it", "Zq7v/Xk9,qwTlz"],
+    ["an @ and then a # (the issue's note of 2026-11-28)", "fk7@pwfrg#xTlz"],
+  ];
+  const connection = (password: string): string => `postgresql://${ROLE}:${password}@localhost:${wire!.port}/postgres`;
+  const expectNoPart = (password: string, everything: string): void => {
+    let decoded = password;
+    try { decoded = decodeURIComponent(password); } catch { /* typed form only */ }
+    for (const form of new Set([password, decoded])) {
+      for (let i = 0; i + 3 <= form.length; i++) for (let n = 3; i + n <= form.length; n++) {
+        expect(everything.includes(form.slice(i, i + n)), `a ${n}-character part of the password, at ${i}, is in the output`).toBe(false);
+      }
+    }
+  };
+
+  it.each(PASSWORDS)("the scan, a password with %s: no lookup, no connection, and no part of the password in any output", async (_label, password) => {
+    const printed: string[] = [];
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { printed.push(args.join(" ")); });
+    await start();
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", connection(password));
+    const { findings, failure } = await runScan();
+    expect(lookups).toEqual([]);
+    expect(databaseDials()).toEqual([]);
+    expect(wire!.connections).toBe(0);
+    expect(findings).toBeUndefined();
+    expect(failure).toContain(REFUSAL);
+    for (const encoding of ["%2F", "%3F", "%23"]) expect(failure).toContain(encoding);
+    const doc = findings ? ({ meta: RENDER_META, findings } as FindingsDocument) : undefined;
+    expectNoPart(password, [failure ?? "", JSON.stringify(findings ?? []), doc ? buildHtml(doc) : "", ...printed, ...lastErrors].join("\n").replaceAll(String(wire!.port), "<port>"));
+  });
+
+  it("control: the same password percent-encoded is not refused, and the scan looks its one host up", async () => {
+    await start();
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", connection(encodeURIComponent("5433#Xk9,qwTlz")));
+    const { failure } = await runScan();
+    expect(failure ?? "").not.toContain(REFUSAL);
+    expect(lookups).toEqual(["localhost"]);
+  });
+
+  it.each(PASSWORDS)("the validate-connected gate, a password with %s in SUPABASE_LOCAL_DB_URL: refused the same way", async (_label, password) => {
+    await start();
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", connection(password));
+    const path = fileURLToPath(new URL("./validate-connected.ts", import.meta.url));
+    process.argv = ["node", path, "--rest-url", "http://127.0.0.1:1/rest/v1"];
+    const written: string[] = [];
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("fetch failed"); }));
+    class Exit extends Error { constructor(readonly code: number | undefined) { super(`exit ${code}`); } }
+    vi.mocked(process.exit).mockImplementation(((code?: number) => { throw new Exit(code); }) as never);
+    let code: number | undefined;
+    try { await import("./validate-connected.js"); } catch (e) { if (!(e instanceof Exit)) throw e; code = e.code; } finally { vi.unstubAllGlobals(); }
+    const out = written.join("\n");
+    expect(code).toBe(2);
+    expect(lookups).toEqual([]);
+    expect(databaseDials()).toEqual([]);
+    expect(wire!.connections).toBe(0);
+    expect(out).toContain(REFUSAL);
+    expect(out).toContain("stopped before any connection");
+    expect(out).not.toContain("Bring the stack up");
+    expectNoPart(password, out.replaceAll(String(wire!.port), "<port>"));
+  });
+
+  it.each(PASSWORDS)("detect-deeper's session, a password with %s: refused the same way", async (_label, password) => {
+    await start();
+    const { withReadOnlySession } = await import("./detect-deeper.js");
+    const failure = await withReadOnlySession(connection(password), async () => 1).then(() => undefined, (e: unknown) => e as Error);
+    expect(lookups).toEqual([]);
+    expect(dials).toEqual([]);
+    expect(wire!.connections).toBe(0);
+    expect(failure?.message).toContain(REFUSAL);
+    expectNoPart(password, (failure?.message ?? "").replaceAll(String(wire!.port), "<port>"));
   });
 });

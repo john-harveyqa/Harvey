@@ -11,7 +11,12 @@
 // of a REAL stack, and it fails on a miss like any other scored gate.
 //
 //   pnpm validate:connected                     # local `supabase start` stack on the default ports
+//   SUPABASE_LOCAL_DB_URL=<url> pnpm validate:connected --rest-url <url>
 //   pnpm validate:connected --db <url> --rest-url <url>
+//
+// GitLab #2272: a connection string with a password belongs in SUPABASE_LOCAL_DB_URL (the variable `scan --supabase
+// local` reads), not in --db: every local user can read a process's arguments through `ps`, and shell history keeps
+// them. --db, when given, wins over the variable.
 //
 // THREE VENUES, because the rows need different surfaces (see LiveTier, calibration/types.ts):
 //   local     — a Postgres connection to the stack. runSupabaseScan({ local: true }) IS the product
@@ -46,7 +51,7 @@
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildCoverageMatrix, CORPUS, isLiveTier, LIVE_TIERS, type LiveTier, type MatrixRow } from "../scan/calibration.js";
-import { isSessionTlsRefusal } from "../scan/session-tls.js";
+import { isSessionTlsRefusal, passwordReadAsHost } from "../scan/session-tls.js";
 import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "../scan/supabase.js";
 import { checkExposedSchemas, checkGraphqlIntrospection, type ExtensionInfo } from "../scan/supabase-config.js";
 import { connectionTarget, redactConnectionText } from "../scan/pg-connection-display.js";
@@ -56,9 +61,9 @@ const FLAGS = ["--db", "--rest-url"] as const;
 assertKnownFlags(FLAGS);
 
 const DEFAULT_DB = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
-const dbUrl = arg("--db") ?? DEFAULT_DB;
+const dbUrl = arg("--db") ?? (process.env.SUPABASE_LOCAL_DB_URL || DEFAULT_DB);
 const restUrl = (arg("--rest-url") ?? LOCAL_REST_URL).replace(/\/$/, "");
-// GitLab #2262: --db can carry a password, so the gate names its target as role, host, port and database, and an
+// GitLab #2262: the connection string can carry a password, so the gate names its target as role, host, port and database, and an
 // error about it is printed through redactConnectionText.
 const dbTarget = connectionTarget(dbUrl);
 const errorText = (e: unknown): string => redactConnectionText(e instanceof Error ? e.message : String(e), dbUrl);
@@ -91,7 +96,10 @@ try {
 } catch (e) {
   unavailable.push({
     venue: "local",
-    why: isSessionTlsRefusal(e) && (e as { stage?: string }).stage === "host-spelling"
+    // GitLab #2366: refused before any connection (readOnlyLocalConnection), so not a stack that is down.
+    why: passwordReadAsHost(dbUrl)
+      ? `${dbTarget}: ${errorText(e)}. The gate stopped before any connection and scored nothing against this stack (GitLab #2366)`
+      : isSessionTlsRefusal(e) && (e as { stage?: string }).stage === "host-spelling"
       ? `${dbTarget} names a host in a form the scan will not dial (a numeric IPv4 address not in plain dotted-decimal form, or a space, control or non-ASCII character) — ${errorText(e)}. The gate stopped before any connection and scored nothing against this stack: write a numeric address in dotted-decimal form, such as 127.0.0.1, and any other host in ASCII (GitLab #2359)`
       : isSessionTlsRefusal(e)
       ? `${dbTarget} did not give the TLS the session must use (PGSSLMODE or the connection string) — ${errorText(e)}. The gate stopped before any password was sent and scored nothing against this stack: turn TLS on for it, or unset PGSSLMODE for a stack without TLS (GitLab #2261)`

@@ -62,7 +62,7 @@ import { readEntriesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { parseAdvisorFindings, type AdvisorsResponse } from "./supabase-advisors.js";
-import { endSession, hostListTakesPassword, openTlsSession, type PgClient, SessionTlsRefused, tlsRefusal } from "./session-tls.js";
+import { endSession, openTlsSession, PASSWORD_READ_AS_HOST, passwordReadAsHost, type PgClient, SessionTlsRefused, tlsRefusal } from "./session-tls.js";
 import { type ResolvedPgTarget, runSplinter, SERVER_STARTED_SQL, splinterConnection, type SplinterSession } from "./supabase-splinter.js";
 import { boundedFetch, MANAGEMENT_API_LIMITS, PROBE_LIMITS, ProbeLimitError, type ProbeLimits } from "./bounded-fetch.js";
 import { loadEffectiveAuthorization } from "./supabase-authorization.js";
@@ -152,6 +152,11 @@ const READ_ONLY_OPTION = "-c default_transaction_read_only=on";
 export function readOnlyLocalConnection(connectionString: string): string {
   const prefix = /^postgres(?:ql)?:\/\//.exec(connectionString)?.[0];
   if (!prefix) throw new Error("Local mode needs a postgres:// or postgresql:// connection URI, so the scan session can be opened read-only (GitLab #1798).");
+  // 371-S2-1 and GitLab #2366: a string the database driver would read part of the user name or password from as a host
+  // or port (passwordReadAsHost, which openTlsSession also refuses for every session) is refused here, before any host is
+  // read, with a message that quotes nothing from it.
+  const readAsHost = passwordReadAsHost(connectionString);
+  if (readAsHost) throw new Error(`Local mode does not accept this connection string: ${PASSWORD_READ_AS_HOST[readAsHost]}, and re-run (GitLab #2359, #2366).`);
   // The query starts at the first `?` after the userinfo, which may itself hold a `?` (libpq's reading).
   let authority = prefix.length;
   while (authority < connectionString.length && connectionString[authority] !== "@" && connectionString[authority] !== "/") authority++;
@@ -162,11 +167,6 @@ export function readOnlyLocalConnection(connectionString: string): string {
   const hostsEnd = connectionString.slice(hostsStart).search(/[/?]/);
   if (connectionString.slice(hostsStart, hostsEnd === -1 ? undefined : hostsStart + hostsEnd).split(",").some((host) => host.startsWith("["))) {
     throw new Error("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`, so the scan's sign-in would fail. Name the server by a host name that resolves to that address (`localhost` for ::1) and re-run (GitLab #2264).");
-  }
-  // 371-S2-1, narrowed by 371-R3-1: a host list with two or more unencoded `@` (hostListTakesPassword, which openTlsSession
-  // also refuses for every session since 390-S1-1) is refused here, before any host is read, with a message that quotes nothing.
-  if (hostListTakesPassword(connectionString)) {
-    throw new Error("Local mode does not accept a connection string that lists several hosts and holds more than one unencoded `@` before its path: the database driver would read part of the password as a host name. Write each `@` in the password as %40 and each `,` as %2C, and re-run (GitLab #2359).");
   }
   const base = queryStart === -1 ? connectionString : connectionString.slice(0, queryStart);
   let callerOptions = "";
