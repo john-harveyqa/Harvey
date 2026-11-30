@@ -18,7 +18,7 @@ import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordMeasured } from "../ci-liveness.js";
 import { committedDryRunAdvisorySnapshotPath, describeDryRunAdvisoryDrift, loadDryRunAdvisorySnapshot, type DryRunAdvisoryObservation, type LoadedDryRunAdvisorySnapshot } from "../dry-run-advisory-snapshot.js";
@@ -104,7 +104,10 @@ function buildScratchTarget(targetDir: string): { scanDir: string; cleanup: () =
   const scratchRoot = mkdtempSync(join(tmpdir(), "harvey-dry-run-scratch-"));
   const repoRoot = join(scratchRoot, "repo");
   const scanDir = join(repoRoot, "target");
-  cpSync(targetDir, scanDir, { recursive: true });
+  // GitLab #2348 (398-S1-5): no `.git` entry is copied, at any depth, so the git commands below run only in the
+  // repository Harvey initialises here, whatever directory --target names; a client's .git would bring its own
+  // configuration, hooks and filters into them.
+  cpSync(targetDir, scanDir, { recursive: true, filter: (source) => basename(source) !== ".git" });
   execFileSync("git", ["init", "-q"], { cwd: repoRoot });
   execFileSync("git", ["-C", repoRoot, "add", "-A"]);
 

@@ -39,6 +39,8 @@ interface VitalsAvailability {
   historyTrend: VitalsSignalAvailability;
   knowledgeRisk: VitalsSignalAvailability;
   aiProvenance: VitalsSignalAvailability;
+  /** GitLab #2348: why some changed paths were not compared with the bound revision, when any were not. */
+  sourceComparison?: string;
 }
 
 interface VitalsMeasuredPopulations {
@@ -51,6 +53,8 @@ interface VitalsMeasuredPopulations {
 export interface VitalsHistoryBinding {
   sourceRevision?: string;
   sourceDirty: boolean;
+  /** Tracked paths the checkout reports changed that carry a git filter attribute, left out of sourceDirty (GitLab #2348). */
+  filteredPathsNotCompared?: number;
   capturedAt: string;
   toolVersion: string;
   windows: { churnDays: 90; couplingDays: 180; knowledgeDays: 730; provenanceDays: 30 };
@@ -179,18 +183,49 @@ function backupSqlite(source: HistoryFiles, destination: string): void {
 // is read or whether the tree is clean uses gitRequired, which never turns a failure into an empty list.
 const GIT_OUTPUT_LIMIT = 256 * 1024 * 1024;
 
-// GitLab #2348: the status and diff-index below read the client's own checkout, whose .git/config can name commands
-// (fsmonitor, a clean filter, hooks); src/client-git.ts runs none of them. A clean filter that no longer runs can make
-// status report a file modified: the scratch copy is made from those same unfiltered bytes, so sourceDirty then says
-// truly that the population Vitals measures is not HEAD's.
-const gitText = (cwd: string, args: string[]): string | undefined => {
+// GitLab #2348: the status, check-attr and diff-index below read the client's own checkout, whose .git/config can name
+// commands (fsmonitor, a clean filter, hooks); src/client-git.ts runs none of them.
+const gitText = (cwd: string, args: string[], input?: string): string | undefined => {
   try {
-    const output = runClientGit(cwd, args, { maxBuffer: GIT_OUTPUT_LIMIT });
+    const output = runClientGit(cwd, args, { maxBuffer: GIT_OUTPUT_LIMIT, ...(input === undefined ? {} : { input }) });
     return args.includes("-z") ? output : output.trim();
   } catch {
     return undefined;
   }
 };
+
+/**
+ * Whether the checkout differs from HEAD, judged only on what Harvey can compare. A tracked path that carries a git
+ * `filter` attribute (git-lfs, a client's own clean filter) is compared through that filter's program, which Harvey does
+ * not run on client content (GitLab #2348): without it every such file reads as modified. Those paths are left out and
+ * counted, and the count reaches M3-AVAILABILITY-00. A status or attribute read that failed is a dirty tree (362-S2-1).
+ */
+function compareWithHead(sourceRoot: string, requestedTarget: string): { dirty: boolean; filtered: number } {
+  const status = gitText(requestedTarget, ["status", "--porcelain", "-z", "--untracked-files=normal"]);
+  if (status === undefined) return { dirty: true, filtered: 0 };
+  const entries = status.split("\0");
+  const changed: string[] = [];
+  let untracked = false;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    if (code === "??") untracked = true;
+    else changed.push(entry.slice(3));
+    // A rename or copy is followed by its source path, which is not an entry of its own.
+    if (code[0] === "R" || code[0] === "C") index++;
+  }
+  if (changed.length === 0) return { dirty: untracked, filtered: 0 };
+  // Porcelain paths are relative to the repository root, and check-attr reads paths relative to its directory.
+  const attributes = gitText(sourceRoot, ["check-attr", "-z", "--stdin", "filter"], `${changed.join("\0")}\0`);
+  if (attributes === undefined) return { dirty: true, filtered: 0 };
+  const values = attributes.split("\0");
+  const filtered = new Set<string>();
+  for (let index = 0; index + 2 < values.length; index += 3) {
+    if (values[index + 1] === "filter" && !["unspecified", "unset"].includes(values[index + 2]!)) filtered.add(values[index]!);
+  }
+  return { dirty: untracked || changed.some((path) => !filtered.has(path)), filtered: filtered.size };
+}
 
 function gitRequired(cwd: string, args: string[], what: string): string {
   const output = gitText(cwd, args);
@@ -446,8 +481,8 @@ export function prepareVitalsRun(input: {
   const targetRelative = gitRootText ? relative(sourceRoot, requestedTarget) : "";
   const sourceRevision = gitRootText ? gitText(requestedTarget, ["rev-parse", "HEAD"]) : undefined;
   // A status that could not be read is not a clean tree (362-S2-1): the population is then not bound to the revision.
-  const status = gitRootText ? gitText(requestedTarget, ["status", "--porcelain", "--untracked-files=normal"]) : "";
-  const sourceDirty = status === undefined || Boolean(status);
+  const comparison = gitRootText ? compareWithHead(sourceRoot, requestedTarget) : { dirty: false, filtered: 0 };
+  const sourceDirty = comparison.dirty;
   const cacheKey = createHash("sha256").update(sourceRoot).digest("hex");
   const cacheRoot = resolve(input.cacheRoot ?? process.env.HARVEY_VITALS_HISTORY_DIR ?? join(homedir(), ".cache", "harvey", "vitals-history"));
   const cacheDbPath = join(cacheRoot, cacheKey, "store.db");
@@ -571,6 +606,7 @@ export function prepareVitalsRun(input: {
   const binding: VitalsHistoryBinding = {
     ...(sourceRevision ? { sourceRevision } : {}),
     sourceDirty,
+    ...(comparison.filtered > 0 ? { filteredPathsNotCompared: comparison.filtered } : {}),
     capturedAt: (input.now ?? new Date()).toISOString(),
     toolVersion: input.toolVersion,
     windows: { churnDays: 90, couplingDays: 180, knowledgeDays: 730, provenanceDays: 30 },
@@ -688,6 +724,9 @@ export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistory
     aiProvenance: (measured?.aiFilesInWindow ?? report.provenance?.ai_files?.length ?? 0) > 0
       ? { status: "examined", unitsExamined: measured?.aiFilesInWindow ?? report.provenance!.ai_files!.length }
       : { status: "not-assessed", unitsExamined: 0, reason: "no Vitals AI provenance files were present inside the 30-day window" },
+    ...(binding?.filteredPathsNotCompared
+      ? { sourceComparison: `${binding.filteredPathsNotCompared} changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with ${binding.sourceRevision ?? "HEAD"}: the comparison runs the filter's own program, which Harvey does not run on client content. Whether the measured files are that revision's was judged on the other paths.` }
+      : {}),
   };
 }
 
@@ -707,6 +746,7 @@ export function vitalsAvailabilityFinding(availability: VitalsAvailability): Fin
       line("History trend", availability.historyTrend),
       line("Knowledge risk", availability.knowledgeRisk),
       line("AI provenance", availability.aiProvenance),
+      ...(availability.sourceComparison ? [`Source comparison: ${availability.sourceComparison}`] : []),
     ].join("\n"),
     impact: "Separates an examined clean result from a signal that was unavailable or failed.",
     fix: "Restore the named history or runtime prerequisite before treating an unavailable signal as assessed.",

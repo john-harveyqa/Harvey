@@ -265,14 +265,29 @@ describe("deliverFix", () => {
     expect(r.downgradeOrAbortReason).toContain("rollback-unsafe");
   });
 
-  it("under dry-run, a green fix creates the branch but withholds the PR", () => {
+  // GitLab #2348 (398-R1-2, 398-S1-4): the dry run used to `checkout -b` in the client's own working copy, writing into
+  // it and firing its hooks. It now names the branch and runs nothing there; the branch is made only by a live push.
+  it("under dry-run, a green fix names the branch, runs no command in the client checkout and withholds the PR", () => {
     const { calls, run } = recorder();
     const client = createClient({ targetDir: "/x", run }); // dry-run default
     const r = deliverFix(client, { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "Drop unused param", tiersUsed: ["cheap"] });
     expect(r.outcome).toBe("recommend-only");
     expect(r.branch).toBe("harvey/fix/F-1");
     expect(r.downgradeOrAbortReason).toContain("withheld");
-    expect(calls.some((c) => c.file === "gh")).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it("live, creates the branch at the baseline with `git branch` (no checkout) right before the push", () => {
+    const calls: { file: string; args: string[] }[] = [];
+    // The self-check reads each repository's common directory: Harvey's own resolves to its checkout, the target's elsewhere.
+    const run: CommandRunner = (file, args, cwd) => {
+      calls.push({ file, args });
+      return args[0] === "rev-parse" ? (cwd === "/x" ? tmpdir() : cwd) : "";
+    };
+    const client = createClient({ targetDir: "/x", dryRun: false, run });
+    expect(pushFixBranch(client, "harvey/fix/F-1", "base").pushed).toBe(true);
+    const writes = calls.filter((c) => c.file === "git" && c.args[0] !== "rev-parse").map((c) => c.args);
+    expect(writes).toEqual([["branch", "harvey/fix/F-1", "base"], ["push", "-u", "origin", "harvey/fix/F-1"]]);
   });
 });
 

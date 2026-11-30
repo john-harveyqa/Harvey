@@ -1,6 +1,7 @@
 // Exercise the owning generator with only the external mechanical engine replaced. Target
 // snapshotting, migration classification, report/scorecard derivation, validation and publication
 // are the production path; the separate live regeneration exercises the real scanner binaries.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -83,6 +84,26 @@ describe("owning dry-run generator (#1957)", () => {
     expect(vi.mocked(runMechanicalScan)).toHaveBeenCalledWith(expect.objectContaining({ semgrepRegistry: registryInput }));
     expect((JSON.parse(readFileSync(join(out, "artifact-family.json"), "utf8")) as { source: { semgrepRegistry: { identity: string } } }).source.semgrepRegistry.identity).toBe(registryInput.identity);
     expect(existsSync(retained)).toBe(false);
+  });
+
+  // GitLab #2348 (398-S1-5): a --target that is a client checkout brings its .git, whose configuration names commands;
+  // the scratch copy takes no .git entry, so the git commands the generator runs there read only Harvey's repository.
+  it("copies no .git of the target into the scratch repository its git commands run in", async () => {
+    const marker = join(root, "ran");
+    const mark = join(root, "mark");
+    writeFileSync(mark, `#!/bin/sh\necho "$1" >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    execFileSync("git", ["init", "-q", target], { env });
+    execFileSync("git", ["-C", target, "config", "core.fsmonitor", `${mark} fsmonitor`], { env });
+    let scanned = "";
+    vi.mocked(runMechanicalScan).mockImplementation(async ({ dir }) => {
+      scanned = dir;
+      expect(existsSync(join(dir, ".git"))).toBe(false);
+      return [structuredClone(finding)];
+    });
+    await generateDryRun(target, out);
+    expect(scanned).not.toBe("");
+    expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe("");
   });
 
   it("leaves all previous outputs intact when the scanner throws or returns an incomplete run", async () => {
