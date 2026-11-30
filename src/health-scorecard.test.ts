@@ -449,6 +449,16 @@ describe("jscpd settings the duplication run did not apply", () => {
     const m4 = buildHealthScorecard(input({ ...graded, duplicationSettingsNotApplied: [] })).dimensions.find((row) => row.module === "M4")!;
     expect(m4.scope).not.toContain("jscpd configuration");
   });
+
+  // GitLab #2395
+  it("name the ignore files above the audited folder in M4's row only, in the text report too", () => {
+    const s = buildHealthScorecard(input({ ...graded, duplicationIgnoreFilesAbove: [".gitignore"] }));
+    const m4 = s.dimensions.find((row) => row.module === "M4")!;
+    expect(m4.scope).toContain('the ignore rules above it were not applied: ".gitignore"');
+    expect(renderScorecard(s).join(" ").replace(/\s+/g, " ")).toContain("the ignore rules above it were not applied");
+    for (const row of s.dimensions.filter((dimension) => dimension.module !== "M4")) expect(row.scope, row.module).not.toContain("ignore rules above");
+    expect(buildHealthScorecard(input({ ...graded, duplicationIgnoreFilesAbove: [] })).dimensions.find((row) => row.module === "M4")!.scope).not.toContain("ignore rules above");
+  });
 });
 
 describe("the shared grade curve", () => {

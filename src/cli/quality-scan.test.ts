@@ -1929,6 +1929,51 @@ const META = {
 };
 const rendered = (findings: Finding[]): string => buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 
+// GitLab #2395 (operator ruling 2026-11-29): M4 applies only the audited folder's own ignore rules, so a repository's root
+// .gitignore above a subfolder target is not applied, and the report says so. A fake repository is a `.git` folder.
+describe("quality-scan CLI — ignore rules above the audited folder are disclosed (#2395)", () => {
+  function repoFixture(shape: "subfolder" | "own-root" | "no-repo"): { target: string; output: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2395-")));
+    dirs.push(root);
+    const target = shape === "subfolder" ? join(root, "apps", "web") : root;
+    if (shape !== "no-repo") mkdirSync(join(root, ".git"));
+    writeFileSync(join(root, ".gitignore"), "build/\n");
+    for (const file of ["src/a.ts", "src/b.ts", "build/c.ts", "build/d.ts"]) {
+      mkdirSync(join(target, file, ".."), { recursive: true });
+      writeFileSync(join(target, file), CLONED_BLOCK);
+    }
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "m4-2395", private: true }));
+    return { target, output: join(root, "findings.json") };
+  }
+  async function disclosure(shape: "subfolder" | "own-root" | "no-repo"): Promise<{ row: Finding | undefined; findings: Finding[]; text: string }> {
+    const { target, output } = repoFixture(shape);
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT);
+    const text = readFileSync(output, "utf8");
+    const findings = JSON.parse(text) as Finding[];
+    return { row: findings.find((finding) => finding.id === "M4-CONFIG-00"), findings, text };
+  }
+
+  it("a subfolder of a repository with a root .gitignore names it, in the findings and the rendered report, and build output is compared", async () => {
+    const { row, findings, text } = await disclosure("subfolder");
+    expect(row?.evidence).toContain('the ignore rules above it were not applied: ".gitignore" (paths from that repository\'s root)');
+    expect(rendered(findings)).toContain(`M4-CONFIG-00 ${row!.title} — ${row!.evidence}`);
+    // What the row warns about happened: the root's `build/` rule was not applied, so its files were compared.
+    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
+    // Only the path relative to the repository root is named, never the operator's absolute folder.
+    expect(text).not.toContain("harvey-quality-2395-");
+  }, 120_000);
+
+  it("a target that is its own repository root applies its .gitignore and discloses nothing", async () => {
+    const { row, findings } = await disclosure("own-root");
+    expect(row).toBeUndefined();
+    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(false);
+  }, 120_000);
+
+  it("a target with no repository above it discloses nothing", async () => {
+    expect((await disclosure("no-repo")).row).toBeUndefined();
+  }, 120_000);
+});
+
 // GitLab #2324: a client knip setting made knip read a folder next to the target and name its file in the client's M5
 // findings (MEASURED on main: "M5-01 | Unused file: ../knip-sibling/operator-secret.ts"), and a plugin `config` glob made
 // knip load and run a file outside the target. Real knip runs behind a wrapper that logs every file-system call it makes

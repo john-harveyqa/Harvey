@@ -44,7 +44,7 @@ import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import { detectSlopFindings } from "./detectors/slop.js";
 import { CONFIG_FILE, NON_PRODUCT, SOURCE_FILE } from "./detectors/load-sources.js";
 import { gradeOf, type Grade } from "./quick-scan.js";
-import { jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
+import { jscpdIgnoreAboveTargetSentence, jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
 
 type DimensionStatus =
   | "graded" // a number this tier stands behind, composed into the health grade
@@ -449,6 +449,8 @@ export interface ScorecardInput {
   duplicationFindings?: Finding[]; // jscpdToFindings' output, for M4's capped example rollup
   /** The client's jscpd settings the duplication run did not apply, named in M4's row (GitLab #2316). */
   duplicationSettingsNotApplied?: readonly string[];
+  /** The repository's `.gitignore` files above the audited folder, which the duplication run did not apply (GitLab #2395). */
+  duplicationIgnoreFilesAbove?: readonly string[];
   // M6: the hand-rolled indicator rollup the free report already carries (#267).
   handrolledClasses: number;
   handrolledTotal: number;
@@ -548,7 +550,10 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     dimensions.push(notAssessedRow(spec("M4"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP));
   } else if (input.duplication) {
     const score = duplicationScore(input.duplication.percentage);
-    const settingsNote = jscpdSettingsNotAppliedSentence(input.duplicationSettingsNotApplied ?? []);
+    const settingsNote = [
+      jscpdSettingsNotAppliedSentence(input.duplicationSettingsNotApplied ?? []),
+      jscpdIgnoreAboveTargetSentence(input.duplicationIgnoreFilesAbove ?? []),
+    ].filter(Boolean).join(" ");
     dimensions.push({
       ...spec("M4"),
       status: "graded",

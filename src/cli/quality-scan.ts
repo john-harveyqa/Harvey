@@ -45,6 +45,7 @@ import type { Finding } from "../findings.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
+import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
@@ -1224,7 +1225,9 @@ if (knipReport) {
 // header for why this is its own walk rather than reusing countSourceFiles/securityPathFiles).
 const jscpdGlobMatches = tallyJscpdIgnoredFiles(targetDir);
 const jscpdScopeDisclosure = jscpdIgnoreScopeFinding(jscpdGlobMatches);
-const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied);
+// GitLab #2395: the repository's ignore files above the target, which M4 does not apply, are named in the same row.
+const ignoreFilesAbove = jscpdGaps.length ? [] : ignoreFilesAboveTarget(targetDir);
+const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied, ignoreFilesAbove);
 const knipSettingsDisclosure = knipSettingsFinding([...knipSettingsNotAppliedNames].sort());
 
 const findings: Finding[] = [
@@ -1268,7 +1271,8 @@ console.error(
   `M4 duplication: ${dup.percentage}% (${dup.duplicatedLines}/${dup.totalLines} lines) — ${jscpdReport.duplicates.length} clone cluster(s), ${dup.subThresholdCloneCount} sub-threshold small clone(s) disclosed in M4-00 (#365), ${dup.selfFileCloneCount} sub-threshold self-file clone(s) disclosed in M4-SELF-00 (#1080/#1095), ${divergedFindings.filter((f) => f.taxonomy !== "M4 — Duplication").length} diverged security-path clone famil(ies) (#360, review tier), ${divergedFindings.filter((f) => f.taxonomy === "M4 — Duplication").length} data-only duplicate famil(ies) (#1804)` +
     (jscpdGaps.length ? `, whole-repo scan incomplete (#544, see M4-99)` : "") +
     (jscpdScopeDisclosure ? `, ${jscpdGlobMatches.reduce((sum, m) => sum + m.count, 0)} file(s) excluded by ignore globs disclosed in M4-SCOPE-00 (#1080)` : "") +
-    (jscpdSettingsDisclosure ? `, ${jscpdSettingsNotApplied.length} jscpd setting(s) not applied disclosed in M4-CONFIG-00 (GitLab #2316)` : "") +
+    (jscpdSettingsNotApplied.length ? `, ${jscpdSettingsNotApplied.length} jscpd setting(s) not applied disclosed in M4-CONFIG-00 (GitLab #2316)` : "") +
+    (ignoreFilesAbove.length ? `, ${ignoreFilesAbove.length} ignore file(s) above the target not applied, disclosed in M4-CONFIG-00 (GitLab #2395)` : "") +
     (divergedScopeDisclosure ? `, diverged-clone pass covered ${narrowFiles.length}/${eligibleFileCount} eligible files (#1080, see M4-97)` : "") +
     (wholeRepoDiverged ? `, ${wholeRepoDivergedFindings.filter((f) => f.id !== "M4-98" && f.taxonomy !== "M4 — Duplication").length} diverged clone(s) outside the security path (#809, review tier)` : ""),
 );

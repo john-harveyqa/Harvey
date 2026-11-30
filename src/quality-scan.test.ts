@@ -769,6 +769,27 @@ describe("jscpdSettingsFinding (#2316)", () => {
     const html = htmlText(buildHtml({ meta, findings: [finding] }));
     expect(html).toContain(`M4-CONFIG-00 ${finding.title} — ${finding.evidence}`);
   });
+
+  // GitLab #2395: the repository's .gitignore files above the audited folder are not applied; the row says so and what it means.
+  it("names the ignore files above the audited folder, and the rendered report carries the row whole", () => {
+    const finding = jscpdSettingsFinding([], [".gitignore", "apps/.gitignore"])!;
+    expect(finding).toMatchObject({ id: "M4-CONFIG-00", title: "the ignore rules above the audited folder not applied" });
+    expect(finding.evidence).toContain('the ignore rules above it were not applied: ".gitignore", "apps/.gitignore" (paths from that repository\'s root)');
+    expect(finding.evidence).toContain("Build output, generated files or vendored code that those files ignore");
+    expect(finding.evidence).toContain("raise the duplication percentage");
+    expect(finding.evidence).not.toContain("jscpd configuration");
+    expect(htmlText(buildHtml({ meta, findings: [finding] }))).toContain(`M4-CONFIG-00 ${finding.title} — ${finding.evidence}`);
+  });
+
+  it("keeps both statements in one row when settings and ignore files are both unapplied, and bounds a long list", () => {
+    const both = jscpdSettingsFinding(["store"], [".gitignore"])!;
+    expect(both.title).toBe("1 setting(s) in the project's jscpd configuration and the ignore rules above the audited folder not applied");
+    expect(both.evidence).toContain('this scan did not apply: "store".');
+    expect(both.evidence).toContain('the ignore rules above it were not applied: ".gitignore"');
+    const many = jscpdSettingsFinding([], Array.from({ length: 8 }, (_, i) => `d${i}/.gitignore`))!;
+    expect(many.evidence).toContain(', and 3 more (paths from');
+    expect(many.evidence).not.toContain("d5/.gitignore");
+  });
 });
 
 // GitLab #2324: the knip settings quality-scan did not apply, and a refused one, reach the engagement report whole.
