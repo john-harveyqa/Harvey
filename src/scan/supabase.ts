@@ -157,7 +157,8 @@ export function readOnlyLocalConnection(connectionString: string): string {
   // read, with a message that quotes nothing from it.
   const readAsHost = passwordReadAsHost(connectionString);
   if (readAsHost) throw new Error(`Local mode does not accept this connection string: ${PASSWORD_READ_AS_HOST[readAsHost]}, and re-run (GitLab #2359, #2366).`);
-  // The query starts at the first `?` after the userinfo, which may itself hold a `?` (libpq's reading).
+  // The query starts at the first `?` after the userinfo (libpq's reading; since GitLab #2366 a userinfo holding a `?` is
+  // refused above, so libpq and the driver find the same query).
   let authority = prefix.length;
   while (authority < connectionString.length && connectionString[authority] !== "@" && connectionString[authority] !== "/") authority++;
   const queryStart = connectionString.indexOf("?", connectionString[authority] === "@" ? authority + 1 : prefix.length);
