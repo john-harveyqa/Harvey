@@ -364,7 +364,8 @@ describe("the reviewers' shapes: a value tied to a credential name is hidden whe
     ["r3 a short value after auth", "typescript", `const auth = "abc12";`],
     ["r3 a short value wrapped", "typescript", `const password =\n  "abc12";`],
     ["r3 a template body", "typescript", `const password = \`\n${V}\n\`;`],
-    ["r3 a triple-quoted body", "python", `PASSWORD = """\n${V}\n"""`],
+    // With a statement after it: a copy that ENDS at a long literal is withheld by the end-of-copy backstop.
+    ["r3 a triple-quoted body", "python", `PASSWORD = """\n${V}\n"""\nDEBUG = True`],
     ["r3 a comment", "typescript", `// signing key: ${V}`],
     ["r3 an api key wrapped", "typescript", `export const apiKey =\n  "${V}";`],
     ["verifier: a member of a credential-named object, wrapped", "typescript", `secrets.stripe =\n  "${V}";`],
@@ -512,7 +513,6 @@ describe("(d) the opening statement of a copy whose name is outside the copied t
     ["tsx", `value="${V}" />;\nconst k = "KEPT";`],
     ["python", `():\n    stage = load()\n    return "${V}"\n\nk = "KEPT"`],
     ["python", `'STAGE_VALUE',\n    '${V}',\n    strict)\nk = "KEPT"`],
-    ["python", `"""\n${V}\n"""\nk = "KEPT"`],
     ["go", `string = "${V}"\nvar k = "KEPT"`],
     ["go", `time.Duration = "${V}"\nvar k = "KEPT"`],
     ["kotlin", `by lazy { "${V}" }`],
@@ -598,7 +598,7 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
   // opener, the string's text (`passphrase=…`) is words, and when the copy ends inside a later such string every
   // delimiter pairs up. Each row holds the made-up value and an ordinary neighbouring token; the quote is withheld.
   const UNCERTAIN = "The cloned text is not quoted (format: tsx): the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
-  const AT_OPENER = "The cloned text is not quoted (format: python): the copy starts where the code embedded in a multi-line string would start and later holds such a string, so the check that hides credential values had no sure way to tell whether this copy starts inside one, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  const AT_OPENER = "The cloned text is not quoted (format: python): the copy starts at a point where a multi-line string from above it could end, or where the code embedded in one could begin, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const INSIDE: Array<[string, string, string]> = [
     // [what the copy starts with, format, fragment]
     ["`}` of a template interpolation", "tsx", `}/hook?passphrase=${V}\`;\nconst neighbour_7 = 1;\nconst note = \`\n  tail`],
@@ -649,33 +649,58 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
     expect(evidenceOf("csharp", `}\nvar label = $"plain {x}";`)).not.toMatch(WITHHELD);
   });
 
-  // 383-S6-1: a `/` is a division or the start of a regular expression, and the lexer decides from the token before it.
-  // Where that decision is not certain and a quote mark sits before the next `/` on the line, the two readings put the
-  // line's strings in different places, so the quote is withheld. At 99e470a8b the first two rows printed the value: the
-  // regex after a failed scan was read as punctuation, its backtick opened a template out of phase, and the copy's
-  // ending inside a later template paired every backtick up again.
-  const AMBIGUOUS = "The cloned text is not quoted (format: typescript): a `/` in the copied text reads equally well as a division and as the start of a regular expression, and a quote mark follows it before the next `/` on its line, so the check that hides credential values had no sure way to tell where a string on that line starts, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  // 383-S6-1 and 383-S7-1, the slash rule. A `/` divides or opens a regular expression, and the token before it
+  // decides which. The lexer reads it one way only where the grammar leaves one way and withholds the quote elsewhere,
+  // so a regular expression's quote marks are never read as code and code's are never swallowed into one. Rows 1 to 5
+  // printed the value at b5750cb2a (a division after TypeScript's `value!` or after a property named like a keyword
+  // was read as a regular expression that swallowed a backtick); rows 6 and 7 printed it at 99e470a8b.
+  const AMBIGUOUS = "The cloned text is not quoted (format: typescript): a `/` in the copied text has no one sure reading where it stands (a division, the start of a regular expression, or part of markup), and the readings differ in where this copy's strings and brackets fall, so the check that hides credential values had no sure way to tell which of them is right, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  const MARKUP = "The cloned text is not quoted (format: tsx): the markup in the copied text holds a quote mark or a backslash that is plain text there and reads as part of a string, so the check that hides credential values had no sure way to tell where this copy's strings begin and end, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  const ENDS = "The cloned text is not quoted (format: typescript): the copy ends at the closing mark of a multi-line string, or a few plain words after it, and that mark can as well be the opening mark of a string that runs on below the copy, so the check that hides credential values had no sure way to tell whether the text before it was read in step, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const tail = `const neighbour_7 = 1;\nconst note = \``;
+  // The copy ends inside a later template. Read in step, the last backtick opens a string that never closes.
   it.each([
+    ["a division after `value!`", `const ratio = sizes.get(k)! / count; const signingKey = \`hooks/${V}\`;\n${tail}`],
+    ["the same, at its smallest", `x = a! / b; signingKey = \`/${V}\`;\n${tail}`],
+    ["the same, with a URL", `const share = parts.get(id)! / total; const webhookSecret = \`https://hooks.example.com/${V}\`;\n${tail}`],
+    ["a division after a property named `of`", `x = obj.of / n; signingKey = \`/${V}\`;\n${tail}`],
+    ["a division after a property named `in`", `x = obj.in / n; signingKey = \`/${V}\`;\n${tail}`],
     ["a division at a line start, then a regex with a backtick in an index", `const ratio = total\n  / weights[label.replace(/\`/g, "")];\nconst header = \`passphrase=${V}\`;\n${tail}`],
     ["a division after ++, then the same regex", `x = i++ / w[k.replace(/\`/g, "")];\nconst header = \`passphrase=${V}\`;\n${tail}`],
-    ["the same with a double quote in the regex", `const ratio = total\n  / weights[label.replace(/"/g, "")];\nconst signingKey = "${V}";\nconst neighbour_7 = 1;`],
-    ["a regex after `)`, which reads as a division", `if (ready) /\`/.test(label);\nconst header = \`passphrase=${V}\`;\n${tail}`],
-    ["a regex after a word, which reads as a division", `const clean = label.split /\`/;\nconst header = \`passphrase=${V}\`;\n${tail}`],
-    ["a division at a line start that reads as a regex and swallows a backtick", `const ratio = total\n  / scale + \`passphrase=${V}\` / 2;\n${tail}`],
     ["a regex with a backtick inside an interpolation", `const line = \`\${label.replace(/\`/g, "")} passphrase=${V}\`;\n${tail}`],
-  ])("ambiguous slash: %s", (_label, fragment) => {
+  ])("the slash rule reads in step: %s", (_label, fragment) => {
+    expect(evidenceOf("typescript", fragment)).toBe(INCOMPLETE.replace("tsx", "typescript"));
+    // The same code with nothing cut off at the end is quoted, with the value hidden.
+    const whole = evidenceOf("typescript", fragment.replace(tail, `const k = "KEPT";`));
+    expect(whole).not.toMatch(WITHHELD);
+    expect(whole).not.toContain(V);
+    expect(whole).toContain("KEPT");
+  });
+  it.each([
+    ["a name that is a keyword elsewhere (`of`)", `x = of / n; signingKey = \`/${V}\`;\n${tail}`],
+    ["a regex after `)` holding a backtick", `if (ready) /\`/.test(label);\nconst header = \`passphrase=${V}\`;\n${tail}`],
+    ["a regex after `!` holding a quote mark", `const ok = !/["']/.test(label); const signingKey = "${V}";`],
+    ["a regex after `+` holding a quote mark", `const ok = "" + /"/.source; const signingKey = "${V}";`],
+    ["a regex after a block's `}` holding a bracket", `function getSigningKey() {\n  return load();\n}\n/\\}/.test(label); const z = "${V}";`],
+    ["a `/` after `}` with a bracket before the next one", `const signingKey = cond ? {} / 2 : ("${V}") / 3;`],
+    ["a `/` where only a regex can stand, with no closing `/` on its line", `const signingKey = [/abc, "${V}"];`],
+    ["a second unsure `/` after a scan that found no end", `x = i++ / w[k]; y = j++ / "${V}".length;`],
+    ["an unsure `/` inside an interpolation", `const signingKey = \`\${a++ / b} \${"${V}"} \${c / d}\`;`],
+  ])("the slash rule withholds: %s", (_label, fragment) => {
     expect(evidenceOf("typescript", fragment)).toBe(AMBIGUOUS);
   });
-  it("keeps the preview where the slash has one reading, and refuses a delimiter run longer than it follows", () => {
+  it("the slash rule keeps the preview where a `/` has one reading", () => {
     for (const fragment of [
       `const half = width / 2;\nconst label = "Sign in";`,
       `const rate = bytes / 1024 / seconds;\nconst label = "Sign in";`,
+      `const avg = (a + b) / 2; // mean\nconst r = Math.round((x / y) * 100) / 100 + "%";`,
       `const clean = label.replace(/["'\`]/g, "");\nconst k = "kept";`,
+      `const m = html.match(/>"([^"]*)"</) || label.split(/[/\\\\]/);\nconst k = "kept";`,
+      `if (ready) /re/.test(label);\nconst ok = !/^https?:/.test(url) && typeof /x/ === "object";`,
       `const box = \`<rect x="\${width / 2}" y="\${height / 2}"/>\`;`,
-      `const text = \`\${a /* it's \` */ + b}\`;\nconst k = "kept";`,
+      `const text = \`\${a /* it's \` */ + b} \${list.filter((s) => /"/.test(s)).length}\`;\nconst k = "kept";`,
     ]) expect(evidenceOf("typescript", fragment)).toBe(fragment.replace(/\n/g, " / "));
-    expect(evidenceOf("tsx", `<a href="/orders">n/a</a>\n<img src="/logo.png" alt="logo" />`)).toBe(`<a href="/orders">n/a</a> / <img src="/logo.png" alt="logo" />`);
+    expect(evidenceOf("tsx", `<li><a href="/orders">n/a</a></li>\n<img src="/logo.png" alt="logo" />`)).toBe(`<li><a href="/orders">n/a</a></li> / <img src="/logo.png" alt="logo" />`);
     // A regular expression the lexer is sure of hides with its statement like any literal.
     expect(evidenceOf("typescript", `const signingKey = label.replace(/["'\`]/g, "${V}");`)).toBe(`const signingKey = label.replace([REDACTED], [REDACTED]); ${NOTE_NAMED}`);
     // The 16-character caps: a longer run is refused, not read as a word before a plain string.
@@ -683,9 +708,55 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
     expect(evidenceOf("cpp", `const char* signingKey = R"${"d".repeat(17)}(${V})${"d".repeat(17)}";`)).toBe(INCOMPLETE.replace("tsx", "cpp"));
   });
 
+  // Markup text is not code: a quote mark in it is a character, and the lexer reads it as the start of a string.
+  it.each([
+    ["a quoted word and a string in a container", `<p>Say "hi" {t("${V}")}</p>`],
+    ["a lone backtick, in a copy that ends inside a template", `<p>Press the \` key</p>;\nconst signingKey = \`${V}\`;\n${tail}`],
+    ["a path after a comma, read as a regular expression", `<p>open, /usr/bin {t("${V}")} now</p>`],
+    ["an apostrophe before and after a container", `Don't use {mask('${V}')} if you can't</p>`],
+    ["a backslash before an attribute's closing quote", `<a title="C:\\" data-token="${V}" rel="x">x</a>`],
+  ])("markup: %s", (_label, fragment) => {
+    const evidence = evidenceOf("tsx", fragment);
+    expect(evidence === MARKUP || evidence === INCOMPLETE).toBe(true);
+    expect(evidence).not.toContain(V);
+  });
+  it("markup with a quote mark in its text is withheld for that reason, and markup without one is quoted", () => {
+    expect(evidenceOf("tsx", `<p>Say "hi" {t("${V}")}</p>`)).toBe(MARKUP);
+    expect(evidenceOf("tsx", `<p>open, /usr/bin {t("${V}")} now</p>`)).toBe(MARKUP);
+    expect(evidenceOf("tsx", `<p title="Say hi">{t("plain")} and/or {count}</p>`)).toBe(`<p title="Say hi">{t("plain")} and/or {count}</p>`);
+  });
+
+  // 383-S7-1, the backstop: whatever put a reading out of step, to end cleanly the copy has to end at (or a few words
+  // after) the mark the lexer took for the close of its last long literal. That shape is withheld in every language
+  // whose literals run over lines and carry code. The first row prints the value without it: markup text whose
+  // element is not in the copy holds one backtick, and nothing else marks the reading as out of step.
+  it.each([
+    ["typescript", `Press the \` key\nconst signingKey = \`${V}\`;\n${tail}`],
+    ["typescript", `Press the \` key\nconst signingKey = \`${V}\`;\n${tail}tail staging text `],
+    ["typescript", `const signingKey = load();\nconst note = \`plain\``],
+    ["python", `signing_key = load()\nnote = """plain"""`],
+    ["kotlin", `val signingKey = load()\nval note = """plain"""`],
+    ["csharp", `var signingKey = Load();\nvar note = """plain"""`],
+  ])("ends at a long literal (%s): %j", (format, fragment) => {
+    expect(evidenceOf(format, fragment)).toBe(ENDS.replace("typescript", format));
+  });
+  it("does not apply the backstop to a language whose strings carry no code, or to a copy that goes on after the literal", () => {
+    expect(evidenceOf("go", "var label = `plain`")).toBe("var label = `plain`");
+    expect(evidenceOf("java", `String label = """\n    plain\n    """`)).not.toMatch(WITHHELD);
+    expect(evidenceOf("typescript", "const label = `plain`;")).toBe("const label = `plain`;");
+  });
+  // The copy starts AT a long literal: its first mark may close a string that began above the copy.
+  it.each([
+    ["typescript", `\`;\nconst signingKey = \`${V}\`;\n${tail}`],
+    ["python", `"""\n${V}\n"""\nk = "KEPT"`],
+    ["kotlin", `"""\nval signingKey = "${V}"\nval note = """`],
+  ])("starts at a long literal (%s): %j", (format, fragment) => {
+    expect(evidenceOf(format, fragment)).toBe(AT_OPENER.replace("python", format));
+  });
+
   it("gives neither sentence to a clone that only starts or ends inside a bracket, and never claims a credential", () => {
     expect(evidenceOf("tsx", `a, b);\n}\nfoo({ c: [1,`)).toBe(`a, b); / } / foo({ c: [1,`);
-    for (const sentence of [INCOMPLETE, UNPAIRED, UNCERTAIN, AT_OPENER, AMBIGUOUS]) expect(sentence).not.toMatch(/names a credential/);
+    for (const sentence of [INCOMPLETE, UNPAIRED, UNCERTAIN, AT_OPENER, AMBIGUOUS, MARKUP, ENDS]) expect(sentence).not.toMatch(/names a credential/);
   });
 
   // 383-R5-2: source code in a language with no lexer here is told so; only data, markup and unknown formats are told
@@ -791,6 +862,9 @@ describe("(g) the work grows in step with the input, on text built to make a lex
     // 383-S6-1: the look-ahead from a `/` to the next quote mark, `/` and `}` on its line, at every `/` of a long line.
     ["typescript", "a / b + "], ["typescript", "a / b } "], ["typescript", "x) / "], ["typescript", "a / b ", "`${"], ["typescript", "/ } ", "`${"],
     ["tsx", "</a> n/a "], ["csharp", "$@"], ["cpp", "R\"dddddddddddddddd "],
+    // 383-S7-1: an unsure `/` whose scan finds no end, at every `/` of a long line; and the slash rule inside an interpolation.
+    ["typescript", "i++ /[ "], ["typescript", "} /[ "], ["typescript", "x) /[ "], ["typescript", "a! / b "], ["typescript", "of /[ "],
+    ["typescript", "a++ /[ ", "`${"], ["typescript", "(/a/, ", "`${"], ["tsx", "<p>a/b</p>"],
   ];
   it.each(UNITS)("%s: %j repeated after %j", (format, unit, first = "") => {
     const steps = (length: number): number => {

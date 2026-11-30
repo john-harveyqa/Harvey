@@ -403,9 +403,11 @@ function selfFileCloneDisclosureFinding(selfClones: JscpdDuplicate[]): Finding {
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
 const NOT_QUOTED_BECAUSE: Record<Withheld, string> = {
   "incomplete-literal": "a string or comment in the copied text is not complete (the copy starts or ends partway through one, or a quote mark has no partner), so the check that hides credential values had no sure way to tell this copy's strings from its code",
-  "ambiguous-slash": "a `/` in the copied text reads equally well as a division and as the start of a regular expression, and a quote mark follows it before the next `/` on its line, so the check that hides credential values had no sure way to tell where a string on that line starts",
+  "ambiguous-slash": "a `/` in the copied text has no one sure reading where it stands (a division, the start of a regular expression, or part of markup), and the readings differ in where this copy's strings and brackets fall, so the check that hides credential values had no sure way to tell which of them is right",
+  "markup-quote": "the markup in the copied text holds a quote mark or a backslash that is plain text there and reads as part of a string, so the check that hides credential values had no sure way to tell where this copy's strings begin and end",
+  "ends-at-literal": "the copy ends at the closing mark of a multi-line string, or a few plain words after it, and that mark can as well be the opening mark of a string that runs on below the copy, so the check that hides credential values had no sure way to tell whether the text before it was read in step",
   "uncertain-start": "the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
-  "uncertain-start-at-opener": "the copy starts where the code embedded in a multi-line string would start and later holds such a string, so the check that hides credential values had no sure way to tell whether this copy starts inside one",
+  "uncertain-start-at-opener": "the copy starts at a point where a multi-line string from above it could end, or where the code embedded in one could begin, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
   "unpaired-brackets": "the brackets in the copied text do not pair up (a closing bracket does not match the bracket open before it), so the check that hides credential values had no sure way to tell where this copy's statements begin and end",
 };
 
