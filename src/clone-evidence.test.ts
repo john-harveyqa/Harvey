@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { gridCases } from "./__fixtures__/clone-evidence/adversarial-grid.js";
-import { AUTH_FLOW_CORPUS } from "./__fixtures__/clone-evidence/auth-flow-corpus.js";
 import { quoteCodeClone } from "./clone-evidence.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
@@ -23,6 +21,308 @@ function evidenceOf(format: string, fragment: string): string {
 const V = "q7Zx9LmP2vR8tY4wK6nB3cD5fG1hJ0sA";
 const HEX = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const PEM = "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun";
+
+// GitLab #2330, 383-R4-1: clone fragments of the kind an application's sign-in code produces, none holding a secret.
+// The (e) test below measures how many keep a quoted preview, so a rule that withholds the text of ordinary
+// auth-flow code fails there. Fragments start where jscpd starts a clone: at a statement, a tag, or partway through one.
+const AUTH_FLOW_CORPUS: ReadonlyArray<readonly [format: string, fragment: string]> = [
+  // Next.js App Router pages and client components.
+  ["tsx", `"use client";\n\nimport { useState } from "react";\nimport { useRouter } from "next/navigation";\n\nexport default function LoginPage() {\n  const router = useRouter();\n  const [email, setEmail] = useState("");\n  const [error, setError] = useState<string | null>(null);`],
+  ["tsx", `"use client";\n\nimport { signIn } from "next-auth/react";\nimport { Button } from "@/components/ui/button";\n\nexport function SignInButton() {\n  return <Button onClick={() => signIn("github")}>Sign in</Button>;\n}`],
+  ["tsx", `'use client'\n\nimport { useSession } from 'next-auth/react'\n\nexport function UserMenu() {\n  const { data: session, status } = useSession()\n  if (status === 'loading') return null\n  return <span>{session?.user?.name}</span>\n}`],
+  ["tsx", `const { user } = useAuth();\nconst router = useRouter();\n\nuseEffect(() => {\n  if (!user) router.replace("/login");\n}, [user, router]);`],
+  ["tsx", `<AuthProvider>\n  <ThemeProvider attribute="class" defaultTheme="system">\n    <Header />\n    <main className="container mx-auto">{children}</main>\n  </ThemeProvider>\n</AuthProvider>`],
+  ["tsx", `if (!token) return null;\n\nreturn (\n  <div className="flex items-center gap-2">\n    <Avatar src={user.image} />\n    <span>{user.name}</span>\n  </div>\n);`],
+  ["tsx", `const session = await auth();\nif (!session?.user) redirect("/login");\n\nconst projects = await db.project.findMany({ where: { ownerId: session.user.id } });`],
+  ["tsx", `export default async function DashboardPage() {\n  const session = await getServerSession(authOptions);\n  if (!session) {\n    redirect("/api/auth/signin");\n  }\n  return <Dashboard user={session.user} />;\n}`],
+  ["tsx", `<form onSubmit={handleSubmit} className="space-y-4">\n  <Label htmlFor="email">Email</Label>\n  <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />\n  <Label htmlFor="password">Password</Label>\n  <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />\n  <Button type="submit" disabled={loading}>Sign in</Button>\n</form>`],
+  ["tsx", `async function handleSubmit(event: React.FormEvent) {\n  event.preventDefault();\n  setLoading(true);\n  const result = await signIn("credentials", { email, password, redirect: false });\n  if (result?.error) setError("Invalid email or password");\n  else router.push("/dashboard");\n}`],
+  ["tsx", `<p className="text-sm text-muted-foreground">\n  Don&apos;t have an account?{" "}\n  <Link href="/register" className="underline">\n    Sign up\n  </Link>\n</p>`],
+  ["tsx", `export function PasswordResetForm({ token }: { token: string }) {\n  const [password, setPassword] = useState("");\n  const [confirm, setConfirm] = useState("");\n  const mismatch = password !== confirm;`],
+  ["tsx", `className="rounded-md border px-3 py-2"\n  placeholder="you@example.com"\n  required\n/>\n{error && <p className="text-red-600">{error}</p>}`],
+  ["tsx", `{session ? (\n  <Button variant="ghost" onClick={() => signOut()}>\n    Sign out\n  </Button>\n) : (\n  <Button onClick={() => signIn()}>Sign in</Button>\n)}`],
+  // NextAuth configuration and route handlers.
+  ["typescript", `export const authOptions: NextAuthOptions = {\n  adapter: PrismaAdapter(prisma),\n  session: { strategy: "jwt" },\n  pages: { signIn: "/login" },\n  providers: [\n    GitHubProvider({\n      clientId: env.GITHUB_ID,\n      clientSecret: env.GITHUB_SECRET,\n    }),\n  ],`],
+  ["typescript", `callbacks: {\n    async jwt({ token, user }) {\n      if (user) token.id = user.id;\n      return token;\n    },\n    async session({ session, token }) {\n      if (session.user) session.user.id = token.id as string;\n      return session;\n    },\n  },`],
+  ["typescript", `const handler = NextAuth(authOptions);\n\nexport { handler as GET, handler as POST };`],
+  ["typescript", `CredentialsProvider({\n  name: "Credentials",\n  credentials: {\n    email: { label: "Email", type: "email" },\n    password: { label: "Password", type: "password" },\n  },\n  async authorize(credentials) {\n    if (!credentials?.email || !credentials.password) return null;`],
+  ["typescript", `const user = await prisma.user.findUnique({ where: { email: credentials.email } });\nif (!user || !user.passwordHash) return null;\nconst valid = await bcrypt.compare(credentials.password, user.passwordHash);\nif (!valid) return null;\nreturn { id: user.id, email: user.email, name: user.name };`],
+  ["typescript", `return verifyPassword(input, hash);`],
+  ["typescript", `export async function POST(request: Request) {\n  const body = await request.json();\n  const parsed = loginSchema.safeParse(body);\n  if (!parsed.success) {\n    return NextResponse.json({ error: "Invalid request" }, { status: 400 });\n  }`],
+  ["typescript", `export async function requireUser() {\n  const session = await auth();\n  if (!session?.user) throw new Error("Unauthorized");\n  return session.user;\n}`],
+  // Middleware.
+  ["typescript", `export function middleware(request: NextRequest) {\n  const token = request.cookies.get("session")?.value;\n  if (!token) {\n    return NextResponse.redirect(new URL("/login", request.url));\n  }\n  return NextResponse.next();\n}`],
+  ["typescript", `export const config = {\n  matcher: ["/dashboard/:path*", "/settings/:path*"],\n};`],
+  ["typescript", `const isPublic = PUBLIC_PATHS.some((path) => pathname.startsWith(path));\nif (isPublic) return NextResponse.next();\n\nconst session = await getToken({ req: request });\nif (!session) return NextResponse.redirect(loginUrl);`],
+  ["typescript", `, { status: 401 });\n  }\n  const payload = await verifyJwt(token);\n  if (!payload) {\n    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });\n  }`],
+  // Express and Passport.
+  ["javascript", `passport.use(new LocalStrategy(async (username, password, done) => {\n  try {\n    const user = await User.findOne({ username });\n    if (!user) return done(null, false);\n    const ok = await user.verifyPassword(password);\n    return done(null, ok ? user : false);\n  } catch (err) {\n    return done(err);\n  }\n}));`],
+  ["javascript", `passport.serializeUser((user, done) => done(null, user.id));\npassport.deserializeUser(async (id, done) => {\n  const user = await User.findById(id);\n  done(null, user);\n});`],
+  ["javascript", `function ensureAuthenticated(req, res, next) {\n  if (req.isAuthenticated()) return next();\n  res.redirect('/login');\n}`],
+  ["javascript", `router.post('/login', passport.authenticate('local', { failureRedirect: '/login' }), (req, res) => {\n  res.redirect('/');\n});`],
+  ["javascript", `app.use(session({\n  secret: process.env.SESSION_SECRET,\n  resave: false,\n  saveUninitialized: false,\n  cookie: { secure: true, httpOnly: true },\n}));`],
+  ["javascript", `const authHeader = req.headers.authorization;\nif (!authHeader || !authHeader.startsWith('Bearer ')) {\n  return res.status(401).json({ message: 'Missing token' });\n}\nconst token = authHeader.split(' ')[1];`],
+  ["javascript", `router.get('/logout', (req, res, next) => {\n  req.logout((err) => {\n    if (err) return next(err);\n    res.redirect('/');\n  });\n});`],
+  ["javascript", `module.exports = function requireRole(role) {\n  return (req, res, next) => {\n    if (!req.user || req.user.role !== role) return res.sendStatus(403);\n    next();\n  };\n};`],
+  // Django settings and views.
+  ["python", `AUTH_PASSWORD_VALIDATORS = [\n    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},\n    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},\n    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},\n]`],
+  ["python", `INSTALLED_APPS = [\n    "django.contrib.admin",\n    "django.contrib.auth",\n    "django.contrib.contenttypes",\n    "django.contrib.sessions",\n    "django.contrib.messages",\n]`],
+  ["python", `SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]\nDEBUG = os.environ.get("DJANGO_DEBUG") == "1"\nALLOWED_HOSTS = os.environ.get("ALLOWED_HOSTS", "").split(",")`],
+  ["python", `LOGIN_URL = "login"\nLOGIN_REDIRECT_URL = "home"\nLOGOUT_REDIRECT_URL = "login"\nSESSION_COOKIE_SECURE = True`],
+  ["python", `def login_view(request):\n    form = LoginForm(request.POST or None)\n    if request.method == "POST" and form.is_valid():\n        user = authenticate(request, username=form.cleaned_data["username"], password=form.cleaned_data["password"])\n        if user is not None:\n            login(request, user)\n            return redirect("home")\n    return render(request, "accounts/login.html", {"form": form})`],
+  ["python", `@login_required\ndef profile(request):\n    return render(request, "accounts/profile.html", {"user": request.user})`],
+  ["python", `class LoginForm(forms.Form):\n    username = forms.CharField(max_length=150)\n    password = forms.CharField(widget=forms.PasswordInput)\n\n    def clean_username(self):\n        return self.cleaned_data["username"].strip().lower()`],
+  ["python", `from django.contrib.auth import authenticate, login, logout\nfrom django.contrib.auth.decorators import login_required\nfrom django.shortcuts import redirect, render`],
+  ["python", `    if not request.user.is_authenticated:\n        return HttpResponseForbidden()\n    token = request.headers.get("Authorization", "")\n    if not token.startswith("Bearer "):\n        return JsonResponse({"detail": "missing token"}, status=401)`],
+  // A Go handler and a Java filter.
+  ["go", `func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {\n\tvar req loginRequest\n\tif err := json.NewDecoder(r.Body).Decode(&req); err != nil {\n\t\thttp.Error(w, "bad request", http.StatusBadRequest)\n\t\treturn\n\t}\n\tuser, err := s.users.Authenticate(r.Context(), req.Email, req.Password)`],
+  ["go", `func requireAuth(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\ttoken := r.Header.Get("Authorization")\n\t\tif token == "" {\n\t\t\thttp.Error(w, "unauthorized", http.StatusUnauthorized)\n\t\t\treturn\n\t\t}\n\t\tnext.ServeHTTP(w, r)\n\t})\n}`],
+  ["go", `\tif err != nil {\n\t\thttp.Error(w, "invalid credentials", http.StatusUnauthorized)\n\t\treturn\n\t}\n\tsession, _ := s.store.Get(r, "session")\n\tsession.Values["user_id"] = user.ID`],
+  ["java", `@Override\nprotected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)\n    throws ServletException, IOException {\n  String header = request.getHeader("Authorization");\n  if (header == null || !header.startsWith("Bearer ")) {\n    chain.doFilter(request, response);\n    return;\n  }`],
+  ["csharp", `[Authorize]\n[HttpGet("me")]\npublic async Task<IActionResult> Me()\n{\n    var user = await _userManager.GetUserAsync(User);\n    if (user == null) return Unauthorized();\n    return Ok(new { user.Email, user.UserName });\n}`],
+];
+
+// GitLab #2330, 383-S3-1: a generated grid of credential-named values. Each case is one
+// code fragment holding a made-up value tied to a credential name, followed by an ordinary neighbouring statement:
+// names (six per language, in its case style) x value shapes (one literal, concatenation over lines, a wrapped call
+// default, `||` / `??` / ternary / elvis defaults, templates and interpolation, triple-quoted, raw and verbatim strings,
+// a number) x layouts (same line, value on the next line, keyless start, property, argument, function or getter body,
+// class member, comment) x ten formats of six language families.
+interface GridCase { id: string; format: string; fragment: string; value: string; neighbourKept: boolean }
+
+const camel = ["signingKey", "apiToken", "clientSecret", "dbPassword", "privateKey", "authHeader"];
+const snake = ["signing_key", "api_token", "client_secret", "db_password", "private_key", "auth_header"];
+const kebab = ["signing-key", "api-token", "client-secret", "db-password", "private-key", "auth-header"];
+const pascal = ["SigningKey", "ApiToken", "ClientSecret", "DbPassword", "PrivateKey", "AuthHeader"];
+
+interface Lang {
+  format: string;
+  names: string[];
+  /** Value expressions: each holds the made-up value V once, some over several lines. */
+  shapes: Record<string, (v: string) => string>;
+  variable: (name: string, expr: string) => string;
+  /** The same declaration with the line broken after its assignment. */
+  wrapped: (name: string, expr: string) => string;
+  /** What is left of `variable` when the name differs between the two files. */
+  keyless: (expr: string) => string;
+  property: (name: string, expr: string) => string;
+  argument: (name: string, expr: string) => string;
+  body: (name: string, expr: string) => string;
+  field: (name: string, expr: string) => string;
+  comments: (name: string, v: string) => string[];
+  neighbour: string;
+  /** False where statements have no terminator this model reads, so the neighbour may be hidden with the value. */
+  neighbourKept: boolean;
+  number: string;
+}
+
+const N = `"neighbour_7"`;
+const cLike = (over: Partial<Lang> & Pick<Lang, "format" | "names" | "shapes" | "variable" | "wrapped" | "keyless" | "property" | "argument" | "body" | "field">): Lang => ({
+  comments: (name, v) => [`// ${name}: ${v}`, `/* ${name} = ${v} */`, `// the ${name.replace(/[_-]|(?<=[a-z])(?=[A-Z])/g, " ").toLowerCase()} is ${v}`],
+  neighbour: `compute(7, ${N});`, neighbourKept: true, number: "4821973", ...over,
+});
+
+const LANGS: Lang[] = [
+  ...["typescript", "tsx"].map((format) => cLike({
+    format, names: camel,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `"pre-" +\n  "${v}" +\n  "-post"`,
+      concatLeading: (v) => `"pre-"\n  + "${v}"\n  + "-post"`,
+      wrappedCall: (v) => `env("STAGE_VALUE",\n  "${v}")`,
+      orDefault: (v) => `process.env.STAGE_VALUE\n  || "${v}"`,
+      nullish: (v) => `load(stage) ??\n  "${v}"`,
+      ternary: (v) => `isProd ? load()\n  : "${v}"`,
+      template: (v) => `\`v-\${stage}-${v}\``,
+      templateLines: (v) => `\`\n${v}\n\``,
+      single_quoted: (v) => `'${v}'`,
+    },
+    variable: (name, expr) => `export const ${name} = ${expr};`,
+    wrapped: (name, expr) => `export const ${name} =\n  ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `const settings = {\n  region: stage,\n  ${name}:\n    ${expr},\n};`,
+    argument: (name, expr) => `function connect(host: string, ${name} = ${expr}) {\n  return host;\n}`,
+    body: (name, expr) => `export function get${name[0]!.toUpperCase()}${name.slice(1)}(): string {\n  const stage = load();\n  return ${expr};\n}`,
+    field: (name, expr) => `class Settings {\n  private readonly ${name}: string\n    = ${expr};\n}`,
+  })),
+  {
+    format: "python", names: snake,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `("pre-"\n    "${v}"\n    "-post")`,
+      backslash: (v) => `"pre-" + \\\n    "${v}"`,
+      wrappedCall: (v) => `os.environ.get("STAGE_VALUE",\n                 "${v}")`,
+      orDefault: (v) => `os.getenv("STAGE_VALUE") or "${v}"`,
+      ternary: (v) => `load() if is_prod else "${v}"`,
+      fstring: (v) => `f"v-{stage}-${v}"`,
+      triple: (v) => `"""\n${v}\n"""`,
+      rawBytes: (v) => `rb'${v}'`,
+    },
+    variable: (name, expr) => `${name.toUpperCase()} = ${expr}`,
+    wrapped: (name, expr) => `${name.toUpperCase()} = \\\n    ${expr}`,
+    keyless: (expr) => `= ${expr}`,
+    property: (name, expr) => `SETTINGS = {\n    "region": stage,\n    "${name}":\n        ${expr},\n}`,
+    argument: (name, expr) => `def connect(host, ${name}=${expr}):\n    return host`,
+    body: (name, expr) => `def get_${name}():\n    stage = load()\n    return ${expr}`,
+    field: (name, expr) => `class ${name.split("_").map((w) => w[0]!.toUpperCase() + w.slice(1)).join("")}:\n    stage = load()\n    value = ${expr}`,
+    comments: (name, v) => [`# ${name}: ${v}`, `# the ${name.replace(/_/g, " ")} is ${v}`],
+    neighbour: `compute(7, ${N})`, neighbourKept: true, number: "4821973",
+  },
+  cLike({
+    format: "go", names: camel,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `"pre-" +\n\t"${v}" +\n\t"-post"`,
+      wrappedCall: (v) => `getenv("STAGE_VALUE",\n\t"${v}")`,
+      raw: (v) => `\`\n${v}\n\``,
+    },
+    variable: (name, expr) => `var ${name} = ${expr}`,
+    wrapped: (name, expr) => `var ${name} =\n\t${expr}`,
+    keyless: (expr) => `= ${expr}`,
+    property: (name, expr) => `settings := Settings{\n\tRegion: stage,\n\t${name[0]!.toUpperCase()}${name.slice(1)}: ${expr},\n}`,
+    argument: (name, expr) => `client.Configure(${name},\n\t${expr})`,
+    body: (name, expr) => `func ${name}() string {\n\tstage := load()\n\treturn ${expr}\n}`,
+    field: (name, expr) => `const (\n\tstageName = "s"\n\t${name} string = ${expr}\n)`,
+    neighbour: `compute(7, ${N})`,
+  }),
+  cLike({
+    format: "java", names: camel,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `"pre-" +\n    "${v}" +\n    "-post"`,
+      wrappedCall: (v) => `env.getOrDefault("STAGE_VALUE",\n    "${v}")`,
+      ternary: (v) => `isProd ? load()\n    : "${v}"`,
+      textBlock: (v) => `"""\n    ${v}\n    """`,
+    },
+    variable: (name, expr) => `private static final String ${name} = ${expr};`,
+    wrapped: (name, expr) => `private static final String ${name} =\n    ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `settings.put("${name}",\n    ${expr});`,
+    argument: (name, expr) => `client.configure(${name}, ${expr});`,
+    body: (name, expr) => `public String get${name[0]!.toUpperCase()}${name.slice(1)}() {\n  String stage = load();\n  return ${expr};\n}`,
+    field: (name, expr) => `class ${name[0]!.toUpperCase()}${name.slice(1)}Holder {\n  static final String VALUE = ${expr};\n}`,
+  }),
+  cLike({
+    format: "kotlin", names: camel,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `"pre-" +\n    "${v}" +\n    "-post"`,
+      wrappedCall: (v) => `env("STAGE_VALUE",\n    "${v}")`,
+      elvis: (v) => `env("STAGE_VALUE")\n    ?: "${v}"`,
+      template: (v) => `"v-\${stage["k"]}-${v}"`,
+      raw: (v) => `"""\n${v}\n"""`,
+    },
+    variable: (name, expr) => `val ${name} = ${expr}`,
+    wrapped: (name, expr) => `val ${name} =\n    ${expr}`,
+    keyless: (expr) => `= ${expr}`,
+    property: (name, expr) => `val settings = mapOf(\n    "region" to stage,\n    "${name}" to\n        ${expr},\n)`,
+    argument: (name, expr) => `fun connect(host: String, ${name}: String = ${expr}) {\n    open(host)\n}`,
+    body: (name, expr) => `val ${name}: String\n    get() {\n        val stage = load()\n        return ${expr}\n    }`,
+    field: (name, expr) => `object ${name[0]!.toUpperCase()}${name.slice(1)} {\n    const val VALUE = ${expr}\n}`,
+    neighbour: `compute(7, ${N})`, neighbourKept: false,
+  }),
+  cLike({
+    format: "csharp", names: pascal,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `"pre-" +\n    "${v}" +\n    "-post"`,
+      wrappedCall: (v) => `Env.Get("STAGE_VALUE",\n    "${v}")`,
+      nullish: (v) => `Env.Get("STAGE_VALUE")\n    ?? "${v}"`,
+      interpolated: (v) => `$"v-{stage["k"]}-${v}"`,
+      verbatim: (v) => `@"\n${v}\n"`,
+      raw: (v) => `"""\n    ${v}\n    """`,
+    },
+    variable: (name, expr) => `private const string ${name} = ${expr};`,
+    wrapped: (name, expr) => `private const string ${name} =\n    ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `var settings = new Settings\n{\n    Region = stage,\n    ${name} =\n        ${expr},\n};`,
+    argument: (name, expr) => `void Connect(string host, string ${name} = ${expr})\n{\n    Open(host);\n}`,
+    body: (name, expr) => `public string ${name}\n{\n    get\n    {\n        var stage = Load();\n        return ${expr};\n    }\n}`,
+    field: (name, expr) => `var map = new Dictionary<string, string>\n{\n    { "${name}", ${expr} },\n};`,
+  }),
+  cLike({
+    format: "rust", names: snake,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `concat!("pre-",\n    "${v}")`,
+      wrappedCall: (v) => `env_or("STAGE_VALUE",\n    "${v}")`,
+      unwrapOr: (v) => `std::env::var("STAGE_VALUE")\n    .unwrap_or("${v}".into())`,
+      raw: (v) => `r#"\n"${v}"\n"#`,
+      bytes: (v) => `b"${v}"`,
+    },
+    variable: (name, expr) => `const ${name.toUpperCase()}: &str = ${expr};`,
+    wrapped: (name, expr) => `const ${name.toUpperCase()}: &str =\n    ${expr};`,
+    keyless: (expr) => `: &str = ${expr};`,
+    property: (name, expr) => `let settings = Settings {\n    region: stage,\n    ${name}:\n        ${expr},\n};`,
+    argument: (name, expr) => `client.configure(${name},\n    ${expr});`,
+    body: (name, expr) => `fn ${name}<'a>() -> &'a str {\n    let stage = load();\n    ${expr}\n}`,
+    field: (name, expr) => `impl ${name.split("_").map((w) => w[0]!.toUpperCase() + w.slice(1)).join("")} {\n    const VALUE: &'static str = ${expr};\n}`,
+  }),
+  {
+    format: "clojure", names: kebab,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `(str "pre-"\n       "${v}"\n       "-post")`,
+      orDefault: (v) => `(or (env "STAGE_VALUE")\n      "${v}")`,
+      lines: (v) => `"\n${v}\n"`,
+    },
+    variable: (name, expr) => `(def ${name} ${expr})`,
+    wrapped: (name, expr) => `(def ${name}\n  ${expr})`,
+    keyless: (expr) => `${expr})`,
+    property: (name, expr) => `(def settings\n  {:region stage\n   :${name}\n   ${expr}})`,
+    argument: (name, expr) => `(configure client ${name}\n  ${expr})`,
+    body: (name, expr) => `(defn get-${name} []\n  (let [stage (load-stage)]\n    ${expr}))`,
+    field: (name, expr) => `(defrecord ${name} [value])\n(def default-${name}\n  (->${name} ${expr}))`,
+    comments: (name, v) => [`; ${name} ${v}`, `;; the ${name.replace(/-/g, " ")} is ${v}`],
+    neighbour: `(compute 7 ${N})`, neighbourKept: true, number: "4821973",
+  },
+  cLike({
+    format: "cpp", names: snake,
+    shapes: {
+      single: (v) => `"${v}"`,
+      concat: (v) => `"pre-"\n    "${v}"\n    "-post"`,
+      wrappedCall: (v) => `env_or("STAGE_VALUE",\n    "${v}")`,
+      ternary: (v) => `is_prod ? load()\n    : "${v}"`,
+      raw: (v) => `R"key(\n"${v}"\n)key"`,
+    },
+    variable: (name, expr) => `static const char* ${name} = ${expr};`,
+    wrapped: (name, expr) => `static const char* ${name} =\n    ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `settings["${name}"] =\n    ${expr};`,
+    argument: (name, expr) => `void connect(std::string host, std::string ${name} = ${expr}) {\n    open(host);\n}`,
+    body: (name, expr) => `const char* get_${name}() {\n    auto stage = load();\n    return ${expr};\n}`,
+    field: (name, expr) => `#define ${name.toUpperCase()} ${expr.replace(/\n/g, " \\\n")}`,
+  }),
+];
+
+/** Every case of the grid: names x value shapes x layouts, per language. Each value is made up and unique to its case. */
+function gridCases(): GridCase[] {
+  const cases: GridCase[] = [];
+  let serial = 0;
+  for (const lang of LANGS) {
+    const add = (label: string, body: string, value: string, neighbourKept = lang.neighbourKept): void => {
+      cases.push({ id: `${lang.format}/${label}`, format: lang.format, fragment: `${body}\n${lang.neighbour}`, value, neighbourKept });
+    };
+    for (const name of lang.names) {
+      const shapes: Array<[string, (v: string) => string]> = [...Object.entries(lang.shapes), ["number", () => lang.number]];
+      for (const [shape, make] of shapes) {
+        const value = shape === "number" ? lang.number : `Zq${(serial++).toString(36)}x7Lm2Pv9`;
+        const expr = make(value);
+        add(`${name}/${shape}/same-line`, lang.variable(name, expr), value);
+        add(`${name}/${shape}/next-line`, lang.wrapped(name, expr), value);
+        add(`${name}/${shape}/keyless`, lang.keyless(expr), value);
+        add(`${name}/${shape}/property`, lang.property(name, expr), value);
+        add(`${name}/${shape}/argument`, lang.argument(name, expr), value);
+        add(`${name}/${shape}/body`, lang.body(name, expr), value);
+        add(`${name}/${shape}/field`, lang.field(name, expr), value);
+      }
+      const spoken = `Zq${(serial++).toString(36)}c4Tn8Rw1`;
+      // A comment that names a credential leads the neighbour statement, which is hidden with it.
+      for (const [index, comment] of lang.comments(name, spoken).entries()) add(`${name}/comment-${index}`, comment, spoken, false);
+    }
+  }
+  return cases;
+}
 
 describe("the reviewers' shapes: a value tied to a credential name is hidden wherever its line breaks (383-S3-1)", () => {
   // [label, format, fragment]. Rounds 3 and 4 of the security review, and the acceptance verifier's three probes.
@@ -172,7 +472,7 @@ describe("(b) the statement that names a credential owns every literal in it", (
   });
 
   it("reads markup text between tags as a literal of the element tree it sits in", () => {
-    for (const fragment of [`<td>password: ${V}</td>`, `<div>\n  <label>API key</label>\n  <code>${V}</code>\n</div>`, `<Password>${V}</Password>`, `Your API key is ${V}</p>\n<p>next</p>`]) {
+    for (const fragment of [`<td>password: ${V}</td>`, `<b>+/* password = "${V}" */</b>`, `<div>\n  <label>API key</label>\n  <code>${V}</code>\n</div>`, `<Password>${V}</Password>`, `Your API key is ${V}</p>\n<p>next</p>`]) {
       const evidence = evidenceOf("tsx", fragment);
       expect(evidence).not.toMatch(WITHHELD);
       expect(evidence).not.toContain(V);

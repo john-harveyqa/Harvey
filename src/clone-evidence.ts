@@ -602,7 +602,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       }
       if (runFrom < 0) { if (kind === NL) continue; runFrom = s[t]!; }
       if (kind !== NL) runTo = e[t]!;
-      if (kind === WORD || kind === NUM || kind === STR) runWord = true;
+      if (kind === WORD || kind === NUM || kind === STR || kind === COMMENT) runWord = true;
       continue;
     }
     if (top.t === ELEMENT) flushRun(t);
