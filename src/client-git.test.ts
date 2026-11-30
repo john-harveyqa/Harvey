@@ -236,7 +236,8 @@ describe("the client git launcher runs nothing a client checkout's configuration
 
     const client = plantClient();
     const clone = join(dirname(client.repo), "clone");
-    await checkoutClientCommit(client.repo, clone, "HEAD~1");
+    // HEAD, whose .gitattributes selects the worktree-only filter (data/w.wt) and the process filter (data/x.pr).
+    await checkoutClientCommit(client.repo, clone, "HEAD");
     await runClientGitAsync(clone, ["apply", "-"], { input: PATCH });
     expect(readFileSync(join(clone, "data", "x.pr"), "utf8")).toBe("process-filtered!\n");
     expect(client.ran()).toEqual([]);
@@ -589,8 +590,10 @@ describe("Harvey's git call sites in a client checkout run nothing it names (Git
 
   it("the fix tier's baseline checkout (withBaselineWorktree)", async () => {
     const client = plantClient();
-    const seen = await withBaselineWorktree(client.repo, "HEAD~1", async (root) => readFileSync(join(root, "data", "x.pr"), "utf8"));
-    expect(seen).toBe("process-filtered\n");
+    // HEAD, whose .gitattributes selects the filters: a worktree of the client's repository ran the one only a linked
+    // worktree's includeIf names (398-S1-2), and its configuration hooks (398-S1-1).
+    const seen = await withBaselineWorktree(client.repo, "HEAD", async (root) => readFileSync(join(root, "data", "w.wt"), "utf8"));
+    expect(seen).toBe("worktree-filtered\n");
     expect(client.ran()).toEqual([]);
   });
 
