@@ -73,21 +73,27 @@ describe("detect-deeper --findings-out → record-pass → M1 (live) round trip 
 const { driver } = vi.hoisted(() => ({
   driver: { opened: [] as { connection: string; options: Record<string, unknown> }[], modes: [] as string[], statements: [] as string[], readOnly: "on" },
 }));
-vi.mock("postgres", () => ({
-  default: (connection: string, options: Record<string, unknown>) => {
-    driver.opened.push({ connection, options });
-    const tx = {
-      unsafe: async (text: string) => {
-        driver.statements.push(text);
-        return text.includes("transaction_read_only") ? [{ readOnly: driver.readOnly }] : [];
-      },
-    };
-    return {
-      begin: async (mode: string, fn: (t: typeof tx) => unknown) => { driver.modes.push(mode); return fn(tx); },
-      end: async () => {},
-    };
-  },
-}));
+// GitLab #2344: the session is opened through openTlsSession, which reads the driver's resolution of the string from a
+// first client it never connects, then opens the session's own; `options` is that resolution, as the real driver gives it.
+vi.mock("postgres", async (importOriginal) => {
+  const actual = await importOriginal<{ default: (url: string, opts?: object) => { options: unknown } }>();
+  return {
+    default: (connection: string, options: Record<string, unknown>) => {
+      driver.opened.push({ connection, options });
+      const tx = {
+        unsafe: async (text: string) => {
+          driver.statements.push(text);
+          return text.includes("transaction_read_only") ? [{ readOnly: driver.readOnly }] : [];
+        },
+      };
+      return {
+        options: actual.default(connection, options).options,
+        begin: async (mode: string, fn: (t: typeof tx) => unknown) => { driver.modes.push(mode); return fn(tx); },
+        end: async () => {},
+      };
+    },
+  };
+});
 
 describe("detect-deeper's session is read-only (GitLab #2263, #1985)", () => {
   beforeEach(() => { driver.opened = []; driver.modes = []; driver.statements = []; driver.readOnly = "on"; });
@@ -95,9 +101,13 @@ describe("detect-deeper's session is read-only (GitLab #2263, #1985)", () => {
   it("opens the connection read-only with fetch_types off, and sends every statement inside a read-only transaction it read back first", async () => {
     const { runDetectDeeper, withReadOnlySession } = await import("./detect-deeper.js");
     await withReadOnlySession("postgresql://scanner:pw@db.example:5432/app", (sql) => runDetectDeeper(sql, new Set(), { tenantKey: "tenant_id" }));
-    expect(driver.opened).toHaveLength(1);
-    expect(driver.opened[0]!.connection).toContain("options=-c%20default_transaction_read_only%3Don");
-    expect(driver.opened[0]!.options).toMatchObject({ fetch_types: false });
+    // The resolution client and the session's own; both read-only, fetch_types off.
+    expect(driver.opened).toHaveLength(2);
+    for (const opened of driver.opened) {
+      expect(opened.connection).toContain("options=-c%20default_transaction_read_only%3Don");
+      expect(opened.options).toMatchObject({ fetch_types: false });
+    }
+    expect(typeof driver.opened[1]!.options.socket).toBe("function");
     expect(driver.modes).toEqual(["read only"]);
     expect(driver.statements[0]).toContain("current_setting('transaction_read_only')");
     expect(driver.statements.some((s) => s.includes("prosecdef"))).toBe(true);

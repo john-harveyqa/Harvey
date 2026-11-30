@@ -43,3 +43,10 @@ export function gatherProtectionFacts(
   sql: { unsafe: (query: string, parameters?: string[]) => Promise<Record<string, unknown>[]> },
   options?: import("../src/pii-protection-review-catalog.js").ProtectionCatalogOptions,
 ): ReturnType<typeof import("../src/pii-protection-review-catalog.js").loadProtectionCatalog>;
+// GitLab #2271: the live run's statements, read by the search_path guard (src/scan/supabase.test.ts).
+export const CONNECT_CHECK_SQL: string;
+/** `sql` is a postgres.js client: called with a name it is the identifier helper, as a tag it sends the statement. */
+export function makeLiveSampler(
+  sql: (first: unknown, ...values: unknown[]) => unknown,
+  columns: ColumnInfo[],
+): (table: string, column: string, cap: number) => Promise<unknown[]>;

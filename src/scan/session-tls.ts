@@ -1,5 +1,8 @@
 // GitLab #2261 — the TLS the scan's own postgres.js sessions are opened with: the local scan (openReadOnlySession) and the
 // validate-connected gate's own read (readLocalExtensions) both come through openTlsSession, so a third copy does not drift.
+// GitLab #2344: so do detect-deeper (withReadOnlySession) and pii-classify's live run (tools/pii-classify.mjs); the capacity
+// collector, which hands the driver explicit options rather than a connection string, dials through sessionDialer. Every
+// file that loads postgres.js is held to this by src/database-connection-sites.test.ts.
 //
 // postgres.js reads PGSSL, not PGSSLMODE, so the operator's PGSSLMODE (and PGSSLROOTCERT) would otherwise reach the
 // Splinter child alone. The rule for what the session requires and checks against is sessionTls
@@ -77,32 +80,67 @@ function tlsOptions(tls: SessionTls): ConnectionOptions {
   return { rejectUnauthorized: true, ca: readRootCertificates(tls), ...(tls.mode === "verify-full" ? {} : { checkServerIdentity: () => undefined }) };
 }
 
-interface DialOptions { host: string[]; port: number[]; connect_timeout?: number }
 const SSL_REQUEST = Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]);
 
-// postgres.js's `socket` option: dials the first host, asks for TLS and completes the handshake before handing the
-// socket over, so the driver's own ssl negotiation is off and its first write is the startup message over TLS.
-function dialTls(tls: SessionTls, options: ConnectionOptions): (dial: DialOptions) => Promise<Socket> {
-  return (dial) => new Promise<Socket>((resolve, reject) => {
-    const host = dial.host[0] || "localhost";
-    const port = dial.port[0]!;
+// One socket to one host (or one Unix socket `path`), ready for the startup message: what every Harvey database session
+// puts on the wire goes through here (GitLab #2344). `signal` lets a caller that gives up destroy a dial still in flight.
+type HostDial = (target: { host: string; port: number } | { path: string }, connectTimeoutSeconds: number | undefined, signal?: AbortSignal) => Promise<Socket>;
+
+const plainError = (code: string, where: string, address?: string, port?: number): Error => Object.assign(new Error(`write ${code} ${where}`), { code, errno: code, ...(address === undefined ? {} : { address, port }) });
+
+// Connects and hands the socket over as it is: no TLS, or a Unix socket, where libpq ignores sslmode.
+function dialPlain(target: Parameters<HostDial>[0], connectTimeoutSeconds: number | undefined, signal?: AbortSignal): Promise<Socket> {
+  return new Promise<Socket>((resolve, reject) => {
+    const where = "path" in target ? target.path : `${target.host}:${target.port}`;
+    if (signal?.aborted) return reject(plainError("CONNECT_ABANDONED", where));
+    const raw = "path" in target ? connect({ path: target.path }) : Object.assign(connect({ host: target.host, port: target.port }), target);
+    const fail = (e: Error): void => { clearTimeout(timer); signal?.removeEventListener("abort", abandon); raw.destroy(); reject(e); };
+    const abandon = (): void => fail(plainError("CONNECT_ABANDONED", where));
+    signal?.addEventListener("abort", abandon);
+    const timer = connectTimeoutSeconds ? setTimeout(() => fail(plainError("CONNECT_TIMEOUT", where)), connectTimeoutSeconds * 1_000) : undefined;
+    raw.once("error", fail);
+    raw.once("connect", () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abandon);
+      raw.removeListener("error", fail);
+      resolve(raw);
+    });
+  });
+}
+
+// Asks for TLS and completes the handshake before handing the socket over, so the driver's own ssl negotiation is off
+// and its first write is the startup message over TLS. Under `prefer` a server's `N` hands over the plain socket, and
+// a failure after the answer is an ordinary connection error, as postgres.js's own `prefer` had it.
+function dialTls(tls: SessionTls, options: ConnectionOptions): HostDial {
+  return (target, connectTimeoutSeconds, signal) => new Promise<Socket>((resolve, reject) => {
+    if ("path" in target) return reject(plainError("TLS_OVER_UNIX_SOCKET", target.path));
+    const { host, port } = target;
+    if (signal?.aborted) return reject(plainError("CONNECT_ABANDONED", `${host}:${port}`, host, port));
     const raw = connect({ host, port });
     // 365-R3-1: the TLS stage begins when the server's one-byte answer to the SSL request has been READ. Until then a
     // connect error, a reset, a close or the timer is an ordinary connection error, in the shapes postgres.js gives them
     // (the socket's own error; `CONNECT_TIMEOUT` and `CONNECTION_CLOSED` carrying the address), because nothing says the
     // cause is TLS: an overloaded pooler or a firewall looks exactly like this. After the answer, a refusal is TLS's.
     let stage: "answer" | "handshake" = "answer";
-    const plain = (code: string): Error => Object.assign(new Error(`write ${code} ${host}:${port}`), { code, errno: code, address: host, port });
-    const fail = (e: Error): void => { clearTimeout(timer); raw.destroy(); reject(e); };
-    const refused = (code: string): Error => new SessionTlsRefused(tls, code);
-    const timer = dial.connect_timeout
-      ? setTimeout(() => fail(stage === "answer" ? plain("CONNECT_TIMEOUT") : refused("TLS_HANDSHAKE_TIMEOUT")), dial.connect_timeout * 1_000)
+    const plain = (code: string): Error => plainError(code, `${host}:${port}`, host, port);
+    const fail = (e: Error): void => { clearTimeout(timer); signal?.removeEventListener("abort", abandon); raw.destroy(); reject(e); };
+    const abandon = (): void => fail(plain("CONNECT_ABANDONED"));
+    signal?.addEventListener("abort", abandon);
+    const refused = (code: string): Error => (tls.mode === "prefer" ? plain(code) : new SessionTlsRefused(tls, code));
+    const done = (socket: Socket): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abandon);
+      resolve(Object.assign(socket, { host, port }));
+    };
+    const timer = connectTimeoutSeconds
+      ? setTimeout(() => fail(stage === "answer" ? plain("CONNECT_TIMEOUT") : refused("TLS_HANDSHAKE_TIMEOUT")), connectTimeoutSeconds * 1_000)
       : undefined;
     raw.once("error", (e) => fail(stage === "answer" ? e : refused((e as { code?: string }).code ?? "SOCKET_ERROR")));
     raw.once("connect", () => {
       raw.once("close", () => fail(plain("CONNECTION_CLOSED")));
       raw.once("data", (answer: Buffer) => {
         raw.removeAllListeners("close");
+        if (answer[0] === 78 && tls.mode === "prefer") return done(raw);
         // `N` (no TLS), `E` (an error response) or any other byte: the server was asked for TLS and did not give it.
         if (answer[0] !== 83) return fail(refused(answer[0] === 78 ? "SERVER_HAS_NO_TLS" : "SSL_ANSWER_UNEXPECTED"));
         stage = "handshake";
@@ -112,9 +150,8 @@ function dialTls(tls: SessionTls, options: ConnectionOptions): (dial: DialOption
         const secure = tlsConnect({ socket: raw, host, ...(isIP(host) ? {} : { servername: host }), ...options });
         secure.once("error", (e) => fail(refused((e as { code?: string }).code ?? "TLS_ERROR")));
         secure.once("secureConnect", () => {
-          clearTimeout(timer);
           secure.removeAllListeners("error");
-          resolve(Object.assign(secure, { host, port }));
+          done(secure);
         });
       });
       raw.write(SSL_REQUEST);
@@ -122,8 +159,96 @@ function dialTls(tls: SessionTls, options: ConnectionOptions): (dial: DialOption
   });
 }
 
-// A failure of a session postgres.js dialled itself (several hosts): Node's TLS error codes, or the client socket closing
-// before the handshake finished. A timeout is never read as TLS here: it is not told apart from one after the handshake.
+// GitLab #2344: the TLS a session to a TCP host must use, from the one rule (sessionTls) or, when the operator's
+// PGSSLMODE asks for nothing more, from what the connection string asked the driver for.
+export function requiredSessionTls(driverSsl: unknown): SessionTls | undefined {
+  return sessionTls(driverSsl) ?? fromDriver(driverSsl);
+}
+
+// GitLab #2344: the dial every session uses for `tls`. An unusable root certificate file is refused here,
+// before any socket.
+export function sessionDialer(tls: SessionTls | undefined): HostDial {
+  return tls ? dialTls(tls, tlsOptions(tls)) : dialPlain;
+}
+
+// Calls `then` once the server has sent its first ReadyForQuery on `socket`, the message that ends a sign-in. Only the
+// message framing is read (a type byte and a length); the driver reads the same bytes as before.
+function onSignedIn(socket: Socket, then: () => void): void {
+  let header = Buffer.alloc(0);
+  let skip = 0;
+  const read = (chunk: Buffer): void => {
+    let at = 0;
+    while (at < chunk.length) {
+      if (skip > 0) {
+        const n = Math.min(skip, chunk.length - at);
+        skip -= n;
+        at += n;
+        continue;
+      }
+      const piece = chunk.subarray(at, at + 5 - header.length);
+      header = Buffer.concat([header, piece]);
+      at += piece.length;
+      if (header.length < 5) return;
+      if (header[0] === 0x5a) {
+        socket.removeListener("data", read);
+        then();
+        return;
+      }
+      skip = header.readUInt32BE(1) - 4;
+      header = Buffer.alloc(0);
+    }
+  };
+  socket.on("data", read);
+}
+
+// GitLab #2344: a server that closes the connection before sign-in completes would otherwise be redialled by postgres.js
+// with no delay and no limit (MEASURED on main: about 28,000 connections in 40 seconds), and so would a host list on
+// which every host fails. This many sockets per host in a row that closed before a sign-in end the session.
+const EARLY_CLOSES_PER_HOST = 3;
+
+class SessionClosedBeforeSignIn extends Error {
+  readonly code = "CONNECTION_CLOSED_BEFORE_SIGN_IN";
+  constructor(readonly closes: number) {
+    super(`the database server closed the connection before sign-in completed, ${closes} times in a row, so the session made no further connection (GitLab #2344)`);
+  }
+}
+
+// postgres.js's `socket` option. Each call tries the hosts in turn, from the one after the host last handed over, and
+// hands over the first socket it gets; when every host fails, the first TLS refusal (or else the first error) is the
+// session's error. postgres.js asks again when a socket it was handed closes while its first query waits, and that ask
+// is refused once the early closes reach the bound. Errors reach the waiting query only when the driver was given one
+// host (a later host would make it drop the error and wait), so openTlsSession gives it the first host alone.
+function boundedDial(targets: Parameters<HostDial>[0][], dial: HostDial): (options: { connect_timeout?: number }) => Promise<Socket> {
+  let earlyCloses = 0;
+  let next = 0;
+  const limit = EARLY_CLOSES_PER_HOST * targets.length;
+  return async (options) => {
+    if (earlyCloses >= limit) throw new SessionClosedBeforeSignIn(earlyCloses);
+    let first: unknown;
+    let tlsRefused: unknown;
+    for (let tried = 0; tried < targets.length; tried++) {
+      const index = (next + tried) % targets.length;
+      try {
+        const socket = await dial(targets[index]!, options.connect_timeout);
+        // As postgres.js's own host rotation: the next connection starts at the host after this one.
+        next = (index + 1) % targets.length;
+        let signedIn = false;
+        onSignedIn(socket, () => { signedIn = true; earlyCloses = 0; });
+        socket.once("close", () => { if (!signedIn) earlyCloses++; });
+        return socket;
+      } catch (e) {
+        first ??= e;
+        if (e instanceof SessionTlsRefused) tlsRefused ??= e;
+      }
+    }
+    throw tlsRefused ?? first;
+  };
+}
+
+// A failure the driver reports from a TLS socket rather than one dialTls refused: Node's TLS error codes, or the client
+// socket closing before the handshake finished. (Before GitLab #2344 a host list was dialled by postgres.js's own TLS and
+// failed this way; every session is now dialled by dialTls.) A timeout is never read as TLS here: it is not told apart
+// from one after the handshake.
 const TLS_STAGE_ERROR = /^(ERR_SSL_|ERR_TLS_|CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_(VERIFY_LEAF_SIGNATURE|GET_ISSUER_CERT))/;
 function tlsStageFailure(e: unknown): string | undefined {
   const { code, message } = e as { code?: unknown; message?: unknown };
@@ -135,13 +260,21 @@ function tlsStageFailure(e: unknown): string | undefined {
 const SESSION_OPTIONS = { max: 1, idle_timeout: 5, fetch_types: false };
 const isSocket = (path: unknown): boolean => typeof path === "string" && path !== "";
 
+// GitLab #2344: ends a session within five seconds. postgres.js 3.4.9's end() with no timeout never resolves once the
+// server has dropped the connection under a statement (the failed statement stays current; MEASURED 2026-11-29: still
+// pending after 3 s), so a bare end() in a `finally` held the run open with its error unreported.
+export const endSession = (sql: PgClient): Promise<void> => sql.end({ timeout: 5 });
+
 // Opens a client for `connection` at least as strict as the operator's PGSSLMODE and PGSSLROOTCERT, before any connection
 // is made (a refusal to load the root certificate file throws here). `driverSsl` is what the connection string alone gave
 // the driver: the Splinter child decides its own TLS from that and the environment (splinterConnection), never from this.
 // 365-R1-1: libpq ignores sslmode on a Unix socket, where a server never offers TLS, so a socket is left as it is.
-export async function openTlsSession(postgres: Postgres, connection: string): Promise<{ sql: PgClient; driverSsl: unknown; tls?: SessionTls }> {
+// GitLab #2344: every session is dialled by boundedDial, whatever its TLS, so a server that hangs up before sign-in ends
+// the session with a reason. The driver is given the first host alone (see boundedDial), so `resolved`, what the driver
+// read from the string before that, is what a caller reads the host list from.
+export async function openTlsSession(postgres: Postgres, connection: string): Promise<{ sql: PgClient; driverSsl: unknown; tls?: SessionTls; resolved: Record<string, unknown> }> {
   const first = postgres(connection, SESSION_OPTIONS);
-  const resolved = first.options as { ssl?: unknown; path?: unknown; host: string[] };
+  const resolved = first.options as unknown as { ssl?: unknown; path?: unknown; host: string[]; port: number[] } & Record<string, unknown>;
   const driverSsl = resolved.ssl;
   // GitLab #2359: before any socket, whatever the TLS asked for. The hosts are read as the driver resolved them, so a URL
   // host (single or in a list) and PGHOST are covered; a `host=` query parameter never reaches here, because
@@ -152,34 +285,25 @@ export async function openTlsSession(postgres: Postgres, connection: string): Pr
     await first.end();
     throw new SessionTlsRefused(undefined, "HOST_NOT_CANONICAL_IPV4", "host-spelling", misspelt.join("; "));
   }
-  if (isSocket(resolved.path)) return { sql: first, driverSsl };
-  const floor = sessionTls(driverSsl);
-  const tls = floor ?? fromDriver(driverSsl);
-  if (!tls) return { sql: first, driverSsl };
-  if (tls.mode === "prefer") {
-    if (!floor) return { sql: first, driverSsl, tls };
+  if (isSocket(resolved.path)) {
     await first.end();
-    return { sql: postgres(connection, { ...SESSION_OPTIONS, ssl: "prefer" }), driverSsl, tls };
+    const sql = postgres(connection, { ...SESSION_OPTIONS, ssl: false, socket: boundedDial([{ path: resolved.path as string }], dialPlain) } as object);
+    return { sql, driverSsl, resolved };
   }
+  const tls = requiredSessionTls(driverSsl);
   // The root certificate file is loaded, and refused if it is unusable, before the first client is let go and before any socket.
-  const options = tlsOptions(tls);
+  const dial = sessionDialer(tls);
   await first.end();
-  if (resolved.host.length > 1) {
-    // 365-S3-1, narrowed by 365-R4-1: postgres.js's own TLS leaves the server name unset for an IP-address host, so Node
-    // checks the certificate against `localhost` and not the address dialled (MEASURED: it accepts a certificate that
-    // names only localhost and refuses the one that names the address). For a host NAME it sets the server name, and the
-    // check is right, as it was on main. So a host list is refused, before any connection, only where a certificate must
-    // be checked and some host in it is an IP address; a list of names goes through postgres.js's own TLS, and plain
-    // require (no check) still gets TLS. The hosts are read as the driver resolved them: a bracketed IPv6 literal never
-    // reaches here (readOnlyLocalConnection refuses it), an unbracketed one in PGHOST reads as the empty host, which is
-    // localhost, and a `hostaddr` keyword is refused by splinterConnection before any connection. Dialling each host in
-    // turn was not taken: postgres.js drops the error of a `socket` dialler while another host is left in the list (read
-    // from connection.js error() in 3.4.9, not run: the scan would wait), and its target_session_attrs retry rotates
-    // hosts through its own state.
-    if (tls.trust !== "none" && resolved.host.some((host) => isIP(host) !== 0)) throw new SessionTlsRefused(tls, "SEVERAL_HOSTS", "several-hosts");
-    return { sql: postgres(connection, { ...SESSION_OPTIONS, ssl: options }), driverSsl, tls };
-  }
-  return { sql: postgres(connection, { ...SESSION_OPTIONS, ssl: false, socket: dialTls(tls, options) } as object), driverSsl, tls };
+  // 365-S3-1, narrowed by 365-R4-1: a host list is refused, before any connection, where a certificate must be checked and
+  // some host in it is an IP address. It was postgres.js's own TLS that checked such a host against `localhost` (MEASURED);
+  // since GitLab #2344 each host is dialled by dialTls, which checks against the host dialled, and the refusal is kept as
+  // it was reviewed. The hosts are read as the driver resolved them: a bracketed IPv6 literal never reaches here
+  // (readOnlyLocalConnection refuses it), an unbracketed one in PGHOST reads as the empty host, which is localhost, and a
+  // `hostaddr` keyword is refused by splinterConnection before any connection.
+  if (tls && tls.trust !== "none" && resolved.host.length > 1 && resolved.host.some((host) => isIP(host) !== 0)) throw new SessionTlsRefused(tls, "SEVERAL_HOSTS", "several-hosts");
+  const targets = resolved.host.map((host, i) => ({ host: host || "localhost", port: resolved.port[i] ?? resolved.port[0]! }));
+  const sql = postgres(connection, { ...SESSION_OPTIONS, ssl: false, host: [targets[0]!.host], port: [targets[0]!.port], socket: boundedDial(targets, dial) } as object);
+  return { sql, driverSsl, ...(tls ? { tls } : {}), resolved };
 }
 
 // The refusal a failed first query is, if it is the TLS stage of a session that must use TLS.

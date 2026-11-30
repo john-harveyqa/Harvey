@@ -18,6 +18,12 @@ import { splitPgPassword } from "../secret-argv.js";
 import type { FindingsDocument, ReportMeta } from "../findings.js";
 
 const MOCK_SERVER_STARTED = "2026-11-23T20:58:25.658000";
+// The connection strings the scan opened a session with. GitLab #2344: openTlsSession first reads the driver's resolution
+// of the string from a client it never connects, so only a client given the session's socket dialler is a session.
+const sessionsOpened = async (): Promise<string[]> => {
+  const { default: postgres } = await import("postgres");
+  return vi.mocked(postgres).mock.calls.filter((call) => typeof (call[1] as { socket?: unknown } | undefined)?.socket === "function").map((call) => call[0] as unknown as string);
+};
 // What the mocked read-back reports for a session signed in as `role` (GitLab #1997).
 const verifiedAs = (role: string) => ({ serverStarted: MOCK_SERVER_STARTED, database: "postgres", role, serverSsl: "off" });
 
@@ -543,7 +549,7 @@ describe("runSupabaseScan", () => {
       const readOnlyTarget = `${target}?options=-c%20default_transaction_read_only%3Don`;
       expect(splinterImpl).toHaveBeenCalledTimes(1);
       expect(splinterImpl).toHaveBeenCalledWith("host='docker' port='54322' dbname='postgres' user='postgres' sslmode='prefer' options='-c default_transaction_read_only=on' password='postgres'", verifiedAs("postgres"));
-      expect(vi.mocked(postgres).mock.calls.map((call) => call[0])).toEqual([readOnlyTarget]);
+      expect(await sessionsOpened()).toEqual([readOnlyTarget]);
     });
 
     // 365-R1-3: the session is dialled with TLS when PGSSLMODE says verify-*, but the Splinter child is decided from the
@@ -602,10 +608,7 @@ describe("runSupabaseScan", () => {
   // src/scan/supabase-local-read-only.pg.test.ts, which needs a database.
   describe("local mode — every connection is opened read-only (GitLab #1798)", () => {
     const optionsOf = (connection: string): string | null => new URL(connection).searchParams.get("options");
-    const opened = async (): Promise<string[]> => {
-      const { default: postgres } = await import("postgres");
-      return vi.mocked(postgres).mock.calls.map((call) => call[0] as unknown as string);
-    };
+    const opened = async (): Promise<string[]> => sessionsOpened();
     beforeEach(async () => {
       const { default: postgres } = await import("postgres");
       vi.mocked(postgres).mockClear();
@@ -1444,17 +1447,18 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  // GitLab #2263 — every other postgres.js client in src/. The files that import the driver are discovered, not listed,
-  // so a new client fails here until its statements are collected below. The client's own query in a capacity
-  // EXPLAIN is the client's SQL, resolved as its application resolves it, so only the EXPLAIN's own words are read.
-  it("holds for every statement every other postgres.js client in src/ sends", async () => {
-    const root = join(import.meta.dirname, "..");
-    const importers = readRecursiveSafe(root)
-      .filter((file) => /\.m?ts$/.test(file) && !file.endsWith(".test.ts") && !file.endsWith(".d.ts"))
-      .filter((file) => /from "postgres"|import\("postgres"\)/.test(readFileSync(join(root, file), "utf8")))
-      .map((file) => file.split("\\").join("/"))
+  // GitLab #2263 — every other postgres.js client in src/, and since GitLab #2271 in tools/ too (pii-classify loads the
+  // driver there and sends SQL written in src/). The files that load the driver are discovered, not listed, so a new
+  // client fails here until its statements are collected below. The client's own query in a capacity EXPLAIN is the
+  // client's SQL, resolved as its application resolves it, so only the EXPLAIN's own words are read.
+  it("holds for every statement every other postgres.js client in src/ and tools/ sends", async () => {
+    const repo = join(import.meta.dirname, "..", "..");
+    const importers = ["src", "tools"]
+      .flatMap((dir) => readRecursiveSafe(join(repo, dir)).map((file) => `${dir}/${file.split("\\").join("/")}`))
+      .filter((file) => /\.(m?ts|mjs|js)$/.test(file) && !/\.test\.(m?ts|mjs)$/.test(file) && !file.endsWith(".d.ts") && !file.includes("/__fixtures__/"))
+      .filter((file) => /from "postgres"|import\("postgres"\)|require\("postgres"\)/.test(readFileSync(join(repo, file), "utf8")))
       .sort();
-    expect(importers, "a new postgres.js client: collect its statements in this test").toEqual(["capacity-postgres.ts", "cli/detect-deeper.ts", "scan/pg-connection-display.ts", "scan/session-tls.ts", "scan/supabase.ts"]);
+    expect(importers, "a new postgres.js client: collect its statements in this test").toEqual(["src/capacity-postgres.ts", "src/cli/detect-deeper.ts", "src/scan/pg-connection-display.ts", "src/scan/session-tls.ts", "src/scan/supabase.ts", "tools/pii-classify.mjs"]);
 
     const sent = (run: () => Promise<unknown>) => async (): Promise<string[]> => {
       mockSession.queries = [];
@@ -1490,7 +1494,38 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     expect(planned.filter((q) => q.startsWith("EXPLAIN"))).toHaveLength(2);
     const capacity = [...opening, ...planned.map((q) => (q.startsWith("EXPLAIN") ? q.slice(0, q.indexOf(")") + 1) : q))];
 
-    expect([...extensions, ...detectDeeper, ...capacity].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
+    // tools/pii-classify.mjs (GitLab #2271): its live run's first statement, every statement loadProtectionCatalog
+    // sends (src/pii-protection-review-catalog.ts, the API-schema read included: no --exposed-schemas), and the value
+    // sampler's, rendered as postgres.js renders a tagged template: an identifier quoted, a value as a parameter.
+    const pii = await import("../../tools/pii-classify.mjs");
+    const catalog: string[] = [];
+    await pii.gatherProtectionFacts({
+      unsafe: async (text: string) => {
+        catalog.push(text);
+        if (text.includes("harvey-m10-schemas")) return [{ schema: "public", relations: 1, columns: 1 }];
+        if (text.includes("harvey-m10-columns")) return [{ table_schema: "public", table_name: "users", column_name: "email", data_type: "text", relation_kind: "r" }];
+        return [];
+      },
+    }, { schemas: ["public"], schemaSource: "made-up allowlist" });
+    for (const marker of ["harvey-m10-schemas", "harvey-m10-columns", "harvey-m10-api-config", "harvey-effective-authorization-v1", "harvey-m10-encryption-config"]) expect(catalog.some((q) => q.includes(marker)), marker).toBe(true);
+    const sampled: string[] = [];
+    const identifier = (value: unknown): string | undefined => (value as { identifier?: string } | null)?.identifier;
+    const tag = (first: unknown, ...values: unknown[]): unknown => {
+      if (!Array.isArray(first)) return { identifier: String(first) };
+      let parameter = 0;
+      sampled.push(first.reduce((text: string, part: string, i: number) => {
+        const value = values[i - 1];
+        return `${text}${i === 0 ? "" : identifier(value) !== undefined ? `"${identifier(value)!.replaceAll('"', '""')}"` : `$${++parameter}`}${part}`;
+      }, ""));
+      return Promise.resolve([]);
+    };
+    await pii.makeLiveSampler(tag, [{ table_schema: "public", table_name: "users", column_name: "email" }])("public.users", "email", 5);
+    // Sent once, for the column asked for; what it names is judged below with the rest.
+    expect(sampled).toHaveLength(1);
+    expect(sampled[0]).toMatch(/^SELECT "email"::.* FROM "public"\."users" WHERE "email" IS NOT NULL LIMIT \$1$/);
+    const piiClassify = [pii.CONNECT_CHECK_SQL, ...catalog, ...sampled];
+
+    expect([...extensions, ...detectDeeper, ...capacity, ...piiClassify].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
   });
 });
 
