@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
+import { CLIENT_ENV_PASSTHROUGH } from "./client-child-env.js";
 import { installCorpusDependencyExtras, prepareCorpusDependencies, releaseCorpusDependencies } from "./corpus-dependency-preparation.js";
 import { observePackageManager } from "./corpus-package-manager.js";
 import { runCorpusScanner } from "./corpus-scanner-runner.js";
@@ -1256,9 +1257,13 @@ describe("dependency installation reaches the M5 client artifact (#2047)", () =>
     }
   });
 
+  // GitLab #2409: since #2350 (!384) a package-manager child sees only the client-child allowlist and the names the
+  // operator lists in HARVEY_CLIENT_ENV_PASSTHROUGH, so this control lists its selector there. Corpus preparation's
+  // receipt-bound environment carries no such list, so the probe and every install still select 9.9.9.
   it.each(["npm", "pnpm", "yarn"] as const)("retains selector environment and canonical store on %s fallback; classifies provisioning separately", async (manager) => {
     const f = fixture(".", manager);
     vi.stubEnv("HARVEY_UNKEYED_SELECTOR_2047", "select-a-different-manager-in-the-full-environment");
+    vi.stubEnv(CLIENT_ENV_PASSTHROUGH, "HARVEY_UNKEYED_SELECTOR_2047");
     writeFileSync(join(f.targetDir, "control-mode"), "fallback");
     const full = await observePackageManager(manager, "version-probe", { bin: manager, args: ["--version"], cwd: f.targetDir, env: process.env });
     expect(full.selected?.version).toBe("10.10.10");
@@ -1281,6 +1286,18 @@ describe("dependency installation reaches the M5 client artifact (#2047)", () =>
     expect(installs).toHaveLength(4);
     expect(installs.every((row) => row.corepack === join(f.root, "manager-state") && row.unkeyed === undefined)).toBe(true);
     expect(existsSync(join(f.targetDir, "setup-attempted"))).toBe(true);
+  });
+
+  it.each(["npm", "pnpm", "yarn"] as const)("hides an unlisted HARVEY_* variable from the %s child given the operator's environment (#2409)", async (manager) => {
+    const f = fixture(".", manager);
+    vi.stubEnv("HARVEY_UNKEYED_SELECTOR_2047", "select-a-different-manager-in-the-full-environment");
+    vi.stubEnv(CLIENT_ENV_PASSTHROUGH, "");
+    writeFileSync(join(f.targetDir, "control-mode"), "fallback");
+    const observed = await observePackageManager(manager, "version-probe", { bin: manager, args: ["--version"], cwd: f.targetDir, env: process.env });
+    expect(observed).toMatchObject({ outcome: "completed", selected: { version: "9.9.9" } });
+    const rows = readFileSync(join(f.targetDir, "manager-invocations.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { corepack?: string; unkeyed?: string });
+    expect(rows).toEqual([expect.objectContaining({ version: "9.9.9", corepack: join(f.root, "manager-state") })]);
+    expect(rows[0]!.unkeyed).toBeUndefined();
   });
 
   it.each(["change", "change-same-version"])("rejects a successful fallback when its selected executable changes: %s", async (mode) => {
