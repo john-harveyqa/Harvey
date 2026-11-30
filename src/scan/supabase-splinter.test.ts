@@ -419,27 +419,30 @@ describe("refusedHosts (GitLab #2359)", () => {
   });
   // 371-S2-1, 371-R3-1: the overlap condition is two or more `@` in the authority AND a host LIST in what the driver reads after
   // the first `@` (a `,` once URI-decoded), the shape in which the driver's host list and its password share text. A single
-  // host with a raw `@` is read as on main (the host after the last `@`, the whole password).
+  // host with a raw `@` is read as on main (the host after the last `@`, the whole password). GitLab #2366: an `@` after a
+  // `/`, `?` or `#` is refused too ("delimiter"), the query parameter's included: the driver reads that string exactly as
+  // it reads a password holding the `/` (`u:Zq7@evil.example/x@real/db` dials evil.example with the password `Zq7`).
   it.each([
-    ["u:Zq7vXk9@pwTail@localhost,db2/db", true],
-    ["u:Zq7vX,k9@pwTail@localhost,db2/db", true],
-    ["u:Zq7vXk9@pwTail@localhost%2Cdb2/db", true],
-    ["u:a@b%2C@localhost/db", true],
+    ["u:Zq7vXk9@pwTail@localhost,db2/db", "list"],
+    ["u:Zq7vX,k9@pwTail@localhost,db2/db", "list"],
+    ["u:Zq7vXk9@pwTail@localhost%2Cdb2/db", "list"],
+    ["u:a@b%2C@localhost/db", "list"],
     ["u:Zq7vXk9@pwTail@localhost:54322/db", false],
     ["u:Zq7vXk9@pwTail@localhost/db", false],
     ["user@server:Zq7vXk9@localhost/db", false],
     ["u:a@b@c@localhost/db", false],
     ["u:Zq7vXk9%40pwTail@localhost,db2/db", false],
     ["u:Zq7vXk9@localhost,db2/db", false],
-    ["u:Zq7vXk9@localhost/db?application_name=a@b@c,d", false],
+    ["u:Zq7vXk9@localhost/db?application_name=a@b@c,d", "delimiter"],
+    ["u:Zq7vXk9@localhost/db?application_name=a%40b%40c,d", false],
     ["u:Zq7vXk9@pwTail@localhost/db?host=a,b", false],
     ["u:Zq7vXk9@pwTail@local%host/db", false],
-  ])("readOnlyLocalConnection %s: overlap refused=%s, naming nothing from the string", (rest, refused) => {
+  ] as const)("readOnlyLocalConnection %s: refused=%s, naming nothing from the string", (rest, refused) => {
     const url = `postgresql://${rest}`;
     if (!refused) return void expect(() => readOnlyLocalConnection(url)).not.toThrow();
     let message = "";
     try { readOnlyLocalConnection(url); } catch (e) { message = (e as Error).message; }
-    expect(message).toContain("lists several hosts and holds more than one unencoded `@`");
+    expect(message).toContain(refused === "list" ? "lists several hosts and holds more than one unencoded `@`" : "holds an unencoded `@` after a `/`, `?` or `#`");
     expect(message).toContain("%40");
     expect(message).not.toContain("Zq7");
     expect(message).not.toContain("localhost");

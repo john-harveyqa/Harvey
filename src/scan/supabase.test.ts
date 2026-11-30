@@ -694,18 +694,13 @@ describe("runSupabaseScan", () => {
     // GitLab #2207: postgres.js reads a `#` as the start of a fragment, so it signs in to 127.0.0.1:54322 as PGUSER,
     // read-only through the query's own setting. libpq reads everything before the `@` as userinfo: handed this
     // text, psql would sign in as a role named `127.0.0.1` with the password `54322?default_transaction_read_only=on#`.
-    // The child is handed the driver's reading instead, with the driver's password.
-    it("hands the Splinter child the driver's reading of a string libpq reads differently (a `#` before the userinfo's `@`)", async () => {
-      vi.stubEnv("PGUSER", "scanner");
-      vi.stubEnv("PGPASSWORD", "dummy-pg-env-2207");
-      vi.stubEnv("PGDATABASE", "");
+    // GitLab #2366: that libpq reading is a password whose first characters the driver dials as a port, so the string is
+    // now refused before any session, and neither the driver nor the Splinter child reads it either way.
+    it("refuses a string libpq reads differently (a `#` before the userinfo's `@`) before any session or Splinter child", async () => {
       const splinterImpl = vi.fn(() => ({ lints: [] }));
-      try {
-        await runSupabaseScan({ local: true, connectionString: "postgresql://127.0.0.1:54322?default_transaction_read_only=on#@127.0.0.1:54322/postgres", splinterImpl });
-      } finally { vi.unstubAllEnvs(); }
-      const child = "host='127.0.0.1' port='54322' dbname='scanner' user='scanner' sslmode='prefer' options='-c default_transaction_read_only=on' password='dummy-pg-env-2207'";
-      expect(splinterImpl).toHaveBeenCalledWith(child, { serverStarted: MOCK_SERVER_STARTED, database: "scanner", role: "scanner", serverSsl: "off" });
-      expect(child).not.toContain("54322?");
+      await expect(runSupabaseScan({ local: true, connectionString: "postgresql://127.0.0.1:54322?default_transaction_read_only=on#@127.0.0.1:54322/postgres", splinterImpl })).rejects.toThrow("holds an unencoded `@` after a `/`, `?` or `#`");
+      expect(await opened()).toEqual([]);
+      expect(splinterImpl).not.toHaveBeenCalled();
     });
 
     // 340-R1-1: a startup parameter the Splinter child would not send the same way stops the scan loudly, before

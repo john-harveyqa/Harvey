@@ -319,23 +319,31 @@ describe("a host list with target_session_attrs reaches the host that matches (3
 // openTlsSession before any socket: nothing is looked up or dialled, and the tail is in no output.
 describe("a host list that would take part of the password is refused for every site (390-S1-1)", () => {
   const FRAGMENT = "Tail2344frag";
-  it("pii-classify: no lookup of the fragment, no connection, and the fragment in no output", async () => {
+  // GitLab #2403: the driver finds the authority after the first `://` whatever the scheme's spelling, so the refusal does
+  // too. GitLab #2366: a `/`, `?` or `#` in the password ends the authority inside it; pii-classify does not go through
+  // readOnlyLocalConnection, so openTlsSession's refusal is the one that holds here.
+  it.each([
+    ["the host list, postgresql://", "postgresql", `Fake-pw@${FRAGMENT}@frag.invalid,127.0.0.1`, "HOST_LIST_TAKES_PASSWORD", "lists several hosts and holds more than one unencoded `@` before its path"],
+    ["the host list, an upper-case scheme", "POSTGRESQL", `Fake-pw@${FRAGMENT}@frag.invalid,127.0.0.1`, "HOST_LIST_TAKES_PASSWORD", "lists several hosts and holds more than one unencoded `@` before its path"],
+    ["the host list, an unknown scheme", "pg", `Fake-pw@${FRAGMENT}@frag.invalid,127.0.0.1`, "HOST_LIST_TAKES_PASSWORD", "lists several hosts and holds more than one unencoded `@` before its path"],
+    ["a / in the password", "postgresql", `5433,${FRAGMENT}/xq@127.0.0.1`, "USERINFO_HOLDS_DELIMITER", "holds an unencoded `@` after a `/`, `?` or `#`"],
+    ["a ? in the password, an upper-case scheme", "POSTGRES", `5433?${FRAGMENT},xq@127.0.0.1`, "USERINFO_HOLDS_DELIMITER", "holds an unencoded `@` after a `/`, `?` or `#`"],
+    ["an @ then a # in the password", "postgresql", `fk7@${FRAGMENT}#xq@127.0.0.1`, "USERINFO_HOLDS_DELIMITER", "holds an unencoded `@` after a `/`, `?` or `#`"],
+  ] as const)("pii-classify, %s: no lookup of the fragment, no connection, and the fragment in no output", async (_label, scheme, authority, cause, reason) => {
     const wire = await start("no-tls");
     const lookups: string[] = [];
-    const real = dns.lookup;
-    // A host holding `@` fails at once here, so the case sends no DNS query even where the code under test would look it up.
+    // Every lookup fails at once here, so the case sends no DNS query even where the code under test would look one up.
     vi.spyOn(dns, "lookup").mockImplementation(((host: string, options: unknown, callback?: unknown) => {
       lookups.push(host);
       const cb = (typeof options === "function" ? options : callback) as (e: Error | null) => void;
-      if (host.includes("@")) return process.nextTick(cb, Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" }));
-      return (real as unknown as (...args: unknown[]) => void)(host, options, callback);
+      process.nextTick(cb, Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" }));
     }) as never);
-    vi.stubEnv("SUPABASE_DB_URL", `postgresql://${ROLE}:Fake-pw@${FRAGMENT}@frag.invalid,127.0.0.1:${wire.port}/postgres`);
+    vi.stubEnv("SUPABASE_DB_URL", `${scheme}://${ROLE}:${authority}:${wire.port}/postgres`);
     const out = await runCli(PII_CLASSIFY, /M10-CAUSE: /);
-    expect(out).toContain("lists several hosts and holds more than one unencoded `@` before its path");
-    expect(out).toMatch(/^M10-CAUSE: HOST_LIST_TAKES_PASSWORD\b/m);
+    expect(out).toContain(reason);
+    expect(out).toMatch(new RegExp(`^M10-CAUSE: ${cause}\\b`, "m"));
     expect(out).not.toContain(FRAGMENT);
-    expect(lookups.filter((host) => host.includes(FRAGMENT))).toEqual([]);
+    expect(lookups).toEqual([]);
     expect(wire.connections).toBe(0);
   });
 
