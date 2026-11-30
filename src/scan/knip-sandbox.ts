@@ -29,7 +29,7 @@
 // tier (plugins off, Harvey's own static configuration), unless the operator declared the checkout trusted.
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { isDirectorySafe, readEntriesLstatSafe, readFileInside } from "../fs-walk.js";
 
@@ -344,6 +344,7 @@ const SOURCE_READ_LIMIT = 1024 * 1024;
 const GLOB_START = /[*?[{]/;
 const PATH_SPECIFIER = /^(?:\.{1,2}(?:\/|$)|\/)/;
 const RELATIVE_SPECIFIER = /^\.{1,2}(?:\/|$)/;
+const ROOT_IMPORT_LIMIT = 1024;
 
 /**
  * GitLab #2351: like the TypeScript compiler, knip follows a project's tsconfig.json or jsconfig.json (`extends`,
@@ -402,8 +403,12 @@ export function outwardKnipReferences(
   };
   // A `/` import a bundler serves from inside the target: from a public/ folder, or from the folder itself, at or above
   // the importing file and inside the target. Only paths inside the target are asked about. Each (folder, specifier) is
-  // asked once per scan (396-R2-1): a client's source can repeat one import in many files many folders deep.
+  // asked once per scan (396-R2-1): a client's source can repeat one import in many files many folders deep. The
+  // specifier is normalised as a relative path, which keeps a leading `..` and so gives the same candidates through
+  // join, so `/x1/../a` and `/a` share an entry; past ROOT_IMPORT_LIMIT distinct ones, a further one is not asked about
+  // and is reported as an `absolute import` that may lead outside.
   const served = new Map<string, boolean>();
+  const checked = new Set<string>();
   const servedFrom = (dir: string, specifier: string): boolean => {
     if (outside(root, dir)) return false;
     const key = `${dir}\0${specifier}`;
@@ -415,7 +420,14 @@ export function outwardKnipReferences(
     }
     return answer;
   };
-  const servedInside = (file: string, specifier: string): boolean => servedFrom(dirname(file), specifier);
+  const servedInside = (file: string, specifier: string): boolean => {
+    const normalised = normalize(specifier.slice(1));
+    if (!checked.has(normalised)) {
+      if (checked.size >= ROOT_IMPORT_LIMIT) return false;
+      checked.add(normalised);
+    }
+    return servedFrom(dirname(file), normalised);
+  };
   const importReferences = (file: string, place: string): void => {
     let text: string;
     try {
@@ -491,11 +503,13 @@ export function outwardReferenceSentence({ references, unread }: OutwardKnipScan
  * 2026-11-30: 84, 362 and 1570 ms over 8, 16 and 32 KiB of `eyJ`), and knip's output, which the client's configuration
  * can write, may be a whole MiB. So only a window of the text is redacted: the `keep` characters that are kept and a
  * margin past them, at least EXCERPT_MARGIN and longer than every held value. When the text runs on past the window,
- * what the window's end cut is at the end of the redacted window, where no rule could match it: a held value's cut part
- * is shorter than the longest held value, and earlier redactions can pull it before `keep` (396-S2-1), and a pattern
- * secret longer than the margin can lose what its rule matches. So the excerpt fails closed there: it is cut, with a
- * note, at the longest held value's length before the redacted window's end or at the start of the run of non-space
- * text that reaches that end, whichever comes first, when either is before `keep`.
+ * what the window's end cut no rule could match: a held value's cut part, which earlier redactions can pull before
+ * `keep` (396-S2-1) and a shorter held value inside it can lengthen (396-S3-1), and a pattern secret longer than the
+ * margin. No held value the window's end cuts starts before the window's last `longest` raw characters, so the window
+ * without them is redacted too, and only the common prefix of the two redactions can be kept: text the shorter
+ * window's redaction prints anyway. The excerpt fails closed there: it is cut, with a note, at the end of that common
+ * prefix or at the start of the run of non-space text that reaches the window's end, whichever comes first, when either
+ * is before `keep`.
  */
 export const EXCERPT_MARGIN = 4096;
 
@@ -505,11 +519,14 @@ export function redactedExcerpt(text: string, keep: number, redact: (window: str
   const redacted = redact(window);
   if (window.length === text.length) return redacted.slice(0, keep);
   const longest = Math.max(0, ...held.map((value) => value.length));
-  const cut = Math.max(0, Math.min(keep, redacted.length - longest, redacted.search(/\S*$/)));
+  const head = redact(window.slice(0, window.length - longest));
+  let same = 0;
+  while (same < head.length && same < redacted.length && head[same] === redacted[same]) same += 1;
+  const cut = Math.max(0, Math.min(keep, same, redacted.search(/\S*$/)));
   return cut < keep ? `${redacted.slice(0, cut)}[the rest withheld: it runs on past the part Harvey redacts]` : redacted.slice(0, keep);
 }
 
-/** A report name longer than this, that the cited file does not hold, is withheld instead of redacted (396-R1-1). */
+/** A report name longer than this is withheld, neither redacted (396-R1-1) nor searched for in the cited file (396-R2-1). */
 const KNIP_NAME_LIMIT = 512;
 
 /**
@@ -519,9 +536,10 @@ const KNIP_NAME_LIMIT = 512;
  * client's own names blanked ordinary words: with SUPABASE_DB_URL's local default password held, `postgres` became
  * `[REDACTED]` in "Unused dependency: postgres", and in a run from a workspace root above `apps/postgres-worker` every
  * path lost the prefix that places it in the target, so M5 reported no dead code. Names knip's child could have
- * written (the report is the child's output) and the project does not hold go through `redact`, or are withheld when
- * longer than KNIP_NAME_LIMIT. A file or issue whose path names no file in the project is dropped and counted, so the
- * caller discloses it instead of reporting a smaller result as complete.
+ * written (the report is the child's output) and the project does not hold go through `redact`; a name longer than
+ * KNIP_NAME_LIMIT is withheld unsearched, since a search costs the file's length times the name's. A file or issue
+ * whose path names no file in the project is dropped and counted, so the caller discloses it instead of reporting a
+ * smaller result as complete.
  * 396-R2-1: the report and the cited file are both the client's to size, so the search is bounded. A name the redactor
  * leaves as it is needs no search, and the cited files' characters searched per report stop at KNIP_SEARCH_LIMIT: an
  * issue that would search past it is dropped and counted with the rest.
@@ -539,7 +557,8 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
   let searched = 0;
   class SearchLimit extends Error {}
   const name = (value: string, held: string | undefined): string => {
-    const redacted = value.length > KNIP_NAME_LIMIT ? `[a name of ${value.length} characters that the cited file does not hold, withheld]` : redact(value);
+    if (value.length > KNIP_NAME_LIMIT) return `[a name of ${value.length} characters, withheld]`;
+    const redacted = redact(value);
     if (redacted === value || held === undefined) return redacted;
     searched += held.length;
     if (searched > KNIP_SEARCH_LIMIT) throw new SearchLimit();

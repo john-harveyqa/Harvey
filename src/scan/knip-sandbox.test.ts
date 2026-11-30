@@ -259,6 +259,29 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
     // Three specifiers, each asked at most twice (public/ and the folder) at each of the 31 folder levels.
     expect(asked).toBeLessThanOrEqual(3 * 31 * 2);
   });
+
+  // 396-R2-1: the cache was keyed on the specifier as written, so each spelling of one path (`/x1/../a.svg`) was asked
+  // again at every folder level, and nothing limited how many distinct ones a scan asked about.
+  it("asks once for every spelling of one root-written path, and reports the specifiers past the limit instead of asking", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "public", "a.svg"), "<svg/>\n");
+    const deep = join(base, ...Array.from({ length: 5 }, (_, index) => `d${index}`));
+    write(join(deep, "spellings.ts"), `${Array.from({ length: 2000 }, (_, index) => `import "/x${index}/../a.svg";`).join("\n")}\nexport const s = 1;\n`);
+    let asked = 0;
+    const counting = (path: string): boolean => {
+      asked += 1;
+      return existsSync(path);
+    };
+    expect(outwardKnipReferences(base, () => false, counting)).toEqual({ references: [], unread: 0 });
+    expect(asked).toBeLessThanOrEqual(6 * 2);
+
+    const wide = fresh("harvey-knip-refs-");
+    for (let index = 0; index < 1100; index += 1) write(join(wide, "public", `f${index}.svg`), "<svg/>\n");
+    write(join(wide, "src", "many.ts"), `${Array.from({ length: 1100 }, (_, index) => `import "/f${index}.svg";`).join("\n")}\nexport const m = 1;\n`);
+    asked = 0;
+    expect(outwardKnipReferences(wide, () => false, counting).references).toEqual([{ kind: "absolute import", place: "src/many.ts" }]);
+    expect(asked).toBeLessThanOrEqual(1024 * 2 * 2);
+  });
 });
 
 // 396-R1-1: the pattern redactor's cost grows faster than linearly on long token-shaped runs (GitLab #2396), and knip's
@@ -275,7 +298,7 @@ describe("redactedExcerpt (396-R1-1)", () => {
     };
     const text = "eyJ".repeat(350_000);
     const out = redactedExcerpt(text, 2000, counting, [HELD]);
-    expect(seen).toEqual([2000 + EXCERPT_MARGIN]);
+    expect(seen).toEqual([2000 + EXCERPT_MARGIN, 2000 + EXCERPT_MARGIN - HELD.length]);
     expect(out).toBe("[the rest withheld: it runs on past the part Harvey redacts]");
   });
 
@@ -293,7 +316,7 @@ describe("redactedExcerpt (396-R1-1)", () => {
       seen.push(window.length);
       return window;
     }, [long]);
-    expect(seen).toEqual([10 + long.length + 1]);
+    expect(seen).toEqual([10 + long.length + 1, 11]);
   });
 
   // 396-S2-1: an earlier redaction shortens the window, so the start of a held value the window's end cut moved before
@@ -313,6 +336,26 @@ describe("redactedExcerpt (396-R1-1)", () => {
       for (const word of phrase.split(" ")) expect(out).not.toContain(word);
       expect(out).toContain("[the rest withheld: it runs on past the part Harvey redacts]");
     }
+  });
+
+  // 396-S3-1: a shorter held value inside the cut-off part of a longer one grows on redaction, so a bound on the
+  // redacted length let the longer value's first words through.
+  it("keeps no word of a held value cut by the window's end when a shorter held value inside it grows on redaction", () => {
+    const L = "alpha bravo postgres postgres postgres postgres postgres postgres omega";
+    const held = [L, "postgres"];
+    const redact = (window: string): string => redactConfiguredSecrets(redactSecrets(window), held);
+    const jwt = `eyJ${"a".repeat(1400)}.${"b".repeat(1400)}.${"c".repeat(1400)}`;
+    const head = `e ${jwt} `;
+    for (const cutOff of [1, 2, 3, 6, 30]) {
+      const start = 300 + EXCERPT_MARGIN + cutOff - L.length;
+      const gap = start - head.length;
+      const text = `${head}${"z ".repeat(Math.floor(gap / 2))}${" ".repeat(gap % 2)}${L} tail more text`;
+      expect(text.indexOf(L)).toBe(start);
+      const out = redactedExcerpt(text, 300, redact, held);
+      expect(out, `cut ${cutOff} before its end`).not.toContain("alpha");
+      expect(out, `cut ${cutOff} before its end`).not.toContain("bravo");
+    }
+    expect(redactedExcerpt("a ".repeat(5000), 300, redact, held)).toHaveLength(300);
   });
 });
 
@@ -353,7 +396,7 @@ describe("verifiedKnipReport (396-R1-2)", () => {
       return name;
     });
     expect(calls).not.toContain("eyJ".repeat(1000));
-    expect(JSON.stringify(report)).toContain("[a name of 3000 characters that the cited file does not hold, withheld]");
+    expect(JSON.stringify(report)).toContain("[a name of 3000 characters, withheld]");
   });
 
   // 396-R2-1: every name was searched for in a cited file of up to 2 MiB, with nothing bounding how many names a forged
@@ -379,6 +422,17 @@ describe("verifiedKnipReport (396-R1-2)", () => {
       }, (path) => path === "big.ts" || path === "package.json", (path) => bigText(path) ?? text(path), redact);
       expect(dropped).toBe(0);
       expect(report.issues).toEqual([{ file: "big.ts", exports: unchanged }, { file: "package.json", dependencies: [{ name: "postgres" }] }]);
+    });
+
+    // 396-R2-1: a search costs the file's length times the name's, and the limit counted only the file. A name over
+    // the name limit is withheld without a search, so none is charged against the limit and the file is never asked.
+    it("withholds a name over the name limit without searching the cited file for it", () => {
+      const long = `${"y".repeat(599)}q`;
+      const holding = `${big}${long}`;
+      const longNames = Array.from({ length: searches + 8 }, () => ({ name: long }));
+      const { report, dropped } = verifiedKnipReport({ files: [], issues: [{ file: "big.ts", exports: longNames }] }, (path) => path === "big.ts", () => holding, (name) => name);
+      expect(dropped).toBe(0);
+      expect(report.issues).toEqual([{ file: "big.ts", exports: longNames.map(() => ({ name: "[a name of 600 characters, withheld]" })) }]);
     });
   });
 });
