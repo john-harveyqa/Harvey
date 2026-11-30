@@ -49,7 +49,7 @@ import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
-import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
+import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
@@ -225,10 +225,11 @@ function isTimeout(err: unknown): boolean {
 // GitLab #2371 (operator ruling 2026-11-29: redact and disclose): the client's configuration code runs inside knip and
 // can read other programs' command lines on this machine, so anything knip prints may hold a credential this process
 // holds. Every text knip can put in a client row or the operator's log is redacted, by pattern and by every credential
-// value this process holds, before it is cut. Once !393 moves heldCredentials() into src/secret-redact.ts, this list
-// is that function's.
-const heldCredentials = environmentCredentialValues(process.env);
-const redactHeld = (text: string): string => redactSecrets(text, heldCredentials);
+// value this process holds (heldCredentials, GitLab #2367), before it is cut. The pattern rules read the text as printed
+// and the held values are hidden after them, as safeNativeDiagnostic does (review 393-S1-1): hidden first, a held value
+// that is a credential's anchor (`password`, `Bearer `) took the anchor away and the secret after it printed.
+const held = heldCredentials();
+const redactHeld = (text: string): string => redactConfiguredSecrets(redactSecrets(text), held);
 
 /** `value` with every string in it, object keys included, passed through redactHeld (GitLab #2371). */
 function redactHeldStrings<T>(value: T): T {

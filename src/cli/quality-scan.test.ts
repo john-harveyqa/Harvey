@@ -2570,6 +2570,24 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
     }
   }, 240_000);
 
+  // Review 393-S1-1 (GitLab #2367): a held value that is a common word is a pattern rule's anchor. The environment holds
+  // DB_PASSWORD=password; hiding held values before the pattern rules turned `password=<secret>` into
+  // `[REDACTED]=<secret>`, which no rule matches, and the secret printed. The pattern rules run first.
+  it("keeps a secret after a held common word hidden, from every client row and the operator's log, sandboxed and not", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2371-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "anchor", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "vitest.config.mjs", 'throw new Error("ZQANCHOR password=zq9AnchorSecret77");\n');
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      if (env === process.env && !sandboxed) continue;
+      const { findings, log } = await probeScan(repo, fixture, [...extra], { ...env, DB_PASSWORD: "password" });
+      expect(log).toContain("ZQANCHOR");
+      for (const text of [`${JSON.stringify(findings)}\n${rendered(findings)}`, log]) expect(text).not.toContain("zq9AnchorSecret77");
+    }
+  }, 240_000);
+
   it("runs no client configuration where no sandbox exists and the checkout is not vouched for, and says why", async () => {
     const { fixture, repo, marker } = await probeFixture();
     const { findings, text } = await probeScan(repo, fixture, [], UNSANDBOXED);
