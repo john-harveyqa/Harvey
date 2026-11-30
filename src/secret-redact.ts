@@ -1247,7 +1247,7 @@ export function heldCredentials(): string[] {
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into
 // persisted artifacts and the client-rendered report; client test output can carry credentials,
 // including a held one of no recognisable shape that only its value finds (GitLab #2367). The
-// whole text is redacted before the cut, so the cut cannot split a value into halves neither matches.
+// whole text is redacted before the cut, so a value the cut would split is still found whole.
 export function safeNativeDiagnostic(value: string): string {
   return redactSecrets(value, heldCredentials()).slice(0, 4_096);
 }
