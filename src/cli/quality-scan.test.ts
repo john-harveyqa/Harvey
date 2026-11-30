@@ -2370,6 +2370,8 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     const open = await scan(repo, fixture, watch.preload);
     expect(watch.reads()).toContain(join(sibling, "importer.ts"));
     expect(open.findings.some((finding) => finding.title === "Unused file: src/lib.ts")).toBe(false);
+    // The export the outside file imports is still reported: knip counts the file as reached, not the export as used.
+    expect(open.findings.find((finding) => finding.title === "Unused exports in src/lib.ts")?.evidence).toContain("lib");
     expect(open.findings.some((finding) => ["M5-00", "M5-98"].includes(finding.id))).toBe(false);
     expect(open.findings.find((finding) => finding.id === "M5-SCOPE-00")?.evidence).toContain(sentence);
     if (detectKnipSandbox().kind !== "seatbelt") return;
