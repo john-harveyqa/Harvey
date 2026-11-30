@@ -149,6 +149,12 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   // MEASURED 2026-11-28 (git grep over the light-suite tests): no Python program a test starts runs Node, so this
   // tracer has no descendant to reach through it.
   const isPython = (command) => /^python(?:[23](?:\.\d+)*)?$/.test(path.basename(command));
+  // GitLab #2424: the same rule for a git child, by the program started (`git` or a path ending in `/git`). The
+  // launcher in src/client-git.ts builds git's whole environment and its test asserts the exact names, so NODE_OPTIONS
+  // added here turned main red in the traced run only. What is lost: a fake `git` written in Node that a test puts on
+  // PATH is not traced. That is acceptable because the git a test starts is the real one, which runs no Node, and a fake
+  // written in Node can be started as `node <script>`, which stays traced.
+  const isGit = (command) => path.basename(command) === "git";
 
   function cwdOf(options) {
     const cwd = options && typeof options === "object" ? toPathString(options.cwd) : null;
@@ -235,7 +241,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
    * first argument (`--import=<this module>?out=..&root=..&test=..`) and its environment untouched:
    * the environment-hygiene tests assert the exact variable names a child receives, and Node reads
    * its own options from argv before the program sees `process.argv`. `fork` has no argv slot for
-   * Node options, so it gets `execArgv`. A Python interpreter keeps its environment too (isPython). Every other
+   * Node options, so it gets `execArgv`. A Python interpreter or git keeps its environment too (isPython, isGit). Every other
    * launcher gets NODE_OPTIONS in its environment.
    */
   const traced = (shape, callArgs) => {
@@ -258,7 +264,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
       const injected = [tracerImport(testFile), ...args];
       if (Array.isArray(next[1])) next[1] = injected; else next.splice(1, 0, injected);
       if (!Array.isArray(callArgs[1])) at += 1;
-    } else if (!isPython(command)) options.env = childEnv(options.env);
+    } else if (!isPython(command) && !isGit(command)) options.env = childEnv(options.env);
     next[at] = options;
     recordChild(file, args, options);
     return next;
