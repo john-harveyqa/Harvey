@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
+import { readFileInside, RefusedTargetFileError } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
@@ -284,6 +285,67 @@ function readJscpdConfig(dir: string): Record<string, unknown> {
   return { ...packageConfig, ...fileConfig };
 }
 
+// GitLab #2315: jscpd 4.3.0's own .gitignore handling reads more than the target. @jscpd/finder (collectGitignorePatterns)
+// walks from the scan root up to the first folder holding `.git` and applies every `.gitignore` on the way, then applies
+// the file `git config --global core.excludesFile` names for the operator. MEASURED on main 933480f09 through runJscpd:
+// two identical files measured 50%; with a global excludes file naming one of them, or a `.gitignore` naming one in the
+// target's parent folder, 0% over one file. So jscpd's own handling is turned off (`gitignore: false`), and the target's
+// own rules are handed to it as ignore entries: its `.gitignore`, converted as jscpd's src/init/ignore.ts converts the
+// one in its cwd, and its `.git/info/exclude`, converted as @jscpd/finder converts a repository's. Those are the two
+// sets jscpd applied for a target at a repository root, so such a target measures as it did before.
+
+// jscpd 4.3.0's convertGitignorePatternToGlob, for a trimmed line that is not a comment.
+function gitignoreGlobs(line: string): string[] {
+  if (line.startsWith("!")) return gitignoreGlobs(line.slice(1)).map((glob) => `!${glob}`);
+  const rooted = line.startsWith("/");
+  let pattern = rooted ? line.slice(1) : line;
+  if (pattern.endsWith("/")) pattern = pattern.slice(0, -1);
+  if (rooted || pattern.startsWith("**/")) return [pattern, `${pattern}/**`];
+  if (pattern.includes("/")) return [pattern, `${pattern}/**`, `**/${pattern}`, `**/${pattern}/**`];
+  return [`**/${pattern}`, `**/${pattern}/**`];
+}
+
+// @jscpd/finder 4.3.0's gitignoreLineToGlobs, for a line of the repository root `base`'s .git/info/exclude.
+function excludeGlobs(line: string, base: string): string[] {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#")) return [];
+  if (trimmed.startsWith("!")) return excludeGlobs(trimmed.slice(1), base).map((glob) => `!${glob}`);
+  const rooted = trimmed.startsWith("/");
+  let pattern = rooted ? trimmed.slice(1) : trimmed;
+  if (pattern.endsWith("/")) pattern = pattern.slice(0, -1);
+  if (!rooted && !pattern.includes("/")) return [`**/${pattern}`, `**/${pattern}/**`];
+  const glob = `${base.replace(/\\/g, "/")}/${pattern}`;
+  return [glob, `${glob}/**`];
+}
+
+/** The target's own ignore rules as jscpd would have applied them, read only from inside the target. */
+function targetIgnoreRules(scanDir: string): string[] {
+  const read = (file: string): string => {
+    const path = join(scanDir, file);
+    if (!existsSync(path)) return "";
+    try {
+      return readFileInside(scanDir, path);
+    } catch (err) {
+      if (err instanceof RefusedTargetFileError) throw new JscpdConfigRefusal(`the project's ${file} is not a regular file inside the scanned folder, so the duplication pass was not run; replace it with a regular file or remove it`);
+      throw err;
+    }
+  };
+  const gitignoreLines = read(".gitignore").split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  return [
+    ...gitignoreLines.flatMap(gitignoreGlobs),
+    ...read(".git/info/exclude").split("\n").flatMap((line) => excludeGlobs(line, scanDir)),
+  ];
+}
+
+// jscpd resolves a relative ignore entry of its configuration file against the file's folder and writes the result back
+// relative to its cwd (the target). A rule written from the configuration's folder to the target therefore reaches
+// fast-glob as the conversion wrote it. Joined as text, not with path.join: a backslash in a .gitignore line escapes a
+// glob character and stays one.
+function ruleThroughConfig(configDir: string, targetDir: string, glob: string): string {
+  if (isAbsolute(glob) || glob.startsWith("**/")) return glob;
+  return `${relative(configDir, targetDir)}/${glob}`;
+}
+
 /** jscpd's report, and the client's jscpd settings this run did not apply, for the deliverable to name (GitLab #2316). */
 export type JscpdRun = JscpdReport & { settingsNotApplied: readonly string[] };
 
@@ -303,10 +365,13 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     const targetIgnore = configuredIgnore as string[] | undefined ?? [];
     targetIgnore.forEach(refuseUnusableClientIgnore);
     const { honoured, notApplied } = jscpdClientSettings(targetConfig);
+    // The client's own `gitignore: false` still turns the target's rules off, as it did in jscpd.
+    const targetRules = honoured.gitignore === false ? [] : targetIgnoreRules(scanDir);
     const configPath = join(outDir, "jscpd.harvey.json");
     writeFileSync(configPath, JSON.stringify({
       ...honoured,
       ...JSCPD_HARVEY_VALUES,
+      gitignore: false,
       // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
       // temporary report directory, so a target-relative entry is anchored at the scan directory
       // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
@@ -315,6 +380,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       ignore: [...new Set([
         ...targetIgnore.map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
         ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
+        ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
       ])],
     }));
     // --threshold 100 overrides any client .jscpd.json so the scan never exits
@@ -392,7 +458,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
 /**
  * Files jscpd itself reads from the scan root and every directory it walks, as rules: a link out of the target under one
  * of these names would change which client files are compared, so the inventory's source-alias gap for it must keep M4
- * ungraded (GitLab #2254, 361-R1-1). `.gitignore` is read by jscpd 4.3.0 by default (@jscpd/finder).
+ * ungraded (GitLab #2254, 361-R1-1). The target's `.gitignore` is read for jscpd by runJscpd (GitLab #2315).
  */
 export function isJscpdRuleFile(path: string): boolean {
   return [".gitignore", ".jscpdignore", ".jscpd.json"].includes(path.split("/").at(-1) ?? path);

@@ -3,6 +3,7 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
+import { cloneEvidence, quoteCodeClone } from "./clone-evidence.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 
@@ -403,10 +404,10 @@ export function jscpdToFindings(report: JscpdReport): Finding[] {
       (touchesSecurityPath(dup.firstFile.name) && !isTestPath(dup.firstFile.name)) ||
       (touchesSecurityPath(dup.secondFile.name) && !isTestPath(dup.secondFile.name));
     const severity = securityPath ? elevateForSecurityPath(severityForClone(dup.lines)) : severityForClone(dup.lines);
-    const fragment =
-      dup.fragment.length > FRAGMENT_PREVIEW_LEN
-        ? `${dup.fragment.slice(0, FRAGMENT_PREVIEW_LEN)}…`
-        : dup.fragment;
+    // GitLab #2330: redacted whole and before the cut, so a value the cut would shorten is still recognised. MEASURED on
+    // main 933480f09: a cloned `password: <value>` YAML line printed in quality-scan's findings, the rendered report and
+    // the SARIF.
+    const evidence = cloneEvidence(dup, quoteCodeClone(dup.fragment, dup.format), FRAGMENT_PREVIEW_LEN);
     // #1095: same-file clones are scored on the same terms; only the wording differs, because
     // "extract into a shared module" is the wrong instruction for two copies inside one file and
     // because the in-file case needs its discovery problem said out loud.
@@ -432,7 +433,7 @@ export function jscpdToFindings(report: JscpdReport): Finding[] {
         ? `${dup.firstFile.name}:${dup.firstFile.start}-${dup.firstFile.end} ↔ :${dup.secondFile.start}-${dup.secondFile.end}`
         : `${dup.firstFile.name}:${dup.firstFile.start}-${dup.firstFile.end} ↔ ${dup.secondFile.name}:${dup.secondFile.start}-${dup.secondFile.end}`,
       status: "Open",
-      evidence: fragment.replace(/\n/g, " / "),
+      evidence,
       impact: securityPath
         ? `${baseImpact} This duplicated block sits in an auth/guard/security path — if one copy is patched for a security issue, confirm the other copy(ies) were too (cross-check against the M1 authorization review).`
         : baseImpact,

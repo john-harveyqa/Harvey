@@ -17,6 +17,7 @@ import type { Finding } from "../findings.js";
 import { digestObservedPaths, readCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { readRecursiveSafe } from "../fs-walk.js";
+import { toSarif } from "../sarif.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import { detectKnipSandbox } from "../scan/knip-sandbox.js";
@@ -1828,6 +1829,64 @@ describe("quality-scan CLI — jscpd is not poisoned by an unrelated CWD's .giti
     // that's the exact symptom this test guards against regressing to.
     expect(findings.find((f) => f.id === "M4-99")).toBeUndefined();
   }, 30000);
+});
+
+// GitLab #2315: jscpd applied the operator's global git excludes file and every .gitignore above the target. MEASURED on
+// main 933480f09: either one naming a copy took the clone out of M4 (0%, one file compared).
+describe("quality-scan CLI — the M4 measure does not depend on the operator's git configuration or folders above the target (#2315)", () => {
+  it("reports the clone whatever the operator's global excludes and an ancestor .gitignore list", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2315-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "upload", "target");
+    write(repo, "package.json", JSON.stringify({ name: "m4-2315", private: true }));
+    write(repo, "src/a.ts", CLONED_BLOCK);
+    write(repo, "src/b.ts", CLONED_BLOCK);
+    writeFileSync(join(fixture, "upload", ".gitignore"), "b.ts\n");
+    writeFileSync(join(fixture, "operator-excludes"), "a.ts\n");
+    writeFileSync(join(fixture, "operator-gitconfig"), `[core]\n\texcludesFile = ${join(fixture, "operator-excludes")}\n`);
+    const findings = await runCli(repo, ["--timeout", "60"], undefined, { ...process.env, GIT_CONFIG_GLOBAL: join(fixture, "operator-gitconfig") });
+    expect(findings.find((f) => f.id === "M4-99")).toBeUndefined();
+    expect(findings.some((f) => f.title === "Duplicated code: src/a.ts ↔ src/b.ts" || f.title === "Duplicated code: src/b.ts ↔ src/a.ts")).toBe(true);
+  }, 120_000);
+});
+
+// GitLab #2330: a clone finding quoted the cloned block verbatim. MEASURED on main 933480f09: two identical YAML files
+// holding the made-up line below gave M4-01 quoting it, and it printed in the rendered report and the SARIF. Operator
+// ruling 2026-11-29 on !383: code clones keep a preview with credential-named literals blanked; other formats quote no text.
+describe("quality-scan CLI — clone evidence carries no credential from a cloned configuration file (#2330)", () => {
+  it("quotes no text from data, markup and TypeScript clones, and blanks credential-named literals in a Python clone", async () => {
+    const MARKER = "FAKEMARKERpw0x7Q9z";
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2330-"));
+    dirs.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "m4-2330", private: true }));
+    write(repo, "src/index.ts", "export function main(): number {\n  return 1;\n}\n");
+    const rows = Array.from({ length: 40 }, (_, i) => i);
+    const yaml = ["database:", "  host: db.internal.example", `  password: ${MARKER}`, "  passphrase: MKPHRASE", ...rows.map((i) => `  setting_${i}: neighbour_${i}`)].join("\n");
+    write(repo, "config/a.yaml", `${yaml}\n`);
+    write(repo, "config/b.yaml", `${yaml}\n`);
+    const xml = ["<config>", '  <add key="ClientSecret" value="MKADD"/>', ...rows.map((i) => `  <setting id="s${i}">neighbour_${i}</setting>`), "</config>"].join("\n");
+    write(repo, "web/a.xml", `${xml}\n`);
+    write(repo, "web/b.xml", `${xml}\n`);
+    const tail = rows.map((i) => `other.${i}=neighbour_${i}`).join("\n");
+    write(repo, "keyless/staging.properties", `staging.db.password=MKKEYLESS9\n${tail}\n`);
+    write(repo, "keyless/prod.properties", `prod.db.password=MKKEYLESS9\n${tail}\n`);
+    const code = ['export const signingKey = "MKCODEKEY";', ...rows.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    write(repo, "src/a.ts", `${code}\n`);
+    write(repo, "src/b.ts", `${code}\n`);
+    // Python: a code format a finding still quotes. TypeScript above is not one since ruling 5 on GitLab #2330.
+    const python = ['signing_key = "MKCODEPY"', ...rows.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
+    write(repo, "lib/a.py", `${python}\n`);
+    write(repo, "lib/b.py", `${python}\n`);
+    const findings = await runCli(repo, ["--timeout", "60"]);
+    const clone = (prefix: string) => findings.find((f) => f.title.startsWith(`Duplicated code: ${prefix}`));
+    for (const prefix of ["config/", "web/", "keyless/"]) expect(clone(prefix)?.evidence).toMatch(/^The cloned text is not quoted for this kind of file \(format: (yaml|markup|properties)\)\./);
+    expect(clone("src/")?.evidence).toMatch(/^The cloned text is not quoted \(format: typescript\): this is JavaScript-family source code, in which a `\/` starts either a division or a regular expression, and this report has no sure way to tell strings from code in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over \d+ lines \(\d+ tokens\)\.$/);
+    expect(clone("lib/")?.evidence).toMatch(/^signing_key = \[REDACTED\] \/ neighbour_0 = compute\(0, "neighbour_0"\)/);
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+    for (const document of documents) {
+      for (const value of [MARKER, "MKPHRASE", "MKADD", "MKKEYLESS9", "MKCODEKEY", "MKCODEPY", "setting_7", "other.7", "neighbour30"]) expect(document).not.toContain(value);
+    }
+  }, 120_000);
 });
 
 // #1050: briefs/audit-modules.md names unused DEPENDENCIES as part of M5's dead-code output. knip
