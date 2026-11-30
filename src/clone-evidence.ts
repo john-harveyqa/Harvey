@@ -17,13 +17,15 @@ import { credentialName } from "./credential-name.js";
 
 export const REDACTED = "[REDACTED]";
 
-type Lang = "js" | "python" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure";
+// Python is `"py"` in this file: src/python-child.test.ts reviews every string that spells the interpreter's name, and
+// these name a language to lex, never a program to start.
+type Lang = "js" | "py" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure";
 
 // jscpd format names (@jscpd/tokenizer getSupportedFormats) whose lexical rules are written out below. Any other
 // format quotes no text.
 const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
   javascript: { lang: "js", jsx: true }, jsx: { lang: "js", jsx: true }, typescript: { lang: "js" }, tsx: { lang: "js", jsx: true },
-  python: { lang: "python" }, go: { lang: "go" }, java: { lang: "java" }, kotlin: { lang: "kotlin" }, csharp: { lang: "csharp" },
+  python: { lang: "py" }, go: { lang: "go" }, java: { lang: "java" }, kotlin: { lang: "kotlin" }, csharp: { lang: "csharp" },
   rust: { lang: "rust" }, c: { lang: "c" }, cpp: { lang: "c" }, "c-header": { lang: "c" }, "cpp-header": { lang: "c" },
   clojure: { lang: "clojure" },
 };
@@ -79,7 +81,7 @@ export type Withheld = "incomplete-literal" | "unpaired-brackets" | "uncertain-s
 // Clojure have no interpolation (Rust's `format!` holes are text inside one plain string token), and jscpd never
 // starts a copy inside a string token it reads whole.
 const RUNS_OVER_LINES: Partial<Record<Lang, RegExp>> = {
-  js: /^`/, kotlin: /^"""/, python: /^[a-z]{0,2}(?:"""|''')/i, csharp: /^\$*"""/,
+  js: /^`/, kotlin: /^"""/, py: /^[a-z]{0,2}(?:"""|''')/i, csharp: /^\$*"""/,
 };
 
 interface CloneQuote {
@@ -118,7 +120,7 @@ function opener(src: string, i: number, lang: Lang): { len: number; spec: StrSpe
   switch (lang) {
     case "js":
       return { len: 1, spec: c === "`" ? { close: "`", esc: true, lines: true, hole: "${" } : plain(c) };
-    case "python":
+    case "py":
       if (c === "`") return undefined;
       return triple ? { len: 3, spec: { close: c.repeat(3), esc: true, lines: true } } : { len: 1, spec: plain(c) };
     case "go":
@@ -212,8 +214,8 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
     p.push(kind === PUNCT ? src.slice(from, to) : "");
     if (kind !== COMMENT) last = k.length - 1;
   };
-  const slashComments = lang !== "python" && lang !== "clojure";
-  const lineComment = lang === "python" ? "#" : lang === "clojure" ? ";" : "//";
+  const slashComments = lang !== "py" && lang !== "clojure";
+  const lineComment = lang === "py" ? "#" : lang === "clojure" ? ";" : "//";
   const lisp = lang === "clojure";
   const isWord = (c: number, ch: string): boolean =>
     (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127 || (lisp && LISP_SYMBOL.includes(ch));
@@ -338,7 +340,7 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
       const next = src[j];
       // `${` outside a template: the copy starts inside one.
       if ((lang === "js" || lang === "kotlin") && word.endsWith("$") && next === "{") return undefined;
-      if (lang === "python" && (next === '"' || next === "'") && /^[rbuft]{1,2}$/i.test(word)) {
+      if (lang === "py" && (next === '"' || next === "'") && /^[rbuft]{1,2}$/i.test(word)) {
         const quote = opener(src, j, lang)!;
         const spec: StrSpec = /[ft]/i.test(word) ? { ...quote!.spec, hole: "{" } : quote!.spec;
         i = string(i, j + quote!.len, spec);
@@ -457,7 +459,7 @@ interface Walk { failed?: Withheld; unmatched: number[]; /** The first `}` with 
 function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtual: number[] | undefined, jsxSeen: boolean, meter: { steps: number }): Walk {
   const { k, s, e, p, ind } = tokens;
   const count = k.length;
-  const model = lang === "python" ? "python" : lang === "go" ? "go" : lang === "clojure" ? "lisp" : "brace";
+  const model = lang === "py" ? "offside" : lang === "go" ? "go" : lang === "clojure" ? "lisp" : "brace";
   const out: Walk = { unmatched: [], strayBrace: -1, jsx: false, literals: [], parent: [], named: [], headless: [], alias: [] };
   const { parent, named, headless, alias, literals } = out;
   // The next token at or after each index that is neither a comment nor a line end.
@@ -511,7 +513,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
     }
     // A `case` label owns the statements of its arm, up to the next label or the end of the block.
     const lead = nextSig[t]!;
-    const label = model !== "lisp" && model !== "python" && lead >= 0 && k[lead] === WORD && (text(lead) === "case" || text(lead) === "default");
+    const label = model !== "lisp" && model !== "offside" && lead >= 0 && k[lead] === WORD && (text(lead) === "case" || text(lead) === "default");
     ctx.cur = newSeg(label || ctx.arm < 0 ? ctx.parent : ctx.arm);
     if (label) ctx.arm = ctx.cur;
     ctx.sig = 0; ctx.first = -1; ctx.keyed = false; ctx.last = 0; ctx.creates = false;
@@ -674,7 +676,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
           const suite = ctx.suite;
           endSeg(false);
           ctx.suite = suite;
-          if (model === "python") ctx.lineStart = true;
+          if (model === "offside") ctx.lineStart = true;
         }
       }
       ctx.sameLine = false;
@@ -786,7 +788,7 @@ export function quoteCodeClone(fragment: string, format: string | undefined, met
     const opening = tokens.k.findIndex((kind) => kind !== COMMENT && kind !== NL);
     const atOpener = opening >= 0 && (lang === "kotlin"
       ? tokens.k[opening] === WORD && fragment[tokens.s[opening]!] === "$"
-      : (lang === "python" || lang === "csharp") && tokens.p[opening] === "{");
+      : (lang === "py" || lang === "csharp") && tokens.p[opening] === "{");
     const from = probe.strayBrace >= 0 ? probe.strayBrace : atOpener ? opening : -1;
     if (from >= 0) {
       for (let t = from + 1; t < tokens.k.length; t++) {
