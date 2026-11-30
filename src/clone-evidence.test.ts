@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { quoteCodeClone } from "./clone-evidence.js";
+import { cloneEvidence, quoteCodeClone, readCodeClone } from "./clone-evidence.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
 // GitLab #2330, the quoted text of an M4 code clone (383-S3-1, 383-R4-1). Every row goes through jscpdToFindings, the
@@ -10,12 +10,24 @@ const NOTE_NAMED = "(Hidden as [REDACTED] in this quote: each string, number and
 const NOTE_HEADLESS = "(Hidden as [REDACTED] in this quote: each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text.)";
 const NOTE_BOTH = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential; and each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text.)";
 
-function evidenceOf(format: string, fragment: string): string {
+/** The evidence a finding carries for one clone, through jscpdToFindings as both CLIs build it. */
+function findingOf(format: string, fragment: string): string {
   const [finding] = jscpdToFindings({
     statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 } },
     duplicates: [{ format, lines: 12, tokens: 90, fragment, firstFile: { name: "a.x", start: 1, end: 12 }, secondFile: { name: "b.x", start: 1, end: 12 } }],
   });
   return finding!.evidence;
+}
+
+// GitLab #2330, ruling 5: a finding no longer quotes the JavaScript family (javascript, jsx, tsx, typescript), and the
+// rule that reads those formats is kept for GitLab #2400. The rows below that name one of them therefore read what the
+// RULE answers (readCodeClone, composed into evidence by cloneEvidence exactly as a finding composes it), not what a
+// finding shows; the tests on findingOf say what a finding shows. Every other format goes through the finding.
+const KEPT_FOR_2400 = new Set(["javascript", "jsx", "tsx", "typescript"]);
+function evidenceOf(format: string, fragment: string): string {
+  if (!KEPT_FOR_2400.has(format)) return findingOf(format, fragment);
+  const dup = { format, lines: 12, tokens: 90, firstFile: { name: "a.x" }, secondFile: { name: "b.x" } };
+  return cloneEvidence(dup, readCodeClone(fragment, format), 240);
 }
 
 const V = "q7Zx9LmP2vR8tY4wK6nB3cD5fG1hJ0sA";
@@ -341,7 +353,7 @@ function gridCases(): GridCase[] {
   return cases;
 }
 
-const CORPUS_VERBATIM = 12;
+const SLASH_FORMAT = "The cloned text is not quoted (format: typescript): this is JavaScript-family source code, in which a `/` starts either a division or a regular expression, and this report has no sure way to tell strings from code in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
 const MARKUP_FORMAT = "The cloned text is not quoted (format: tsx): this is source code in a format that can mix markup with code, and without the lines above the copy this report has no sure way to tell markup text from the strings in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
 
 describe("the reviewers' shapes: a value tied to a credential name is hidden wherever its line breaks (383-S3-1)", () => {
@@ -547,19 +559,21 @@ describe("(e) a credential-named word with no literal in its statement is quoted
     expect(evidenceOf("typescript", fragment)).toBe(fragment.replace(/\n/g, " / "));
   });
 
-  // The floors a later change has to keep, by format since ruling 5 (2026-11-30) withheld the markup formats.
-  // MEASURED on the corpus below: 22 fragments are tsx or javascript and quote no text, by design; the other 26
-  // (typescript, python, go, java, csharp) all keep a preview, and CORPUS_VERBATIM of them have no placeholder. Before
-  // ruling 5 all 48 kept a preview (23 with no placeholder); at b06df5c2 (the line rule) 17 did (14).
-  it("keeps a preview for every corpus fragment in a format that holds no markup, and withholds the markup formats", () => {
+  // The floors a later change has to keep, by format since ruling 5 (2026-11-30) withheld the JavaScript family.
+  // MEASURED on the corpus below: 34 fragments are tsx, javascript or typescript and a finding quotes none of them,
+  // by design; the other 14 (python, go, java, csharp) all keep a preview, 4 of them with no placeholder. Before the
+  // JavaScript family was withheld all 48 kept a preview (23 with no placeholder); at b06df5c2 (the line rule) 17 (14).
+  it("keeps a preview for every corpus fragment outside the JavaScript family, and withholds that family by format", () => {
     expect(AUTH_FLOW_CORPUS.length).toBe(48);
-    const markup = AUTH_FLOW_CORPUS.filter(([format]) => format === "tsx" || format === "jsx" || format === "javascript");
-    const code = AUTH_FLOW_CORPUS.filter(([format]) => format !== "tsx" && format !== "jsx" && format !== "javascript");
-    expect([markup.length, code.length]).toEqual([22, 26]);
-    for (const [format, fragment] of markup) expect(evidenceOf(format, fragment)).toBe(MARKUP_FORMAT.replace("tsx", format));
-    const quoted = code.map(([format, fragment]) => evidenceOf(format, fragment));
+    const family = AUTH_FLOW_CORPUS.filter(([format]) => KEPT_FOR_2400.has(format));
+    const code = AUTH_FLOW_CORPUS.filter(([format]) => !KEPT_FOR_2400.has(format));
+    expect([family.length, code.length]).toEqual([34, 14]);
+    for (const [format, fragment] of family) expect(findingOf(format, fragment)).toBe(format === "typescript" ? SLASH_FORMAT : MARKUP_FORMAT.replace("tsx", format));
+    const quoted = code.map(([format, fragment]) => findingOf(format, fragment));
     expect(quoted.filter((evidence) => WITHHELD.test(evidence))).toEqual([]);
-    expect(quoted.filter((evidence) => !evidence.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(CORPUS_VERBATIM);
+    expect(quoted.filter((evidence) => !evidence.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(4);
+    // The rule kept for GitLab #2400 still gives every JavaScript-family fragment a preview.
+    expect(family.map(([format, fragment]) => evidenceOf(format, fragment)).filter((evidence) => WITHHELD.test(evidence))).toEqual([]);
   });
 });
 
@@ -706,9 +720,27 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
     ["javascript", `const signingKey = "${V}";\nconst neighbour_7 = 1;`],
     ["javascript", `module.exports = { render: () => <p>don't share {mask('${V}')} if you can't</p> };`],
   ])("a %s copy quotes no text: %j", (format, fragment) => {
-    expect(evidenceOf(format, fragment)).toBe(MARKUP_FORMAT.replace("tsx", format));
+    expect(findingOf(format, fragment)).toBe(MARKUP_FORMAT.replace("tsx", format));
   });
-  it("still quotes typescript, whose files hold no markup, with the value hidden", () => {
+  // 383-S8-1: the three rows of the round-8 probe that still printed the value at aa35dd66a, where typescript was
+  // quoted. A reserved-word property cut off from its `.` by a comment or a line end, and a regular expression that
+  // opens a `for await` body, were each read the wrong way; the copy ends inside a template whose first words hold
+  // punctuation, which the end-of-copy backstop did not count. Ruling 5: no further patch, typescript quotes no text.
+  const probeTail = `\nconst f0 = 0;\nconst f1 = 1;\nconst f2 = 2;\nconst f3 = 3;\nconst f4 = 4;\nconst f5 = 5;\nconst note = \`see: docs, `;
+  it.each([
+    ["dotCommentKeyword", `const r = obj./* x */in / total; const signingKey = \`/${V}\`;${probeTail}`],
+    ["dotNlKeywordPunct", `const r = obj.\n  in / total; const signingKey = \`/${V}\`;${probeTail}`],
+    ["forAwaitRegex", `for await (const l of lines) /\`/.test(l) && n++;\nconst signingKey = \`${V}\`;${probeTail}`],
+    ["an ordinary declaration", `const signingKey = "${V}";\nconst neighbour_7 = 1;`],
+  ])("a typescript copy quotes no text: %s", (_label, fragment) => {
+    expect(findingOf("typescript", fragment)).toBe(SLASH_FORMAT);
+  });
+  it("gives a format name jscpd does not use the data-file sentence, whatever it resembles", () => {
+    for (const format of ["TypeScript", "TSX", "ts", "typescript ", "javascript2"]) {
+      expect(findingOf(format, `const signingKey = "${V}";`)).toMatch(/^The cloned text is not quoted for this kind of file \(/);
+    }
+  });
+  it("the rule kept for GitLab #2400 still reads typescript, with the value hidden", () => {
     expect(evidenceOf("typescript", `const signingKey = "${V}";\nconst neighbour_7 = 1;`)).toBe(`const signingKey = [REDACTED]; / const neighbour_7 = 1; ${NOTE_NAMED}`);
     expect(evidenceOf("typescript", `export const tree = build(AuthProvider, children);`)).toBe(`export const tree = build(AuthProvider, children);`);
   });
@@ -743,7 +775,7 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
 
   it("gives neither sentence to a clone that only starts or ends inside a bracket, and never claims a credential", () => {
     expect(evidenceOf("typescript", `a, b);\n}\nfoo({ c: [1,`)).toBe(`a, b); / } / foo({ c: [1,`);
-    for (const sentence of [INCOMPLETE, UNPAIRED, UNCERTAIN, AT_OPENER, AMBIGUOUS, MARKUP_FORMAT, ENDS]) expect(sentence).not.toMatch(/names a credential/);
+    for (const sentence of [INCOMPLETE, UNPAIRED, UNCERTAIN, AT_OPENER, AMBIGUOUS, MARKUP_FORMAT, SLASH_FORMAT, ENDS]) expect(sentence).not.toMatch(/names a credential/);
   });
 
   // 383-R5-2: source code in a language with no lexer here is told so; only data, markup and unknown formats are told
@@ -810,8 +842,16 @@ describe("the generated grid: names x value shapes x layouts x languages (383-S3
   it("withholds every tsx case with the markup-format sentence: 510 cases, none prints", () => {
     const rows = cases.filter((row) => row.format === "tsx");
     expect(rows.length).toBe(510);
-    for (const row of rows) expect(evidenceOf(row.format, row.fragment)).toBe(MARKUP_FORMAT);
+    for (const row of rows) expect(findingOf(row.format, row.fragment)).toBe(MARKUP_FORMAT);
   });
+
+  it("withholds every typescript case with the JavaScript-family sentence: 510 cases, none prints", () => {
+    const rows = cases.filter((row) => row.format === "typescript");
+    expect(rows.length).toBe(510);
+    for (const row of rows) expect(findingOf(row.format, row.fragment)).toBe(SLASH_FORMAT);
+  });
+
+  // For typescript this row reads the rule kept for GitLab #2400 (see evidenceOf); for the other eight, the finding.
 
   it.each(formats.filter((format) => format !== "tsx"))("%s: no case prints its value, every case keeps a preview unless it starts inside an interpolation, and the neighbouring statement is quoted", (format) => {
     const rows = cases.filter((row) => row.format === format);
@@ -862,7 +902,7 @@ describe("(g) the work grows in step with the input, on text built to make a lex
   it.each(UNITS)("%s: %j repeated after %j", (format, unit, first = "") => {
     const steps = (length: number): number => {
       const meter = { steps: 0 };
-      quoteCodeClone(first + unit.repeat(Math.ceil(length / unit.length)), format, meter);
+      readCodeClone(first + unit.repeat(Math.ceil(length / unit.length)), format, meter);
       return meter.steps;
     };
     const small = steps(60_000), large = steps(120_000);
@@ -873,7 +913,7 @@ describe("(g) the work grows in step with the input, on text built to make a lex
   it("hides a value at the end of a megabyte of nested brackets and quotes", () => {
     const filler = `call(["a", { b: 'c' }], \`d \${e}\`);\n`;
     const fragment = `${filler.repeat(Math.ceil(1_000_000 / filler.length))}const password = "${V}";`;
-    const quote = quoteCodeClone(fragment, "typescript")!;
+    const quote = readCodeClone(fragment, "typescript")!;
     expect(quote.text!.endsWith("const password = [REDACTED];")).toBe(true);
     expect(quote.text!.length).toBe(fragment.length - V.length - 2 + "[REDACTED]".length);
   });

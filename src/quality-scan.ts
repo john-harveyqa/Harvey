@@ -3,10 +3,9 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
-import { isUnreadCodeFormat, quoteCodeClone, REDACTED, type Withheld } from "./clone-evidence.js";
+import { cloneEvidence, quoteCodeClone } from "./clone-evidence.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
-import { redactSecrets } from "./secret-redact.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -390,50 +389,6 @@ function selfFileCloneDisclosureFinding(selfClones: JscpdDuplicate[]): Finding {
   };
 }
 
-// GitLab #2330, operator rulings 2026-11-29 on !383. A clone of code keeps a quoted preview with every credential-named
-// value hidden (src/clone-evidence.ts, which reads statements, not lines), then redactSecrets over the whole text. A
-// clone of any other format (YAML, JSON, INI, properties, XML, HTML, SQL, a format src/clone-evidence.ts does not read,
-// or none) quotes no text: !383's rounds 1 and 2 MEASURED credentials printing through every key/value parser tried
-// (`passphrase:`, a short `password:`, `<password>v</password>`, `<add key="ClientSecret" value="…"/>`, an inline map,
-// a keyless list item). The finding names the two files and line ranges instead. Accepted residual (the operator's
-// ruling): a secret inside an ordinary code string, in a statement that names no credential, is hidden only by
-// redactSecrets.
-// jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
-// data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
-const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
-const NOT_QUOTED_BECAUSE: Record<Withheld, string> = {
-  "incomplete-literal": "a string or comment in the copied text is not complete (the copy starts or ends partway through one, or a quote mark has no partner), so the check that hides credential values had no sure way to tell this copy's strings from its code",
-  "ambiguous-slash": "a `/` in the copied text has no one sure reading where it stands (a division, the start of a regular expression, or part of markup), and the readings differ in where this copy's strings and brackets fall, so the check that hides credential values had no sure way to tell which of them is right",
-  "markup-format": "this is source code in a format that can mix markup with code, and without the lines above the copy this report has no sure way to tell markup text from the strings in it",
-  "markup-quote": "the markup in the copied text holds a quote mark or a backslash that is plain text there and reads as part of a string, so the check that hides credential values had no sure way to tell where this copy's strings begin and end",
-  "ends-at-literal": "the copy ends at the closing mark of a multi-line string, or a few plain words after it, and that mark can as well be the opening mark of a string that runs on below the copy, so the check that hides credential values had no sure way to tell whether the text before it was read in step",
-  "uncertain-start": "the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
-  "uncertain-start-at-opener": "the copy starts at a point where a multi-line string from above it could end, or where the code embedded in one could begin, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
-  "unpaired-brackets": "the brackets in the copied text do not pair up (a closing bracket does not match the bracket open before it), so the check that hides credential values had no sure way to tell where this copy's statements begin and end",
-};
-
-// 383-R4-1: one sentence per reason, each stating only what happened to this clone.
-function notQuotedEvidence(dup: JscpdDuplicate, withheld: Withheld | undefined): string {
-  const kind = /^[a-z0-9][a-z0-9+#.-]{0,29}$/i.test(dup.format ?? "") ? `format: ${dup.format}` : "format not named";
-  // 383-R5-2: source code in a language with no lexer here is not a data file, and is not told it is one.
-  const why = withheld !== undefined
-    ? `The cloned text is not quoted (${kind}): ${NOT_QUOTED_BECAUSE[withheld]}`
-    : isUnreadCodeFormat(dup.format) && !DATA_UNDER_A_CODE_FORMAT.test(dup.firstFile.name) && !DATA_UNDER_A_CODE_FORMAT.test(dup.secondFile.name)
-      ? `The cloned text is not quoted (${kind}): this is source code in a language whose string and comment syntax this report does not read yet, and code is quoted only after the credential values in it have been hidden`
-      : `The cloned text is not quoted for this kind of file (${kind}). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably`;
-  return `${why}, so this finding identifies the clone by its two files and line ranges instead: the copies match over ${dup.lines} lines (${dup.tokens} tokens).`;
-}
-
-// What this pass hid in the quote, said only for the kinds it hid there (383-R2-1: a placeholder with no explanation
-// reads as "a secret was here"). It describes this pass and makes no claim about a placeholder redactSecrets wrote.
-function hiddenNote(named: boolean, headless: boolean): string {
-  const hidden = [
-    ...(named ? ["each string, number and comment in a statement that names a credential"] : []),
-    ...(headless ? ["each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text"] : []),
-  ];
-  return `(Hidden as ${REDACTED} in this quote: ${hidden.join("; and ")}.)`;
-}
-
 // jscpd's json reporter always writes duplicates in discovery order, not
 // worst-first, so re-sort by duplicated lines to surface the worst clusters.
 export function jscpdToFindings(report: JscpdReport): Finding[] {
@@ -452,15 +407,7 @@ export function jscpdToFindings(report: JscpdReport): Finding[] {
     // GitLab #2330: redacted whole and before the cut, so a value the cut would shorten is still recognised. MEASURED on
     // main 933480f09: a cloned `password: <value>` YAML line printed in quality-scan's findings, the rendered report and
     // the SARIF.
-    const quote = DATA_UNDER_A_CODE_FORMAT.test(dup.firstFile.name) || DATA_UNDER_A_CODE_FORMAT.test(dup.secondFile.name) ? undefined : quoteCodeClone(dup.fragment, dup.format);
-    let evidence: string;
-    if (quote?.text === undefined) evidence = notQuotedEvidence(dup, quote?.withheld);
-    else {
-      const redacted = redactSecrets(quote.text);
-      const preview = (redacted.length > FRAGMENT_PREVIEW_LEN ? `${redacted.slice(0, FRAGMENT_PREVIEW_LEN)}…` : redacted).replace(/\n/g, " / ");
-      const shown = (at: number): boolean => at >= 0 && at < FRAGMENT_PREVIEW_LEN && preview.includes(REDACTED);
-      evidence = shown(quote.named) || shown(quote.headless) ? `${preview} ${hiddenNote(shown(quote.named), shown(quote.headless))}` : preview;
-    }
+    const evidence = cloneEvidence(dup, quoteCodeClone(dup.fragment, dup.format), FRAGMENT_PREVIEW_LEN);
     // #1095: same-file clones are scored on the same terms; only the wording differs, because
     // "extract into a shared module" is the wrong instruction for two copies inside one file and
     // because the in-file case needs its discovery problem said out loud.

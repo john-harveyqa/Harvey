@@ -14,8 +14,9 @@
 //
 // Every choice below errs toward a larger statement: merging two statements can only hide more.
 import { credentialName } from "./credential-name.js";
+import { redactSecrets } from "./secret-redact.js";
 
-export const REDACTED = "[REDACTED]";
+const REDACTED = "[REDACTED]";
 
 // Python is `"py"` in this file: src/python-child.test.ts reviews every string that spells the interpreter's name, and
 // these name a language to lex, never a program to start.
@@ -51,7 +52,7 @@ const UNREAD_CODE: ReadonlySet<string> = new Set([
 ]);
 
 /** Whether `format` is source code in a language this module does not read (the clone is then not quoted, and says so). */
-export function isUnreadCodeFormat(format: string | undefined): boolean {
+function isUnreadCodeFormat(format: string | undefined): boolean {
   return format !== undefined && UNREAD_CODE.has(format);
 }
 
@@ -59,9 +60,9 @@ export function isUnreadCodeFormat(format: string | undefined): boolean {
  * Why a code clone is not quoted: a literal or comment that is not complete, brackets that do not pair up, or a start
  * that reads equally well as code and as the inside of a multi-line string.
  */
-export type Withheld =
+type Withheld =
   | "incomplete-literal" | "unpaired-brackets" | "uncertain-start" | "uncertain-start-at-opener" | "ambiguous-slash"
-  | "markup-quote" | "ends-at-literal" | "markup-format";
+  | "markup-quote" | "ends-at-literal" | "markup-format" | "slash-format";
 
 // 383-S3-1, the lexer's state at the first character. The lexer starts in code. A copy can instead start inside an
 // interpolation of a string that runs over lines (MEASURED 2026-11-29: jscpd starts a clone directly after the token
@@ -908,23 +909,38 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   return out;
 }
 
+// GitLab #2330, ruling 5 (2026-11-30): the JavaScript family quotes no text. Three security rounds each found another
+// way to read a `/` wrongly (383-S6-1, 383-S7-1, 383-S8-1: a reserved-word property cut off from its `.` by a comment,
+// a regular expression opening a `for await` body), and markup text in a copy that shows none of its element's tags
+// reads as code. The ruling's answer to a further leak was no further patch. So:
+//   javascript (.js, .mjs, .cjs, .es, .es6), jsx, tsx: a format that can mix markup with code;
+//   typescript (.ts, .mts, .cts): no markup, and a `/` that starts either a division or a regular expression.
+// Nothing below is removed. readCodeClone still reads all four, and its tests still run, because reading a file from
+// its start (GitLab #2400) would settle both questions and give these formats their previews back: drop them from
+// this table.
+const WITHHELD_BY_FORMAT: Readonly<Record<string, Withheld>> = {
+  javascript: "markup-format", jsx: "markup-format", tsx: "markup-format", typescript: "slash-format",
+};
+
 /**
- * The quotable text of a code clone, or undefined when `format` is not a code format this module reads. `meter.steps`
- * counts the work done, so a test can show it grows in step with the input.
+ * What a clone finding may quote of a clone's text: undefined when `format` is not a code format this module reads,
+ * a withheld quote for a format on WITHHELD_BY_FORMAT, and otherwise what the rule answers (readCodeClone).
  */
-export function quoteCodeClone(fragment: string, format: string | undefined, meter: { steps: number } = { steps: 0 }): CloneQuote | undefined {
+export function quoteCodeClone(fragment: string, format: string | undefined): CloneQuote | undefined {
+  if (format === undefined || !Object.hasOwn(FORMATS, format)) return undefined;
+  const byFormat = Object.hasOwn(WITHHELD_BY_FORMAT, format) ? WITHHELD_BY_FORMAT[format] : undefined;
+  return byFormat ? { withheld: byFormat, named: -1, headless: -1 } : readCodeClone(fragment, format);
+}
+
+/**
+ * The rule itself: the quotable text of a code clone in any format with a lexer here, the JavaScript family included
+ * (see WITHHELD_BY_FORMAT for why a finding no longer asks for those). `meter.steps` counts the work done, so a test can
+ * show it grows in step with the input.
+ */
+export function readCodeClone(fragment: string, format: string | undefined, meter: { steps: number } = { steps: 0 }): CloneQuote | undefined {
   if (format === undefined || !Object.hasOwn(FORMATS, format)) return undefined;
   const { lang, jsx } = FORMATS[format]!;
-  // GitLab #2330, ruling 5 (2026-11-30). The formats that can mix markup with code quote no text: `javascript` (.js,
-  // .mjs, .cjs, .es, .es6), `jsx` and `tsx`. Markup text is not code, and a copy made of an element's text with none
-  // of that element's tags in it gives no sign of being markup: a quote mark in it is read as the start of a string,
-  // and after round 9 two measured inputs still printed a value that way. The lexer, the tag and markup-text reading
-  // below and the slash rule all stay: `typescript` (.ts, .mts, .cts, which hold no markup) uses the lexer and the
-  // slash rule, and reading a file from its start (GitLab #2400) would establish where markup begins and give these
-  // three formats their previews back: remove this return and pass `jsx` to the lexer and the walk again.
-  if (jsx) return { withheld: "markup-format", named: -1, headless: -1 };
-  // Past that return no copy holds markup, so the lexer and the walk are told so. GitLab #2400 would pass `jsx` again.
-  const markup = false;
+  const markup = jsx === true;
   const tokens = lex(fragment, lang, markup, meter);
   if (typeof tokens === "string") return { withheld: tokens, named: -1, headless: -1 };
   const probe = walk(fragment, tokens, lang, markup, undefined, false, meter);
@@ -1003,4 +1019,68 @@ export function quoteCodeClone(fragment: string, format: string | undefined, met
   }
   parts.push(fragment.slice(from));
   return { text: parts.join(""), named: firstNamed, headless: firstHeadless };
+}
+
+// GitLab #2330, operator rulings 2026-11-29 on !383. A clone of code keeps a quoted preview with every credential-named
+// value hidden (quoteCodeClone above, which reads statements, not lines), then redactSecrets over the whole text. A
+// clone of any other format (YAML, JSON, INI, properties, XML, HTML, SQL, a format this module does not read,
+// or none) quotes no text: !383's rounds 1 and 2 MEASURED credentials printing through every key/value parser tried
+// (`passphrase:`, a short `password:`, `<password>v</password>`, `<add key="ClientSecret" value="…"/>`, an inline map,
+// a keyless list item). The finding names the two files and line ranges instead. Accepted residual (the operator's
+// ruling): a secret inside an ordinary code string, in a statement that names no credential, is hidden only by
+// redactSecrets.
+// jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
+// data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
+const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
+const NOT_QUOTED_BECAUSE: Record<Withheld, string> = {
+  "incomplete-literal": "a string or comment in the copied text is not complete (the copy starts or ends partway through one, or a quote mark has no partner), so the check that hides credential values had no sure way to tell this copy's strings from its code",
+  "ambiguous-slash": "a `/` in the copied text has no one sure reading where it stands (a division, the start of a regular expression, or part of markup), and the readings differ in where this copy's strings and brackets fall, so the check that hides credential values had no sure way to tell which of them is right",
+  "markup-format": "this is source code in a format that can mix markup with code, and without the lines above the copy this report has no sure way to tell markup text from the strings in it",
+  "slash-format": "this is JavaScript-family source code, in which a `/` starts either a division or a regular expression, and this report has no sure way to tell strings from code in it",
+  "markup-quote": "the markup in the copied text holds a quote mark or a backslash that is plain text there and reads as part of a string, so the check that hides credential values had no sure way to tell where this copy's strings begin and end",
+  "ends-at-literal": "the copy ends at the closing mark of a multi-line string, or a few plain words after it, and that mark can as well be the opening mark of a string that runs on below the copy, so the check that hides credential values had no sure way to tell whether the text before it was read in step",
+  "uncertain-start": "the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
+  "uncertain-start-at-opener": "the copy starts at a point where a multi-line string from above it could end, or where the code embedded in one could begin, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
+  "unpaired-brackets": "the brackets in the copied text do not pair up (a closing bracket does not match the bracket open before it), so the check that hides credential values had no sure way to tell where this copy's statements begin and end",
+};
+
+// 383-R4-1: one sentence per reason, each stating only what happened to this clone.
+function notQuotedEvidence(dup: ClonedCopy, withheld: Withheld | undefined): string {
+  const kind = /^[a-z0-9][a-z0-9+#.-]{0,29}$/i.test(dup.format ?? "") ? `format: ${dup.format}` : "format not named";
+  // 383-R5-2: source code in a language with no lexer here is not a data file, and is not told it is one.
+  const why = withheld !== undefined
+    ? `The cloned text is not quoted (${kind}): ${NOT_QUOTED_BECAUSE[withheld]}`
+    : isUnreadCodeFormat(dup.format) && !DATA_UNDER_A_CODE_FORMAT.test(dup.firstFile.name) && !DATA_UNDER_A_CODE_FORMAT.test(dup.secondFile.name)
+      ? `The cloned text is not quoted (${kind}): this is source code in a language whose string and comment syntax this report does not read yet, and code is quoted only after the credential values in it have been hidden`
+      : `The cloned text is not quoted for this kind of file (${kind}). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably`;
+  return `${why}, so this finding identifies the clone by its two files and line ranges instead: the copies match over ${dup.lines} lines (${dup.tokens} tokens).`;
+}
+
+// What this pass hid in the quote, said only for the kinds it hid there (383-R2-1: a placeholder with no explanation
+// reads as "a secret was here"). It describes this pass and makes no claim about a placeholder redactSecrets wrote.
+function hiddenNote(named: boolean, headless: boolean): string {
+  const hidden = [
+    ...(named ? ["each string, number and comment in a statement that names a credential"] : []),
+    ...(headless ? ["each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text"] : []),
+  ];
+  return `(Hidden as ${REDACTED} in this quote: ${hidden.join("; and ")}.)`;
+}
+
+/** What a clone finding needs of jscpd's record of one clone. */
+interface ClonedCopy { format: string; lines: number; tokens: number; firstFile: { name: string }; secondFile: { name: string } }
+
+/**
+ * The evidence text of a clone finding: the quote with redactSecrets over it, cut to `previewLength` and followed by a
+ * note on what was hidden, or the sentence that says why there is no quote. `quote` is what the rule answered for the
+ * clone's text; undefined means its format is not one this module reads.
+ */
+export function cloneEvidence(dup: ClonedCopy, quote: CloneQuote | undefined, previewLength: number): string {
+  if (quote?.text === undefined || DATA_UNDER_A_CODE_FORMAT.test(dup.firstFile.name) || DATA_UNDER_A_CODE_FORMAT.test(dup.secondFile.name)) {
+    return notQuotedEvidence(dup, DATA_UNDER_A_CODE_FORMAT.test(dup.firstFile.name) || DATA_UNDER_A_CODE_FORMAT.test(dup.secondFile.name) ? undefined : quote?.withheld);
+  }
+  // Redacted whole and before the cut, so a value the cut would shorten is still recognised.
+  const redacted = redactSecrets(quote.text);
+  const preview = (redacted.length > previewLength ? `${redacted.slice(0, previewLength)}…` : redacted).replace(/\n/g, " / ");
+  const shown = (at: number): boolean => at >= 0 && at < previewLength && preview.includes(REDACTED);
+  return shown(quote.named) || shown(quote.headless) ? `${preview} ${hiddenNote(shown(quote.named), shown(quote.headless))}` : preview;
 }

@@ -1854,7 +1854,7 @@ describe("quality-scan CLI — the M4 measure does not depend on the operator's 
 // holding the made-up line below gave M4-01 quoting it, and it printed in the rendered report and the SARIF. Operator
 // ruling 2026-11-29 on !383: code clones keep a preview with credential-named literals blanked; other formats quote no text.
 describe("quality-scan CLI — clone evidence carries no credential from a cloned configuration file (#2330)", () => {
-  it("quotes no text from data and markup clones, and blanks credential-named literals in a code clone", async () => {
+  it("quotes no text from data, markup and TypeScript clones, and blanks credential-named literals in a Python clone", async () => {
     const MARKER = "FAKEMARKERpw0x7Q9z";
     const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2330-"));
     dirs.push(repo);
@@ -1873,13 +1873,18 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
     const code = ['export const signingKey = "MKCODEKEY";', ...rows.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
     write(repo, "src/a.ts", `${code}\n`);
     write(repo, "src/b.ts", `${code}\n`);
+    // Python: a code format a finding still quotes. TypeScript above is not one since ruling 5 on GitLab #2330.
+    const python = ['signing_key = "MKCODEPY"', ...rows.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
+    write(repo, "lib/a.py", `${python}\n`);
+    write(repo, "lib/b.py", `${python}\n`);
     const findings = await runCli(repo, ["--timeout", "60"]);
     const clone = (prefix: string) => findings.find((f) => f.title.startsWith(`Duplicated code: ${prefix}`));
     for (const prefix of ["config/", "web/", "keyless/"]) expect(clone(prefix)?.evidence).toMatch(/^The cloned text is not quoted for this kind of file \(format: (yaml|markup|properties)\)\./);
-    expect(clone("src/")?.evidence).toMatch(/^export const signingKey = \[REDACTED\]; \/ export const neighbour0 = compute\(0, "neighbour_0"\);/);
+    expect(clone("src/")?.evidence).toMatch(/^The cloned text is not quoted \(format: typescript\): this is JavaScript-family source code, in which a `\/` starts either a division or a regular expression, and this report has no sure way to tell strings from code in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over \d+ lines \(\d+ tokens\)\.$/);
+    expect(clone("lib/")?.evidence).toMatch(/^signing_key = \[REDACTED\] \/ neighbour_0 = compute\(0, "neighbour_0"\)/);
     const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
     for (const document of documents) {
-      for (const value of [MARKER, "MKPHRASE", "MKADD", "MKKEYLESS9", "MKCODEKEY", "setting_7", "other.7"]) expect(document).not.toContain(value);
+      for (const value of [MARKER, "MKPHRASE", "MKADD", "MKKEYLESS9", "MKCODEKEY", "MKCODEPY", "setting_7", "other.7", "neighbour30"]) expect(document).not.toContain(value);
     }
   }, 120_000);
 });
