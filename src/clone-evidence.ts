@@ -61,7 +61,7 @@ export function isUnreadCodeFormat(format: string | undefined): boolean {
  */
 export type Withheld =
   | "incomplete-literal" | "unpaired-brackets" | "uncertain-start" | "uncertain-start-at-opener" | "ambiguous-slash"
-  | "markup-quote" | "ends-at-literal";
+  | "markup-quote" | "ends-at-literal" | "markup-format";
 
 // 383-S3-1, the lexer's state at the first character. The lexer starts in code. A copy can instead start inside an
 // interpolation of a string that runs over lines (MEASURED 2026-11-29: jscpd starts a clone directly after the token
@@ -915,9 +915,19 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
 export function quoteCodeClone(fragment: string, format: string | undefined, meter: { steps: number } = { steps: 0 }): CloneQuote | undefined {
   if (format === undefined || !Object.hasOwn(FORMATS, format)) return undefined;
   const { lang, jsx } = FORMATS[format]!;
-  const tokens = lex(fragment, lang, jsx === true, meter);
+  // GitLab #2330, ruling 5 (2026-11-30). The formats that can mix markup with code quote no text: `javascript` (.js,
+  // .mjs, .cjs, .es, .es6), `jsx` and `tsx`. Markup text is not code, and a copy made of an element's text with none
+  // of that element's tags in it gives no sign of being markup: a quote mark in it is read as the start of a string,
+  // and after round 9 two measured inputs still printed a value that way. The lexer, the tag and markup-text reading
+  // below and the slash rule all stay: `typescript` (.ts, .mts, .cts, which hold no markup) uses the lexer and the
+  // slash rule, and reading a file from its start (GitLab #2400) would establish where markup begins and give these
+  // three formats their previews back: remove this return and pass `jsx` to the lexer and the walk again.
+  if (jsx) return { withheld: "markup-format", named: -1, headless: -1 };
+  // Past that return no copy holds markup, so the lexer and the walk are told so. GitLab #2400 would pass `jsx` again.
+  const markup = false;
+  const tokens = lex(fragment, lang, markup, meter);
   if (typeof tokens === "string") return { withheld: tokens, named: -1, headless: -1 };
-  const probe = walk(fragment, tokens, lang, jsx === true, undefined, false, meter);
+  const probe = walk(fragment, tokens, lang, markup, undefined, false, meter);
   if (probe.failed) return { withheld: probe.failed, named: -1, headless: -1 };
   const runsOverLines = RUNS_OVER_LINES[lang];
   const isLongLiteral = (at: number): boolean => runsOverLines !== undefined && tokens.k[at] === STR && runsOverLines.test(fragment.slice(tokens.s[at]!, tokens.s[at]! + 8));
@@ -950,7 +960,7 @@ export function quoteCodeClone(fragment: string, format: string | undefined, met
     while (closing >= 0 && tokens.k[closing] !== STR && tokens.k[closing] !== PUNCT) closing--;
     if (closing >= 0 && isLongLiteral(closing)) return { withheld: "ends-at-literal", named: -1, headless: -1 };
   }
-  const { failed, literals, parent, named, headless, alias } = walk(fragment, tokens, lang, jsx === true, probe.unmatched, probe.jsx, meter);
+  const { failed, literals, parent, named, headless, alias } = walk(fragment, tokens, lang, markup, probe.unmatched, probe.jsx, meter);
   if (failed) return { withheld: failed, named: -1, headless: -1 };
 
   // Why each statement's literals are hidden: 1 a name in it or around it, 2 an opening statement with no name.

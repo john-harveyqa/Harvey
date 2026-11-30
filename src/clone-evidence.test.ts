@@ -341,6 +341,9 @@ function gridCases(): GridCase[] {
   return cases;
 }
 
+const CORPUS_VERBATIM = 12;
+const MARKUP_FORMAT = "The cloned text is not quoted (format: tsx): this is source code in a format that can mix markup with code, and without the lines above the copy this report has no sure way to tell markup text from the strings in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+
 describe("the reviewers' shapes: a value tied to a credential name is hidden wherever its line breaks (383-S3-1)", () => {
   // [label, format, fragment]. Rounds 3 and 4 of the security review, and the acceptance verifier's three probes.
   const SHAPES: Array<[string, string, string]> = [
@@ -404,8 +407,8 @@ describe("(a) the lexer reads whole literals and comments across lines, in each 
     ["typescript", `const password = \`a \${ \`b \${c}\` } ${V}\`;\nconst k = "KEPT";`],
     ["typescript", `const password =\r\n  "${V}";\r\nconst k = "KEPT";`],
     ["typescript", `const password = '${V}'; /* a "quote' in a comment */\nconst k = "KEPT";`],
-    ["tsx", `const [token, setToken] = useState<string>("${V}");\nconst k = "KEPT";`],
-    ["tsx", `const f = <T extends object>(password: T) => "${V}";\nconst k = "KEPT";`],
+    ["typescript", `const [token, setToken] = useState<string>("${V}");\nconst k = "KEPT";`],
+    ["typescript", `const f = <T extends object>(password: T) => "${V}";\nconst k = "KEPT";`],
     ["python", `password = f"{d["k"]}${V}"\nk = "KEPT"`],
     ["python", `password = rb'\\'${V}'  # it's a "comment"\nk = "KEPT"`],
     ["python", `PASSWORD = '''\n"""${V}\n'''\nk = "KEPT"`],
@@ -449,8 +452,6 @@ describe("(b) the statement that names a credential owns every literal in it", (
     ["typescript", `// production password below\nconst x =\n  "${V}";\nconst k = "KEPT";`],
     ["typescript", `const x = "${V}"; // the api key\nconst k = "KEPT";`],
     ["typescript", `const signingKeys: Record<string, string> = { a: "${V}" };\nconst k = "KEPT";`],
-    ["tsx", `<Input type="password" defaultValue="${V}" />;\nconst k = "KEPT";`],
-    ["tsx", `<input\n  name="apiKey"\n  defaultValue="${V}"\n/>`],
     ["python", `class Config:\n    SECRET_KEY = "${V}"\n    NAME = "KEPT"`],
     ["python", `def get_secret():\n    def inner():\n        return "${V}"\n    return inner\n\nk = "KEPT"`],
     ["python", `def get_secret_key(): return "${V}"\nk = "KEPT"`],
@@ -489,15 +490,6 @@ describe("(b) the statement that names a credential owns every literal in it", (
     expect(evidence.endsWith(NOTE_NAMED)).toBe(true);
   });
 
-  it("reads markup text between tags as a literal of the element tree it sits in", () => {
-    for (const fragment of [`<td>password: ${V}</td>`, `<b>+/* password = "${V}" */</b>`, `<div>\n  <label>API key</label>\n  <code>${V}</code>\n</div>`, `<Password>${V}</Password>`, `Your API key is ${V}</p>\n<p>next</p>`]) {
-      const evidence = evidenceOf("tsx", fragment);
-      expect(evidence).not.toMatch(WITHHELD);
-      expect(evidence).not.toContain(V);
-    }
-    // A tree that names no credential is quoted as written, text included.
-    expect(evidenceOf("tsx", `<div className="card">\n  <h2>Sign up today</h2>\n</div>`)).toBe(`<div className="card"> /   <h2>Sign up today</h2> / </div>`);
-  });
 });
 
 describe("(d) the opening statement of a copy whose name is outside the copied text", () => {
@@ -510,7 +502,6 @@ describe("(d) the opening statement of a copy whose name is outside the copied t
     ["typescript", `return "${V}";\n}\nconst k = "KEPT";`],
     ["typescript", `= () => {\n  return "${V}";\n};\nconst k = "KEPT";`],
     ["typescript", `= {\n  stripe: "${V}",\n};\nconst k = "KEPT";`],
-    ["tsx", `value="${V}" />;\nconst k = "KEPT";`],
     ["python", `():\n    stage = load()\n    return "${V}"\n\nk = "KEPT"`],
     ["python", `'STAGE_VALUE',\n    '${V}',\n    strict)\nk = "KEPT"`],
     ["go", `string = "${V}"\nvar k = "KEPT"`],
@@ -529,10 +520,9 @@ describe("(d) the opening statement of a copy whose name is outside the copied t
 
   it("does not read a statement that starts with its own word, a directive, an element or an annotation as opened partway", () => {
     for (const [format, fragment] of [
-      ["tsx", `"use client";\n\nimport { useState } from "react";`],
+      ["typescript", `"use client";\n\nimport { useState } from "react";`],
       ["typescript", `'use strict'\nconst label = "Sign in";`],
       ["typescript", `const label = "Sign in";`],
-      ["tsx", `<div className="card">\n  <Avatar size="lg" />\n</div>`],
       ["java", `@GetMapping("/orders")\npublic List<Order> orders() {\n  return service.all("open");\n}`],
       ["python", `LOGIN_URL = "login"\nPAGE_SIZE = 20`],
       ["cpp", `#include "orders.h"\nint n = 3;`],
@@ -554,29 +544,28 @@ describe("(e) a credential-named word with no literal in its statement is quoted
     `import { authMiddleware } from "./middleware";\napp.use(authMiddleware);`,
   ])("%j", (fragment) => {
     // `return …` opens the copy partway, which matters only when it holds a literal: here it holds none.
-    expect(evidenceOf("tsx", fragment)).toBe(fragment.replace(/\n/g, " / "));
+    expect(evidenceOf("typescript", fragment)).toBe(fragment.replace(/\n/g, " / "));
   });
 
-  // The floor a later change has to keep. MEASURED 2026-11-29 on the corpus below: every fragment keeps a preview and 23
-  // of them are quoted with no placeholder at all; at b06df5c2 (the line rule) 17 kept a preview and 14 were verbatim.
-  it("keeps a preview for every fragment of the auth-flow corpus", () => {
-    expect(AUTH_FLOW_CORPUS.length).toBeGreaterThanOrEqual(40);
-    const quoted = AUTH_FLOW_CORPUS.map(([format, fragment]) => evidenceOf(format, fragment));
+  // The floors a later change has to keep, by format since ruling 5 (2026-11-30) withheld the markup formats.
+  // MEASURED on the corpus below: 22 fragments are tsx or javascript and quote no text, by design; the other 26
+  // (typescript, python, go, java, csharp) all keep a preview, and CORPUS_VERBATIM of them have no placeholder. Before
+  // ruling 5 all 48 kept a preview (23 with no placeholder); at b06df5c2 (the line rule) 17 did (14).
+  it("keeps a preview for every corpus fragment in a format that holds no markup, and withholds the markup formats", () => {
+    expect(AUTH_FLOW_CORPUS.length).toBe(48);
+    const markup = AUTH_FLOW_CORPUS.filter(([format]) => format === "tsx" || format === "jsx" || format === "javascript");
+    const code = AUTH_FLOW_CORPUS.filter(([format]) => format !== "tsx" && format !== "jsx" && format !== "javascript");
+    expect([markup.length, code.length]).toEqual([22, 26]);
+    for (const [format, fragment] of markup) expect(evidenceOf(format, fragment)).toBe(MARKUP_FORMAT.replace("tsx", format));
+    const quoted = code.map(([format, fragment]) => evidenceOf(format, fragment));
     expect(quoted.filter((evidence) => WITHHELD.test(evidence))).toEqual([]);
-    expect(quoted.filter((evidence) => !evidence.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(23);
-    // What survives is the code: words, keywords and structure are never replaced.
-    for (const [index, [, fragment]] of AUTH_FLOW_CORPUS.entries()) {
-      const words = (text: string): string[] => text.replace(/\(Hidden as.*$/, "").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, " ").match(/[A-Za-z_$][\w$]*/g) ?? [];
-      const shown = new Set(words(quoted[index]!));
-      const first = words(fragment.slice(0, 60))[0]!;
-      expect(shown.has(first) || quoted[index]!.startsWith("[REDACTED]")).toBe(true);
-    }
+    expect(quoted.filter((evidence) => !evidence.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(CORPUS_VERBATIM);
   });
 });
 
 describe("(f) the sentence of a withheld quote states what happened to this clone, and nothing else", () => {
-  const INCOMPLETE = "The cloned text is not quoted (format: tsx): a string or comment in the copied text is not complete (the copy starts or ends partway through one, or a quote mark has no partner), so the check that hides credential values had no sure way to tell this copy's strings from its code, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
-  const UNPAIRED = "The cloned text is not quoted (format: tsx): the brackets in the copied text do not pair up (a closing bracket does not match the bracket open before it), so the check that hides credential values had no sure way to tell where this copy's statements begin and end, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  const INCOMPLETE = "The cloned text is not quoted (format: typescript): a string or comment in the copied text is not complete (the copy starts or ends partway through one, or a quote mark has no partner), so the check that hides credential values had no sure way to tell this copy's strings from its code, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  const UNPAIRED = "The cloned text is not quoted (format: typescript): the brackets in the copied text do not pair up (a closing bracket does not match the bracket open before it), so the check that hides credential values had no sure way to tell where this copy's statements begin and end, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   it.each([
     ["a quote mark with no partner in markup text", `<p>Don't share ${V}</p>`],
     ["a copy that starts inside a template", `path}/x\`;\nconst password = "${V}";`],
@@ -585,23 +574,23 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
     ["a copy that ends inside a block comment", `const k = 1; /* password ${V}`],
     ["a copy that ends inside a string", `const password = "${V}`],
   ])("incomplete literal: %s", (_label, fragment) => {
-    expect(evidenceOf("tsx", fragment)).toBe(INCOMPLETE);
+    expect(evidenceOf("typescript", fragment)).toBe(INCOMPLETE);
   });
   it.each([
     ["a square bracket closing a round one", `const a = (b];\nconst password = "${V}";`],
     ["a brace closing a round bracket", `call(a, { b: 1 );\nconst password = "${V}";`],
   ])("unpaired brackets: %s", (_label, fragment) => {
-    expect(evidenceOf("tsx", fragment)).toBe(UNPAIRED);
+    expect(evidenceOf("typescript", fragment)).toBe(UNPAIRED);
   });
   // 383-S3-1, the lexer's state at the start. MEASURED 2026-11-29 with real jscpd: a clone starts directly after the
   // token that differs, which can be a token inside an interpolation. Read as code, the interpolation's `}` has no
   // opener, the string's text (`passphrase=…`) is words, and when the copy ends inside a later such string every
   // delimiter pairs up. Each row holds the made-up value and an ordinary neighbouring token; the quote is withheld.
-  const UNCERTAIN = "The cloned text is not quoted (format: tsx): the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  const UNCERTAIN = "The cloned text is not quoted (format: typescript): the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const AT_OPENER = "The cloned text is not quoted (format: python): the copy starts at a point where a multi-line string from above it could end, or where the code embedded in one could begin, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const INSIDE: Array<[string, string, string]> = [
     // [what the copy starts with, format, fragment]
-    ["`}` of a template interpolation", "tsx", `}/hook?passphrase=${V}\`;\nconst neighbour_7 = 1;\nconst note = \`\n  tail`],
+    ["`}` of a template interpolation", "typescript", `}/hook?passphrase=${V}\`;\nconst neighbour_7 = 1;\nconst note = \`\n  tail`],
     ["`)}`: the argument differs in `${f(x)}`", "typescript", `)}/hook?passphrase=${V}\`;\nconst neighbour_7 = 1;\nconst note = \``],
     ["`]}`: the index differs in `${a[i]}`", "typescript", `]}/hook?passphrase=${V}\`;\nconst neighbour_7 = 1;\nconst note = \``],
     ["`.base}`: the object differs in `${a.base}`", "typescript", `.base}/hook?passphrase=${V}\`;\nconst neighbour_7 = 1;\nconst note = \``],
@@ -611,7 +600,6 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
     // Two closers of its own, the inner template's and the outer one's, so it need not end inside a third.
     ["a nested template's interpolation", "typescript", `)} inner\`} passphrase=${V}\`;\nconst neighbour_7 = 1;`],
     ["a block inside the interpolation", "typescript", `return x; })}/hook?passphrase=${V}\`;\nconst neighbour_7 = 1;\nconst note = \``],
-    ["a JSX attribute's template", "tsx", `)} passphrase-${V}\`}>\n  <p>neighbour_7</p>\n</div>;\nconst note = \``],
     ["Python: `)}` in a triple-quoted f-string", "python", `)}/hook?passphrase=${V}"""\nneighbour_7 = 1\nnote = f"""`],
     ["Python: a format spec `:>10}`", "python", `:>10}/hook?passphrase=${V}"""\nneighbour_7 = 1\nnote = f"""`],
     ["Python: `[\"k\"]}`, the nested quotes of 3.12", "python", `["k"]}/hook?passphrase=${V}'''\nneighbour_7 = 1\nnote = rf'''`],
@@ -619,7 +607,7 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
     ["C#: `)}` in a raw interpolated string", "csharp", `)}/hook?passphrase=${V}\n""";\nvar neighbour_7 = 1;\nvar note = $"""`],
   ];
   it.each(INSIDE)("uncertain start: a copy that starts with %s and ends inside a later string", (_label, format, fragment) => {
-    expect(evidenceOf(format, fragment)).toBe(UNCERTAIN.replace("tsx", format));
+    expect(evidenceOf(format, fragment)).toBe(UNCERTAIN.replace("typescript", format));
   });
   it.each([
     ["Python: the text before `{x}` differs", "python", `{host}/hook?passphrase=${V}"""\nneighbour_7 = 1\nnote = f"""`],
@@ -630,17 +618,16 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
   });
   it("refuses the other ways into a string by the rules it already has, and leaves ordinary code alone", () => {
     // JavaScript and Kotlin: the text before `${x}` differs, so the copy starts at `${`, which is no code.
-    expect(evidenceOf("tsx", `\${host}/hook?passphrase=${V}\`;\nconst note = \``)).toBe(INCOMPLETE);
-    expect(evidenceOf("kotlin", `\${host}/hook?passphrase=${V}"""\nval note = """`)).toBe(INCOMPLETE.replace("tsx", "kotlin"));
+    expect(evidenceOf("typescript", `\${host}/hook?passphrase=${V}\`;\nconst note = \``)).toBe(INCOMPLETE);
+    expect(evidenceOf("kotlin", `\${host}/hook?passphrase=${V}"""\nval note = """`)).toBe(INCOMPLETE.replace("typescript", "kotlin"));
     // A string that ends at its line end: the copy's first line holds an odd number of quote marks.
-    expect(evidenceOf("python", `)}/hook?passphrase=${V}" + "x"\nneighbour_7 = 1`)).toBe(INCOMPLETE.replace("tsx", "python"));
-    expect(evidenceOf("kotlin", `)}/hook?passphrase=${V}"\nval neighbour_7 = 1`)).toBe(INCOMPLETE.replace("tsx", "kotlin"));
-    expect(evidenceOf("csharp", `)}/hook?passphrase=${V}";\nvar neighbour_7 = 1;`)).toBe(INCOMPLETE.replace("tsx", "csharp"));
+    expect(evidenceOf("python", `)}/hook?passphrase=${V}" + "x"\nneighbour_7 = 1`)).toBe(INCOMPLETE.replace("typescript", "python"));
+    expect(evidenceOf("kotlin", `)}/hook?passphrase=${V}"\nval neighbour_7 = 1`)).toBe(INCOMPLETE.replace("typescript", "kotlin"));
+    expect(evidenceOf("csharp", `)}/hook?passphrase=${V}";\nvar neighbour_7 = 1;`)).toBe(INCOMPLETE.replace("typescript", "csharp"));
     // C# verbatim: its closing quote reads as the opener of a string that has to end on that line, and does not.
-    expect(evidenceOf("csharp", `)}/hook?passphrase=${V}\n";\nvar neighbour_7 = 1;\nvar note = $@"\n  tail`)).toBe(INCOMPLETE.replace("tsx", "csharp"));
+    expect(evidenceOf("csharp", `)}/hook?passphrase=${V}\n";\nvar neighbour_7 = 1;\nvar note = $@"\n  tail`)).toBe(INCOMPLETE.replace("typescript", "csharp"));
     // Ordinary code: a brace the copy does not open with no such string after it, a template before it, a language with
     // no interpolation, and a Python or C# copy that starts at `{` with no string that runs over lines.
-    expect(evidenceOf("tsx", `}</span>\n<p className="lead">{title}</p>`)).not.toMatch(WITHHELD);
     expect(evidenceOf("typescript", "const label = `plain`;\n}\nconst k = 1;")).toBe("const label = `plain`; / } / const k = 1;");
     expect(evidenceOf("go", "}\nvar label = `plain`")).toBe("} / var label = `plain`");
     expect(evidenceOf("rust", `}\nlet label = r#"\nplain\n"#;`)).not.toMatch(WITHHELD);
@@ -655,7 +642,6 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
   // printed the value at b5750cb2a (a division after TypeScript's `value!` or after a property named like a keyword
   // was read as a regular expression that swallowed a backtick); rows 6 and 7 printed it at 99e470a8b.
   const AMBIGUOUS = "The cloned text is not quoted (format: typescript): a `/` in the copied text has no one sure reading where it stands (a division, the start of a regular expression, or part of markup), and the readings differ in where this copy's strings and brackets fall, so the check that hides credential values had no sure way to tell which of them is right, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
-  const MARKUP = "The cloned text is not quoted (format: tsx): the markup in the copied text holds a quote mark or a backslash that is plain text there and reads as part of a string, so the check that hides credential values had no sure way to tell where this copy's strings begin and end, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const ENDS = "The cloned text is not quoted (format: typescript): the copy ends at the closing mark of a multi-line string, or a few plain words after it, and that mark can as well be the opening mark of a string that runs on below the copy, so the check that hides credential values had no sure way to tell whether the text before it was read in step, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const tail = `const neighbour_7 = 1;\nconst note = \``;
   // The copy ends inside a later template. Read in step, the last backtick opens a string that never closes.
@@ -669,7 +655,7 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
     ["a division after ++, then the same regex", `x = i++ / w[k.replace(/\`/g, "")];\nconst header = \`passphrase=${V}\`;\n${tail}`],
     ["a regex with a backtick inside an interpolation", `const line = \`\${label.replace(/\`/g, "")} passphrase=${V}\`;\n${tail}`],
   ])("the slash rule reads in step: %s", (_label, fragment) => {
-    expect(evidenceOf("typescript", fragment)).toBe(INCOMPLETE.replace("tsx", "typescript"));
+    expect(evidenceOf("typescript", fragment)).toBe(INCOMPLETE.replace("typescript", "typescript"));
     // The same code with nothing cut off at the end is quoted, with the value hidden.
     const whole = evidenceOf("typescript", fragment.replace(tail, `const k = "KEPT";`));
     expect(whole).not.toMatch(WITHHELD);
@@ -700,30 +686,31 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
       `const box = \`<rect x="\${width / 2}" y="\${height / 2}"/>\`;`,
       `const text = \`\${a /* it's \` */ + b} \${list.filter((s) => /"/.test(s)).length}\`;\nconst k = "kept";`,
     ]) expect(evidenceOf("typescript", fragment)).toBe(fragment.replace(/\n/g, " / "));
-    expect(evidenceOf("tsx", `<li><a href="/orders">n/a</a></li>\n<img src="/logo.png" alt="logo" />`)).toBe(`<li><a href="/orders">n/a</a></li> / <img src="/logo.png" alt="logo" />`);
     // A regular expression the lexer is sure of hides with its statement like any literal.
     expect(evidenceOf("typescript", `const signingKey = label.replace(/["'\`]/g, "${V}");`)).toBe(`const signingKey = label.replace([REDACTED], [REDACTED]); ${NOTE_NAMED}`);
     // The 16-character caps: a longer run is refused, not read as a word before a plain string.
-    expect(evidenceOf("csharp", `var signingKey = ${"$".repeat(17)}"${V}";`)).toBe(INCOMPLETE.replace("tsx", "csharp"));
-    expect(evidenceOf("cpp", `const char* signingKey = R"${"d".repeat(17)}(${V})${"d".repeat(17)}";`)).toBe(INCOMPLETE.replace("tsx", "cpp"));
+    expect(evidenceOf("csharp", `var signingKey = ${"$".repeat(17)}"${V}";`)).toBe(INCOMPLETE.replace("typescript", "csharp"));
+    expect(evidenceOf("cpp", `const char* signingKey = R"${"d".repeat(17)}(${V})${"d".repeat(17)}";`)).toBe(INCOMPLETE.replace("typescript", "cpp"));
   });
 
-  // Markup text is not code: a quote mark in it is a character, and the lexer reads it as the start of a string.
+  // GitLab #2330, ruling 5: the formats that can mix markup with code quote no text. Markup text is not code, and a
+  // copy made of an element's text with none of that element's tags in it gives no sign of being markup. The first two
+  // rows are the inputs that still printed the value at a56aeeeef: two apostrophes that pair up around a container,
+  // and one backtick in the text with the copy ending inside a later template after text that is not plain words.
   it.each([
-    ["a quoted word and a string in a container", `<p>Say "hi" {t("${V}")}</p>`],
-    ["a lone backtick, in a copy that ends inside a template", `<p>Press the \` key</p>;\nconst signingKey = \`${V}\`;\n${tail}`],
-    ["a path after a comma, read as a regular expression", `<p>open, /usr/bin {t("${V}")} now</p>`],
-    ["an apostrophe before and after a container", `Don't use {mask('${V}')} if you can't</p>`],
-    ["a backslash before an attribute's closing quote", `<a title="C:\\" data-token="${V}" rel="x">x</a>`],
-  ])("markup: %s", (_label, fragment) => {
-    const evidence = evidenceOf("tsx", fragment);
-    expect(evidence === MARKUP || evidence === INCOMPLETE).toBe(true);
-    expect(evidence).not.toContain(V);
+    ["tsx", `don't share the token {mask('${V}')} if you can't`],
+    ["tsx", `Press the \` key\nconst signingKey = \`${V}\`;\nconst note = \`tail: staging;`],
+    ["tsx", `<p>Say "hi" {t("${V}")}</p>`],
+    ["tsx", `<Input type="password" defaultValue="${V}" />;\nconst neighbour_7 = 1;`],
+    ["jsx", `<td>password: ${V}</td>\nconst neighbour_7 = 1;`],
+    ["javascript", `const signingKey = "${V}";\nconst neighbour_7 = 1;`],
+    ["javascript", `module.exports = { render: () => <p>don't share {mask('${V}')} if you can't</p> };`],
+  ])("a %s copy quotes no text: %j", (format, fragment) => {
+    expect(evidenceOf(format, fragment)).toBe(MARKUP_FORMAT.replace("tsx", format));
   });
-  it("markup with a quote mark in its text is withheld for that reason, and markup without one is quoted", () => {
-    expect(evidenceOf("tsx", `<p>Say "hi" {t("${V}")}</p>`)).toBe(MARKUP);
-    expect(evidenceOf("tsx", `<p>open, /usr/bin {t("${V}")} now</p>`)).toBe(MARKUP);
-    expect(evidenceOf("tsx", `<p title="Say hi">{t("plain")} and/or {count}</p>`)).toBe(`<p title="Say hi">{t("plain")} and/or {count}</p>`);
+  it("still quotes typescript, whose files hold no markup, with the value hidden", () => {
+    expect(evidenceOf("typescript", `const signingKey = "${V}";\nconst neighbour_7 = 1;`)).toBe(`const signingKey = [REDACTED]; / const neighbour_7 = 1; ${NOTE_NAMED}`);
+    expect(evidenceOf("typescript", `export const tree = build(AuthProvider, children);`)).toBe(`export const tree = build(AuthProvider, children);`);
   });
 
   // 383-S7-1, the backstop: whatever put a reading out of step, to end cleanly the copy has to end at (or a few words
@@ -755,8 +742,8 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
   });
 
   it("gives neither sentence to a clone that only starts or ends inside a bracket, and never claims a credential", () => {
-    expect(evidenceOf("tsx", `a, b);\n}\nfoo({ c: [1,`)).toBe(`a, b); / } / foo({ c: [1,`);
-    for (const sentence of [INCOMPLETE, UNPAIRED, UNCERTAIN, AT_OPENER, AMBIGUOUS, MARKUP, ENDS]) expect(sentence).not.toMatch(/names a credential/);
+    expect(evidenceOf("typescript", `a, b);\n}\nfoo({ c: [1,`)).toBe(`a, b); / } / foo({ c: [1,`);
+    for (const sentence of [INCOMPLETE, UNPAIRED, UNCERTAIN, AT_OPENER, AMBIGUOUS, MARKUP_FORMAT, ENDS]) expect(sentence).not.toMatch(/names a credential/);
   });
 
   // 383-R5-2: source code in a language with no lexer here is told so; only data, markup and unknown formats are told
@@ -820,7 +807,13 @@ describe("the generated grid: names x value shapes x layouts x languages (383-S3
     expect(new Set(cases.map((row) => row.id)).size).toBe(cases.length);
   });
 
-  it.each(formats)("%s: no case prints its value, every case keeps a preview unless it starts inside an interpolation, and the neighbouring statement is quoted", (format) => {
+  it("withholds every tsx case with the markup-format sentence: 510 cases, none prints", () => {
+    const rows = cases.filter((row) => row.format === "tsx");
+    expect(rows.length).toBe(510);
+    for (const row of rows) expect(evidenceOf(row.format, row.fragment)).toBe(MARKUP_FORMAT);
+  });
+
+  it.each(formats.filter((format) => format !== "tsx"))("%s: no case prints its value, every case keeps a preview unless it starts inside an interpolation, and the neighbouring statement is quoted", (format) => {
     const rows = cases.filter((row) => row.format === format);
     expect(rows.length).toBeGreaterThan(200);
     const printed: string[] = [], withheld: string[] = [], neighbourLost: string[] = [];
@@ -844,27 +837,27 @@ describe("(g) the work grows in step with the input, on text built to make a lex
   // Counted steps, not seconds: each character and each token is visited a bounded number of times.
   // [format, what is repeated, what comes first]. A first part opens a scan that then never closes.
   const UNITS: Array<[string, string, string?]> = [
-    ["tsx", '"'], ["tsx", "'"], ["tsx", "`"], ["tsx", "`${"], ["tsx", "${"], ["tsx", "("], ["tsx", "{"], ["tsx", "[{("], ["tsx", ")"], ["tsx", "}"],
-    ["tsx", "/*"], ["tsx", "*/"], ["tsx", "//"], ["tsx", "<a "], ["tsx", "<a x={"], ["tsx", "<a>"], ["tsx", "</a>"], ["tsx", "a,"], ["tsx", "{a:1,"],
-    ["tsx", "password = 1;\n"], ["tsx", "/ "], ["tsx", "= /"], ["tsx", "};\n"], ["tsx", "a: b<c, "], ["tsx", "{1;"], ["tsx", "x = {a: 1, "],
+    ["typescript", '"'], ["typescript", "'"], ["typescript", "`"], ["typescript", "`${"], ["typescript", "${"], ["typescript", "("], ["typescript", "{"], ["typescript", "[{("], ["typescript", ")"], ["typescript", "}"],
+    ["typescript", "/*"], ["typescript", "*/"], ["typescript", "//"], ["typescript", "<a "], ["typescript", "<a x={"], ["typescript", "<a>"], ["typescript", "</a>"], ["typescript", "a,"], ["typescript", "{a:1,"],
+    ["typescript", "password = 1;\n"], ["typescript", "/ "], ["typescript", "= /"], ["typescript", "};\n"], ["typescript", "a: b<c, "], ["typescript", "{1;"], ["typescript", "x = {a: 1, "],
     ["python", '"""'], ["python", "x:\n "], ["python", "def f():\n"], ["python", "f'{"], ["python", "(\n"],
     ["csharp", '$"{'], ["csharp", '@"'], ["csharp", '"'], ["rust", "r#"], ["rust", "'a "], ["cpp", 'R"('], ["cpp", "1'0"],
     ["clojure", '(def a \\" '], ["go", "x := 1\n"], ["kotlin", '"${'], ["java", '"""'],
     // 383-R5-1: a regular-expression scan that finds no closing `/` on its line (`[` opens a class that never closes,
     // a backslash takes the next `/` with it), started again at every `/` of that line.
-    ["tsx", "/["], ["tsx", "(/["], ["tsx", "/\\"], ["javascript", "= /[a"], ["typescript", "/[\\\n"], ["tsx", "/a/ /["],
+    ["typescript", "/["], ["typescript", "(/["], ["typescript", "/\\"], ["typescript", "= /[a"], ["typescript", "/[\\\n"], ["typescript", "/a/ /["],
     // One scan of every other kind that never closes: the rest of the copy is read once and the quote is withheld.
-    ["tsx", "a ${b} ", "`"], ["tsx", "x ", "/* "], ["tsx", "b=c ", "<a "], ["tsx", "word ", "<a>"], ["tsx", "{`", "`${"], ["tsx", "x ", "= /["],
+    ["typescript", "a ${b} ", "`"], ["typescript", "x ", "/* "], ["typescript", "b=c ", "<a "], ["typescript", "word ", "<a>"], ["typescript", "{`", "`${"], ["typescript", "x ", "= /["],
     ["python", "x\n", '"""'], ["python", "{x} ", "f'''"], ["kotlin", "${x} ", '"""'], ["java", "x\n", '"""'], ["go", "x\n", "`"],
     ["csharp", 'x"" ', '@"'], ["csharp", "{x} ", '$@"'], ["csharp", 'x"" ', '"""""'], ["csharp", "$"], ["csharp", "$@ "],
     ["rust", "x ", 'r###"'], ["rust", '"# ', 'r##"'], ["rust", "'\\"], ["cpp", ")x ", 'R"key('], ["cpp", 'R"abc '],
     ["clojure", "x ", '"'], ["python", "    x = 1\n", "def f():\n"],
     // 383-S6-1: the look-ahead from a `/` to the next quote mark, `/` and `}` on its line, at every `/` of a long line.
     ["typescript", "a / b + "], ["typescript", "a / b } "], ["typescript", "x) / "], ["typescript", "a / b ", "`${"], ["typescript", "/ } ", "`${"],
-    ["tsx", "</a> n/a "], ["csharp", "$@"], ["cpp", "R\"dddddddddddddddd "],
+    ["typescript", "</a> n/a "], ["csharp", "$@"], ["cpp", "R\"dddddddddddddddd "],
     // 383-S7-1: an unsure `/` whose scan finds no end, at every `/` of a long line; and the slash rule inside an interpolation.
     ["typescript", "i++ /[ "], ["typescript", "} /[ "], ["typescript", "x) /[ "], ["typescript", "a! / b "], ["typescript", "of /[ "],
-    ["typescript", "a++ /[ ", "`${"], ["typescript", "(/a/, ", "`${"], ["tsx", "<p>a/b</p>"],
+    ["typescript", "a++ /[ ", "`${"], ["typescript", "(/a/, ", "`${"], ["typescript", "<p>a/b</p>"],
   ];
   it.each(UNITS)("%s: %j repeated after %j", (format, unit, first = "") => {
     const steps = (length: number): number => {

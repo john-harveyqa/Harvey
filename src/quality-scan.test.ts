@@ -565,9 +565,8 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   // 383-R4-1: a credential-named word with no literal in its statement is ordinary code, and so is a clone that starts
   // at a directive. Each is quoted exactly as jscpd copied it, with no placeholder and no note.
   const VERBATIM: Array<[string, string, string]> = [
-    ["guards and hooks", "src/guard.tsx", `if (!token) return null;\nconst { user } = useAuth();\nconst session = await auth();\nreturn verifyPassword(input, hash);\n${codeTail}`],
-    ["a directive", "src/page.tsx", `"use client";\n\nimport { useState } from "react";\n${codeTail}`],
-    ["a provider element", "src/layout.tsx", `export const tree = <AuthProvider>{children}</AuthProvider>;\n${codeTail}`],
+    ["guards and hooks", "src/guard.ts", `if (!token) return null;\nconst { user } = useAuth();\nconst session = await auth();\nreturn verifyPassword(input, hash);\n${codeTail}`],
+    ["a directive", "src/page.ts", `"use client";\n\nimport { useState } from "react";\n${codeTail}`],
     ["a typed options object", "src/options.ts", `export const authOptions: NextAuthOptions = { adapter, providers };\n${codeTail}`],
     ["a declaration's name", "src/declared.ts", `export class AuthService {\n  constructor(private readonly users: UserStore) {}\n}\n${codeTail}`],
     ["an import", "src/imported.py", `from auth import login\n${pyTail}`],
@@ -630,6 +629,34 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     expect(finding!.evidence).toContain("stripe = [REDACTED]");
     expect(finding!.evidence).not.toContain(MARKER.slice(0, 8));
     expect(finding!.evidence.endsWith("…")).toBe(true);
+  });
+
+  // GitLab #2330, ruling 5 (2026-11-30): the formats that can mix markup with code quote no text. Markup text is not
+  // code, and a copy made of an element's text with none of its tags gives no sign of being markup, so a quote mark in
+  // it read as the start of a string printed a value at a56aeeeef. One row per format jscpd names: .js is `javascript`,
+  // .jsx is `jsx`, .tsx is `tsx`; .mjs and .cjs are `javascript` too. `typescript` (.ts, .mts, .cts) keeps its preview.
+  it.each([
+    ["javascript", "src/session.js", [`const signingKey = "${MARKER}";`, ...filler.map((i) => `const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n")],
+    ["javascript", "src/session.mjs", [`export const signingKey = "${MARKER}";`, ...filler.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n")],
+    ["jsx", "src/Form.jsx", [`export const hint = <p>don't share the token {mask('${MARKER}')} if you can't</p>;`, ...filler.map((i) => `export const neighbour${i} = <li key="${i}">neighbour_${i}</li>;`)].join("\n")],
+    ["tsx", "src/Form.tsx", [`export const tree = <AuthProvider token="${MARKER}">{children}</AuthProvider>;`, ...filler.map((i) => `export const neighbour${i} = <li key="${i}">neighbour_${i}</li>;`)].join("\n")],
+  ])("quotes no text from a cloned %s file (%s), and says the format can mix markup with code", (format, path, text) => {
+    const report = scanned([[path, text]]);
+    expect(report.duplicates.some((dup) => dup.format === format && dup.fragment.includes(MARKER))).toBe(true);
+    const findings = jscpdToFindings(report);
+    for (const clone of clonesOf(findings)) {
+      expect(clone.evidence).toMatch(new RegExp(`^The cloned text is not quoted \\(format: ${format}\\): this is source code in a format that can mix markup with code, and without the lines above the copy this report has no sure way to tell markup text from the strings in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over \\d+ lines \\(\\d+ tokens\\)\\.$`));
+    }
+    for (const document of documentsOf(findings)) {
+      expect(document).toContain("can mix markup with code");
+      for (const gone of [MARKER, NEIGHBOUR]) expect(document).not.toContain(gone);
+    }
+  });
+  it("keeps the preview of a cloned .mts file, which jscpd files under typescript", () => {
+    const report = scanned([["src/session.mts", [`export const signingKey = "${MARKER}";`, ...filler.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n")]]);
+    expect(report.duplicates.every((dup) => dup.format === "typescript")).toBe(true);
+    const [clone] = clonesOf(jscpdToFindings(report));
+    expect(clone!.evidence).toMatch(/^export const signingKey = \[REDACTED\]; \/ export const neighbour0 = compute\(0, "neighbour_0"\);/);
   });
 
   // 383-R5-2: source code in a language src/clone-evidence.ts has no lexer for quotes no text, and the finding says
