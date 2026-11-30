@@ -626,6 +626,71 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
     expect(delivered).toContain("M5-00");
   });
 
+  // GitLab #2371: the client's configuration runs inside knip, can read other programs' command lines and can write the
+  // report M5's rows come from. quality-scan redacts what its own environment holds; a credential this run was given
+  // (made up here) is redacted from the M5 rows before they reach the deliverable.
+  it("M5 rows carrying a declared credential reach the deliverable as [REDACTED] (GitLab #2371)", async () => {
+    const declared = "Zq9declared2371Value";
+    setDeclaredCredentials([declared]);
+    try {
+      const captured = [{ id: "M5-01", title: "Unused exports in src/index.ts", evidence: `knip: unreferenced export(s) zqLeak_${declared}.` } as Finding];
+      const run = ctx({
+        captureDir: "/capture",
+        readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
+        exec: async (_c, argv) =>
+          argv.includes("quality-scan")
+            ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 0 unused file(s), 1 file(s) with unused exports, 0 unused dependenc(ies) (#1050)" }
+            : cleanRun(argv),
+      });
+      const { recorded, findings, findingsByModule } = await runAudit(AUDIT_RUNNERS, run);
+      expect(findingsByModule.M5?.find((f) => f.id === "M5-01")?.evidence).toBe("knip: unreferenced export(s) zqLeak_[REDACTED].");
+      expect(JSON.stringify(assembleEngagementDocument(recorded, run.env, findings, m5137Meta))).not.toContain(declared);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+  });
+
+  // 396-R1-2: the local Supabase default (`postgresql://postgres:postgres@...`) makes `postgres` a held value. The rows
+  // name the client's own dependency and file: f98174037 turned them into `[REDACTED]`. quality-scan handles what the
+  // environment holds; here a declared credential is kept where the row's own file holds it and hidden elsewhere.
+  it("M5 rows keep the project's own names when a held or declared credential is an ordinary word in them (396-R1-2)", async () => {
+    const target = mkdtempSync(join(tmpdir(), "m5-own-names-"));
+    const previous = process.env.SUPABASE_DB_URL;
+    process.env.SUPABASE_DB_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+    setDeclaredCredentials(["Zq9postgresWorkerKey", "Zq9declaredElsewhere"]);
+    try {
+      mkdirSync(join(target, "src", "lib"), { recursive: true });
+      writeFileSync(join(target, "package.json"), JSON.stringify({ dependencies: { postgres: "3.0.0" } }));
+      writeFileSync(join(target, "src", "lib", "postgres.ts"), "export const Zq9postgresWorkerKey = 1;\n");
+      const captured = [
+        { id: "M5-01", title: "Unused dependencies declared in package.json", location: "package.json", evidence: "knip: postgres is never imported." },
+        { id: "M5-02", title: "Unused exports in src/lib/postgres.ts", location: "src/lib/postgres.ts:1", evidence: "knip: unreferenced export(s) Zq9postgresWorkerKey, leak_Zq9declaredElsewhere." },
+      ] as Finding[];
+      const run = ctx({
+        targetDir: target,
+        captureDir: "/capture",
+        readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
+        exec: async (_c, argv) =>
+          argv.includes("quality-scan")
+            ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 0 unused file(s), 1 file(s) with unused exports, 1 unused dependenc(ies) (#1050)" }
+            : cleanRun(argv),
+      });
+      const { findingsByModule } = await runAudit(AUDIT_RUNNERS, run);
+      const rows = findingsByModule.M5 ?? [];
+      expect(rows.find((f) => f.id === "M5-01")?.evidence).toBe("knip: postgres is never imported.");
+      expect(rows.find((f) => f.id === "M5-02")).toMatchObject({
+        title: "Unused exports in src/lib/postgres.ts",
+        location: "src/lib/postgres.ts:1",
+        evidence: "knip: unreferenced export(s) Zq9postgresWorkerKey, leak_[REDACTED].",
+      });
+    } finally {
+      setDeclaredCredentials([]);
+      if (previous === undefined) delete process.env.SUPABASE_DB_URL;
+      else process.env.SUPABASE_DB_URL = previous;
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+
   // #771: mutation-scan's own suite-absence check is a static package.json/test-file read — no
   // installed deps needed — so it must be invoked (and its verdict trusted) whether or not
   // node_modules exists. A target that genuinely HAS a suite but no node_modules degrades through

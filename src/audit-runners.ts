@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { readFileInside, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import type { AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
@@ -40,7 +41,7 @@ import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, heldCredentials, redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before.
@@ -160,7 +161,7 @@ const QUALITY_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   binding({ id: "quality:diverged-whole-repo", modules: ["M4"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/diverged-clones.ts", "wholeRepoDivergedCloneFindings")], findingFamilies: [family("M4", "M4-DIVW-*", "M4 — Diverged clone*"), family("M4", "M4-DUPDW-*", "M4 — Duplication")] }),
   binding({ id: "quality:knip", modules: ["M5"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/quality-scan.ts", "knipToFindings")], findingFamilies: [family("M5", "M5-<n>", "M5 — Slop / dead code")] }),
   binding({ id: "quality:jscpd-disclosures", modules: ["M4"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "jscpdIgnoreScopeFinding"), impl("src/quality-scan.ts", "jscpdSettingsFinding"), impl("src/quality-scan.ts", "jscpdUnavailableFinding"), impl("src/diverged-clones.ts", "divergedScopeFinding")], findingFamilies: [family("M4", "M4-SCOPE-00|M4-CONFIG-00|M4-97|M4-99", "M4 — Duplication", "coverage-disclosure")] }),
-  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding"), impl("src/quality-scan.ts", "knipSettingsFinding")], findingFamilies: [family("M5", "M5-00|M5-CONFIG-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
+  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding"), impl("src/quality-scan.ts", "knipSettingsFinding"), impl("src/quality-scan.ts", "knipReachFinding")], findingFamilies: [family("M5", "M5-00|M5-CONFIG-00|M5-SCOPE-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
 ]);
 
 const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
@@ -377,6 +378,31 @@ function heldValuesHidden(value: unknown, held: readonly string[]): unknown {
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, RECEIPT_KEYS.has(key) ? entry : heldValuesHidden(entry, held)]));
 }
+// 396-R1-2: the credentials declared to this run that the environment does not hold, hidden in each row except where the
+// file the row is about holds them (or its path does): those are the client's own text, and a row naming `postgres` in
+// a file that holds it is no leak. A row with no file inside the target (a disclosure row) is redacted whole.
+const CLIENT_FILE_LIMIT = 2 * 1024 * 1024;
+function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Finding[] {
+  const environment = new Set(environmentCredentialValues(process.env));
+  const declared = heldCredentials().filter((value) => !environment.has(value));
+  if (declared.length === 0) return rows;
+  return rows.map((row) => {
+    const location = typeof row.location === "string" ? row.location.replace(/:\d+(?::\d+)?$/, "") : "";
+    let own = location;
+    const path = join(targetDir, location);
+    const rel = relative(targetDir, path);
+    if (location !== "" && rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)) {
+      try {
+        if ((statSafe(path)?.size ?? Infinity) <= CLIENT_FILE_LIMIT) own += `\n${readFileInside(targetDir, path)}`;
+      } catch {
+        // An unreadable file holds nothing the row may keep.
+      }
+    }
+    const hidden = declared.filter((value) => !own.includes(value));
+    return hidden.length === 0 ? row : redactJsonStrings(row, hidden) as Finding;
+  });
+}
+
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output), heldCredentials()), limit, ctx.targetDir);
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
@@ -1292,7 +1318,11 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
           falsifier: scopeFalsifier,
         });
   }
-  const own = ownRows(findings, "M5");
+  // GitLab #2371: the client's configuration ran inside knip and can write the report these rows come from, and it can read
+  // other programs' command lines. quality-scan inherits this environment and redacted its held values there, leaving
+  // the project's own names as written (396-R1-2). The credentials this run was given on top of that
+  // (setDeclaredCredentials) are redacted here, by the same rule: not where the row's own file holds them.
+  const own = declaredHiddenOutsideClientText(ownRows(findings, "M5"), ctx.targetDir);
   const analysed = { unitsExamined: scopes, scope: "workspace scopes analysed by knip", findings: outPath ? own : [] } as const;
   if (emitted("M5-00")) {
     // Partial: knip ran on `scopes` workspace(s) but failed on others. The completed findings AND the

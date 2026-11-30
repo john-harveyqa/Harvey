@@ -8,7 +8,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "./knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "./knip-sandbox.js";
+import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
+import { knipReachFinding } from "../quality-scan.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
@@ -145,6 +147,319 @@ describe("outwardKnipLinks and its sentence (GitLab #2352, 373-R1-1)", () => {
   it("names the first place inside the target and counts the rest, never a place above it", () => {
     expect(outwardLinkRefusal(["vite.config.ts", "src/linked"])).toBe("the project holds a link at \"vite.config.ts\" (and 1 other link(s) like it) that leads outside the project, which the dead-code engine would follow and could run a file through, so the dead-code pass was not run; remove the link, or audit the folder it leads to as its own target");
     expect(outwardLinkRefusal([undefined])).toMatch(/^the project holds a link that leads outside/);
+  });
+});
+
+// GitLab #2351: knip follows a project's TypeScript configuration and imports outside it with no knip setting involved.
+// The sibling folder's name is made up and must never be in a sentence.
+describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
+  function tree(): string {
+    const base = fresh("harvey-knip-refs-");
+    const target = join(base, "target");
+    write(join(base, "zq6-sibling", "tsconfig.base.json"), "{}\n");
+    // JSONC, as tsconfig files are written: comments and a trailing comma.
+    write(join(target, "tsconfig.json"), `{
+  // the shared base lives beside the project
+  "extends": "../zq6-sibling/tsconfig.base.json",
+  "compilerOptions": { "baseUrl": ".", "paths": { "@in/*": ["src/*"], "@s/*": ["../zq6-sibling/*"] }, "typeRoots": ["./types"], },
+  "references": [{ "path": "../zq6-sibling" }],
+  "include": ["src/**/*", "../zq6-sibling/**/*.ts"],
+}
+`);
+    // Inside the target: an extends climbing back in, a baseUrl at the target root and a bare package extends.
+    write(join(target, "packages", "a", "tsconfig.json"), JSON.stringify({ extends: ["../../tsconfig.json", "@tsconfig/node20/tsconfig.json"], compilerOptions: { baseUrl: "../..", rootDirs: ["../../../zq6-sibling"] } }));
+    write(join(target, "jsconfig.json"), JSON.stringify({ compilerOptions: { baseUrl: "../zq6-sibling" }, files: ["../zq6-sibling/a.js"] }));
+    write(join(target, "src", "rel.ts"), 'import { y } from "../../zq6-sibling/importer";\nexport const r = y;\n');
+    write(join(target, "src", "ok.ts"), 'import { r } from "./rel";\nimport react from "react";\nimport { x } from "@s/x";\nexport const ok = [r, react, x];\n');
+    write(join(target, "src", "dyn.mts"), 'export const later = () => import("../../zq6-sibling/later");\n');
+    write(join(target, "src", "ref.ts"), '/// <reference path="../../zq6-sibling/types.d.ts" />\nexport {};\n');
+    write(join(target, "src", "req.cjs"), 'module.exports = require("/zq6-absolute/w");\n');
+    // Not walked: node_modules, an excluded folder and a link.
+    write(join(target, "node_modules", "dep", "index.js"), 'require("../../../zq6-sibling/x");\n');
+    write(join(target, "dist", "bundle.js"), 'import "../../zq6-sibling/x";\n');
+    symlinkSync("../zq6-sibling", join(target, "linked"));
+    return target;
+  }
+
+  it("names every setting and import that leaves the target, by the file inside it that holds it", () => {
+    const target = tree();
+    expect(outwardKnipReferences(target, (path) => path === "dist")).toEqual({ unread: 0, unchecked: 0, references: [
+      { kind: "compilerOptions.baseUrl", place: "jsconfig.json" },
+      { kind: "files", place: "jsconfig.json" },
+      { kind: "compilerOptions.rootDirs", place: "packages/a/tsconfig.json" },
+      { kind: "import", place: "src/dyn.mts" },
+      { kind: "import", place: "src/ref.ts" },
+      { kind: "import", place: "src/rel.ts" },
+      { kind: "absolute import", place: "src/req.cjs" },
+      { kind: "compilerOptions.paths", place: "tsconfig.json" },
+      { kind: "extends", place: "tsconfig.json" },
+      { kind: "include", place: "tsconfig.json" },
+      { kind: "references", place: "tsconfig.json" },
+    ] });
+    // Without the exclusion the bundle is walked too.
+    expect(outwardKnipReferences(target).references.map(({ place }) => place)).toContain("dist/bundle.js");
+  });
+
+  it("finds nothing in a project whose configuration and imports stay inside it", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "tsconfig.json"), JSON.stringify({ extends: "./tsconfig.base.json", compilerOptions: { paths: { "@/*": ["./src/*"] } }, include: ["**/*"] }));
+    write(join(base, "src", "a.ts"), 'import { b } from "./b";\nimport z from "zod";\nexport const a = [b, z];\n');
+    expect(outwardKnipReferences(base)).toEqual({ references: [], unread: 0, unchecked: 0 });
+  });
+
+  it("names the kind and the place, never where it points, says an absolute import only may lead out, and counts past five", () => {
+    const sentence = outwardReferenceSentence(outwardKnipReferences(tree(), (path) => path === "dist"));
+    expect(sentence).toBe('In this project, `compilerOptions.baseUrl` in "jsconfig.json"; `files` in "jsconfig.json"; `compilerOptions.rootDirs` in "packages/a/tsconfig.json"; an import in "src/dyn.mts"; an import in "src/ref.ts" (and 5 more like them) name a file outside the audited folder. In this project, an absolute import in "src/req.cjs" imports a path written from the root (`/...`) that is no file in the project\'s public folder or beside the importing file, so it may lead outside the audited folder.');
+    expect(sentence).not.toContain("zq6");
+    expect(outwardReferenceSentence({ references: [{ kind: "import", place: `${"a/".repeat(80)}x.ts` }], unread: 0, unchecked: 0 })).toBe("In this project, an import names a file outside the audited folder.");
+    expect(outwardReferenceSentence({ references: [], unread: 0, unchecked: 0 })).toMatch(/^No tsconfig\.json, jsconfig\.json or relative import in this project names a file outside the audited folder;/);
+  });
+
+  // 396-R1-3: create-vite's `import viteLogo from '/vite.svg'` is the project's own public/vite.svg, served from the web
+  // root; f98174037 told the client it named a file outside the folder.
+  it("leaves out a root-written import the project's public folder or its own folder serves, in a Vite app and a monorepo member", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "public", "vite.svg"), "<svg/>\n");
+    write(join(base, "src", "main.ts"), "export const main = 1;\n");
+    write(join(base, "src", "App.tsx"), "import viteLogo from '/vite.svg';\nimport { main } from '/src/main.ts';\nexport const App = () => [viteLogo, main];\n");
+    write(join(base, "apps", "web", "public", "logo.png"), "png\n");
+    write(join(base, "apps", "web", "src", "Logo.tsx"), "import logo from '/logo.png';\nexport const Logo = () => logo;\n");
+    const scan = outwardKnipReferences(base);
+    expect(scan).toEqual({ references: [], unread: 0, unchecked: 0 });
+    expect(outwardReferenceSentence(scan)).toMatch(/^No tsconfig\.json/);
+    write(join(base, "src", "Missing.tsx"), "import gone from '/not-in-public.svg';\nexport const Missing = () => gone;\n");
+    expect(outwardKnipReferences(base).references).toEqual([{ kind: "absolute import", place: "src/Missing.tsx" }]);
+  });
+
+  // !396 security review: files the look did not read must never let the sentence say "none".
+  it("says the look was partial, never none, when a source file is too large or a tsconfig does not parse", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "src", "big.ts"), `export const big = "${"x".repeat(1024 * 1024)}";\n`);
+    write(join(base, "tsconfig.json"), "{ not json at all");
+    const scan = outwardKnipReferences(base);
+    expect(scan).toEqual({ references: [], unread: 2, unchecked: 0 });
+    const sentence = outwardReferenceSentence(scan);
+    expect(sentence).toBe("This look was partial: 2 file(s) were not read (source files larger than 1 MiB, or files that failed to read or parse), so other such settings or imports may exist.");
+    expect(sentence).not.toContain("No tsconfig");
+  });
+
+  // 396-R2-1: a root-written import served inside the target was looked up again for every import in every file, up
+  // every folder level. Each (folder, specifier) is now asked once; the disk checks are counted here.
+  it("asks the disk once per folder and specifier, however often the client's files repeat a root-written import", () => {
+    const base = fresh("harvey-knip-refs-");
+    for (const asset of ["x0.svg", "x1.svg", "x2.svg"]) write(join(base, "public", asset), "<svg/>\n");
+    const deep = join(base, ...Array.from({ length: 30 }, (_, index) => `d${index}`));
+    const imports = Array.from({ length: 1000 }, (_, index) => `import "/x${index % 3}.svg";`).join("\n");
+    for (let file = 0; file < 10; file += 1) write(join(deep, `f${file}.ts`), `${imports}\nexport const f${file} = 1;\n`);
+    let asked = 0;
+    const scan = outwardKnipReferences(base, () => false, (path) => {
+      asked += 1;
+      return existsSync(path);
+    });
+    expect(scan).toEqual({ references: [], unread: 0, unchecked: 0 });
+    // Three specifiers, each asked at most twice (public/ and the folder) at each of the 31 folder levels.
+    expect(asked).toBeLessThanOrEqual(3 * 31 * 2);
+  });
+
+  // 396-R2-1: the cache was keyed on the specifier as written, so each spelling of one path (`/x1/../a.svg`) was asked
+  // again at every folder level.
+  it("asks once for every spelling of one root-written path", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "public", "a.svg"), "<svg/>\n");
+    const deep = join(base, ...Array.from({ length: 5 }, (_, index) => `d${index}`));
+    write(join(deep, "spellings.ts"), `${Array.from({ length: 2000 }, (_, index) => `import "/x${index}/../a.svg";`).join("\n")}\nexport const s = 1;\n`);
+    let asked = 0;
+    const counting = (path: string): boolean => {
+      asked += 1;
+      return existsSync(path);
+    };
+    expect(outwardKnipReferences(base, () => false, counting)).toEqual({ references: [], unread: 0, unchecked: 0 });
+    expect(asked).toBeLessThanOrEqual(6 * 2);
+  });
+
+  // 396-R2-1 remainder: capping only the distinct specifiers left the cost growing with the folders a client creates
+  // (each file in its own chain of folders, all importing the same specifiers). One budget now bounds the work itself.
+  // 396-R4-1: the imports past it were described as checked and not found; they are now counted and said to be unchecked.
+  it("stops at one budget however the folders, files and specifiers are shaped, and says the imports past it were not checked", () => {
+    const base = fresh("harvey-knip-refs-");
+    const budget = 2_000;
+    const assets = Array.from({ length: 30 }, (_, index) => `a${index}.svg`);
+    for (const asset of assets) write(join(base, "public", asset), "<svg/>\n");
+    const imports = `${assets.map((asset) => `import "/${asset}";`).join("\n")}\nexport const x = 1;\n`;
+    for (let chain = 0; chain < 10; chain += 1) {
+      write(join(base, `c${chain}`, ...Array.from({ length: 20 }, (_, depth) => `d${depth}`), "f.ts"), imports);
+    }
+    let asked = 0;
+    let entries = 0;
+    const scan = outwardKnipReferences(base, () => false, (path) => {
+      asked += 1;
+      // Each (folder, specifier) asked costs one unit and asks its public/ candidate first, so these are the entries.
+      if (path.includes(`${join("public", "a")}`)) entries += 1;
+      return existsSync(path);
+    }, budget);
+    // Unbounded, this shape asks 10 x 21 x 30 + 30 = 6,330 (folder, specifier) pairs. The budget is passed in small so a
+    // shape past it stays small here; production uses the same code with its default.
+    expect(entries).toBeLessThanOrEqual(budget);
+    expect(asked).toBeLessThanOrEqual(2 * budget);
+    expect(scan.references).toEqual([]);
+    expect(scan.unchecked).toBeGreaterThan(0);
+    const sentence = outwardReferenceSentence(scan);
+    expect(sentence).toBe(`This look was partial: ${scan.unchecked} import(s) of a path written from the root (\`/...\`) were not checked, because Harvey's limit for this check was reached, so they may lead outside the audited folder.`);
+    expect(sentence).not.toContain("no file in the project's public folder");
+    expect(knipReachFinding(true, sentence).evidence).toContain(sentence);
+  });
+});
+
+// 396-R1-1: the pattern redactor's cost grows faster than linearly on long token-shaped runs (GitLab #2396), and knip's
+// output can be a whole MiB the client's configuration wrote. The redactor is handed a bounded window, counted here.
+describe("redactedExcerpt (396-R1-1)", () => {
+  const HELD = "Zq9heldValueForExcerpt";
+  const real = (text: string): string => redactConfiguredSecrets(redactSecrets(text), [HELD]);
+
+  it("hands the redactor no more than the kept length and the margin of a MiB of eyJ, and withholds the run past it", () => {
+    const seen: number[] = [];
+    const counting = (window: string): string => {
+      seen.push(window.length);
+      return window;
+    };
+    const text = "eyJ".repeat(350_000);
+    const out = redactedExcerpt(text, 2000, counting, [HELD]);
+    expect(seen).toEqual([2000 + EXCERPT_MARGIN, 2000 + EXCERPT_MARGIN - HELD.length]);
+    expect(out).toBe("[the rest withheld: it runs on past the part Harvey redacts]");
+  });
+
+  it("hides a held value the cut would split, and keeps text before a long run", () => {
+    expect(redactedExcerpt(`${"a ".repeat(148)}${HELD} tail`, 300, real, [HELD])).not.toContain(HELD.slice(0, 6));
+    const out = redactedExcerpt(`fine words ${"eyJ".repeat(10_000)}`, 300, real, [HELD]);
+    expect(out).toBe("fine words [the rest withheld: it runs on past the part Harvey redacts]");
+    expect(redactedExcerpt("short", 300, real, [HELD])).toBe("short");
+  });
+
+  it("widens the window past a held value longer than the margin", () => {
+    const long = "Q".repeat(EXCERPT_MARGIN + 10);
+    const seen: number[] = [];
+    redactedExcerpt(`x ${long} y ${"z".repeat(10 * EXCERPT_MARGIN)}`, 10, (window) => {
+      seen.push(window.length);
+      return window;
+    }, [long]);
+    expect(seen).toEqual([10 + long.length + 1, 11]);
+  });
+
+  // 396-S2-1: an earlier redaction shortens the window, so the start of a held value the window's end cut moved before
+  // `keep`, and only its last whitespace-separated piece was withheld.
+  it("keeps no word of a multi-word held value the window's end cuts, after an earlier redaction shortened the text", () => {
+    const phrase = "correct horse battery staple";
+    const jwt = `eyJ${"a".repeat(1400)}.${"b".repeat(1400)}.${"c".repeat(1400)}`;
+    const longHeld = `Zq${"L".repeat(4000)}`;
+    for (const [earlier, held] of [[jwt, [phrase]], [longHeld, [phrase, longHeld]]] as const) {
+      const margin = Math.max(EXCERPT_MARGIN, ...held.map((value) => value.length + 1));
+      const head = `e ${earlier} `;
+      const start = 300 + margin - "correct horse ".length;
+      const gap = start - head.length;
+      const text = `${head}${"z ".repeat(Math.floor(gap / 2))}${" ".repeat(gap % 2)}${phrase} after it`;
+      expect(text.indexOf(phrase)).toBe(start);
+      const out = redactedExcerpt(text, 300, (window) => redactConfiguredSecrets(redactSecrets(window), held), held);
+      for (const word of phrase.split(" ")) expect(out).not.toContain(word);
+      expect(out).toContain("[the rest withheld: it runs on past the part Harvey redacts]");
+    }
+  });
+
+  // 396-S3-1: a shorter held value inside the cut-off part of a longer one grows on redaction, so a bound on the
+  // redacted length let the longer value's first words through.
+  it("keeps no word of a held value cut by the window's end when a shorter held value inside it grows on redaction", () => {
+    const L = "alpha bravo postgres postgres postgres postgres postgres postgres omega";
+    const held = [L, "postgres"];
+    const redact = (window: string): string => redactConfiguredSecrets(redactSecrets(window), held);
+    const jwt = `eyJ${"a".repeat(1400)}.${"b".repeat(1400)}.${"c".repeat(1400)}`;
+    const head = `e ${jwt} `;
+    for (const cutOff of [1, 2, 3, 6, 30]) {
+      const start = 300 + EXCERPT_MARGIN + cutOff - L.length;
+      const gap = start - head.length;
+      const text = `${head}${"z ".repeat(Math.floor(gap / 2))}${" ".repeat(gap % 2)}${L} tail more text`;
+      expect(text.indexOf(L)).toBe(start);
+      const out = redactedExcerpt(text, 300, redact, held);
+      expect(out, `cut ${cutOff} before its end`).not.toContain("alpha");
+      expect(out, `cut ${cutOff} before its end`).not.toContain("bravo");
+    }
+    expect(redactedExcerpt("a ".repeat(5000), 300, redact, held)).toHaveLength(300);
+  });
+});
+
+// 396-R1-2: with SUPABASE_DB_URL's local default password held, `postgres` blanked the client's own names.
+describe("verifiedKnipReport (396-R1-2)", () => {
+  const redact = (text: string): string => text.replaceAll("postgres", "[REDACTED]");
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify({ dependencies: { postgres: "3.0.0" } }),
+    "src/lib/postgres.ts": "export const postgresClient = 1;\n",
+    "src/index.ts": "export const a = 1;\n",
+  };
+  const exists = (path: string): boolean => path in files;
+  const text = (path: string): string | undefined => files[path];
+
+  it("keeps the project's own paths and names as written, redacts names the file does not hold, and drops results naming no file", () => {
+    const { report, dropped } = verifiedKnipReport({
+      files: ["src/lib/postgres.ts", "src/postgres-gone.ts"],
+      issues: [
+        { file: "package.json", dependencies: [{ name: "postgres" }] },
+        { file: "src/lib/postgres.ts", exports: [{ name: "postgresClient", line: 1, col: 14 }, { name: "forged_postgres_x", line: 1, col: 1 }], types: [] },
+        { file: "src/missing-postgres.ts", exports: [{ name: "x" }] },
+      ],
+    }, exists, text, redact);
+    expect(dropped).toBe(2);
+    expect(report).toEqual({
+      files: ["src/lib/postgres.ts"],
+      issues: [
+        { file: "package.json", dependencies: [{ name: "postgres" }] },
+        { file: "src/lib/postgres.ts", exports: [{ name: "postgresClient", line: 1, col: 14 }, { name: "forged_[REDACTED]_x", line: 1, col: 1 }], types: [] },
+      ],
+    });
+  });
+
+  it("withholds a long name the file does not hold instead of redacting it", () => {
+    const calls: string[] = [];
+    const { report } = verifiedKnipReport({ files: [], issues: [{ file: "src/index.ts", exports: [{ name: "eyJ".repeat(1000) }] }] }, exists, text, (name) => {
+      calls.push(name);
+      return name;
+    });
+    expect(calls).not.toContain("eyJ".repeat(1000));
+    expect(JSON.stringify(report)).toContain("[a name of 3000 characters, withheld]");
+  });
+
+  // 396-R2-1: every name was searched for in a cited file of up to 2 MiB, with nothing bounding how many names a forged
+  // report holds. The characters searched are now counted against KNIP_SEARCH_LIMIT.
+  describe("bounds the search in the cited file", () => {
+    const big = "z".repeat(2 * 1024 * 1024);
+    const bigText = (path: string): string | undefined => (path === "big.ts" ? big : undefined);
+    const searches = Math.floor(KNIP_SEARCH_LIMIT / big.length);
+
+    it("drops and counts the issues that would search past the limit", () => {
+      const issues = Array.from({ length: searches + 8 }, () => ({ file: "big.ts", exports: [{ name: "forged-postgres" }] }));
+      const { report, dropped } = verifiedKnipReport({ files: [], issues }, (path) => path === "big.ts", bigText, redact);
+      expect(dropped).toBe(8);
+      expect(report.issues).toHaveLength(searches);
+      expect(report.issues.every((issue) => JSON.stringify(issue).includes("forged-[REDACTED]"))).toBe(true);
+    });
+
+    it("does not search for a name the redactor leaves as it is", () => {
+      const unchanged = Array.from({ length: searches * 4 }, (_, index) => ({ name: `zq${index}` }));
+      const { report, dropped } = verifiedKnipReport({
+        files: [],
+        issues: [{ file: "big.ts", exports: unchanged }, { file: "package.json", dependencies: [{ name: "postgres" }] }],
+      }, (path) => path === "big.ts" || path === "package.json", (path) => bigText(path) ?? text(path), redact);
+      expect(dropped).toBe(0);
+      expect(report.issues).toEqual([{ file: "big.ts", exports: unchanged }, { file: "package.json", dependencies: [{ name: "postgres" }] }]);
+    });
+
+    // 396-R2-1: a search costs the file's length times the name's, and the limit counted only the file. A name over
+    // the name limit is withheld without a search, so none is charged against the limit and the file is never asked.
+    it("withholds a name over the name limit without searching the cited file for it", () => {
+      const long = `${"y".repeat(599)}q`;
+      const holding = `${big}${long}`;
+      const longNames = Array.from({ length: searches + 8 }, () => ({ name: long }));
+      const { report, dropped } = verifiedKnipReport({ files: [], issues: [{ file: "big.ts", exports: longNames }] }, (path) => path === "big.ts", () => holding, (name) => name);
+      expect(dropped).toBe(0);
+      expect(report.issues).toEqual([{ file: "big.ts", exports: longNames.map(() => ({ name: "[a name of 600 characters, withheld]" })) }]);
+    });
   });
 });
 
