@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "./knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, seatbeltCommand, seatbeltProfile } from "./knip-sandbox.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
@@ -145,6 +145,72 @@ describe("outwardKnipLinks and its sentence (GitLab #2352, 373-R1-1)", () => {
   it("names the first place inside the target and counts the rest, never a place above it", () => {
     expect(outwardLinkRefusal(["vite.config.ts", "src/linked"])).toBe("the project holds a link at \"vite.config.ts\" (and 1 other link(s) like it) that leads outside the project, which the dead-code engine would follow and could run a file through, so the dead-code pass was not run; remove the link, or audit the folder it leads to as its own target");
     expect(outwardLinkRefusal([undefined])).toMatch(/^the project holds a link that leads outside/);
+  });
+});
+
+// GitLab #2351: knip follows a project's TypeScript configuration and imports outside it with no knip setting involved.
+// The sibling folder's name is made up and must never be in a sentence.
+describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
+  function tree(): string {
+    const base = fresh("harvey-knip-refs-");
+    const target = join(base, "target");
+    write(join(base, "zq6-sibling", "tsconfig.base.json"), "{}\n");
+    // JSONC, as tsconfig files are written: comments and a trailing comma.
+    write(join(target, "tsconfig.json"), `{
+  // the shared base lives beside the project
+  "extends": "../zq6-sibling/tsconfig.base.json",
+  "compilerOptions": { "baseUrl": ".", "paths": { "@in/*": ["src/*"], "@s/*": ["../zq6-sibling/*"] }, "typeRoots": ["./types"], },
+  "references": [{ "path": "../zq6-sibling" }],
+  "include": ["src/**/*", "../zq6-sibling/**/*.ts"],
+}
+`);
+    // Inside the target: an extends climbing back in, a baseUrl at the target root and a bare package extends.
+    write(join(target, "packages", "a", "tsconfig.json"), JSON.stringify({ extends: ["../../tsconfig.json", "@tsconfig/node20/tsconfig.json"], compilerOptions: { baseUrl: "../..", rootDirs: ["../../../zq6-sibling"] } }));
+    write(join(target, "jsconfig.json"), JSON.stringify({ compilerOptions: { baseUrl: "../zq6-sibling" }, files: ["../zq6-sibling/a.js"] }));
+    write(join(target, "src", "rel.ts"), 'import { y } from "../../zq6-sibling/importer";\nexport const r = y;\n');
+    write(join(target, "src", "ok.ts"), 'import { r } from "./rel";\nimport react from "react";\nimport { x } from "@s/x";\nexport const ok = [r, react, x];\n');
+    write(join(target, "src", "dyn.mts"), 'export const later = () => import("../../zq6-sibling/later");\n');
+    write(join(target, "src", "ref.ts"), '/// <reference path="../../zq6-sibling/types.d.ts" />\nexport {};\n');
+    write(join(target, "src", "req.cjs"), 'module.exports = require("/zq6-absolute/w");\n');
+    // Not walked: node_modules, an excluded folder and a link.
+    write(join(target, "node_modules", "dep", "index.js"), 'require("../../../zq6-sibling/x");\n');
+    write(join(target, "dist", "bundle.js"), 'import "../../zq6-sibling/x";\n');
+    symlinkSync("../zq6-sibling", join(target, "linked"));
+    return target;
+  }
+
+  it("names every setting and import that leaves the target, by the file inside it that holds it", () => {
+    const target = tree();
+    expect(outwardKnipReferences(target, (path) => path === "dist")).toEqual([
+      { kind: "compilerOptions.baseUrl", place: "jsconfig.json" },
+      { kind: "files", place: "jsconfig.json" },
+      { kind: "compilerOptions.rootDirs", place: "packages/a/tsconfig.json" },
+      { kind: "import", place: "src/dyn.mts" },
+      { kind: "import", place: "src/ref.ts" },
+      { kind: "import", place: "src/rel.ts" },
+      { kind: "import", place: "src/req.cjs" },
+      { kind: "compilerOptions.paths", place: "tsconfig.json" },
+      { kind: "extends", place: "tsconfig.json" },
+      { kind: "include", place: "tsconfig.json" },
+      { kind: "references", place: "tsconfig.json" },
+    ]);
+    // Without the exclusion the bundle is walked too.
+    expect(outwardKnipReferences(target).map(({ place }) => place)).toContain("dist/bundle.js");
+  });
+
+  it("finds nothing in a project whose configuration and imports stay inside it", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "tsconfig.json"), JSON.stringify({ extends: "./tsconfig.base.json", compilerOptions: { paths: { "@/*": ["./src/*"] } }, include: ["**/*"] }));
+    write(join(base, "src", "a.ts"), 'import { b } from "./b";\nimport z from "zod";\nexport const a = [b, z];\n');
+    expect(outwardKnipReferences(base)).toEqual([]);
+  });
+
+  it("names the kind and the place, never where it points, and counts past five", () => {
+    const sentence = outwardReferenceSentence(outwardKnipReferences(tree(), (path) => path === "dist"));
+    expect(sentence).toBe('In this project, `compilerOptions.baseUrl` in "jsconfig.json"; `files` in "jsconfig.json"; `compilerOptions.rootDirs` in "packages/a/tsconfig.json"; an import in "src/dyn.mts"; an import in "src/ref.ts" (and 6 more like them) name a file outside the audited folder.');
+    expect(sentence).not.toContain("zq6");
+    expect(outwardReferenceSentence([{ kind: "import", place: `${"a/".repeat(80)}x.ts` }])).toBe("In this project, an import names a file outside the audited folder.");
+    expect(outwardReferenceSentence([])).toMatch(/^No tsconfig\.json, jsconfig\.json or relative import in this project names a file outside the audited folder;/);
   });
 });
 

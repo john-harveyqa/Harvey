@@ -2328,6 +2328,58 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
       expect(findings.some((finding) => finding.id === "M5-00")).toBe(config === refused);
     }
   }, 240_000);
+
+  // GitLab #2351: knip follows a project's tsconfig.json and imports outside it with no knip setting involved (MEASURED on
+  // main 83c9416e1: it read knip-sibling/tsconfig.base.json and operator-secret.ts). Operator ruling 2026-11-29: disclose
+  // it, and keep real isolation on GitLab #2383. The watched knip runs unsandboxed and logs the reads; M5-SCOPE-00 names
+  // each setting and import by the file in the target that holds it, never the sibling.
+  it("discloses in M5-SCOPE-00 every tsconfig setting and import that made knip read outside the target, naming none of it", async () => {
+    const { fixture, repo, sibling } = knipFixture("knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts"] });
+    write(sibling, "tsconfig.base.json", "{}\n");
+    write(repo, "tsconfig.json", JSON.stringify({ extends: "../knip-sibling/tsconfig.base.json", compilerOptions: { baseUrl: ".", paths: { "@s/*": ["../knip-sibling/*"] } }, references: [{ path: "../knip-sibling" }] }));
+    write(repo, "src/rel.ts", 'import * as outside from "../../knip-sibling/operator-secret";\nexport const rel = outside;\n');
+    write(repo, "src/index.ts", 'import { used } from "./used";\nimport { rel } from "./rel";\nimport * as viaPaths from "@s/operator-secret";\nconsole.log(used, rel, viaPaths);\n');
+    const watch = watchedKnip(fixture, sibling);
+    const { findings, text, report } = await scan(repo, fixture, watch.preload);
+    expect(watch.reads()).toContain(join(sibling, "tsconfig.base.json"));
+    expect(watch.reads()).toContain(join(sibling, "operator-secret.ts"));
+    const disclosure = findings.find((finding) => finding.id === "M5-SCOPE-00");
+    expect(disclosure?.evidence).toContain("The dead-code engine (knip) ran with its plugins on, so it ran this project's own configuration code");
+    expect(disclosure?.evidence).toContain('In this project, an import in "src/rel.ts"; `compilerOptions.paths` in "tsconfig.json"; `extends` in "tsconfig.json"; `references` in "tsconfig.json" name a file outside the audited folder.');
+    expect(report).toContain(`M5-SCOPE-00 ${disclosure!.title} — ${disclosure!.evidence}`);
+    // The product inventory's own gap rows (M4-99, M5-00) name the configured spelling `../knip-sibling/tsconfig.json`,
+    // which GitLab #2257 governs; no row knip's run produced names the sibling.
+    const fromKnip = JSON.stringify(findings.filter((finding) => !["M4-99", "M5-00"].includes(finding.id)));
+    for (const leaked of ["knip-sibling", "operator-secret", MARKER]) expect(fromKnip).not.toContain(leaked);
+    expect(text).not.toContain(MARKER);
+    namesNoOperatorFolder(text, fixture);
+  }, 180_000);
+
+  // GitLab #2351 criterion 2: what a read outside can change, measured. A file beside the target that imports the target's
+  // src/lib.ts makes knip count it as used when knip can read that file (unsandboxed, as in the reduced tier on a host with
+  // no sandbox); inside the macOS sandbox the read is refused and src/lib.ts is reported unused. A file beside the target
+  // that does not parse changes nothing. M5-SCOPE-00 says the result is not confined to the target either way.
+  it("measures what a file outside changes: read without a sandbox it hides an unused file, inside the sandbox it is not read", async () => {
+    const { fixture, repo, sibling } = knipFixture("knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts"] });
+    write(sibling, "importer.ts", 'import { lib } from "../target/src/lib";\nexport const viaOutside = lib;\n');
+    write(sibling, "broken.ts", "export const = ;\nimport {{{\n");
+    write(repo, "src/lib.ts", "export const lib = 1;\n");
+    write(repo, "src/index.ts", 'import { used } from "./used";\nimport { viaOutside } from "../../knip-sibling/importer";\nimport "../../knip-sibling/broken";\nconsole.log(used, viaOutside);\n');
+    const sentence = 'In this project, an import in "src/index.ts" names a file outside the audited folder.';
+    const watch = watchedKnip(fixture, sibling);
+    const open = await scan(repo, fixture, watch.preload);
+    expect(watch.reads()).toContain(join(sibling, "importer.ts"));
+    expect(open.findings.some((finding) => finding.title === "Unused file: src/lib.ts")).toBe(false);
+    expect(open.findings.some((finding) => ["M5-00", "M5-98"].includes(finding.id))).toBe(false);
+    expect(open.findings.find((finding) => finding.id === "M5-SCOPE-00")?.evidence).toContain(sentence);
+    if (detectKnipSandbox().kind !== "seatbelt") return;
+    const output = join(fixture, "sandboxed.json");
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
+    const sandboxed = JSON.parse(readFileSync(output, "utf8")) as Finding[];
+    expect(sandboxed.some((finding) => finding.title === "Unused file: src/lib.ts")).toBe(true);
+    expect(sandboxed.some((finding) => ["M5-00", "M5-98"].includes(finding.id))).toBe(false);
+    expect(sandboxed.find((finding) => finding.id === "M5-SCOPE-00")?.evidence).toContain(sentence);
+  }, 240_000);
 });
 
 // GitLab #2349: knip's vitest plugin imported a client `vitest.config.*` with the operator's whole environment (MEASURED
@@ -2485,6 +2537,32 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
         expect(reduced).toContain("not quoted here");
         expect(log).toContain("ZQLEAK");
       }
+    }
+  }, 240_000);
+
+  // GitLab #2371 (operator ruling 2026-11-29: redact and disclose): a configuration that learned a credential the operator
+  // holds (planted here; on a real machine read from another program's command line) writes it into knip's report, its
+  // error, or output Harvey keeps the start of. TOKEN is held: quality-scan's environment names it as a token. Every
+  // client row and the operator's log carry it redacted, and the cut of what is logged comes after redaction.
+  it.each([
+    ["writes it into knip's report", 'process.stdout.write(JSON.stringify({ files: [], issues: [{ file: "src/index.ts", exports: [{ name: "zqLeak_" + held, line: 1, col: 1, pos: 0 }], types: [] }] })); process.exit(0);'],
+    ["throws it", 'throw new Error("ZQTHROW " + held);'],
+    ["prints it across the cut of what is logged", 'process.stdout.write("zqcut".repeat(58) + held); process.exit(0);'],
+  ])("redacts a held credential a configuration %s, from every client row and the operator's log, sandboxed and not", async (how, body) => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2371-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "held", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "vitest.config.mjs", `const held = ${JSON.stringify(TOKEN)};\n${body}\n`);
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      if (env === process.env && !sandboxed) continue;
+      const { findings, log } = await probeScan(repo, fixture, [...extra], env);
+      const client = `${JSON.stringify(findings)}\n${rendered(findings)}`;
+      for (const text of [client, log]) expect(text).not.toContain(TOKEN.slice(0, 10));
+      if (how.startsWith("writes")) expect(findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence).toContain("zqLeak_[REDACTED]");
+      if (how.startsWith("throws")) expect(log).toContain("ZQTHROW [REDACTED]");
+      if (how.startsWith("prints")) expect(log).toContain(`it printed: ${"zqcut".repeat(58)}[REDA`);
     }
   }, 240_000);
 

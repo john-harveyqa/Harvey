@@ -48,7 +48,8 @@ import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type J
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
+import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
@@ -59,6 +60,7 @@ import {
   jscpdUnavailableFinding,
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
+  knipReachFinding,
   knipReducedTierFinding,
   knipSettingsFinding,
   knipToFindings,
@@ -220,16 +222,32 @@ function isTimeout(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { code?: string }).code === "ETIMEDOUT";
 }
 
+// GitLab #2371 (operator ruling 2026-11-29: redact and disclose): the client's configuration code runs inside knip and
+// can read other programs' command lines on this machine, so anything knip prints may hold a credential this process
+// holds. Every text knip can put in a client row or the operator's log is redacted, by pattern and by every credential
+// value this process holds, before it is cut. Once !393 moves heldCredentials() into src/secret-redact.ts, this list
+// is that function's.
+const heldCredentials = environmentCredentialValues(process.env);
+const redactHeld = (text: string): string => redactSecrets(text, heldCredentials);
+
+/** `value` with every string in it, object keys included, passed through redactHeld (GitLab #2371). */
+function redactHeldStrings<T>(value: T): T {
+  if (typeof value === "string") return redactHeld(value) as T;
+  if (Array.isArray(value)) return value.map((entry: unknown) => redactHeldStrings(entry)) as T;
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [redactHeld(key), redactHeldStrings(entry)])) as T;
+}
+
 function gapReason(err: unknown): string {
   if (isTimeout(err)) return `did not complete within ${timeoutSeconds}s (timed out)`;
   const e = err as { stderr?: Buffer | string; message?: string };
   const detail = (e.stderr ? e.stderr.toString() : undefined) || e.message || String(err);
-  return detail.trim().slice(0, 300);
+  return redactHeld(detail).trim().slice(0, 300);
 }
 
 /** A failure Harvey describes in its own words, about output it could not use. */
 class KnipOutputError extends Error {
-  /** The start of what knip printed, for the operator's log only. */
+  /** The start of what knip printed, redacted, for the operator's log only. */
   output?: string;
 }
 
@@ -254,7 +272,7 @@ function knipFailureReason(err: unknown): string {
 function knipOperatorLine(label: string, err: unknown): string {
   const printed = err instanceof KnipOutputError && err.output ? `; it printed: ${err.output}` : "";
   const stderr = (err as { stderr?: unknown }).stderr;
-  const raw = isTimeout(err) || stderr === undefined ? gapReason(err) : String(stderr).trim().slice(0, 2000);
+  const raw = isTimeout(err) || stderr === undefined ? gapReason(err) : redactHeld(String(stderr)).trim().slice(0, 2000);
   return `knip output for ${label} (operator log only, not in the report): ${raw}${printed}`;
 }
 
@@ -603,10 +621,11 @@ function execKnip(
     }
     let report: KnipReport;
     try {
-      report = JSON.parse(out.toString("utf8")) as KnipReport;
+      // GitLab #2371: the configuration can write this report itself, so every name in it is redacted before use.
+      report = redactHeldStrings(JSON.parse(out.toString("utf8")) as KnipReport);
     } catch {
       // The parser's message quotes the output, which the client's configuration code can write to (373-S1-2).
-      throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: out.toString("utf8").slice(0, 300) });
+      throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: redactHeld(out.toString("utf8")).slice(0, 300) });
     }
     refuseKnipReportOutside(report, dir, boundary);
     return { report, settingsNotApplied: childNotApplied(verdict().notApplied) };
@@ -724,6 +743,8 @@ function runKnip(
   const initialPaths = sourceFilePaths(dir, inventory);
   try {
     if (configurationError) throw configurationError;
+    // GitLab #2351: this attempt loads the project's configuration files, whether or not it then succeeds (M5-SCOPE-00).
+    knipRanClientConfiguration = true;
     const { report, settingsNotApplied } = execKnip(
       dir,
       config ? withProductInventoryIgnore(config, inventory) : undefined,
@@ -944,6 +965,10 @@ const knipUncertainScopes: ScanGap[] = [];
 const knipSettingsNotAppliedNames = new Set<string>();
 // #810: scopes that only produced findings after the degraded (all-plugins-disabled) retry.
 const knipReducedScopes: ScanGap[] = [];
+// GitLab #2351: whether any knip run loaded the project's configuration files, and what in the target names a file
+// outside it, read before any knip child starts. Both are said in M5-SCOPE-00.
+let knipRanClientConfiguration = false;
+const outwardReferences = outwardKnipReferences(targetDir, (relPath) => sourceInventory.excludedDirectoryFor(relPath) !== undefined);
 
 // Root workspace exclusions survive a successful child exit. Reconcile each product-inventory
 // member with the executed graph before marking its source population examined.
@@ -1255,6 +1280,7 @@ const findings: Finding[] = [
       )
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),
+  ...(knipReport ? [knipReachFinding(knipRanClientConfiguration, outwardReferenceSentence(outwardReferences))] : []),
 ];
 // #505: a gap disclosure coexists with real findings from the scopes that DID complete — unlike
 // the old whole-repo-or-nothing shape, a monorepo run can be a genuine partial (2 of 3 workspaces

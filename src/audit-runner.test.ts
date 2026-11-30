@@ -626,6 +626,30 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
     expect(delivered).toContain("M5-00");
   });
 
+  // GitLab #2371: the client's configuration runs inside knip, can read other programs' command lines and can write the
+  // report M5's rows come from. quality-scan redacts what its own environment holds; a credential this run was given
+  // (made up here) is redacted from the M5 rows before they reach the deliverable.
+  it("M5 rows carrying a declared credential reach the deliverable as [REDACTED] (GitLab #2371)", async () => {
+    const declared = "Zq9declared2371Value";
+    setDeclaredCredentials([declared]);
+    try {
+      const captured = [{ id: "M5-01", title: "Unused exports in src/index.ts", evidence: `knip: unreferenced export(s) zqLeak_${declared}.` } as Finding];
+      const run = ctx({
+        captureDir: "/capture",
+        readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
+        exec: async (_c, argv) =>
+          argv.includes("quality-scan")
+            ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 0 unused file(s), 1 file(s) with unused exports, 0 unused dependenc(ies) (#1050)" }
+            : cleanRun(argv),
+      });
+      const { recorded, findings, findingsByModule } = await runAudit(AUDIT_RUNNERS, run);
+      expect(findingsByModule.M5?.find((f) => f.id === "M5-01")?.evidence).toBe("knip: unreferenced export(s) zqLeak_[REDACTED].");
+      expect(JSON.stringify(assembleEngagementDocument(recorded, run.env, findings, m5137Meta))).not.toContain(declared);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+  });
+
   // #771: mutation-scan's own suite-absence check is a static package.json/test-file read — no
   // installed deps needed — so it must be invoked (and its verdict trusted) whether or not
   // node_modules exists. A target that genuinely HAS a suite but no node_modules degrades through

@@ -20,12 +20,18 @@
 // narrower than before this change, when the same configuration code ran with the operator's whole environment and
 // filesystem. Separately, knip's stderr and failure text are not copied into M5-98 or M5-00 rows: Harvey picks one of its
 // own sentences by the kind of failure (knipFailureKind) and keeps the raw text in the operator's log.
+// Operator ruling 2026-11-29 on GitLab #2371 and #2351 (redact and disclose; process isolation stays on GitLab #2383):
+// quality-scan redacts every credential it holds from knip's report and from the text it keeps in the operator's log,
+// before any cut, and run-audit redacts the credentials it was given from the M5 rows; and M5-SCOPE-00 tells the client
+// that knip ran the project's configuration code and followed its TypeScript configuration and imports outside the
+// audited folder, naming each such setting or import found there (outwardKnipReferences).
 // On a host with no sandbox the client's configuration is not run at all: quality-scan falls back to the reduced
 // tier (plugins off, Harvey's own static configuration), unless the operator declared the checkout trusted.
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { isDirectorySafe, readEntriesLstatSafe } from "../fs-walk.js";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import ts from "typescript";
+import { isDirectorySafe, readEntriesLstatSafe, readFileInside } from "../fs-walk.js";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const PASSED_VARIABLES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
@@ -315,6 +321,110 @@ export function outwardLinkRefusal(places: ReadonlyArray<string | undefined>): s
   const place = first !== undefined && first !== "" && first.length <= QUOTED_PLACE_LIMIT ? `a link at ${JSON.stringify(first)}` : "a link";
   const others = places.length > 1 ? ` (and ${places.length - 1} other link(s) like it)` : "";
   return `the project holds ${place}${others} that leads outside the project, which the dead-code engine would follow and could run a file through, so the dead-code pass was not run; remove the link, or audit the folder it leads to as its own target`;
+}
+
+/** A file inside the audit target whose TypeScript configuration or imports name a file outside it (GitLab #2351). */
+export interface OutwardKnipReference {
+  /** The setting (`extends`, `compilerOptions.paths`, `references`, ...) or `import`. */
+  kind: string;
+  /** The file holding it, relative to the target. Where it points is never kept. */
+  place: string;
+}
+
+const TS_CONFIG_FILE = /^[jt]sconfig(?:\.[^/]*)?\.json$/;
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+const SOURCE_READ_LIMIT = 1024 * 1024;
+const GLOB_START = /[*?[{]/;
+const PATH_SPECIFIER = /^(?:\.{1,2}(?:\/|$)|\/)/;
+
+/**
+ * GitLab #2351: like the TypeScript compiler, knip follows a project's tsconfig.json or jsconfig.json (`extends`,
+ * `compilerOptions.baseUrl`, `paths`, `rootDirs`, `typeRoots`, `references`, `files`, `include`) and its relative or
+ * absolute imports wherever they point, with no knip setting involved, so it can read files outside the audit target.
+ * Every file under `target` that does so, read before knip starts (so knip's child cannot change the answer), sorted.
+ * Not walked: node_modules, .git, links (a link out is refused on its own, outwardKnipLinks) and paths `excluded`
+ * answers true for (the product inventory's exclusions). A package named by a bare specifier resolves into a
+ * node_modules folder and is not counted: those are read above the target by design (clientReadAccess).
+ */
+export function outwardKnipReferences(target: string, excluded: (relPath: string) => boolean = () => false): OutwardKnipReference[] {
+  const root = resolve(target);
+  const leaves = (from: string, value: unknown): boolean => {
+    if (typeof value !== "string" || value === "") return false;
+    const at = value.search(GLOB_START);
+    return outside(root, resolve(from, at < 0 ? value : value.slice(0, at)));
+  };
+  const found: OutwardKnipReference[] = [];
+  const configReferences = (file: string, place: string): void => {
+    let config: unknown;
+    try {
+      config = ts.parseConfigFileTextToJson(file, readFileInside(root, file)).config;
+    } catch {
+      return;
+    }
+    if (!isRecord(config)) return;
+    const dir = dirname(file);
+    const options = isRecord(config.compilerOptions) ? config.compilerOptions : {};
+    const base = typeof options.baseUrl === "string" ? resolve(dir, options.baseUrl) : dir;
+    const listed = (value: unknown): unknown[] => Array.isArray(value) ? value : [value];
+    const kinds: Array<[string, boolean]> = [
+      ["extends", listed(config.extends).some((value) => typeof value === "string" && PATH_SPECIFIER.test(value) && leaves(dir, value))],
+      ["compilerOptions.baseUrl", leaves(dir, options.baseUrl)],
+      ["compilerOptions.paths", isRecord(options.paths) && Object.values(options.paths).some((targets) => listed(targets).some((value) => leaves(base, value)))],
+      ["compilerOptions.rootDirs", listed(options.rootDirs).some((value) => leaves(dir, value))],
+      ["compilerOptions.typeRoots", listed(options.typeRoots).some((value) => leaves(dir, value))],
+      ["references", listed(config.references).some((reference) => isRecord(reference) && leaves(dir, reference.path))],
+      ["files", listed(config.files).some((value) => leaves(dir, value))],
+      ["include", listed(config.include).some((value) => leaves(dir, value))],
+    ];
+    for (const [kind, hit] of kinds) if (hit) found.push({ kind, place });
+  };
+  const importReferences = (file: string, place: string): void => {
+    let text: string;
+    try {
+      text = readFileInside(root, file);
+    } catch {
+      return;
+    }
+    const { importedFiles, referencedFiles } = ts.preProcessFile(text, true, true);
+    if ([...importedFiles, ...referencedFiles].some(({ fileName }) => PATH_SPECIFIER.test(fileName) && outside(root, resolve(dirname(file), fileName)))) {
+      found.push({ kind: "import", place });
+    }
+  };
+  const walk = (dir: string): void => {
+    for (const entry of readEntriesLstatSafeOrEmpty(dir)) {
+      if (entry.name === "node_modules" || entry.name === ".git" || entry.isSymbolicLink) continue;
+      const place = relative(root, entry.path);
+      if (excluded(place)) continue;
+      if (entry.isDirectory) walk(entry.path);
+      else if (!entry.isFile) continue;
+      else if (TS_CONFIG_FILE.test(entry.name)) configReferences(entry.path, place);
+      else if (SOURCE_FILE.test(entry.name) && entry.size <= SOURCE_READ_LIMIT) importReferences(entry.path, place);
+    }
+  };
+  walk(root);
+  return found.sort((left, right) => left.place.localeCompare(right.place) || left.kind.localeCompare(right.kind));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const SHOWN_REFERENCES = 5;
+
+/**
+ * The client-visible sentence naming outwardKnipReferences' answer: each setting or import and the file inside the
+ * target that holds it, never where it points. A place longer than QUOTED_PLACE_LIMIT is not quoted.
+ */
+export function outwardReferenceSentence(references: readonly OutwardKnipReference[]): string {
+  if (references.length === 0) {
+    return "No tsconfig.json, jsconfig.json or relative import in this project names a file outside the audited folder; packages it imports by name are read from node_modules folders, which can be in the folders above it.";
+  }
+  const shown = references.slice(0, SHOWN_REFERENCES).map(({ kind, place }) => {
+    const where = place.length <= QUOTED_PLACE_LIMIT ? ` in ${JSON.stringify(place)}` : "";
+    return kind === "import" ? `an import${where}` : `\`${kind}\`${where}`;
+  });
+  const more = references.length > SHOWN_REFERENCES ? ` (and ${references.length - SHOWN_REFERENCES} more like them)` : "";
+  return `In this project, ${shown.join("; ")}${more} ${references.length === 1 ? "names" : "name"} a file outside the audited folder.`;
 }
 
 /** Harvey's own calibration target, which Harvey vouches for on every host (373-R1-4). Compared by real path. */

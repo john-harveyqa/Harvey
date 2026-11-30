@@ -40,7 +40,7 @@ import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "./secret-redact.js";
+import { heldCredentials, redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before.
@@ -160,7 +160,7 @@ const QUALITY_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   binding({ id: "quality:diverged-whole-repo", modules: ["M4"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/diverged-clones.ts", "wholeRepoDivergedCloneFindings")], findingFamilies: [family("M4", "M4-DIVW-*", "M4 — Diverged clone*"), family("M4", "M4-DUPDW-*", "M4 — Duplication")] }),
   binding({ id: "quality:knip", modules: ["M5"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/quality-scan.ts", "knipToFindings")], findingFamilies: [family("M5", "M5-<n>", "M5 — Slop / dead code")] }),
   binding({ id: "quality:jscpd-disclosures", modules: ["M4"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "jscpdIgnoreScopeFinding"), impl("src/quality-scan.ts", "jscpdSettingsFinding"), impl("src/quality-scan.ts", "jscpdUnavailableFinding"), impl("src/diverged-clones.ts", "divergedScopeFinding")], findingFamilies: [family("M4", "M4-SCOPE-00|M4-CONFIG-00|M4-97|M4-99", "M4 — Duplication", "coverage-disclosure")] }),
-  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding"), impl("src/quality-scan.ts", "knipSettingsFinding")], findingFamilies: [family("M5", "M5-00|M5-CONFIG-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
+  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding"), impl("src/quality-scan.ts", "knipSettingsFinding"), impl("src/quality-scan.ts", "knipReachFinding")], findingFamilies: [family("M5", "M5-00|M5-CONFIG-00|M5-SCOPE-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
 ]);
 
 const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
@@ -1292,7 +1292,10 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
           falsifier: scopeFalsifier,
         });
   }
-  const own = ownRows(findings, "M5");
+  // GitLab #2371: the client's configuration ran inside knip and can write the report these rows come from, and it can read
+  // other programs' command lines; quality-scan redacted what its own environment holds, and the credentials this run was
+  // given on top of that (setDeclaredCredentials) are redacted here.
+  const own = redactJsonStrings(ownRows(findings, "M5"), heldCredentials()) as Finding[];
   const analysed = { unitsExamined: scopes, scope: "workspace scopes analysed by knip", findings: outPath ? own : [] } as const;
   if (emitted("M5-00")) {
     // Partial: knip ran on `scopes` workspace(s) but failed on others. The completed findings AND the
