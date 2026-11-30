@@ -862,15 +862,20 @@ export function valueSamplingToFindings(sampling) {
 // The live sampler: a read-only, LIMIT-capped SELECT of one column's non-null values, cast to text
 // so a jsonb/enum column is scannable. Identifiers are passed through postgres.js's identifier
 // escaping (sql(...)), never string-interpolated. This is the ONLY code that reads cell values.
-function makeLiveSampler(sql, columns) {
+// GitLab #2271: the cast names pg_catalog.text, so a `text` type the client's search_path finds first is never the
+// target; the relation is named with its schema. The search_path guard (src/scan/supabase.test.ts) reads this statement.
+export function makeLiveSampler(sql, columns) {
   const relations = new Map(columns.map((col) => [tableIdentity(col), col]));
   return async (table, column, cap) => {
     const relation = relations.get(table);
     if (!relation) throw new Error("Sampling relation is outside the authorized inventory");
-    const rows = await sql`SELECT ${sql(column)}::text AS v FROM ${sql(relation.table_schema)}.${sql(relation.table_name)} WHERE ${sql(column)} IS NOT NULL LIMIT ${cap}`;
+    const rows = await sql`SELECT ${sql(column)}::pg_catalog.text AS v FROM ${sql(relation.table_schema)}.${sql(relation.table_name)} WHERE ${sql(column)} IS NOT NULL LIMIT ${cap}`;
     return rows.map((r) => r.v);
   };
 }
+
+// The live run's first statement: it names nothing, so the session's search_path resolves nothing in it.
+export const CONNECT_CHECK_SQL = "select 1";
 
 function flagPath(flag) {
   const i = process.argv.indexOf(flag);
@@ -1105,10 +1110,19 @@ async function classifyReportAndEmit(cols, { tier, unknownType = [], protection 
   writeDataMapOut(dataMap);
 }
 
+// GitLab #2344 / #2271: the session is opened as the scan's own is (src/scan/session-tls.ts): at least as strict as the
+// operator's PGSSLMODE and PGSSLROOTCERT, refused before any credential is sent when the server does not give that TLS,
+// ended with a reason when the server keeps closing the connection before sign-in, and with fetch_types off (the
+// driver's own array-type query names `=` through the client's search_path). Both modules are loaded here, on the live
+// path only: the environment census holds this tool's import-time code to inert data.
 async function inventory() {
   const { default: postgres } = await import("postgres");
-  const sql = postgres(process.env.SUPABASE_DB_URL, { max: 1, idle_timeout: 5 });
+  const { endSession, openTlsSession, tlsRefusal } = await import("../src/scan/session-tls.js");
+  const { sql, tls } = await openTlsSession(postgres, process.env.SUPABASE_DB_URL ?? "");
   try {
+    // Signs in before the catalog reads, which record a failed read as a limitation: a TLS refusal or a server that
+    // hangs up is the run's failure, with its reason, not an unavailable schema.
+    try { await sql.unsafe(CONNECT_CHECK_SQL); } catch (e) { throw tlsRefusal(sql, e, tls) ?? e; }
     const selected = flagPath("--schemas") ?? process.env.PII_PRODUCT_SCHEMAS;
     const exposed = flagPath("--exposed-schemas") ?? process.env.PII_EXPOSED_SCHEMAS;
     const protection = await gatherProtectionFacts(sql, {
@@ -1122,7 +1136,7 @@ async function inventory() {
     const valueSampling = await runValueSampling(cols, makeLiveSampler(sql, cols), resolveValueSampling());
     await classifyReportAndEmit(cols, { tier: "live", protection, valueSampling });
     if (!cols.length || protection.schemas.some((s) => s.status === "unavailable")) process.exitCode = 1;
-  } finally { await sql.end(); }
+  } finally { await endSession(sql); }
 }
 
 /**
@@ -1299,7 +1313,8 @@ function assessmentFailureLines(error) {
   const fn = frame?.[1];
   const where = frame ? `${fn} ${basename(frame[2]).replace(/[?#].*$/, "")}:${frame[3]}` : undefined;
   const full = redactSecrets(`${message}${where ? ` (at ${where})` : ""}`).replace(/\s+/g, " ");
-  const code = error instanceof Error ? (error.code ?? error.name) : "Error";
+  // A session TLS refusal (GitLab #2344) carries its cause as `errorCode`.
+  const code = error instanceof Error ? (error.code ?? error.errorCode ?? error.name) : "Error";
   const file = typeof error?.path === "string" ? basename(error.path) : undefined;
   const token = (value) => redactSecrets(String(value)).replace(CAUSE_TOKEN, "?").slice(0, 80);
   const cause = [token(code), fn ? `in ${token(fn)}` : "", file ? `on ${token(file)}` : ""].filter(Boolean).join(" ");

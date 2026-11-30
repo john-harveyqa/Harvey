@@ -22,6 +22,7 @@ import { collectCapacityEvidence } from "../capacity-evidence.js";
 import { CapacityEvidenceError, capacityNotAssessed, type CapacityNotAssessed } from "../capacity-metrics.js";
 import { CapacityDatabaseRefusal, openCapacitySqlSession, type CapacitySqlSession } from "../capacity-postgres.js";
 import { executeCapacityScan } from "../capacity-runner.js";
+import { isSessionTlsRefusal } from "../scan/session-tls.js";
 
 const USAGE = "usage: tools/harvey-tsx src/cli/capacity-scan.ts --contract <capacity-contract.json> [--out <empty-directory>]";
 assertKnownFlags(["--contract", "--out"]);
@@ -54,6 +55,10 @@ async function openSqlSession(database: CapacityDatabaseIdentity): Promise<Capac
   } catch (error) {
     if (error instanceof CapacityDatabaseRefusal) {
       return capacityNotAssessed(`The plan collector refused the database connection: ${error.message}.`, "MEASURED: HARVEY_CAPACITY_DB_URL was compared with contract.evidence.plans.database.", rerun);
+    }
+    // GitLab #2344: Harvey's own sentence, built from the TLS mode and an error code, never from the connection string.
+    if (isSessionTlsRefusal(error)) {
+      return capacityNotAssessed(`The plan collector stopped before signing in, so no query plan was collected and no password was sent: ${(error as Error).message}.`, "MEASURED: the TLS the session required (PGSSLMODE, PGSSLROOTCERT and the connection string's sslmode) was asked of the server before the startup message.", `${rerun} Connect to a server that offers the TLS required, or correct PGSSLMODE or PGSSLROOTCERT.`);
     }
     return capacityNotAssessed("The database could not be reached, so no query plan was collected.", `TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (${errorCode(error) ?? "no error code"}).`, rerun);
   }

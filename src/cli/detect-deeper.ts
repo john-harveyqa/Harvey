@@ -44,8 +44,8 @@ import {
 import { definerReviewFindings } from "../definer-review.js";
 import { policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
 import { redactConnectionText } from "../scan/pg-connection-display.js";
+import { endSession, openTlsSession, SessionTlsRefused, tlsRefusal } from "../scan/session-tls.js";
 import { readOnlyLocalConnection } from "../scan/supabase.js";
-import { refusedHosts } from "../scan/supabase-splinter.js";
 
 // GitLab #2263 — every function, operator, type and relation below is named in pg_catalog, as the scan's own SQL is
 // since GitLab #2229 (src/scan/supabase.ts): the client's database sets the session's search_path (a role or database
@@ -53,7 +53,8 @@ import { refusedHosts } from "../scan/supabase-splinter.js";
 // its place, changing the findings and running the target's code as the scanning role. Arrays come back as jsonb,
 // because the session reads no type catalog (fetch_types off: the driver's own array-type query compares with an
 // unqualified `=`), and so has no parser for a PostgreSQL array.
-// The rule is checked over every statement this file sends (src/search-path-guard.test.ts).
+// The rule is checked over every statement this file sends (src/scan/supabase.test.ts, "the scan's own SQL names nothing
+// through search_path").
 const DEFINER_FUNCTIONS_QUERY = `
   select
     n.nspname as schema,
@@ -199,14 +200,21 @@ export async function runDetectDeeper(
 // READ ONLY holds on whichever server connection a pooler gives the transaction.
 const READ_ONLY_TRANSACTION_SQL = `select pg_catalog.current_setting('transaction_read_only') as "readOnly"`;
 
+// GitLab #2344: the session is opened as the scan's own is (openTlsSession): at least as strict as the operator's
+// PGSSLMODE and PGSSLROOTCERT, refused before any credential is sent when the server does not give that TLS, and ended
+// with a reason when the server keeps closing the connection before sign-in.
 export async function withReadOnlySession<T>(dbUrl: string, run: (sql: Sql) => Promise<T>): Promise<T> {
-  const sql = postgres(readOnlyLocalConnection(dbUrl), { max: 1, idle_timeout: 5, fetch_types: false });
-  // GitLab #2359: a numeric host not in plain dotted-decimal form is refused before any socket (the driver is lazy).
-  const misspelt = refusedHosts((sql as unknown as { options?: { host?: string[] } }).options?.host ?? []);
-  if (misspelt.length > 0) {
-    await sql.end();
-    throw new Error(`Refusing to run detect-deeper: ${misspelt.join("; ")} in the host list (the connection string or PGHOST), which the database driver and other clients read as different addresses. Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, and re-run (GitLab #2359).`);
+  let opened: Awaited<ReturnType<typeof openTlsSession>>;
+  try {
+    opened = await openTlsSession(postgres, readOnlyLocalConnection(dbUrl));
+  } catch (e) {
+    // GitLab #2359: a numeric host not in plain dotted-decimal form is refused before any socket.
+    if (e instanceof SessionTlsRefused && e.stage === "host-spelling") {
+      throw new Error(`Refusing to run detect-deeper: ${e.detail} in the host list (the connection string or PGHOST), which the database driver and other clients read as different addresses. Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, and re-run (GitLab #2359).`);
+    }
+    throw e;
   }
+  const { sql, tls } = opened;
   try {
     return await sql.begin("read only", async (tx) => {
       const [state] = (await tx.unsafe(READ_ONLY_TRANSACTION_SQL)) as unknown as { readOnly?: unknown }[];
@@ -215,8 +223,10 @@ export async function withReadOnlySession<T>(dbUrl: string, run: (sql: Sql) => P
       }
       return run(tx as unknown as Sql);
     }) as T;
+  } catch (e) {
+    throw tlsRefusal(sql, e, tls) ?? e;
   } finally {
-    await sql.end();
+    await endSession(sql);
   }
 }
 

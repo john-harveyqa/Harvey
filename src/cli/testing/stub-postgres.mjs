@@ -19,9 +19,15 @@ const rowsFor = (query) => {
   return [];
 };
 
+// GitLab #2344: detect-deeper opens its session through openTlsSession (src/scan/session-tls.ts), which reads the
+// driver's resolution of the connection string (`options`: hosts, ports, socket path, ssl) before any connection, as
+// the real driver gives it. The stub's string is `postgres://stubbed`: one host, the default port, no TLS asked for.
+const OPTIONS = Object.freeze({ host: ["stubbed"], port: [5432], path: false, ssl: false, user: "stubbed", database: "stubbed", connection: {}, target_session_attrs: null });
+
 export default function postgres() {
   let mode = "";
   const sql = () => Promise.resolve([]);
+  sql.options = OPTIONS;
   sql.unsafe = (query) => Promise.resolve(query.includes("current_setting('transaction_read_only')") ? [{ readOnly: mode.includes("read only") ? "on" : "off" }] : rowsFor(query));
   sql.begin = async (transactionMode, fn) => {
     mode = transactionMode;

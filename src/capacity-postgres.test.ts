@@ -350,6 +350,12 @@ describe("capacity database identity", () => {
       expect(() => capacityDatabaseOptions("postgresql://made_up_role@[fd00::5]:54322/postgres", identity)).toThrow(/^the contract's database host holds a colon, comma or slash/);
     }
   });
+
+  // GitLab #2344 (the #2359 host check): a postgres:// URL's host is compared as written, so a contract and a string that
+  // both spell 0177.0.0.1 matched, and the resolver dialled 127.0.0.1 or 177.0.0.1 (MEASURED on macOS for #2359).
+  it.each(["0177.0.0.1", "127.1", "0x7f.0.0.1", "１２７.0.0.1"])("refuses the contract host %s before anything is dialled", (host) => {
+    expect(() => capacityDatabaseOptions(`postgresql://made_up_role@${host}:54322/postgres`, { ...DATABASE, host })).toThrow(/^the contract's database host is a numeric IPv4 address not written as four plain decimal numbers, or holds a space, control or non-ASCII character/);
+  });
 });
 
 // 288-S2-1. The database host is a client's, often production, and the contract bounds what Harvey

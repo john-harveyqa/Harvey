@@ -62,7 +62,7 @@ import { readEntriesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { parseAdvisorFindings, type AdvisorsResponse } from "./supabase-advisors.js";
-import { openTlsSession, type PgClient, SessionTlsRefused, tlsRefusal } from "./session-tls.js";
+import { endSession, hostListTakesPassword, openTlsSession, type PgClient, SessionTlsRefused, tlsRefusal } from "./session-tls.js";
 import { type ResolvedPgTarget, runSplinter, SERVER_STARTED_SQL, splinterConnection, type SplinterSession } from "./supabase-splinter.js";
 import { boundedFetch, MANAGEMENT_API_LIMITS, PROBE_LIMITS, ProbeLimitError, type ProbeLimits } from "./bounded-fetch.js";
 import { loadEffectiveAuthorization } from "./supabase-authorization.js";
@@ -163,21 +163,10 @@ export function readOnlyLocalConnection(connectionString: string): string {
   if (connectionString.slice(hostsStart, hostsEnd === -1 ? undefined : hostsStart + hostsEnd).split(",").some((host) => host.startsWith("["))) {
     throw new Error("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`, so the scan's sign-in would fail. Name the server by a host name that resolves to that address (`localhost` for ::1) and re-run (GitLab #2264).");
   }
-  // 371-S2-1, narrowed by 371-R3-1: postgres.js (parseUrl) takes the host LIST from everything after the FIRST `@` of the
-  // authority, URI-decoded, and reads it as a list when that text holds a `,`; the password it takes from the URL parser, which
-  // ends the userinfo at the LAST `@`. With a list and two or more `@`, the part of the password after the first `@` is read as
-  // a host, and a host refusal or a connection error would print it, so that shape is refused here, before any host is read,
-  // with a message that quotes nothing. Without a `,` the driver takes its one host from the URL parser (the text after the
-  // LAST `@`), so a single-host URL with a raw `@` in the user or password (an Azure-style `user@server`) reads as on main:
-  // the whole password, the right host. `%40` is not an `@` here; `%2C` is a `,` because the driver decodes before it looks.
-  const authorityEnd = connectionString.slice(prefix.length).search(/[/?]/);
-  const authorityText = connectionString.slice(prefix.length, authorityEnd === -1 ? undefined : prefix.length + authorityEnd);
-  if ((authorityText.match(/@/g) ?? []).length > 1) {
-    let driverHostText = "";
-    try { driverHostText = decodeURIComponent(authorityText.slice(authorityText.indexOf("@") + 1)); } catch { /* the driver refuses a malformed escape itself */ }
-    if (driverHostText.includes(",")) {
-      throw new Error("Local mode does not accept a connection string that lists several hosts and holds more than one unencoded `@` before its path: the database driver would read part of the password as a host name. Write each `@` in the password as %40 and each `,` as %2C, and re-run (GitLab #2359).");
-    }
+  // 371-S2-1, narrowed by 371-R3-1: a host list with two or more unencoded `@` (hostListTakesPassword, which openTlsSession
+  // also refuses for every session since 390-S1-1) is refused here, before any host is read, with a message that quotes nothing.
+  if (hostListTakesPassword(connectionString)) {
+    throw new Error("Local mode does not accept a connection string that lists several hosts and holds more than one unencoded `@` before its path: the database driver would read part of the password as a host name. Write each `@` in the password as %40 and each `,` as %2C, and re-run (GitLab #2359).");
   }
   const base = queryStart === -1 ? connectionString : connectionString.slice(0, queryStart);
   let callerOptions = "";
@@ -226,11 +215,12 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
     // GitLab #2229: fetch_types off, because the driver's own array-type query compares with an unqualified `=`
     // that the session's search_path resolves; no scan statement returns a PostgreSQL array (DEFAULT_ACL_SQL's
     // privileges come back as jsonb).
-    const { sql, driverSsl, tls } = await openTlsSession(postgres, connection);
+    const { sql, driverSsl, tls, resolved } = await openTlsSession(postgres, connection);
     // Before the first sign-in: a string the Splinter child would not reproduce is refused with no connection made.
+    // `resolved` and not `sql.options`: the session's driver is given the first host alone (GitLab #2344).
     let splinterTarget: string;
     try {
-      splinterTarget = splinterConnection({ ...(sql.options as unknown as ResolvedPgTarget), ssl: driverSsl });
+      splinterTarget = splinterConnection({ ...(resolved as unknown as ResolvedPgTarget), ssl: driverSsl });
     } catch (e) {
       await sql.end();
       throw e;
@@ -239,7 +229,7 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
     try {
       session = ((await sql.unsafe(READ_ONLY_SESSION_SQL)) as unknown as (typeof session)[])[0];
     } catch (e) {
-      await sql.end();
+      await endSession(sql);
       const refusal = tlsRefusal(sql, e, tls);
       if (refusal) throw refusal;
       const code = (e as { code?: unknown }).code;
@@ -275,7 +265,7 @@ export async function readLocalExtensions(connectionString: string): Promise<Ext
   } catch (e) {
     throw tlsRefusal(sql, e, tls) ?? e;
   } finally {
-    await sql.end();
+    await endSession(sql);
   }
 }
 
@@ -1078,7 +1068,7 @@ async function scanLocal(
       ...cronFindings,
     ];
   } finally {
-    await sql.end();
+    await endSession(sql);
   }
 }
 

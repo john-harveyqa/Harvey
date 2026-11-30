@@ -233,6 +233,48 @@ describe("capacity-scan CLI", () => {
     }
   });
 
+  // GitLab #2344. PGSSLMODE=require and no sslmode in the string: before, the collector signed in without TLS, password
+  // included. The listener is a server without TLS (`N` to the SSL request) that would ask for the password in the clear;
+  // what it received is read from the wire, and the refusal's reason is read from the plans record the run writes.
+  it("under PGSSLMODE=require sends a server without TLS nothing but the SSL request, and the plans record says why", async () => {
+    const received: Buffer[] = [];
+    const listener = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.on("data", (chunk: Buffer) => {
+        received.push(Buffer.from(chunk));
+        socket.write(chunk.length === 8 && chunk.readUInt32BE(4) === 80877103 ? "N" : Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 3]));
+      });
+    });
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const { port } = listener.address() as AddressInfo;
+    const previous = process.env.PGSSLMODE;
+    process.env.PGSSLMODE = "require";
+    try {
+      const { code, stdout, stderr, outDir } = await scan(
+        (contract) => {
+          withPlans(contract);
+          Object.assign(contract.evidence.plans as object, { database: { host: "127.0.0.1", port, name: "app" } });
+        },
+        (out) => ["--out", out],
+        `postgresql://made_up_role:${MADE_UP_PASSWORD}@127.0.0.1:${port}/app`,
+      );
+
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      const [row] = (JSON.parse(stdout) as Summary).notAssessed;
+      expect(row).toMatchObject({ subject: "query plans", reason: expect.stringMatching(/^The plan collector stopped before signing in, so no query plan was collected and no password was sent: the scan's database session must use TLS \(sslmode (require|verify-ca)[^)]*\) and the TLS connection to the server was not completed \(SERVER_HAS_NO_TLS\)\.$/) });
+      // The record on disk, which the capacity findings are built from, carries the same reason.
+      const plans = readFileSync(join(outDir, "plans.json"), "utf8");
+      expect(plans).toContain("The plan collector stopped before signing in");
+      expect(plans).toContain("SERVER_HAS_NO_TLS");
+      expect(plans).not.toContain(MADE_UP_PASSWORD);
+      expect(Buffer.concat(received)).toEqual(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]));
+    } finally {
+      if (previous === undefined) delete process.env.PGSSLMODE;
+      else process.env.PGSSLMODE = previous;
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+  });
+
   // 288-S2-1. A database endpoint that accepts and then closes before login (a proxy with no healthy
   // backend) made the driver redial without limit: the run never wrote the evidence of the load it had
   // already sent, and kept connecting to the client's database host. Three connections is the limit

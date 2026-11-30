@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { db } = vi.hoisted(() => ({
   // `shrink`: the read-only role sees one public bucket fewer than postgres. `refuse`: the stack refuses
-  // the read-only role's sign-in. `opened`: every connection string the driver was given.
+  // the read-only role's sign-in. `opened`: every connection string a session was opened with. GitLab #2344:
+  // openTlsSession first reads the driver's resolution of the string from a client it never connects, so only a client
+  // given the session's socket dialler is a session.
   db: { shrink: false, refuse: false, opened: [] as string[] },
 }));
 
@@ -14,8 +16,8 @@ const { db } = vi.hoisted(() => ({
 vi.mock("postgres", async (importOriginal) => {
   const actual = await importOriginal<{ default: (url: string) => { options: unknown } }>();
   return {
-  default: vi.fn((connection: string) => {
-    db.opened.push(connection);
+  default: vi.fn((connection: string, opts?: { socket?: unknown }) => {
+    if (typeof opts?.socket === "function") db.opened.push(connection);
     const options = actual.default(connection).options as { user: string };
     const role = options.user;
     const client = {

@@ -30,9 +30,11 @@
 // Planning runs code too: PostgreSQL evaluates a function declared IMMUTABLE over constant arguments
 // while it plans, so plain EXPLAIN calls one that the statement names.
 import { createHash } from "node:crypto";
-import { connect, type Socket } from "node:net";
+import type { Socket } from "node:net";
 import type { CapacityDatabaseIdentity, CapacityEvidenceTerms, CapacityHotQuery } from "./capacity-contract.js";
 import { capacityNotAssessed, type CapacityNotAssessed } from "./capacity-metrics.js";
+import { requiredSessionTls, sessionDialer } from "./scan/session-tls.js";
+import { refusedHosts } from "./scan/supabase-splinter.js";
 
 type CapacityPlanTerms = NonNullable<CapacityEvidenceTerms["plans"]>;
 
@@ -444,6 +446,7 @@ const DATABASE_REFUSALS = {
   otherDatabase: "the connection string does not name the host, port and database the contract authorizes",
   serverDisagrees: "the server reports another database than the one the contract authorizes",
   hostNotDialedAsWritten: "the contract's database host holds a colon, comma or slash, which the database driver reads as something other than part of a host",
+  hostNotCanonical: "the contract's database host is a numeric IPv4 address not written as four plain decimal numbers, or holds a space, control or non-ASCII character, which the system resolver and a reader of the contract can take for different addresses",
 } as const;
 
 function databaseRefusal(kind: keyof typeof DATABASE_REFUSALS, database: CapacityDatabaseIdentity): CapacityDatabaseRefusal {
@@ -461,6 +464,10 @@ export function capacityDatabaseOptions(connectionString: string, database: Capa
   // path, so for such a host the check below would pass on one name and the driver dial another
   // (288-S1-2). The contract parser admits none of them; this holds for an identity built elsewhere.
   if (/[:,/]/.test(database.host)) throw databaseRefusal("hostNotDialedAsWritten", database);
+  // GitLab #2344 (#2359's host check): a numeric host not written as four plain decimal numbers (0177.0.0.1, 127.1) or
+  // one holding a Unicode look-alike is read as a different address by the resolver than by a reader of the contract.
+  // The URL comparison below does not catch it: a postgres:// URL's host is not normalised, so it matches as written.
+  if (refusedHosts([database.host]).length > 0) throw databaseRefusal("hostNotCanonical", database);
 
   let url: URL;
   try {
@@ -519,6 +526,10 @@ const coded = (code: string): Error => Object.assign(new Error(code), { code });
  */
 export async function openCapacitySqlSession(connectionString: string, database: CapacityDatabaseIdentity, deadlineMs = OPEN_DEADLINE_MS): Promise<CapacitySqlSession> {
   const options = capacityDatabaseOptions(connectionString, database);
+  // GitLab #2344: at least as strict as the operator's PGSSLMODE and PGSSLROOTCERT, by the rule the scan's own sessions
+  // follow (requiredSessionTls). An unusable root certificate file (unreadable, empty or unparsable) is refused here,
+  // before any socket.
+  const dial = sessionDialer(requiredSessionTls(options.ssl));
   const { default: postgres } = await import("postgres");
   let connectionClosed = false;
   // postgres.js 3.4.9 redials with no delay and no limit while its first login is pending: a listener
@@ -550,35 +561,35 @@ export async function openCapacitySqlSession(connectionString: string, database:
         return;
       }
       attempts += 1;
-      // The driver reads `host` off the socket for the TLS server name, as on a socket it dialed itself.
-      const socket = Object.assign(connect({ host: options.host, port: options.port }), { host: options.host, port: options.port });
-      // The driver's own connect timeout starts once it is handed a connected socket, so the dial has this one.
-      const timer = setTimeout(() => socket.destroy(coded("CONNECT_TIMEOUT")), CONNECT_TIMEOUT_SECONDS * 1_000);
-      const settle = (): void => {
-        clearTimeout(timer);
-        pendingDials.delete(cancel);
-      };
-      // A destroyed socket that never connected emits no error, so the dial is rejected here.
-      const cancel = (): void => {
-        settle();
-        reject(coded("CONNECT_ABANDONED"));
-      };
+      // GitLab #2344: the socket is dialled by the scan's session dialler, which asks for the TLS the session requires and
+      // refuses (SessionTlsRefused) before the startup message, and so before the password, when the server does not give it.
+      // The driver's own connect timeout starts once it is handed a socket, so the dial has this one. Abandoning the
+      // session aborts a dial still in flight, which destroys its socket.
+      const abort = new AbortController();
+      const cancel = (): void => abort.abort();
       pendingDials.add(cancel);
-      dialed.add(socket);
-      socket.once("close", () => dialed.delete(socket));
-      const failed = (error: Error): void => {
-        settle();
-        reject(error);
-      };
-      socket.once("error", failed);
-      socket.once("connect", () => {
-        settle();
-        socket.removeListener("error", failed);
-        resolve(socket);
-      });
+      dial({ host: options.host, port: options.port }, CONNECT_TIMEOUT_SECONDS, abort.signal).then(
+        (socket) => {
+          pendingDials.delete(cancel);
+          if (givenUp) {
+            socket.destroy();
+            reject(coded("CONNECT_ABANDONED"));
+            return;
+          }
+          dialed.add(socket);
+          socket.once("close", () => dialed.delete(socket));
+          resolve(socket);
+        },
+        (error: unknown) => {
+          pendingDials.delete(cancel);
+          reject(error);
+        },
+      );
     });
   const sql = postgres({
     ...options,
+    // The dialled socket already carries the TLS, so the driver negotiates none of its own.
+    ssl: false,
     max: 1,
     // `socket` is a postgres.js option its type declarations leave out.
     ...({ socket: dialOnce } as object),
