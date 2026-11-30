@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -48,7 +48,7 @@ import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type J
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "../scan/knip-sandbox.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
@@ -227,23 +227,29 @@ function isTimeout(err: unknown): boolean {
 // holds. Every text knip can put in a client row or the operator's log is redacted, by pattern and by every credential
 // value this process holds (heldCredentials, GitLab #2367), before it is cut. The pattern rules read the text as printed
 // and the held values are hidden after them, as safeNativeDiagnostic does (review 393-S1-1): hidden first, a held value
-// that is a credential's anchor (`password`, `Bearer `) took the anchor away and the secret after it printed.
+// that is a credential's anchor (`password`, `Bearer `) took the anchor away and the secret after it printed. Only a
+// bounded window of a long text is redacted (redactedExcerpt, 396-R1-1), and the project's own names in knip's report
+// are left as written (verifiedKnipReport, 396-R1-2).
 const held = heldCredentials();
 const redactHeld = (text: string): string => redactConfiguredSecrets(redactSecrets(text), held);
+const excerpt = (text: string, keep: number): string => redactedExcerpt(text, keep, redactHeld, held);
 
-/** `value` with every string in it, object keys included, passed through redactHeld (GitLab #2371). */
-function redactHeldStrings<T>(value: T): T {
-  if (typeof value === "string") return redactHeld(value) as T;
-  if (Array.isArray(value)) return value.map((entry: unknown) => redactHeldStrings(entry)) as T;
-  if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [redactHeld(key), redactHeldStrings(entry)])) as T;
+// A cited file larger than this is not read to check report names against, so its names are redacted (396-R1-2).
+const KNIP_CITED_FILE_LIMIT = 2 * 1024 * 1024;
+
+function readFileInsideOrUndefined(root: string, path: string): string | undefined {
+  try {
+    return readFileInside(root, path);
+  } catch {
+    return undefined;
+  }
 }
 
 function gapReason(err: unknown): string {
   if (isTimeout(err)) return `did not complete within ${timeoutSeconds}s (timed out)`;
   const e = err as { stderr?: Buffer | string; message?: string };
   const detail = (e.stderr ? e.stderr.toString() : undefined) || e.message || String(err);
-  return redactHeld(detail).trim().slice(0, 300);
+  return excerpt(detail.trim(), 300);
 }
 
 /** A failure Harvey describes in its own words, about output it could not use. */
@@ -273,7 +279,7 @@ function knipFailureReason(err: unknown): string {
 function knipOperatorLine(label: string, err: unknown): string {
   const printed = err instanceof KnipOutputError && err.output ? `; it printed: ${err.output}` : "";
   const stderr = (err as { stderr?: unknown }).stderr;
-  const raw = isTimeout(err) || stderr === undefined ? gapReason(err) : redactHeld(String(stderr)).trim().slice(0, 2000);
+  const raw = isTimeout(err) || stderr === undefined ? gapReason(err) : excerpt(String(stderr).trim(), 2000);
   return `knip output for ${label} (operator log only, not in the report): ${raw}${printed}`;
 }
 
@@ -536,7 +542,7 @@ function execKnip(
   packageConfig: Record<string, unknown> = {},
   inventory: ProductSourceInventory = productSourceInventoryForTarget(dir),
   boundary: string = dir,
-): { report: KnipReport; settingsNotApplied: string[] } {
+): { report: KnipReport; settingsNotApplied: string[]; unverifiedResults: number } {
   const plainArgs = ["--reporter", "json", "--no-exit-code"];
   let args = plainArgs;
   const cleanups: Array<() => void> = [];
@@ -622,14 +628,30 @@ function execKnip(
     }
     let report: KnipReport;
     try {
-      // GitLab #2371: the configuration can write this report itself, so every name in it is redacted before use.
-      report = redactHeldStrings(JSON.parse(out.toString("utf8")) as KnipReport);
+      report = JSON.parse(out.toString("utf8")) as KnipReport;
     } catch {
       // The parser's message quotes the output, which the client's configuration code can write to (373-S1-2).
-      throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: redactHeld(out.toString("utf8")).slice(0, 300) });
+      throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: excerpt(out.toString("utf8"), 300) });
     }
     refuseKnipReportOutside(report, dir, boundary);
-    return { report, settingsNotApplied: childNotApplied(verdict().notApplied) };
+    // GitLab #2371, 396-R1-2: the configuration can write this report itself. Names the project holds are kept as written;
+    // any other name is redacted, and a result naming no file in the project is dropped and counted.
+    const stat = (relPath: string): ReturnType<typeof statSafe> => {
+      try {
+        return statSafe(resolve(dir, relPath));
+      } catch {
+        return undefined;
+      }
+    };
+    const texts = new Map<string, string | undefined>();
+    const fileText = (relPath: string): string | undefined => {
+      if (!texts.has(relPath)) {
+        texts.set(relPath, (stat(relPath)?.size ?? Infinity) <= KNIP_CITED_FILE_LIMIT ? readFileInsideOrUndefined(boundary, resolve(dir, relPath)) : undefined);
+      }
+      return texts.get(relPath);
+    };
+    const verified = verifiedKnipReport(report, (relPath) => stat(relPath)?.isFile() ?? false, fileText, redactHeld);
+    return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.dropped };
   } finally {
     for (const cleanup of cleanups) cleanup();
   }
@@ -686,6 +708,8 @@ interface KnipRunResult {
   populationChange?: string;
   /** The client's knip settings Harvey wrote its own value over (GitLab #2324, M5-CONFIG-00). */
   settingsNotApplied: string[];
+  /** Results in knip's report that named no file in the project, dropped (396-R1-2, M5-00). */
+  unverifiedResults: number;
 }
 
 function runKnip(
@@ -746,7 +770,7 @@ function runKnip(
     if (configurationError) throw configurationError;
     // GitLab #2351: this attempt loads the project's configuration files, whether or not it then succeeds (M5-SCOPE-00).
     knipRanClientConfiguration = true;
-    const { report, settingsNotApplied } = execKnip(
+    const { report, settingsNotApplied, unverifiedResults } = execKnip(
       dir,
       config ? withProductInventoryIgnore(config, inventory) : undefined,
       existing?.executablePath,
@@ -754,7 +778,7 @@ function runKnip(
       inventory,
       boundary,
     );
-    return { report, entriesInferred, pluginsDisabled: false, settingsNotApplied: [...new Set([...staticNotApplied, ...settingsNotApplied])].sort() };
+    return { report, entriesInferred, pluginsDisabled: false, settingsNotApplied: [...new Set([...staticNotApplied, ...settingsNotApplied])].sort(), unverifiedResults };
   } catch (err) {
     // #810: knip most often fails here because it tried to LOAD the target's own knip config or a
     // framework plugin config (vite.config.ts, next.config.ts, ...) whose imports don't resolve —
@@ -773,7 +797,7 @@ function runKnip(
     const populationChange = initialDigest !== retryDigest
       ? `Knip's product source population changed before its source-only retry: initial ${initialPaths.length} file(s), paths SHA-256 ${initialDigest}; retry ${retryPaths.length} file(s), paths SHA-256 ${retryDigest}. The original population receipt is incomplete; retry findings remain available for review. Rerun after source and configuration inputs are stable.`
       : undefined;
-    const { report } = execKnip(
+    const { report, unverifiedResults } = execKnip(
       dir,
       sourceOnlyKnipConfig(dir, retryInventory, graph),
       undefined,
@@ -782,7 +806,7 @@ function runKnip(
       boundary,
     );
     console.error(knipOperatorLine(scopeLabel(dir), err));
-    return { report, entriesInferred: true, pluginsDisabled: true, reducedReason: knipFailureReason(err), populationChange, settingsNotApplied: [] };
+    return { report, entriesInferred: true, pluginsDisabled: true, reducedReason: knipFailureReason(err), populationChange, settingsNotApplied: [], unverifiedResults };
   }
 }
 
@@ -799,20 +823,15 @@ function runKnipDegraded(
   boundary: string,
 ): KnipRunResult {
   if (KNIP_PLUGIN_NAMES.length === 0) throw new Error("Knip's live plugin catalog is empty; safe source-only execution cannot be proven");
-  return {
-    report: execKnip(
-      dir,
-      sourceOnlyKnipConfig(dir, inventory, graph),
-      undefined,
-      {},
-      inventory,
-      boundary,
-    ).report,
-    entriesInferred: true,
-    pluginsDisabled: true,
-    reducedReason: reason,
-    settingsNotApplied: [],
-  };
+  const { report, unverifiedResults } = execKnip(
+    dir,
+    sourceOnlyKnipConfig(dir, inventory, graph),
+    undefined,
+    {},
+    inventory,
+    boundary,
+  );
+  return { report, entriesInferred: true, pluginsDisabled: true, reducedReason: reason, settingsNotApplied: [], unverifiedResults };
 }
 
 function lineCount(dir: string, relPath: string): number | undefined {
@@ -1077,10 +1096,14 @@ for (const run of knipRuns) {
       .map((link) => withinDirectory(link, targetDir) ? relative(targetDir, link) : undefined);
     if (outwardLinks.length > 0) throw new KnipConfigRefusal(outwardLinkRefusal(outwardLinks));
     const reducedRunReason = degradedKnipReason ?? unsandboxedReason;
-    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied } = reducedRunReason
+    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied, unverifiedResults } = reducedRunReason
       ? runKnipDegraded(run.dir, reducedRunReason, runInventory, run.graph, boundary)
       : runKnip(run.dir, runInventory, run.graph, boundary);
     for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
+    // 396-R1-2: results dropped because they named no file in the project make the scope incomplete, never a clean zero.
+    if (unverifiedResults > 0) {
+      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${unverifiedResults} result(s) in the dead-code engine's report named no file in the project, so they were not used; the project's configuration code runs inside the engine and can write that report` });
+    }
     if (populationChange) {
       for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: populationChange });
     }

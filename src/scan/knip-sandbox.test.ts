@@ -8,7 +8,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, seatbeltCommand, seatbeltProfile } from "./knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "./knip-sandbox.js";
+import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
@@ -181,36 +182,141 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
 
   it("names every setting and import that leaves the target, by the file inside it that holds it", () => {
     const target = tree();
-    expect(outwardKnipReferences(target, (path) => path === "dist")).toEqual([
+    expect(outwardKnipReferences(target, (path) => path === "dist")).toEqual({ unread: 0, references: [
       { kind: "compilerOptions.baseUrl", place: "jsconfig.json" },
       { kind: "files", place: "jsconfig.json" },
       { kind: "compilerOptions.rootDirs", place: "packages/a/tsconfig.json" },
       { kind: "import", place: "src/dyn.mts" },
       { kind: "import", place: "src/ref.ts" },
       { kind: "import", place: "src/rel.ts" },
-      { kind: "import", place: "src/req.cjs" },
+      { kind: "absolute import", place: "src/req.cjs" },
       { kind: "compilerOptions.paths", place: "tsconfig.json" },
       { kind: "extends", place: "tsconfig.json" },
       { kind: "include", place: "tsconfig.json" },
       { kind: "references", place: "tsconfig.json" },
-    ]);
+    ] });
     // Without the exclusion the bundle is walked too.
-    expect(outwardKnipReferences(target).map(({ place }) => place)).toContain("dist/bundle.js");
+    expect(outwardKnipReferences(target).references.map(({ place }) => place)).toContain("dist/bundle.js");
   });
 
   it("finds nothing in a project whose configuration and imports stay inside it", () => {
     const base = fresh("harvey-knip-refs-");
     write(join(base, "tsconfig.json"), JSON.stringify({ extends: "./tsconfig.base.json", compilerOptions: { paths: { "@/*": ["./src/*"] } }, include: ["**/*"] }));
     write(join(base, "src", "a.ts"), 'import { b } from "./b";\nimport z from "zod";\nexport const a = [b, z];\n');
-    expect(outwardKnipReferences(base)).toEqual([]);
+    expect(outwardKnipReferences(base)).toEqual({ references: [], unread: 0 });
   });
 
-  it("names the kind and the place, never where it points, and counts past five", () => {
+  it("names the kind and the place, never where it points, says an absolute import only may lead out, and counts past five", () => {
     const sentence = outwardReferenceSentence(outwardKnipReferences(tree(), (path) => path === "dist"));
-    expect(sentence).toBe('In this project, `compilerOptions.baseUrl` in "jsconfig.json"; `files` in "jsconfig.json"; `compilerOptions.rootDirs` in "packages/a/tsconfig.json"; an import in "src/dyn.mts"; an import in "src/ref.ts" (and 6 more like them) name a file outside the audited folder.');
+    expect(sentence).toBe('In this project, `compilerOptions.baseUrl` in "jsconfig.json"; `files` in "jsconfig.json"; `compilerOptions.rootDirs` in "packages/a/tsconfig.json"; an import in "src/dyn.mts"; an import in "src/ref.ts" (and 5 more like them) name a file outside the audited folder. In this project, an absolute import in "src/req.cjs" imports a path written from the root (`/...`) that is no file in the project\'s public folder or beside the importing file, so it may lead outside the audited folder.');
     expect(sentence).not.toContain("zq6");
-    expect(outwardReferenceSentence([{ kind: "import", place: `${"a/".repeat(80)}x.ts` }])).toBe("In this project, an import names a file outside the audited folder.");
-    expect(outwardReferenceSentence([])).toMatch(/^No tsconfig\.json, jsconfig\.json or relative import in this project names a file outside the audited folder;/);
+    expect(outwardReferenceSentence({ references: [{ kind: "import", place: `${"a/".repeat(80)}x.ts` }], unread: 0 })).toBe("In this project, an import names a file outside the audited folder.");
+    expect(outwardReferenceSentence({ references: [], unread: 0 })).toMatch(/^No tsconfig\.json, jsconfig\.json or relative import in this project names a file outside the audited folder;/);
+  });
+
+  // 396-R1-3: create-vite's `import viteLogo from '/vite.svg'` is the project's own public/vite.svg, served from the web
+  // root; f98174037 told the client it named a file outside the folder.
+  it("leaves out a root-written import the project's public folder or its own folder serves, in a Vite app and a monorepo member", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "public", "vite.svg"), "<svg/>\n");
+    write(join(base, "src", "main.ts"), "export const main = 1;\n");
+    write(join(base, "src", "App.tsx"), "import viteLogo from '/vite.svg';\nimport { main } from '/src/main.ts';\nexport const App = () => [viteLogo, main];\n");
+    write(join(base, "apps", "web", "public", "logo.png"), "png\n");
+    write(join(base, "apps", "web", "src", "Logo.tsx"), "import logo from '/logo.png';\nexport const Logo = () => logo;\n");
+    const scan = outwardKnipReferences(base);
+    expect(scan).toEqual({ references: [], unread: 0 });
+    expect(outwardReferenceSentence(scan)).toMatch(/^No tsconfig\.json/);
+    write(join(base, "src", "Missing.tsx"), "import gone from '/not-in-public.svg';\nexport const Missing = () => gone;\n");
+    expect(outwardKnipReferences(base).references).toEqual([{ kind: "absolute import", place: "src/Missing.tsx" }]);
+  });
+
+  // !396 security review: files the look did not read must never let the sentence say "none".
+  it("says the look was partial, never none, when a source file is too large or a tsconfig does not parse", () => {
+    const base = fresh("harvey-knip-refs-");
+    write(join(base, "src", "big.ts"), `export const big = "${"x".repeat(1024 * 1024)}";\n`);
+    write(join(base, "tsconfig.json"), "{ not json at all");
+    const scan = outwardKnipReferences(base);
+    expect(scan).toEqual({ references: [], unread: 2 });
+    const sentence = outwardReferenceSentence(scan);
+    expect(sentence).toBe("This look was partial: 2 file(s) were not read (source files larger than 1 MiB, or files that failed to read or parse), so other such settings or imports may exist.");
+    expect(sentence).not.toContain("No tsconfig");
+  });
+});
+
+// 396-R1-1: the pattern redactor's cost grows faster than linearly on long token-shaped runs (GitLab #2396), and knip's
+// output can be a whole MiB the client's configuration wrote. The redactor is handed a bounded window, counted here.
+describe("redactedExcerpt (396-R1-1)", () => {
+  const HELD = "Zq9heldValueForExcerpt";
+  const real = (text: string): string => redactConfiguredSecrets(redactSecrets(text), [HELD]);
+
+  it("hands the redactor no more than the kept length and the margin of a MiB of eyJ, and withholds the run past it", () => {
+    const seen: number[] = [];
+    const counting = (window: string): string => {
+      seen.push(window.length);
+      return window;
+    };
+    const text = "eyJ".repeat(350_000);
+    const out = redactedExcerpt(text, 2000, counting, [HELD]);
+    expect(seen).toEqual([2000 + EXCERPT_MARGIN]);
+    expect(out).toBe("[the rest withheld: it runs on past the part Harvey redacts]");
+  });
+
+  it("hides a held value the cut would split, and keeps text before a long run", () => {
+    expect(redactedExcerpt(`${"a ".repeat(148)}${HELD} tail`, 300, real, [HELD])).not.toContain(HELD.slice(0, 6));
+    const out = redactedExcerpt(`fine words ${"eyJ".repeat(10_000)}`, 300, real, [HELD]);
+    expect(out).toBe("fine words [the rest withheld: it runs on past the part Harvey redacts]");
+    expect(redactedExcerpt("short", 300, real, [HELD])).toBe("short");
+  });
+
+  it("widens the window past a held value longer than the margin", () => {
+    const long = "Q".repeat(EXCERPT_MARGIN + 10);
+    const seen: number[] = [];
+    redactedExcerpt(`x ${long} y ${"z".repeat(10 * EXCERPT_MARGIN)}`, 10, (window) => {
+      seen.push(window.length);
+      return window;
+    }, [long]);
+    expect(seen).toEqual([10 + long.length + 1]);
+  });
+});
+
+// 396-R1-2: with SUPABASE_DB_URL's local default password held, `postgres` blanked the client's own names.
+describe("verifiedKnipReport (396-R1-2)", () => {
+  const redact = (text: string): string => text.replaceAll("postgres", "[REDACTED]");
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify({ dependencies: { postgres: "3.0.0" } }),
+    "src/lib/postgres.ts": "export const postgresClient = 1;\n",
+    "src/index.ts": "export const a = 1;\n",
+  };
+  const exists = (path: string): boolean => path in files;
+  const text = (path: string): string | undefined => files[path];
+
+  it("keeps the project's own paths and names as written, redacts names the file does not hold, and drops results naming no file", () => {
+    const { report, dropped } = verifiedKnipReport({
+      files: ["src/lib/postgres.ts", "src/postgres-gone.ts"],
+      issues: [
+        { file: "package.json", dependencies: [{ name: "postgres" }] },
+        { file: "src/lib/postgres.ts", exports: [{ name: "postgresClient", line: 1, col: 14 }, { name: "forged_postgres_x", line: 1, col: 1 }], types: [] },
+        { file: "src/missing-postgres.ts", exports: [{ name: "x" }] },
+      ],
+    }, exists, text, redact);
+    expect(dropped).toBe(2);
+    expect(report).toEqual({
+      files: ["src/lib/postgres.ts"],
+      issues: [
+        { file: "package.json", dependencies: [{ name: "postgres" }] },
+        { file: "src/lib/postgres.ts", exports: [{ name: "postgresClient", line: 1, col: 14 }, { name: "forged_[REDACTED]_x", line: 1, col: 1 }], types: [] },
+      ],
+    });
+  });
+
+  it("withholds a long name the file does not hold instead of redacting it", () => {
+    const calls: string[] = [];
+    const { report } = verifiedKnipReport({ files: [], issues: [{ file: "src/index.ts", exports: [{ name: "eyJ".repeat(1000) }] }] }, exists, text, (name) => {
+      calls.push(name);
+      return name;
+    });
+    expect(calls).not.toContain("eyJ".repeat(1000));
+    expect(JSON.stringify(report)).toContain("[a name of 3000 characters that the cited file does not hold, withheld]");
   });
 });
 

@@ -325,10 +325,17 @@ export function outwardLinkRefusal(places: ReadonlyArray<string | undefined>): s
 
 /** A file inside the audit target whose TypeScript configuration or imports name a file outside it (GitLab #2351). */
 interface OutwardKnipReference {
-  /** The setting (`extends`, `compilerOptions.paths`, `references`, ...) or `import`. */
+  /** The setting (`extends`, `compilerOptions.paths`, `references`, ...), `import`, or `absolute import`. */
   kind: string;
   /** The file holding it, relative to the target. Where it points is never kept. */
   place: string;
+}
+
+/** What outwardKnipReferences found, and how many files it meant to read and did not (!396 security review). */
+interface OutwardKnipScan {
+  references: OutwardKnipReference[];
+  /** Source files larger than SOURCE_READ_LIMIT, and files that failed to read or (a tsconfig) to parse. */
+  unread: number;
 }
 
 const TS_CONFIG_FILE = /^[jt]sconfig(?:\.[^/]*)?\.json$/;
@@ -336,6 +343,7 @@ const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
 const SOURCE_READ_LIMIT = 1024 * 1024;
 const GLOB_START = /[*?[{]/;
 const PATH_SPECIFIER = /^(?:\.{1,2}(?:\/|$)|\/)/;
+const RELATIVE_SPECIFIER = /^\.{1,2}(?:\/|$)/;
 
 /**
  * GitLab #2351: like the TypeScript compiler, knip follows a project's tsconfig.json or jsconfig.json (`extends`,
@@ -345,8 +353,12 @@ const PATH_SPECIFIER = /^(?:\.{1,2}(?:\/|$)|\/)/;
  * Not walked: node_modules, .git, links (a link out is refused on its own, outwardKnipLinks) and paths `excluded`
  * answers true for (the product inventory's exclusions). A package named by a bare specifier resolves into a
  * node_modules folder and is not counted: those are read above the target by design (clientReadAccess).
+ * 396-R1-3: an import written from `/` is a bundler's web-root path as often as a disk path (create-vite's
+ * `import viteLogo from '/vite.svg'` is the project's own public/vite.svg). It is left out when a `public/` folder or a
+ * folder holding the importing file, inside the target, has it, and is otherwise an `absolute import`, which the
+ * sentence says may lead outside: the operator's disk is not asked whether it does.
  */
-export function outwardKnipReferences(target: string, excluded: (relPath: string) => boolean = () => false): OutwardKnipReference[] {
+export function outwardKnipReferences(target: string, excluded: (relPath: string) => boolean = () => false): OutwardKnipScan {
   const root = resolve(target);
   const leaves = (from: string, value: unknown): boolean => {
     if (typeof value !== "string" || value === "") return false;
@@ -354,14 +366,20 @@ export function outwardKnipReferences(target: string, excluded: (relPath: string
     return outside(root, resolve(from, at < 0 ? value : value.slice(0, at)));
   };
   const found: OutwardKnipReference[] = [];
+  let unread = 0;
   const configReferences = (file: string, place: string): void => {
-    let config: unknown;
+    let parsed: { config?: unknown; error?: unknown };
     try {
-      config = ts.parseConfigFileTextToJson(file, readFileInside(root, file)).config;
+      parsed = ts.parseConfigFileTextToJson(file, readFileInside(root, file));
     } catch {
+      unread += 1;
       return;
     }
-    if (!isRecord(config)) return;
+    const config = parsed.config;
+    if (parsed.error !== undefined || !isRecord(config)) {
+      unread += 1;
+      return;
+    }
     const dir = dirname(file);
     const options = isRecord(config.compilerOptions) ? config.compilerOptions : {};
     const base = typeof options.baseUrl === "string" ? resolve(dir, options.baseUrl) : dir;
@@ -378,16 +396,31 @@ export function outwardKnipReferences(target: string, excluded: (relPath: string
     ];
     for (const [kind, hit] of kinds) if (hit) found.push({ kind, place });
   };
+  // A `/` import a bundler serves from inside the target: from a public/ folder, or from the folder itself, at or above
+  // the importing file and inside the target. Only paths inside the target are asked about.
+  const servedInside = (file: string, specifier: string): boolean => {
+    for (let dir = dirname(file); !outside(root, dir); dir = dirname(dir)) {
+      for (const candidate of [join(dir, "public", specifier), join(dir, specifier)]) {
+        if (!outside(root, candidate) && existsSync(candidate)) return true;
+      }
+      if (dir === root) break;
+    }
+    return false;
+  };
   const importReferences = (file: string, place: string): void => {
     let text: string;
     try {
       text = readFileInside(root, file);
     } catch {
+      unread += 1;
       return;
     }
     const { importedFiles, referencedFiles } = ts.preProcessFile(text, true, true);
-    if ([...importedFiles, ...referencedFiles].some(({ fileName }) => PATH_SPECIFIER.test(fileName) && outside(root, resolve(dirname(file), fileName)))) {
+    const specifiers = [...importedFiles, ...referencedFiles].map(({ fileName }) => fileName);
+    if (specifiers.some((name) => RELATIVE_SPECIFIER.test(name) && outside(root, resolve(dirname(file), name)))) {
       found.push({ kind: "import", place });
+    } else if (specifiers.some((name) => name.startsWith("/") && !servedInside(file, name))) {
+      found.push({ kind: "absolute import", place });
     }
   };
   const walk = (dir: string): void => {
@@ -398,11 +431,13 @@ export function outwardKnipReferences(target: string, excluded: (relPath: string
       if (entry.isDirectory) walk(entry.path);
       else if (!entry.isFile) continue;
       else if (TS_CONFIG_FILE.test(entry.name)) configReferences(entry.path, place);
-      else if (SOURCE_FILE.test(entry.name) && entry.size <= SOURCE_READ_LIMIT) importReferences(entry.path, place);
+      else if (!SOURCE_FILE.test(entry.name)) continue;
+      else if (entry.size <= SOURCE_READ_LIMIT) importReferences(entry.path, place);
+      else unread += 1;
     }
   };
   walk(root);
-  return found.sort((left, right) => left.place.localeCompare(right.place) || left.kind.localeCompare(right.kind));
+  return { references: found.sort((left, right) => left.place.localeCompare(right.place) || left.kind.localeCompare(right.kind)), unread };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -411,20 +446,94 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const SHOWN_REFERENCES = 5;
 
-/**
- * The client-visible sentence naming outwardKnipReferences' answer: each setting or import and the file inside the
- * target that holds it, never where it points. A place longer than QUOTED_PLACE_LIMIT is not quoted.
- */
-export function outwardReferenceSentence(references: readonly OutwardKnipReference[]): string {
-  if (references.length === 0) {
-    return "No tsconfig.json, jsconfig.json or relative import in this project names a file outside the audited folder; packages it imports by name are read from node_modules folders, which can be in the folders above it.";
-  }
+/** `a b; c d (and N more like them)`, quoting each place no longer than QUOTED_PLACE_LIMIT. */
+function referenceList(references: readonly OutwardKnipReference[]): string {
   const shown = references.slice(0, SHOWN_REFERENCES).map(({ kind, place }) => {
     const where = place.length <= QUOTED_PLACE_LIMIT ? ` in ${JSON.stringify(place)}` : "";
-    return kind === "import" ? `an import${where}` : `\`${kind}\`${where}`;
+    return kind === "import" || kind === "absolute import" ? `an ${kind}${where}` : `\`${kind}\`${where}`;
   });
   const more = references.length > SHOWN_REFERENCES ? ` (and ${references.length - SHOWN_REFERENCES} more like them)` : "";
-  return `In this project, ${shown.join("; ")}${more} ${references.length === 1 ? "names" : "name"} a file outside the audited folder.`;
+  return `${shown.join("; ")}${more}`;
+}
+
+/**
+ * The client-visible sentences naming outwardKnipReferences' answer: each setting or import and the file inside the
+ * target that holds it, never where it points. An absolute import is said to possibly lead outside, not asserted to,
+ * and a look that left files unread says so and never reads as "none" (!396 security review).
+ */
+export function outwardReferenceSentence({ references, unread }: OutwardKnipScan): string {
+  const certain = references.filter(({ kind }) => kind !== "absolute import");
+  const possible = references.filter(({ kind }) => kind === "absolute import");
+  const sentences: string[] = [];
+  if (certain.length > 0) sentences.push(`In this project, ${referenceList(certain)} ${certain.length === 1 ? "names" : "name"} a file outside the audited folder.`);
+  if (possible.length > 0) {
+    sentences.push(`In this project, ${referenceList(possible)} ${possible.length === 1 ? "imports" : "import"} a path written from the root (\`/...\`) that is no file in the project's public folder or beside the importing file, so it may lead outside the audited folder.`);
+  }
+  if (unread > 0) {
+    sentences.push(`This look was partial: ${unread} file(s) were not read (source files larger than 1 MiB, or files that failed to read or parse), so other such settings or imports may exist.`);
+  } else if (references.length === 0) {
+    sentences.push("No tsconfig.json, jsconfig.json or relative import in this project names a file outside the audited folder; packages it imports by name are read from node_modules folders, which can be in the folders above it.");
+  }
+  return sentences.join(" ");
+}
+
+/**
+ * 396-R1-1: the pattern redactor's cost grows faster than linearly on long token-shaped runs (GitLab #2396; MEASURED
+ * 2026-11-30: 84, 362 and 1570 ms over 8, 16 and 32 KiB of `eyJ`), and knip's output, which the client's configuration
+ * can write, may be a whole MiB. So only a window of the text is redacted: the `keep` characters that are kept and a
+ * margin past them, at least EXCERPT_MARGIN and longer than every held value. A held value that the window's end cuts
+ * starts past `keep`, so none of it is kept. A pattern secret longer than the margin could be cut by the window so that
+ * no rule matches what is left, so when the text runs on past the window the excerpt fails closed: the run of
+ * non-space text that reaches the window's end is dropped, with a note, wherever it starts.
+ */
+export const EXCERPT_MARGIN = 4096;
+
+export function redactedExcerpt(text: string, keep: number, redact: (window: string) => string, held: readonly string[] = []): string {
+  const margin = Math.max(EXCERPT_MARGIN, ...held.map((value) => value.length + 1));
+  const window = text.slice(0, keep + margin);
+  const redacted = redact(window);
+  if (window.length === text.length) return redacted.slice(0, keep);
+  const runStart = redacted.search(/\S*$/);
+  return runStart < keep ? `${redacted.slice(0, runStart)}[the rest withheld: it runs on past the part Harvey redacts]` : redacted.slice(0, keep);
+}
+
+/** A report name longer than this, that the cited file does not hold, is withheld instead of redacted (396-R1-1). */
+const KNIP_NAME_LIMIT = 512;
+
+/**
+ * 396-R1-2: the client's own names in knip's report are not redacted, and only names knip's child could have made up
+ * are. A path is the client's own when it names a file in the project (`exists`); a name (an export, a type, a
+ * dependency, an enum member and the rest) is when the file the issue cites holds it (`text`). Hiding held values in the
+ * client's own names blanked ordinary words: with SUPABASE_DB_URL's local default password held, `postgres` became
+ * `[REDACTED]` in "Unused dependency: postgres", and in a run from a workspace root above `apps/postgres-worker` every
+ * path lost the prefix that places it in the target, so M5 reported no dead code. Names knip's child could have
+ * written (the report is the child's output) and the project does not hold go through `redact`, or are withheld when
+ * longer than KNIP_NAME_LIMIT. A file or issue whose path names no file in the project is dropped and counted, so the
+ * caller discloses it instead of reporting a smaller result as complete.
+ */
+export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ file: string }> }>(
+  report: R,
+  exists: (relPath: string) => boolean,
+  text: (relPath: string) => string | undefined,
+  redact: (name: string) => string,
+): { report: R; dropped: number } {
+  const files = report.files.filter((path) => exists(path));
+  const issues = report.issues.filter((issue) => exists(issue.file));
+  const name = (value: string, held: string | undefined): string => {
+    if (held !== undefined && held.includes(value)) return value;
+    return value.length > KNIP_NAME_LIMIT ? `[a name of ${value.length} characters that the cited file does not hold, withheld]` : redact(value);
+  };
+  const walk = (value: unknown, held: string | undefined): unknown => {
+    if (typeof value === "string") return name(value, held);
+    if (Array.isArray(value)) return value.map((entry) => walk(entry, held));
+    if (typeof value !== "object" || value === null) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [name(key, held), walk(entry, held)]));
+  };
+  const checked = issues.map((issue) => {
+    const held = text(issue.file);
+    return Object.fromEntries(Object.entries(issue).map(([key, value]) => [key, key === "file" ? value : walk(value, held)]));
+  }) as R["issues"];
+  return { report: { ...report, files, issues: checked }, dropped: report.files.length - files.length + report.issues.length - issues.length };
 }
 
 /** Harvey's own calibration target, which Harvey vouches for on every host (373-R1-4). Compared by real path. */
