@@ -237,7 +237,7 @@ load-bearing and MEASURED 2026-10-28 on an isolated copy of the fixture: 2.102.0
 past edge-runtime and then fails migration 20260728000001_connected_postgrest_realtime.sql, the
 P-REALTIME-NO-AUTHZ plant, with `must be owner of table messages (SQLSTATE 42501)`. Adapting that
 plant to the newer image, or keeping the pin, is an operator decision on #887's remainder. The gate then
-scores with `pnpm validate:connected --db ... --rest-url ...` against the published host
+scores with `SUPABASE_LOCAL_DB_URL=... pnpm validate:connected --rest-url ...` (the connection string in the environment, never in argv; GitLab #2272) against the published host
 (HARVEY_CONNECTED_DB_HOST=docker, the service alias), and a second independent gate runs the same
 CLI against a closed port under `expect-failure.sh --exit 2`, so a run proves both that it scored
 and that it can report UNVERIFIABLE. On demand (HARVEY_RUN_JOB=connected) and from the connected
