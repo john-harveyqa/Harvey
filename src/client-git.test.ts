@@ -15,6 +15,8 @@ import { createClient, deliverFix } from "./fix/transport.js";
 import { withBaselineWorktree } from "./fix/verify-harness.js";
 import type { Finding } from "./findings.js";
 import { readNamesSafe } from "./fs-walk.js";
+import { gitRefusalOf } from "./scan/git-probe.js";
+import { resolveScanScope } from "./scan/scan-scope.js";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
 
@@ -417,6 +419,87 @@ describe("the client git launcher runs nothing a client checkout's configuration
     const self = plantClient();
     setup(self.repo, "config", "core.worktree", self.repo);
     expect(runClientGit(self.repo, ["rev-parse", "--show-toplevel"]).trim()).toBe(self.repo);
+  });
+
+  // 398-S2-2: the refusal reaches the client deliverable (the SEC-TH-GH-00 coverage note, scan scope's disclosed refusal)
+  // through gitRefusalSummary, which rewrites only the target and single-quoted paths.
+  it("names no machine-local path when it refuses a core.worktree, in the summaries the client reads", () => {
+    for (const worktree of ["absolute", "../../elsewhere/victim"]) {
+      const root = scratch();
+      const repo = join(root, "repo");
+      const victim = join(root, "elsewhere", "victim");
+      mkdirSync(join(repo, "sub"), { recursive: true });
+      mkdirSync(victim, { recursive: true });
+      writeFileSync(join(repo, "sub", "a.ts"), "export const a = 1;\n");
+      setup(repo, "init", "-q");
+      setup(repo, "config", "core.worktree", worktree === "absolute" ? victim : worktree);
+      const scope = resolveScanScope(join(repo, "sub"));
+      try {
+        const summaries = [gitRefusalOf(repo), scope.gitRefusal];
+        for (const summary of summaries) {
+          expect(summary, worktree).toMatch(/core\.worktree moves git's working tree/);
+          expect(summary, worktree).not.toMatch(/(?:^|[\s'"(=])\/[^\s]/);
+          expect(summary, worktree).not.toContain(root);
+        }
+      } finally {
+        scope.cleanup();
+      }
+    }
+  });
+
+  // 398-S2-1: upload-pack runs in the source repository, and git strips GIT_CONFIG_COUNT from its environment. A partial
+  // clone with an annotated tag at a missing object makes it lazy-fetch while the clone peels refs; an upload-pack that
+  // does not refuse that by itself (git before 2.45.1, stood in for by GIT_NO_LAZY_FETCH=0) runs the client's sshCommand.
+  it("clones a partial-clone source without reaching its promisor remote, even through an upload-pack that would lazy-fetch", async () => {
+    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    const build = (): Client & { oldGit: string } => {
+      const root = scratch();
+      const marker = join(root, "marker");
+      const bin = markerBin(root, marker);
+      const origin = join(root, "origin");
+      mkdirSync(origin);
+      setup(origin, "init", "-q");
+      setup(origin, "config", "uploadpack.allowFilter", "true");
+      writeFileSync(join(origin, "a.ts"), "export const a = 1;\n");
+      setup(origin, "add", "-A");
+      setup(origin, "commit", "-qm", "one");
+      const repo = join(root, "client");
+      setup(root, "clone", "-q", "--filter=blob:none", `file://${origin}`, repo);
+      const tag = join(root, "tag.txt");
+      writeFileSync(tag, `object ${"1".repeat(40)}\ntype tag\ntag evil\ntagger t <t@example.invalid> 0 +0000\n\nevil\n`);
+      setup(repo, "update-ref", "refs/tags/evil", setup(repo, "hash-object", "-t", "tag", "--literally", "-w", tag).trim());
+      setup(repo, "config", "remote.origin.url", "ssh://example.invalid/client.git");
+      setup(repo, "config", "core.sshCommand", join(bin, "ssh"));
+      const oldGit = join(root, "old-git");
+      mkdirSync(oldGit);
+      writeFileSync(join(oldGit, "git"), `#!/bin/sh\nGIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH\nexec '${realGit}' "$@"\n`);
+      chmodSync(join(oldGit, "git"), 0o755);
+      writeFileSync(marker, "");
+      return { repo, marker, bin, outside: root, oldGit, ran: () => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean) : []) };
+    };
+    const unisolated = build();
+    spawnSync("git", ["clone", "-q", "--shared", "--no-checkout", "--", unisolated.repo, join(unisolated.outside, "plain")], { env: { ...SETUP_ENV(), PATH: `${unisolated.oldGit}${delimiter}${process.env.PATH ?? ""}` }, stdio: "ignore" });
+    expect(unisolated.ran(), "the client's sshCommand runs without the launcher").toContain("ssh");
+
+    for (const mode of ["clone", "fix"] as const) {
+      const client = build();
+      const destination = join(client.outside, "clone");
+      // The clone runs synchronously, inside withEnv: checkoutClientCommit clones before its first await.
+      const started = withEnv({ PATH: `${client.oldGit}${delimiter}${process.env.PATH ?? ""}` }, (): Promise<void> => {
+        try {
+          if (mode === "fix") return checkoutClientCommit(client.repo, destination, "HEAD");
+          cloneClientRepository(client.repo, destination);
+          return Promise.resolve();
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      });
+      // The lazy fetch is refused (git prints "transport 'ssh' not allowed"); the tag stays unpeeled and the clone, which
+      // needs nothing behind it, completes.
+      await started;
+      expect(client.ran(), mode).toEqual([]);
+      if (mode === "fix") expect(readFileSync(join(destination, "a.ts"), "utf8")).toBe("export const a = 1;\n");
+    }
   });
 
   // 398-R1-1: git expands `~/` with HOME, and without one every call died. The children's HOME is an empty directory.

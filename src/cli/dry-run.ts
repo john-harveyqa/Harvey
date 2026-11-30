@@ -106,8 +106,9 @@ function buildScratchTarget(targetDir: string): { scanDir: string; cleanup: () =
   const scanDir = join(repoRoot, "target");
   // GitLab #2348 (398-S1-5): no `.git` entry is copied, at any depth, so the git commands below run only in the
   // repository Harvey initialises here, whatever directory --target names; a client's .git would bring its own
-  // configuration, hooks and filters into them.
-  cpSync(targetDir, scanDir, { recursive: true, filter: (source) => basename(source) !== ".git" });
+  // configuration, hooks and filters into them. In any case: a case-insensitive filesystem (macOS) takes `.GIT` for the
+  // repository (398-S1-5). The HFS+ and NTFS spellings git also guards (`.g<U+200C>it`, `git~1`) resolve to nothing on APFS.
+  cpSync(targetDir, scanDir, { recursive: true, filter: (source) => basename(source).toLowerCase() !== ".git" });
   execFileSync("git", ["init", "-q"], { cwd: repoRoot });
   execFileSync("git", ["-C", repoRoot, "add", "-A"]);
 

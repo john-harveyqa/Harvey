@@ -33,6 +33,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 
 const GIT = "git";
+// 398-S2-1: a clone's upload-pack runs in the client's repository, and git strips GIT_CONFIG_COUNT from its environment,
+// so none of OVERRIDES reaches it. A partial clone's lazy fetch from there would run the client's promisor transport on
+// a git whose upload-pack does not refuse that itself (before 2.45.1). Settings given with -c travel in
+// GIT_CONFIG_PARAMETERS, which upload-pack and the fetch it would start both inherit.
+const UPLOAD_PACK = "git -c protocol.allow=never -c core.sshCommand=false -c core.fsmonitor=false upload-pack";
 const MINIMUM_GIT: readonly [number, number] = [2, 31];
 
 /** Settings git ranks above every configuration file (the environment pairs lose only to `git -c`, which only Harvey passes). */
@@ -235,7 +240,8 @@ function prepare(repo: string, args: readonly string[]): { argv: string[]; env: 
   if (named.includes("core.worktree")) {
     const top = real(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env).trim());
     const checkout = checkoutOf(real(root));
-    if (checkout === undefined || top !== real(checkout)) throw new Error(`client-git: the checkout's core.worktree moves git's working tree to ${top}, away from ${checkout ?? root}; Harvey reads and writes no directory a client's configuration names`);
+    // No path in the message: it reaches the client deliverable as a git refusal (398-S2-2).
+    if (checkout === undefined || top !== real(checkout)) throw new Error("client-git: the checkout's core.worktree moves git's working tree outside the checkout; Harvey reads and writes no directory a client's configuration names");
   }
   return { argv: ["--no-pager", "-C", root, subcommand!, ...(read ?? write)!, ...rest], env };
 }
@@ -292,7 +298,7 @@ export function cloneClientRepository(source: string, destination: string, optio
   env[`GIT_CONFIG_VALUE_${index}`] = "always";
   env.GIT_CONFIG_COUNT = String(index + 1);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
-  execFileSync(GIT, ["--no-pager", "clone", "--quiet", ...flags, "--", resolve(source), resolve(destination)], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(GIT, ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", resolve(source), resolve(destination)], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   OWN_CLONES.push(real(resolve(destination)));
 }
 

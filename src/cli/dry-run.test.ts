@@ -2,7 +2,7 @@
 // snapshotting, migration classification, report/scorecard derivation, validation and publication
 // are the production path; the separate live regeneration exercises the real scanner binaries.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +99,27 @@ describe("owning dry-run generator (#1957)", () => {
     vi.mocked(runMechanicalScan).mockImplementation(async ({ dir }) => {
       scanned = dir;
       expect(existsSync(join(dir, ".git"))).toBe(false);
+      return [structuredClone(finding)];
+    });
+    await generateDryRun(target, out);
+    expect(scanned).not.toBe("");
+    expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe("");
+  });
+
+  // 398-S1-5: on a case-insensitive filesystem (macOS) git takes a `.GIT` directory for the repository.
+  it("copies no `.GIT` of the target either, whatever the case of the name", async () => {
+    const marker = join(root, "ran");
+    const mark = join(root, "mark");
+    writeFileSync(mark, `#!/bin/sh\necho "$1" >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    const made = join(root, "made");
+    execFileSync("git", ["init", "-q", made], { env });
+    renameSync(join(made, ".git"), join(target, ".GIT"));
+    execFileSync("git", ["--git-dir", join(target, ".GIT"), "config", "core.fsmonitor", `${mark} fsmonitor`], { env });
+    let scanned = "";
+    vi.mocked(runMechanicalScan).mockImplementation(async ({ dir }) => {
+      scanned = dir;
+      expect(existsSync(join(dir, ".GIT"))).toBe(false);
       return [structuredClone(finding)];
     });
     await generateDryRun(target, out);
