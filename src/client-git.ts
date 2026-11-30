@@ -27,7 +27,7 @@
 //        GIT_EXEC_PATH or GIT_CONFIG_PARAMETERS from the parent reaches it, and starts in the filesystem root.
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
-import { execFile, type ExecFileException, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
@@ -264,21 +264,47 @@ export function runClientGit(repo: string, args: readonly string[], options: Cli
   return run(argv, env, options);
 }
 
-/** runClientGit for a caller that must not block on the command itself: rejects with the ExecFileException (`code` is the exit status, `stderr` is set). */
+/**
+ * runClientGit for a caller that must not block on the command itself. It rejects with an Error carrying `code` (the exit
+ * status, or the signal's name), `stdout` and `stderr`, or with the spawn error (ENOENT when git is absent).
+ */
 export function runClientGitAsync(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "input" | "maxBuffer" | "timeout"> = {}): Promise<string> {
   return new Promise((done, fail) => {
     const { argv, env } = prepare(repo, args);
-    const child = execFile(GIT, argv, {
+    // spawn, not execFile, which always opens a stdin pipe: with no input the child gets none (the hosted run of !398
+    // crashed ending the stdin of a git that had already exited). With input, a child that exits before reading all of
+    // it makes the write fail (EPIPE); that must not end this process, and the child's exit status decides the result.
+    const child = spawn(GIT, argv, {
       cwd: neutralCwd(),
       env,
-      encoding: "utf8",
-      ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }),
+      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-    }, (error: ExecFileException | null, stdout: string, stderr: string) => {
-      if (error) fail(Object.assign(error, { stdout, stderr }));
-      else done(stdout);
     });
-    child.stdin?.end(options.input ?? "");
+    const limit = options.maxBuffer ?? 1024 * 1024;
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let overflow = false;
+    const collect = (into: Buffer[]) => (chunk: Buffer): void => {
+      size += chunk.length;
+      if (size > limit) {
+        overflow = true;
+        child.kill();
+      } else into.push(chunk);
+    };
+    child.stdout?.on("data", collect(out));
+    child.stderr?.on("data", collect(err));
+    child.on("error", fail);
+    child.on("close", (status, signal) => {
+      const [stdout, stderr] = [Buffer.concat(out).toString("utf8"), Buffer.concat(err).toString("utf8")];
+      if (status === 0 && !overflow) return done(stdout);
+      const reason = overflow ? "output passed maxBuffer" : `exit ${status ?? signal}`;
+      fail(Object.assign(new Error(`Command failed: git ${argv.join(" ")} (${reason})\n${stderr}`), { code: status ?? signal, stdout, stderr }));
+    });
+    if (options.input !== undefined) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(options.input);
+    }
   });
 }
 

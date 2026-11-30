@@ -13,6 +13,12 @@ const binary = vi.hoisted(() => ({ unavailable: false, calls: 0, tracked: undefi
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn((file: string, args: string[]) => {
+    // src/client-git.ts first checks the git it will start (its version, and the override channel read back), once per
+    // process, then lists the keys the checkout's configuration names (none here) before each command (GitLab #2348).
+    // Answered whatever `binary.tracked` is: the launcher keeps its first answer for the rest of the file.
+    if (file === "git" && args[0] === "version") return "git version 2.54.0\n";
+    if (file === "git" && args.includes("core.hooksPath")) return "/dev/null\n";
+    if (file === "git" && args.includes("config")) return "";
     if (file === "git" && binary.tracked) {
       if (args.includes("rev-parse")) return "true\n";
       if (args.includes("ls-files")) return binary.tracked.join("\0");

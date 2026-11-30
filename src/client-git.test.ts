@@ -383,6 +383,44 @@ describe("the client git launcher runs nothing a client checkout's configuration
     expect(config).toMatchObject({ "core.fsmonitor": "false", "core.hooksPath": "/dev/null", "protocol.allow": "never", "log.showSignature": "false", "credential.helper": "", "core.sshCommand": "false" });
   });
 
+  // The hosted light:verify of !398 (Linux): runClientGitAsync ended the stdin of a git child that had already exited,
+  // and the unhandled EPIPE killed the fix tier (src/cli/fix-interactive.test.ts). A stand-in git that answers the
+  // launcher's checks, then records what its stdin is and exits without reading it.
+  const exitingGit = (root: string): string => {
+    const log = join(root, "stdin.jsonl");
+    writeFileSync(join(root, "git"), `#!${process.execPath}
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+if (argv[0] === "version") process.stdout.write("git version 2.54.0\\n");
+else if (argv.includes("core.hooksPath")) process.stdout.write("/dev/null\\n");
+else if (argv.includes("--get-regexp")) process.exit(1);
+else {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, stdinIsNull: fs.fstatSync(0).isCharacterDevice() }) + "\\n");
+  process.exit(argv.includes("check-attr") ? 3 : 0);
+}
+`);
+    chmodSync(join(root, "git"), 0o755);
+    return log;
+  };
+
+  it("gives an asynchronous git command that takes no input no stdin pipe to end", async () => {
+    const root = scratch();
+    const log = exitingGit(root);
+    await withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => runClientGitAsync(root, ["rev-parse", "HEAD"]));
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; stdinIsNull: boolean });
+    // The operator reads before it (safe.directory, excludes) run with no stdin either; the command is the rev-parse.
+    expect(calls.filter((call) => call.argv.includes("rev-parse")).map((call) => call.stdinIsNull)).toEqual([true]);
+  });
+
+  it("survives a git child that exits before reading the input it was given; its exit status decides", async () => {
+    const root = scratch();
+    exitingGit(root);
+    // Several pipe buffers: the write is still pending when the child exits, so it fails with EPIPE on every platform.
+    const input = "src/a.ts\n".repeat(1 << 19);
+    const run = withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => runClientGitAsync(root, ["check-attr", "--stdin", "filter"], { input }));
+    await expect(run).rejects.toMatchObject({ code: 3 });
+  });
+
   // 398-S1-3: every override travels in GIT_CONFIG_COUNT pairs, which a git older than 2.31 ignores without error.
   it("refuses, before running anything in a checkout, a git too old for the overrides or one that ignores them", () => {
     for (const [version, honours, refusal] of [["2.30.2", true, /older than 2\.31/], ["2.54.0", false, /did not honour the configuration override channel/]] as const) {
