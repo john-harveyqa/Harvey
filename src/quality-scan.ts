@@ -403,6 +403,7 @@ function selfFileCloneDisclosureFinding(selfClones: JscpdDuplicate[]): Finding {
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
 const NOT_QUOTED_BECAUSE: Record<Withheld, string> = {
   "incomplete-literal": "a string or comment in the copied text is not complete (the copy starts or ends partway through one, or a quote mark has no partner), so the check that hides credential values had no sure way to tell this copy's strings from its code",
+  "ambiguous-slash": "a `/` in the copied text reads equally well as a division and as the start of a regular expression, and a quote mark follows it before the next `/` on its line, so the check that hides credential values had no sure way to tell where a string on that line starts",
   "uncertain-start": "the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",
   "uncertain-start-at-opener": "the copy starts where the code embedded in a multi-line string would start and later holds such a string, so the check that hides credential values had no sure way to tell whether this copy starts inside one",
   "unpaired-brackets": "the brackets in the copied text do not pair up (a closing bracket does not match the bracket open before it), so the check that hides credential values had no sure way to tell where this copy's statements begin and end",

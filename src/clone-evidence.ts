@@ -59,7 +59,7 @@ export function isUnreadCodeFormat(format: string | undefined): boolean {
  * Why a code clone is not quoted: a literal or comment that is not complete, brackets that do not pair up, or a start
  * that reads equally well as code and as the inside of a multi-line string.
  */
-export type Withheld = "incomplete-literal" | "unpaired-brackets" | "uncertain-start" | "uncertain-start-at-opener";
+export type Withheld = "incomplete-literal" | "unpaired-brackets" | "uncertain-start" | "uncertain-start-at-opener" | "ambiguous-slash";
 
 // 383-S3-1, the lexer's state at the first character. The lexer starts in code. A copy can instead start inside an
 // interpolation of a string that runs over lines (MEASURED 2026-11-29: jscpd starts a clone directly after the token
@@ -148,13 +148,17 @@ function opener(src: string, i: number, lang: Lang): { len: number; spec: StrSpe
   }
 }
 
+// 383-S6-1: what scanString returns for a `/` it has no sure reading of (see slashBeforeQuote in lex).
+const AMBIGUOUS_SLASH = -2;
+
 /**
- * The offset just past the literal whose body starts at `i`, or -1 when it does not close. One loop with its own stack,
+ * The offset just past the literal whose body starts at `i`, -1 when it does not close, or AMBIGUOUS_SLASH. One loop with its own stack,
  * so nested interpolation (a template inside `${}` inside a template) costs no recursion and each character is read once.
  */
-function scanString(src: string, i: number, spec: StrSpec, lang: Lang, meter: { steps: number }): number {
+function scanString(src: string, i: number, spec: StrSpec, lang: Lang, meter: { steps: number }, slashBeforeQuote: (at: number, inHole: boolean) => boolean): number {
   const stack: Array<StrSpec | { depth: number }> = [spec];
   const n = src.length;
+  const slashComments = lang !== "py" && lang !== "clojure";
   while (i < n) {
     meter.steps++;
     const top = stack[stack.length - 1]!;
@@ -182,6 +186,16 @@ function scanString(src: string, i: number, spec: StrSpec, lang: Lang, meter: { 
     } else if (ch === "}") {
       if (top.depth === 0) stack.pop(); else top.depth--;
       i++;
+    } else if (slashComments && ch === "/" && src[i + 1] === "*") {
+      // A comment inside an interpolation: a quote mark in it is no string.
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) return -1;
+      i = end + 2;
+    } else if (slashComments && ch === "/" && src[i + 1] === "/") {
+      const end = src.indexOf("\n", i);
+      i = end < 0 ? n : end;
+    } else if (lang === "js" && ch === "/" && slashBeforeQuote(i, true)) {
+      return AMBIGUOUS_SLASH;
     } else {
       const inner = opener(src, i, lang);
       if (inner === null) return -1;
@@ -200,8 +214,8 @@ const REGEX_AFTER_WORD = new Set(["return", "typeof", "case", "in", "of", "delet
 const REGEX_NOT_AFTER = new Set([")", "]", "}", "<", ">"]);
 const LISP_SYMBOL = "-?!*+<>=./&%";
 
-/** The fragment as tokens, or undefined when a literal or comment in it is not complete (the quote is then withheld). */
-function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefined {
+/** The fragment as tokens, or why it has no sure reading as tokens (the quote is then withheld). */
+function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | Withheld {
   const k: number[] = [], s: number[] = [], e: number[] = [], p: string[] = [], ind: number[] = [];
   const n = src.length;
   let indent = 0;
@@ -209,6 +223,33 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
   // 383-R5-1: where a regular-expression scan that found no closing `/` stopped. Up to there a `/` is punctuation
   // with no second scan, so a line of `/[` costs one pass, not one pass per `/`.
   let noRegexBefore = 0;
+  // Why the lexer gave up. A scan that fails sets it before returning; everything else is an incomplete literal.
+  let failed: Withheld = "incomplete-literal";
+  // 383-S6-1. Whether a `/` is a division or opens a regular expression is a guess from the token before it, and after
+  // a failed regex scan it is no guess at all. A wrong guess matters only when the text up to the next `/` on the line
+  // holds a quote mark: a regular expression read as a division would then open a string where none is (`/\`/g`), and
+  // a division read as a regular expression would swallow one. So a `/` whose reading is not certain, with a quote mark
+  // before the next `/` on its line, withholds the quote. Inside an interpolation the stretch also has to end before
+  // the `}` that could close the interpolation. One forward-only pointer per character class per line: linear.
+  let lineEnd = -1, quoteAt = 0, slashAt = 0, braceAt = 0;
+  const seek = (from: number, isIt: (ch: string) => boolean): number => {
+    let at = from;
+    while (at < lineEnd && !isIt(src[at]!)) { meter.steps++; at++; }
+    return at;
+  };
+  const slashBeforeQuote = (at: number, inHole: boolean): boolean => {
+    if (at >= lineEnd) {
+      lineEnd = src.indexOf("\n", at);
+      if (lineEnd < 0) lineEnd = n;
+      quoteAt = slashAt = braceAt = at + 1;
+    }
+    quoteAt = seek(Math.max(quoteAt, at + 1), (ch) => ch === '"' || ch === "'" || ch === "`");
+    slashAt = seek(Math.max(slashAt, at + 1), (ch) => ch === "/");
+    if (quoteAt >= slashAt || slashAt >= lineEnd) return false;
+    if (!inHole) return true;
+    braceAt = seek(Math.max(braceAt, at + 1), (ch) => ch === "}");
+    return braceAt > slashAt;
+  };
   const push = (kind: number, from: number, to: number): void => {
     k.push(kind); s.push(from); e.push(to); ind.push(indent);
     p.push(kind === PUNCT ? src.slice(from, to) : "");
@@ -220,8 +261,9 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
   const isWord = (c: number, ch: string): boolean =>
     (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127 || (lisp && LISP_SYMBOL.includes(ch));
   const string = (from: number, bodyAt: number, spec: StrSpec): number => {
-    const end = scanString(src, bodyAt, spec, lang, meter);
+    const end = scanString(src, bodyAt, spec, lang, meter, slashBeforeQuote);
     if (end >= 0) push(STR, from, end);
+    else if (end === AMBIGUOUS_SLASH) failed = "ambiguous-slash";
     return end;
   };
   let i = 0;
@@ -257,13 +299,13 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
     }
     if (slashComments && ch === "/" && src[i + 1] === "*") {
       const end = src.indexOf("*/", i + 2);
-      if (end < 0) return undefined;
+      if (end < 0) return failed;
       push(COMMENT, i, end + 2);
       i = end + 2;
       continue;
     }
     // A comment closer with no opener: the copy starts inside a block comment.
-    if (slashComments && ch === "*" && src[i + 1] === "/") return undefined;
+    if (slashComments && ch === "*" && src[i + 1] === "/") return failed;
     if (lang === "csharp" && (ch === "@" || ch === "$")) {
       const prefix = /(?:@\$?|\${1,16}@?)(?=")/y;
       prefix.lastIndex = i;
@@ -273,19 +315,21 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
         const verbatim = found[0].includes("@");
         const raw = src.startsWith('"""', at);
         const opened = opener(src, at, lang);
-        if (!opened) return undefined;
+        if (!opened) return failed;
         const spec: StrSpec = raw ? opened.spec
           : { close: '"', esc: !verbatim, lines: verbatim, dbl: verbatim, ...(found[0].includes("$") ? { hole: "{" } : {}) };
         i = string(i, at + opened.len, spec);
-        if (i < 0) return undefined;
+        if (i < 0) return failed;
         continue;
       }
+      // A prefix run longer than this lexer follows: refused, not read as a word before a plain string.
+      if (/[@$]{17}/y.test(src.slice(i, i + 17))) return failed;
     }
     if (lang === "rust" && ch === "'") {
       // A character literal closes after one character or one escape; anything else is a lifetime or a label.
       if (src[i + 1] === "\\") {
         i = string(i, i + 1, plain("'"));
-        if (i < 0) return undefined;
+        if (i < 0) return failed;
         continue;
       }
       const width = (src.codePointAt(i + 1) ?? 0) > 0xffff ? 2 : 1;
@@ -295,17 +339,17 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
       continue;
     }
     const opened = opener(src, i, lang);
-    if (opened === null) return undefined;
+    if (opened === null) return failed;
     if (opened) {
       i = string(i, i + opened.len, opened.spec);
-      if (i < 0) return undefined;
+      if (i < 0) return failed;
       continue;
     }
     if (lang === "js" && ch === "/") {
       const before = last < 0 ? NL : k[last]!;
       const allowed = before === NL || (before === PUNCT && !REGEX_NOT_AFTER.has(p[last]!)) || (before === WORD && REGEX_AFTER_WORD.has(src.slice(s[last]!, e[last]!)));
       if (allowed && i >= noRegexBefore) {
-        let j = i + 1, inClass = false, end = -1;
+        let j = i + 1, inClass = false, end = -1, quoted = false;
         for (; j < n && src[j] !== "\n"; j++) {
           meter.steps++;
           const d = src[j]!;
@@ -313,8 +357,12 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
           else if (d === "[") inClass = true;
           else if (d === "]") inClass = false;
           else if (d === "/" && !inClass) { end = j; break; }
+          else if (d === '"' || d === "'" || d === "`") quoted = true;
         }
         if (end > i + 1) {
+          // At a line start and after `++` or `--` a `/` can as well divide; with a quote mark inside, the two
+          // readings put the line's strings in different places.
+          if (quoted && (before === NL || p[last] === "++" || p[last] === "--")) return "ambiguous-slash";
           end++;
           while (end < n && /[a-z]/.test(src[end]!)) end++;
           push(STR, i, end);
@@ -323,6 +371,8 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
         }
         noRegexBefore = j;
       }
+      // Not a tag's slash (`</a>`, `/>`): those are never an operator.
+      if (src[i - 1] !== "<" && src[i + 1] !== ">" && slashBeforeQuote(i, false)) return "ambiguous-slash";
     }
     if (isWord(c, ch)) {
       const number = c >= 48 && c <= 57;
@@ -339,28 +389,28 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
       const word = src.slice(i, j);
       const next = src[j];
       // `${` outside a template: the copy starts inside one.
-      if ((lang === "js" || lang === "kotlin") && word.endsWith("$") && next === "{") return undefined;
+      if ((lang === "js" || lang === "kotlin") && word.endsWith("$") && next === "{") return failed;
       if (lang === "py" && (next === '"' || next === "'") && /^[rbuft]{1,2}$/i.test(word)) {
         const quote = opener(src, j, lang)!;
         const spec: StrSpec = /[ft]/i.test(word) ? { ...quote!.spec, hole: "{" } : quote!.spec;
         i = string(i, j + quote!.len, spec);
-        if (i < 0) return undefined;
+        if (i < 0) return failed;
         continue;
       }
       if (lang === "rust" && /^(?:b|r|br|rb|c|cr)$/.test(word) && (next === '"' || next === "#" || (next === "'" && word === "b"))) {
         if (next === "'") {
           i = string(i, j + 1, plain("'"));
-          if (i < 0) return undefined;
+          if (i < 0) return failed;
           continue;
         }
         let hashes = 0;
         while (hashes <= MAX_DELIMITER && src[j + hashes] === "#") hashes++;
         if (src[j + hashes] === '"') {
-          if (hashes > MAX_DELIMITER) return undefined;
+          if (hashes > MAX_DELIMITER) return failed;
           const raw = word.includes("r");
           if (hashes === 0 || raw) {
             i = string(i, j + hashes + 1, raw ? { close: `"${"#".repeat(hashes)}`, esc: false, lines: true } : { close: '"', esc: true, lines: true });
-            if (i < 0) return undefined;
+            if (i < 0) return failed;
             continue;
           }
         }
@@ -373,11 +423,13 @@ function lex(src: string, lang: Lang, meter: { steps: number }): Tokens | undefi
         if (found) {
           const close = `)${found[1]}"`;
           const end = src.indexOf(close, j + found[0].length);
-          if (end < 0) return undefined;
+          if (end < 0) return failed;
           push(STR, i, end + close.length);
           i = end + close.length;
           continue;
         }
+        // `R"` with a delimiter longer than the 16 characters C++ allows, before a `(`: refused, not read as a plain string.
+        if (/"[^\s()\\"]{17}/y.test(src.slice(j, j + 18))) return failed;
       }
       push(number ? NUM : WORD, i, j);
       i = j;
@@ -779,7 +831,7 @@ export function quoteCodeClone(fragment: string, format: string | undefined, met
   if (format === undefined || !Object.hasOwn(FORMATS, format)) return undefined;
   const { lang, jsx } = FORMATS[format]!;
   const tokens = lex(fragment, lang, meter);
-  if (!tokens) return { withheld: "incomplete-literal", named: -1, headless: -1 };
+  if (typeof tokens === "string") return { withheld: tokens, named: -1, headless: -1 };
   const probe = walk(fragment, tokens, lang, jsx === true, undefined, false, meter);
   if (probe.failed) return { withheld: probe.failed, named: -1, headless: -1 };
   const runsOverLines = RUNS_OVER_LINES[lang];
