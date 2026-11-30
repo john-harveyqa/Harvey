@@ -6,6 +6,7 @@
 // The sites run in-process, their real entry points with the real database driver, against local listeners that stand in
 // for a PostgreSQL server and record every byte they receive, so "no password was sent" is read from the wire. Fake
 // credentials only; nothing here leaves the loopback interface.
+import dns from "node:dns";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -239,6 +240,117 @@ describe("pii-classify's live session sends no type-catalog read (GitLab #2271)"
 // on main: about 28,000 connections in 40 seconds). Through boundedDial each host is tried at most three times in a row.
 // The capacity collector holds its own bound of three connections (capacity-postgres.test.ts, "stops after three
 // connections when the endpoint accepts and then closes before login").
+// 390-R1-1: a host list with target_session_attrs. postgres.js moves past a host that does not match only while it holds
+// the whole list; openTlsSession opens such a session one host at a time. The fake servers sign in with no password and
+// report the parameters postgres.js checks (in_hot_standby, default_transaction_read_only), then answer every simple
+// query with an empty result.
+async function fakeServer(role: "standby" | "primary", log: string[]): Promise<Wire> {
+  const message = (type: string, body: Buffer): Buffer => {
+    const head = Buffer.alloc(5);
+    head.write(type, 0);
+    head.writeUInt32BE(body.length + 4, 1);
+    return Buffer.concat([head, body]);
+  };
+  const parameter = (name: string, value: string): Buffer => message("S", Buffer.from(`${name}\0${value}\0`));
+  const wire: Wire = { server: undefined as unknown as Server, port: 0, connections: 0, received: [] };
+  wire.server = createServer((socket: Socket) => {
+    wire.connections++;
+    let started = false;
+    socket.on("error", () => {});
+    socket.on("data", (chunk: Buffer) => {
+      wire.received.push(Buffer.from(chunk));
+      if (!started) {
+        started = true;
+        log.push(`${role}:startup`);
+        const standby = role === "standby" ? "on" : "off";
+        socket.write(Buffer.concat([message("R", Buffer.from([0, 0, 0, 0])), parameter("in_hot_standby", standby), parameter("default_transaction_read_only", standby), message("Z", Buffer.from("I"))]));
+        return;
+      }
+      // Each message: a simple query, or the extended protocol's parse/bind/describe/execute/sync, answered with no rows.
+      const replies: Buffer[] = [];
+      for (let at = 0; at + 5 <= chunk.length; at += 1 + chunk.readUInt32BE(at + 1)) {
+        const type = String.fromCharCode(chunk[at]!);
+        if (type === "Q" || type === "P") log.push(`${role}:query`);
+        if (type === "Q") replies.push(message("C", Buffer.from("SELECT 0\0")), message("Z", Buffer.from("I")));
+        if (type === "P") replies.push(message("1", Buffer.alloc(0)));
+        if (type === "B") replies.push(message("2", Buffer.alloc(0)));
+        if (type === "D") replies.push(...(chunk[at + 5] === 0x53 ? [message("t", Buffer.from([0, 0]))] : []), message("n", Buffer.alloc(0)));
+        if (type === "E") replies.push(message("C", Buffer.from("SELECT 0\0")));
+        if (type === "S") replies.push(message("Z", Buffer.from("I")));
+        if (type === "X") socket.end();
+      }
+      if (replies.length > 0) socket.write(Buffer.concat(replies));
+    });
+  });
+  await new Promise<void>((resolve) => wire.server.listen(0, "127.0.0.1", resolve));
+  wire.port = (wire.server.address() as { port: number }).port;
+  wires.push(wire);
+  return wire;
+}
+
+describe("a host list with target_session_attrs reaches the host that matches (390-R1-1)", () => {
+  const tsaUrl = (ports: number[], attrs: string): string => `${url(ports)}?target_session_attrs=${attrs}`;
+
+  it.each([
+    ["the scan's own session (validate-connected's read)", async (connection: string) => (await import("./scan/supabase.js")).readLocalExtensions(connection), (result: Promise<unknown>) => expect(result).resolves.toEqual([])],
+    // The fake server returns no rows, so detect-deeper stops at its read-only check: on the primary, not on the standby.
+    ["detect-deeper", async (connection: string) => (await import("./cli/detect-deeper.js")).withReadOnlySession(connection, async () => 1), (result: Promise<unknown>) => expect(result).rejects.toThrow("did not confirm a read-only transaction")],
+  ] as const)("%s: a standby first, then the primary, with target_session_attrs=read-write", async (_site, run, settles) => {
+    const log: string[] = [];
+    const standby = await fakeServer("standby", log);
+    const primary = await fakeServer("primary", log);
+    await settles(run(tsaUrl([standby.port, primary.port], "read-write")));
+    expect(log.slice(0, 3)).toEqual(["standby:startup", "primary:startup", "primary:query"]);
+    expect(log).not.toContain("standby:query");
+  });
+
+  it("no host matches: one connection to each host, then the reason, and no redial of the list", async () => {
+    const log: string[] = [];
+    const [a, b] = [await fakeServer("standby", log), await fakeServer("standby", log)];
+    const { readLocalExtensions } = await import("./scan/supabase.js");
+    await expect(readLocalExtensions(tsaUrl([a.port, b.port], "read-write"))).rejects.toMatchObject({ code: "TARGET_SESSION_ATTRS_UNMATCHED", message: expect.stringContaining("no host of the connection's list of 2 is a server that target_session_attrs=read-write accepts") });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect([a.connections, b.connections]).toEqual([1, 1]);
+  });
+});
+
+// 390-S1-1: a password with an unencoded `@` and a host list. postgres.js takes the list from after the FIRST `@`, so the
+// password's tail is read as a host name. pii-classify (which does not go through readOnlyLocalConnection) refuses it in
+// openTlsSession before any socket: nothing is looked up or dialled, and the tail is in no output.
+describe("a host list that would take part of the password is refused for every site (390-S1-1)", () => {
+  const FRAGMENT = "Tail2344frag";
+  it("pii-classify: no lookup of the fragment, no connection, and the fragment in no output", async () => {
+    const wire = await start("no-tls");
+    const lookups: string[] = [];
+    const real = dns.lookup;
+    // A host holding `@` fails at once here, so the case sends no DNS query even where the code under test would look it up.
+    vi.spyOn(dns, "lookup").mockImplementation(((host: string, options: unknown, callback?: unknown) => {
+      lookups.push(host);
+      const cb = (typeof options === "function" ? options : callback) as (e: Error | null) => void;
+      if (host.includes("@")) return process.nextTick(cb, Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" }));
+      return (real as unknown as (...args: unknown[]) => void)(host, options, callback);
+    }) as never);
+    vi.stubEnv("SUPABASE_DB_URL", `postgresql://${ROLE}:Fake-pw@${FRAGMENT}@frag.invalid,127.0.0.1:${wire.port}/postgres`);
+    const out = await runCli(PII_CLASSIFY, /M10-CAUSE: /);
+    expect(out).toContain("lists several hosts and holds more than one unencoded `@` before its path");
+    expect(out).toMatch(/^M10-CAUSE: HOST_LIST_TAKES_PASSWORD\b/m);
+    expect(out).not.toContain(FRAGMENT);
+    expect(lookups.filter((host) => host.includes(FRAGMENT))).toEqual([]);
+    expect(wire.connections).toBe(0);
+  });
+
+  it("a host list whose every host fails names each host by position, not by its text", async () => {
+    const [a, b] = [await start("hang-up"), await start("hang-up")];
+    await new Promise<void>((resolve) => a.server.close(() => resolve()));
+    await new Promise<void>((resolve) => b.server.close(() => resolve()));
+    wires.splice(0);
+    const { readLocalExtensions } = await import("./scan/supabase.js");
+    const failure = await readLocalExtensions(url([a.port, b.port])).then(() => undefined, (e: unknown) => e as Error);
+    expect(failure?.message).toBe("the connection failed on every host of the list (host 1 of 2: ECONNREFUSED; host 2 of 2: ECONNREFUSED)");
+    expect(failure?.message).not.toContain("127.0.0.1");
+  });
+});
+
 describe("a server that hangs up before sign-in ends the session with a reason (GitLab #2344)", () => {
   const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 200));
 

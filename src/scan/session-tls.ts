@@ -213,19 +213,31 @@ class SessionClosedBeforeSignIn extends Error {
   }
 }
 
+// 390-S1-1: an error from a host of a LIST names the host by its position, never by its text. A host's text can be a
+// piece of the password (371-S2-1), and Node's own errors quote it (`getaddrinfo ENOTFOUND <host>`). A single host's
+// errors are left as postgres.js gives them: the driver takes that host from the URL parser, after the last `@`.
+const errorCode = (e: unknown): string => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : "ERROR";
+};
+function everyHostFailed(failures: { index: number; error: unknown }[], hosts: number): Error {
+  const parts = failures.map(({ index, error }) => `host ${index + 1} of ${hosts}: ${errorCode(error)}`);
+  return Object.assign(new Error(`the connection failed on every host of the list (${parts.join("; ")})`), { code: errorCode(failures[0]!.error) });
+}
+
 // postgres.js's `socket` option. Each call tries the hosts in turn, from the one after the host last handed over, and
 // hands over the first socket it gets; when every host fails, the first TLS refusal (or else the first error) is the
 // session's error. postgres.js asks again when a socket it was handed closes while its first query waits, and that ask
 // is refused once the early closes reach the bound. Errors reach the waiting query only when the driver was given one
 // host (a later host would make it drop the error and wait), so openTlsSession gives it the first host alone.
-function boundedDial(targets: Parameters<HostDial>[0][], dial: HostDial): (options: { connect_timeout?: number }) => Promise<Socket> {
+// `signedInNow` is told of each sign-in (sessionMatching reads it).
+function boundedDial(targets: Parameters<HostDial>[0][], dial: HostDial, signedInNow?: () => void): (options: { connect_timeout?: number }) => Promise<Socket> {
   let earlyCloses = 0;
   let next = 0;
   const limit = EARLY_CLOSES_PER_HOST * targets.length;
   return async (options) => {
     if (earlyCloses >= limit) throw new SessionClosedBeforeSignIn(earlyCloses);
-    let first: unknown;
-    let tlsRefused: unknown;
+    const failures: { index: number; error: unknown }[] = [];
     for (let tried = 0; tried < targets.length; tried++) {
       const index = (next + tried) % targets.length;
       try {
@@ -233,16 +245,66 @@ function boundedDial(targets: Parameters<HostDial>[0][], dial: HostDial): (optio
         // As postgres.js's own host rotation: the next connection starts at the host after this one.
         next = (index + 1) % targets.length;
         let signedIn = false;
-        onSignedIn(socket, () => { signedIn = true; earlyCloses = 0; });
+        onSignedIn(socket, () => { signedIn = true; earlyCloses = 0; signedInNow?.(); });
         socket.once("close", () => { if (!signedIn) earlyCloses++; });
         return socket;
       } catch (e) {
-        first ??= e;
-        if (e instanceof SessionTlsRefused) tlsRefused ??= e;
+        failures.push({ index, error: e });
       }
     }
-    throw tlsRefused ?? first;
+    const tlsRefused = failures.find(({ error }) => error instanceof SessionTlsRefused)?.error;
+    if (tlsRefused) throw tlsRefused;
+    throw targets.length > 1 ? everyHostFailed(failures, targets.length) : failures[0]!.error;
   };
+}
+
+// 390-R1-1: with target_session_attrs and a host list, postgres.js moves to the next host when a server does not match,
+// but only while it holds the whole list; given one host (as boundedDial needs), it tears the session down on a
+// mismatch. So such a session is opened one host at a time, in order, each signed in with a statement that names
+// nothing. A host whose session is torn down (CONNECTION_DESTROYED) right after its sign-in did not match, and so does
+// one that fails to connect: the next is tried, as postgres.js and libpq do. Each host keeps the early-close bound, and
+// no matching host ends the session with a reason rather than redialling the list without end as postgres.js did.
+const SIGN_IN_CHECK_SQL = "select 1";
+async function sessionMatching(postgres: Postgres, connection: string, targets: { host: string; port: number }[], dial: HostDial, attrs: string): Promise<PgClient> {
+  const failures: { index: number; error: unknown }[] = [];
+  let mismatched = 0;
+  for (const [index, target] of targets.entries()) {
+    let signedIn = false;
+    const sql = postgres(connection, { ...SESSION_OPTIONS, ssl: false, host: [target.host], port: [target.port], socket: boundedDial([target], dial, () => { signedIn = true; }) } as object);
+    try {
+      await sql.unsafe(SIGN_IN_CHECK_SQL);
+      return sql;
+    } catch (e) {
+      await endSession(sql);
+      if (signedIn && errorCode(e) === "CONNECTION_DESTROYED") mismatched++;
+      else failures.push({ index, error: e });
+    }
+  }
+  const tlsRefused = failures.find(({ error }) => error instanceof SessionTlsRefused)?.error;
+  if (tlsRefused) throw tlsRefused;
+  if (mismatched === targets.length) {
+    throw Object.assign(new Error(`no host of the connection's list of ${targets.length} is a server that target_session_attrs=${attrs} accepts, so the session made no further connection (GitLab #2344)`), { code: "TARGET_SESSION_ATTRS_UNMATCHED" });
+  }
+  throw everyHostFailed(failures, targets.length);
+}
+
+// 371-S2-1, for every session (390-S1-1): postgres.js takes the host LIST from everything after the FIRST `@` of the
+// authority, URI-decoded, and reads it as a list when that text holds a `,`; the password it takes from the URL parser,
+// which ends the userinfo at the LAST `@`. With a list and two or more `@`, the part of the password after the first `@`
+// is read as a host, which would then be looked up, dialled and quoted in an error. Without a `,` the driver takes its
+// one host from the URL parser, so a single-host URL with a raw `@` in the user or password reads as written. `%40` is
+// not an `@` here; `%2C` is a `,` because the driver decodes before it looks.
+export function hostListTakesPassword(connection: string): boolean {
+  const prefix = /^postgres(?:ql)?:\/\//.exec(connection)?.[0];
+  if (!prefix) return false;
+  const authorityEnd = connection.slice(prefix.length).search(/[/?]/);
+  const authorityText = connection.slice(prefix.length, authorityEnd === -1 ? undefined : prefix.length + authorityEnd);
+  if ((authorityText.match(/@/g) ?? []).length < 2) return false;
+  try {
+    return decodeURIComponent(authorityText.slice(authorityText.indexOf("@") + 1)).includes(",");
+  } catch {
+    return false; // the driver refuses a malformed escape itself
+  }
 }
 
 // A failure the driver reports from a TLS socket rather than one dialTls refused: Node's TLS error codes, or the client
@@ -273,6 +335,9 @@ export const endSession = (sql: PgClient): Promise<void> => sql.end({ timeout: 5
 // the session with a reason. The driver is given the first host alone (see boundedDial), so `resolved`, what the driver
 // read from the string before that, is what a caller reads the host list from.
 export async function openTlsSession(postgres: Postgres, connection: string): Promise<{ sql: PgClient; driverSsl: unknown; tls?: SessionTls; resolved: Record<string, unknown> }> {
+  if (hostListTakesPassword(connection)) {
+    throw new SessionTlsRefused(undefined, "HOST_LIST_TAKES_PASSWORD", "host-spelling", "the connection string lists several hosts and holds more than one unencoded `@` before its path, so the database driver would read part of the password as a host name; write each `@` in the password as %40 and each `,` as %2C");
+  }
   const first = postgres(connection, SESSION_OPTIONS);
   const resolved = first.options as unknown as { ssl?: unknown; path?: unknown; host: string[]; port: number[] } & Record<string, unknown>;
   const driverSsl = resolved.ssl;
@@ -302,6 +367,10 @@ export async function openTlsSession(postgres: Postgres, connection: string): Pr
   // `hostaddr` keyword is refused by splinterConnection before any connection.
   if (tls && tls.trust !== "none" && resolved.host.length > 1 && resolved.host.some((host) => isIP(host) !== 0)) throw new SessionTlsRefused(tls, "SEVERAL_HOSTS", "several-hosts");
   const targets = resolved.host.map((host, i) => ({ host: host || "localhost", port: resolved.port[i] ?? resolved.port[0]! }));
+  const attrs = resolved.target_session_attrs;
+  if (typeof attrs === "string" && attrs !== "" && targets.length > 1) {
+    return { sql: await sessionMatching(postgres, connection, targets, dial, attrs), driverSsl, ...(tls ? { tls } : {}), resolved };
+  }
   const sql = postgres(connection, { ...SESSION_OPTIONS, ssl: false, host: [targets[0]!.host], port: [targets[0]!.port], socket: boundedDial(targets, dial) } as object);
   return { sql, driverSsl, ...(tls ? { tls } : {}), resolved };
 }
