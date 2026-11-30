@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
 import {
   applyReportedMutation,
   coveredScopeLine,
@@ -1278,6 +1279,44 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
       const detail = detectDryRunFailure(failing(`got ${quoted.join(" and ")}`)).detail!;
       for (const value of values) expect(detail).not.toContain(value);
       expect(detail).toBe(`charges the card: got ${quoted.map(() => "[REDACTED]").join(" and ")}`);
+    });
+  });
+
+  // Review 393-S1-1: a held value that is a credential's anchor (the word, the scheme, a key prefix) must not take the
+  // anchor away from the pattern rules, or the secret after it prints. Each held value comes from a realistic variable;
+  // the secret after it is made up.
+  describe("a held value only adds to what the pattern rules hide (review 393-S1-1)", () => {
+    const TRIGGERS: Record<string, { held: Record<string, string>; text: string; secret: string }> = {
+      "`password` from a database URL": { held: { DATABASE_URL: "postgres://user:password@localhost:5432/app_test" }, text: "login failed with password=Pr0dS3cretVal", secret: "Pr0dS3cretVal" },
+      "`password` from DB_PASSWORD": { held: { DB_PASSWORD: "password" }, text: "login failed with { password: 'Pr0dS3cretVal' }", secret: "Pr0dS3cretVal" },
+      "a value starting `token=`": { held: { HARVEY_FIXTURE_TOKEN: "token=Qx7vLm2p" }, text: "sent token=Qx7vLm2pRt9wZk4nBy6c upstream", secret: "Rt9wZk4nBy6c" },
+      "a value starting `Bearer `": { held: { HARVEY_FIXTURE_AUTH: "Bearer Qx7vLm2p" }, text: "Authorization: Bearer Qx7vLm2pRt9wZk4nBy6c", secret: "Rt9wZk4nBy6c" },
+      "an AKIA key prefix": { held: { HARVEY_FIXTURE_ACCESS_KEY: "AKIAABCD" }, text: "used key AKIAABCDEFGHIJKLMNOP", secret: "EFGHIJKLMNOP" },
+      "a JWT's first characters": { held: { HARVEY_FIXTURE_SECRET: "eyJhbGci" }, text: "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLTIzNjcifQ.Qx7vLm2pRt9wZk4nBy6cTb1sUe3dVf5g", secret: "Qx7vLm2pRt9wZk4nBy6c" },
+    };
+    const failing = (message: string): string => `One or more tests failed in the initial test run:\n\tlogs in\n\t\t${message}\nThere were failed tests in the initial test run.\n`;
+    const visibleRuns = (text: string): string[] => text.split("[REDACTED]").filter(Boolean);
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each(Object.entries(TRIGGERS))("held %s", (_name, { held, text, secret }) => {
+      expect(redactSecrets(text)).not.toContain(secret);
+      for (const [name, value] of Object.entries(held)) vi.stubEnv(name, value);
+      expect(detectDryRunFailure(failing(text)).detail).not.toContain(secret);
+      expect(safeNativeDiagnostic(text)).not.toContain(secret);
+    });
+
+    // For every text, alone and with every trigger's values held at once: whatever the output shows, the pattern-only
+    // output shows too (each visible run is part of a pattern-only visible run), so no character a pattern hid is visible.
+    it.each([["each text with its own held values"], ["every text with every held value at once"]])("%s", (mode) => {
+      const all = Object.assign({}, ...Object.values(TRIGGERS).map(({ held }) => held)) as Record<string, string>;
+      const extra = ["Note: user postgres:Pr0dS3cretVal@db failed", "password=letterswork and token: Qx7vLm2pRt9wZk4nBy6c", "nothing secret here at all"];
+      for (const text of [...Object.values(TRIGGERS).map(({ text }) => text), ...extra]) {
+        vi.unstubAllEnvs();
+        const held = mode === "every text with every held value at once" ? all : Object.values(TRIGGERS).find((row) => row.text === text)?.held ?? all;
+        for (const [name, value] of Object.entries(held)) vi.stubEnv(name, value);
+        const patternOnly = visibleRuns(redactSecrets(text));
+        for (const run of visibleRuns(safeNativeDiagnostic(text))) expect({ text, run, shownByPatternOnly: patternOnly.some((shown) => shown.includes(run)) }).toEqual({ text, run, shownByPatternOnly: true });
+      }
     });
   });
 

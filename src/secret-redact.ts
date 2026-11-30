@@ -1248,8 +1248,11 @@ export function heldCredentials(): string[] {
 // persisted artifacts and the client-rendered report; client test output can carry credentials,
 // including a held one of no recognisable shape that only its value finds (GitLab #2367). The
 // whole text is redacted before the cut, so a value the cut would split is still found whole.
+// The pattern rules read the text as printed and the held values are hidden after them (review 393-S1-1): hidden first,
+// a held value that is a credential's anchor (`password`, `Bearer `, an `AKIA` prefix) took the anchor away and the
+// secret after it printed. In this order a held value only adds to what the patterns hide.
 export function safeNativeDiagnostic(value: string): string {
-  return redactSecrets(value, heldCredentials()).slice(0, 4_096);
+  return redactConfiguredSecrets(redactSecrets(value), heldCredentials()).slice(0, 4_096);
 }
 
 export function redactJsonStrings(value: unknown, configuredSecrets: readonly string[]): unknown {
