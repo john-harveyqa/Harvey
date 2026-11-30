@@ -103,12 +103,9 @@ function absolutePathEntries(path: string | undefined): string {
 
 interface OperatorGit { home: string; safeDirectories: readonly string[]; excludesFile?: string; refusal?: string }
 /** What is read from the operator's own git, once for each value of the variables that choose that git and its configuration. */
-const OPERATOR = new Map<string, OperatorGit>();
-process.once("exit", () => {
-  for (const { home } of OPERATOR.values()) rmSync(home, { recursive: true, force: true });
-});
+const OPERATOR: Record<string, OperatorGit> = {};
 /** Repositories this process cloned from a client checkout: the only ones a writing subcommand may run in. */
-const OWN_CLONES = new Set<string>();
+const OWN_CLONES: string[] = [];
 
 const operatorRead = (args: string[]): string | undefined => {
   try {
@@ -125,8 +122,12 @@ const operatorRead = (args: string[]): string | undefined => {
  */
 function operatorGit(): OperatorGit {
   const key = JSON.stringify(["PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"].map((name) => process.env[name]));
-  const known = OPERATOR.get(key);
+  const known = OPERATOR[key];
   if (known) return known;
+  // One exit handler removes every HOME made here, however many keys the process sees.
+  if (Object.keys(OPERATOR).length === 0) process.once("exit", () => {
+    for (const { home } of Object.values(OPERATOR)) rmSync(home, { recursive: true, force: true });
+  });
   const home = mkdtempSync(join(tmpdir(), "harvey-git-home-"));
   const safeDirectories = (operatorRead(["config", "--type=path", "--null", "--get-all", "safe.directory"]) ?? "").split("\0").filter(Boolean);
   const configured = operatorRead(["config", "--type=path", "--get", "core.excludesFile"])?.trim();
@@ -144,7 +145,7 @@ function operatorGit(): OperatorGit {
     } catch { /* read below as not honoured */ }
     if (hooksPath !== "/dev/null") operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
   }
-  OPERATOR.set(key, operator);
+  OPERATOR[key] = operator;
   return operator;
 }
 
@@ -220,7 +221,7 @@ function prepare(repo: string, args: readonly string[]): { argv: string[]; env: 
   const read = subcommand === undefined ? undefined : READS[subcommand];
   const write = subcommand === undefined ? undefined : WRITES[subcommand];
   if (read === undefined && write === undefined) throw new Error(`client-git: \`${subcommand ?? "(none)"}\` is not a subcommand Harvey runs in a client checkout; add it to READS in src/client-git.ts (a command that only reads) with the flags that keep it from running client-named commands`);
-  if (write !== undefined && ![...OWN_CLONES].some((clone) => within(real(root), clone))) throw new Error(`client-git: \`${subcommand}\` writes, and runs only in a repository Harvey cloned from the client (cloneClientRepository), never in the client's own`);
+  if (write !== undefined && !OWN_CLONES.some((clone) => within(real(root), clone))) throw new Error(`client-git: \`${subcommand}\` writes, and runs only in a repository Harvey cloned from the client (cloneClientRepository), never in the client's own`);
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
   let named: string[] = [];
@@ -292,7 +293,7 @@ export function cloneClientRepository(source: string, destination: string, optio
   env.GIT_CONFIG_COUNT = String(index + 1);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
   execFileSync(GIT, ["--no-pager", "clone", "--quiet", ...flags, "--", resolve(source), resolve(destination)], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  OWN_CLONES.add(real(resolve(destination)));
+  OWN_CLONES.push(real(resolve(destination)));
 }
 
 /**
