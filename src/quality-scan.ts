@@ -250,7 +250,7 @@ const IGNORE_FILES_SHOWN = 5;
  * GitLab #2395 (operator ruling 2026-11-29): the `.gitignore` files above the audited folder, inside the checkout the operator
  * named, which this scan does not apply (src/scan/duplication.ts). The paths are relative to the checkout's root and bounded.
  */
-export function jscpdIgnoreAboveTargetSentence(files: readonly string[]): string | undefined {
+function jscpdIgnoreAboveTargetSentence(files: readonly string[]): string | undefined {
   if (files.length === 0) return undefined;
   const shown = files.slice(0, IGNORE_FILES_SHOWN).map((file) => {
     const quoted = JSON.stringify(file);
