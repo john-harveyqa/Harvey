@@ -324,7 +324,7 @@ export function outwardLinkRefusal(places: ReadonlyArray<string | undefined>): s
 }
 
 /** A file inside the audit target whose TypeScript configuration or imports name a file outside it (GitLab #2351). */
-export interface OutwardKnipReference {
+interface OutwardKnipReference {
   /** The setting (`extends`, `compilerOptions.paths`, `references`, ...) or `import`. */
   kind: string;
   /** The file holding it, relative to the target. Where it points is never kept. */
