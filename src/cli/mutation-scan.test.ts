@@ -1268,7 +1268,9 @@ process.exit(1);
     });
     const delivered = await runAudit(runners, context);
     const row = delivered.recorded.find(entry => entry.module === "M8")!;
-    expect(row).toMatchObject({ status: "partial", reason: expect.stringContaining("charges the card: ") });
+    // The child's receipt (Stryker exited 1 with no report) decides the row's reason; the M8-03 finding is delivered.
+    expect(row.status).toBe("partial");
+    expect(delivered.findings.find(finding => finding.id === "M8-03")?.evidence).toContain("First failure: charges the card: ");
     const meta: ReportMeta = { client: "Synthetic", subtitle: "Held credential", date: "2026-11-30", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Redaction", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };
     const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta);
     const htmlPath = join(repo, "report.html");
@@ -1290,6 +1292,7 @@ process.exit(1);
     expect(texts["module note"]).toContain("[REDACTED]");
     expect(texts["module note"]).not.toContain("UNSET");
     expect(texts.stderr).toContain("[REDACTED]");
+    for (const where of ["M8-03 finding", "document", "SARIF", "report.html"]) expect(texts[where]).toContain("charges the card: ");
     for (const [where, text] of Object.entries(texts)) for (const value of forbidden) expect({ where, leaked: text.includes(value) }).toEqual({ where, leaked: false });
   }
 
