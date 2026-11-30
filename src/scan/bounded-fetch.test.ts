@@ -33,7 +33,7 @@ const GLOBAL_OBJECTS = new Set(["globalThis", "global", "self", "window"]);
 
 // Files in the closure whose network read is not a read of the target, each with why.
 const CLOSURE_EXCEPTIONS: Record<string, string> = {
-  "src/scan/session-tls.ts": "dials the target database's PostgreSQL wire connection for the scan's own session so that its TLS upgrade is observed (GitLab #2261): one SSL-request byte exchange and a handshake under the driver's connect timeout, then the socket is handed to postgres.js; no HTTP response is read",
+  "src/scan/session-tls.ts": "dials the target database's PostgreSQL wire connection for every Harvey database session (the scan's own and validate-connected's since GitLab #2261; detect-deeper, pii-classify's live run and the M7 capacity collector since GitLab #2344): a TCP connect under the connect timeout, and where TLS is required one SSL-request byte exchange and a handshake, then the socket is handed to postgres.js; at most three early closes in a row per host (boundedDial); no HTTP response is read",
   "src/scan/registry-integrity.ts": "reads registry.npmjs.org (a third party, not the target) for published integrity, under its own per-request timeout and lookup deadline",
 };
 
@@ -43,7 +43,6 @@ const CLOSURE_EXCEPTIONS: Record<string, string> = {
 const OUTSIDE_THE_CLOSURE: Record<string, string> = {
   "src/capacity-observers.ts": "M7 capacity observers (connected/dynamic tier): read the admitted origin's observer JSON under their own timeout and 8 MiB body cap (readObserverJson)",
   "src/capacity-runner.ts": "M7 capacity load transport (connected/dynamic tier): each request carries the scheduler's abort signal and its response body is cancelled unread",
-  "src/capacity-postgres.ts": "M7 capacity query plans: a PostgreSQL wire-protocol client in a read-only transaction under the contract's statement timeout, not an HTTP response read",
   "src/cli/lighthouse-scan.ts": "M7 Lighthouse: polls the local build Harvey serves itself, each request under a 2 s timeout and its body never read",
   "src/cli/osv-staleness.ts": "maintenance gate: reads GitHub advisory records about Harvey's curated advisory table, not a target",
   "src/cli/runtime-feed-staleness.ts": "maintenance gate: reads public runtime release feeds about Harvey's own runtime table, not a target",
