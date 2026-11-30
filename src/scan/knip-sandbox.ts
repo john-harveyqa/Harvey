@@ -336,6 +336,8 @@ interface OutwardKnipScan {
   references: OutwardKnipReference[];
   /** Source files larger than SOURCE_READ_LIMIT, and files that failed to read or (a tsconfig) to parse. */
   unread: number;
+  /** Root-written imports (each file's distinct `/...` specifiers) not checked because the budget ran out (396-R4-1). */
+  unchecked: number;
 }
 
 const TS_CONFIG_FILE = /^[jt]sconfig(?:\.[^/]*)?\.json$/;
@@ -344,7 +346,9 @@ const SOURCE_READ_LIMIT = 1024 * 1024;
 const GLOB_START = /[*?[{]/;
 const PATH_SPECIFIER = /^(?:\.{1,2}(?:\/|$)|\/)/;
 const RELATIVE_SPECIFIER = /^\.{1,2}(?:\/|$)/;
-const ROOT_IMPORT_LIMIT = 1024;
+// The served-import check's one budget, in (folder, specifier) pairs asked (396-R2-1); the number is argued in the
+// commit that set it.
+const ROOT_IMPORT_BUDGET = 200_000;
 
 /**
  * GitLab #2351: like the TypeScript compiler, knip follows a project's tsconfig.json or jsconfig.json (`extends`,
@@ -363,6 +367,7 @@ export function outwardKnipReferences(
   target: string,
   excluded: (relPath: string) => boolean = () => false,
   pathExists: (path: string) => boolean = existsSync,
+  budget: number = ROOT_IMPORT_BUDGET,
 ): OutwardKnipScan {
   const root = resolve(target);
   const leaves = (from: string, value: unknown): boolean => {
@@ -405,29 +410,25 @@ export function outwardKnipReferences(
   // the importing file and inside the target. Only paths inside the target are asked about. Each (folder, specifier) is
   // asked once per scan (396-R2-1): a client's source can repeat one import in many files many folders deep. The
   // specifier is normalised as a relative path, which keeps a leading `..` and so gives the same candidates through
-  // join, so `/x1/../a` and `/a` share an entry; past ROOT_IMPORT_LIMIT distinct ones, a further one is not asked about
-  // and is reported as an `absolute import` that may lead outside.
+  // join, so `/x1/../a` and `/a` share an entry. Every (folder, specifier) asked costs one unit of `budget`, the
+  // one limit on this check (at most two disk checks and one cache entry per unit), whatever the shape of the folders,
+  // files and specifiers; past it an import is not checked (undefined) and is counted in `unchecked`, never reported as
+  // checked (396-R4-1).
   const served = new Map<string, boolean>();
-  const checked = new Set<string>();
-  const servedFrom = (dir: string, specifier: string): boolean => {
+  let units = 0;
+  const servedFrom = (dir: string, specifier: string): boolean | undefined => {
     if (outside(root, dir)) return false;
     const key = `${dir}\0${specifier}`;
-    let answer = served.get(key);
-    if (answer === undefined) {
-      answer = [join(dir, "public", specifier), join(dir, specifier)].some((candidate) => !outside(root, candidate) && pathExists(candidate))
-        || (dir !== root && servedFrom(dirname(dir), specifier));
-      served.set(key, answer);
-    }
+    const known = served.get(key);
+    if (known !== undefined) return known;
+    if (units >= budget) return undefined;
+    units += 1;
+    const answer = [join(dir, "public", specifier), join(dir, specifier)].some((candidate) => !outside(root, candidate) && pathExists(candidate))
+      || (dir === root ? false : servedFrom(dirname(dir), specifier));
+    if (answer !== undefined) served.set(key, answer);
     return answer;
   };
-  const servedInside = (file: string, specifier: string): boolean => {
-    const normalised = normalize(specifier.slice(1));
-    if (!checked.has(normalised)) {
-      if (checked.size >= ROOT_IMPORT_LIMIT) return false;
-      checked.add(normalised);
-    }
-    return servedFrom(dirname(file), normalised);
-  };
+  let unchecked = 0;
   const importReferences = (file: string, place: string): void => {
     let text: string;
     try {
@@ -440,9 +441,16 @@ export function outwardKnipReferences(
     const specifiers = [...new Set([...importedFiles, ...referencedFiles].map(({ fileName }) => fileName))];
     if (specifiers.some((name) => RELATIVE_SPECIFIER.test(name) && outside(root, resolve(dirname(file), name)))) {
       found.push({ kind: "import", place });
-    } else if (specifiers.some((name) => name.startsWith("/") && !servedInside(file, name))) {
-      found.push({ kind: "absolute import", place });
+      return;
     }
+    let notServed = false;
+    for (const name of specifiers) {
+      if (!name.startsWith("/")) continue;
+      const answer = servedFrom(dirname(file), normalize(name.slice(1)));
+      if (answer === undefined) unchecked += 1;
+      else if (!answer) notServed = true;
+    }
+    if (notServed) found.push({ kind: "absolute import", place });
   };
   const walk = (dir: string): void => {
     for (const entry of readEntriesLstatSafeOrEmpty(dir)) {
@@ -458,7 +466,7 @@ export function outwardKnipReferences(
     }
   };
   walk(root);
-  return { references: found.sort((left, right) => left.place.localeCompare(right.place) || left.kind.localeCompare(right.kind)), unread };
+  return { references: found.sort((left, right) => left.place.localeCompare(right.place) || left.kind.localeCompare(right.kind)), unread, unchecked };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -480,9 +488,10 @@ function referenceList(references: readonly OutwardKnipReference[]): string {
 /**
  * The client-visible sentences naming outwardKnipReferences' answer: each setting or import and the file inside the
  * target that holds it, never where it points. An absolute import is said to possibly lead outside, not asserted to,
- * and a look that left files unread says so and never reads as "none" (!396 security review).
+ * and a look that left files unread, or root-written imports unchecked (396-R4-1), says so and never reads as "none"
+ * (!396 security review). The "no file in the project's public folder" wording is only for imports that were checked.
  */
-export function outwardReferenceSentence({ references, unread }: OutwardKnipScan): string {
+export function outwardReferenceSentence({ references, unread, unchecked }: OutwardKnipScan): string {
   const certain = references.filter(({ kind }) => kind !== "absolute import");
   const possible = references.filter(({ kind }) => kind === "absolute import");
   const sentences: string[] = [];
@@ -492,7 +501,11 @@ export function outwardReferenceSentence({ references, unread }: OutwardKnipScan
   }
   if (unread > 0) {
     sentences.push(`This look was partial: ${unread} file(s) were not read (source files larger than 1 MiB, or files that failed to read or parse), so other such settings or imports may exist.`);
-  } else if (references.length === 0) {
+  }
+  if (unchecked > 0) {
+    sentences.push(`This look was partial: ${unchecked} import(s) of a path written from the root (\`/...\`) were not checked, because Harvey's limit for this check was reached, so they may lead outside the audited folder.`);
+  }
+  if (unread === 0 && unchecked === 0 && references.length === 0) {
     sentences.push("No tsconfig.json, jsconfig.json or relative import in this project names a file outside the audited folder; packages it imports by name are read from node_modules folders, which can be in the folders above it.");
   }
   return sentences.join(" ");

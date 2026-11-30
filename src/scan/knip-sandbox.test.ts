@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "./knip-sandbox.js";
 import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
+import { knipReachFinding } from "../quality-scan.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
@@ -182,7 +183,7 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
 
   it("names every setting and import that leaves the target, by the file inside it that holds it", () => {
     const target = tree();
-    expect(outwardKnipReferences(target, (path) => path === "dist")).toEqual({ unread: 0, references: [
+    expect(outwardKnipReferences(target, (path) => path === "dist")).toEqual({ unread: 0, unchecked: 0, references: [
       { kind: "compilerOptions.baseUrl", place: "jsconfig.json" },
       { kind: "files", place: "jsconfig.json" },
       { kind: "compilerOptions.rootDirs", place: "packages/a/tsconfig.json" },
@@ -203,15 +204,15 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
     const base = fresh("harvey-knip-refs-");
     write(join(base, "tsconfig.json"), JSON.stringify({ extends: "./tsconfig.base.json", compilerOptions: { paths: { "@/*": ["./src/*"] } }, include: ["**/*"] }));
     write(join(base, "src", "a.ts"), 'import { b } from "./b";\nimport z from "zod";\nexport const a = [b, z];\n');
-    expect(outwardKnipReferences(base)).toEqual({ references: [], unread: 0 });
+    expect(outwardKnipReferences(base)).toEqual({ references: [], unread: 0, unchecked: 0 });
   });
 
   it("names the kind and the place, never where it points, says an absolute import only may lead out, and counts past five", () => {
     const sentence = outwardReferenceSentence(outwardKnipReferences(tree(), (path) => path === "dist"));
     expect(sentence).toBe('In this project, `compilerOptions.baseUrl` in "jsconfig.json"; `files` in "jsconfig.json"; `compilerOptions.rootDirs` in "packages/a/tsconfig.json"; an import in "src/dyn.mts"; an import in "src/ref.ts" (and 5 more like them) name a file outside the audited folder. In this project, an absolute import in "src/req.cjs" imports a path written from the root (`/...`) that is no file in the project\'s public folder or beside the importing file, so it may lead outside the audited folder.');
     expect(sentence).not.toContain("zq6");
-    expect(outwardReferenceSentence({ references: [{ kind: "import", place: `${"a/".repeat(80)}x.ts` }], unread: 0 })).toBe("In this project, an import names a file outside the audited folder.");
-    expect(outwardReferenceSentence({ references: [], unread: 0 })).toMatch(/^No tsconfig\.json, jsconfig\.json or relative import in this project names a file outside the audited folder;/);
+    expect(outwardReferenceSentence({ references: [{ kind: "import", place: `${"a/".repeat(80)}x.ts` }], unread: 0, unchecked: 0 })).toBe("In this project, an import names a file outside the audited folder.");
+    expect(outwardReferenceSentence({ references: [], unread: 0, unchecked: 0 })).toMatch(/^No tsconfig\.json, jsconfig\.json or relative import in this project names a file outside the audited folder;/);
   });
 
   // 396-R1-3: create-vite's `import viteLogo from '/vite.svg'` is the project's own public/vite.svg, served from the web
@@ -224,7 +225,7 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
     write(join(base, "apps", "web", "public", "logo.png"), "png\n");
     write(join(base, "apps", "web", "src", "Logo.tsx"), "import logo from '/logo.png';\nexport const Logo = () => logo;\n");
     const scan = outwardKnipReferences(base);
-    expect(scan).toEqual({ references: [], unread: 0 });
+    expect(scan).toEqual({ references: [], unread: 0, unchecked: 0 });
     expect(outwardReferenceSentence(scan)).toMatch(/^No tsconfig\.json/);
     write(join(base, "src", "Missing.tsx"), "import gone from '/not-in-public.svg';\nexport const Missing = () => gone;\n");
     expect(outwardKnipReferences(base).references).toEqual([{ kind: "absolute import", place: "src/Missing.tsx" }]);
@@ -236,7 +237,7 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
     write(join(base, "src", "big.ts"), `export const big = "${"x".repeat(1024 * 1024)}";\n`);
     write(join(base, "tsconfig.json"), "{ not json at all");
     const scan = outwardKnipReferences(base);
-    expect(scan).toEqual({ references: [], unread: 2 });
+    expect(scan).toEqual({ references: [], unread: 2, unchecked: 0 });
     const sentence = outwardReferenceSentence(scan);
     expect(sentence).toBe("This look was partial: 2 file(s) were not read (source files larger than 1 MiB, or files that failed to read or parse), so other such settings or imports may exist.");
     expect(sentence).not.toContain("No tsconfig");
@@ -255,14 +256,14 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
       asked += 1;
       return existsSync(path);
     });
-    expect(scan).toEqual({ references: [], unread: 0 });
+    expect(scan).toEqual({ references: [], unread: 0, unchecked: 0 });
     // Three specifiers, each asked at most twice (public/ and the folder) at each of the 31 folder levels.
     expect(asked).toBeLessThanOrEqual(3 * 31 * 2);
   });
 
   // 396-R2-1: the cache was keyed on the specifier as written, so each spelling of one path (`/x1/../a.svg`) was asked
-  // again at every folder level, and nothing limited how many distinct ones a scan asked about.
-  it("asks once for every spelling of one root-written path, and reports the specifiers past the limit instead of asking", () => {
+  // again at every folder level.
+  it("asks once for every spelling of one root-written path", () => {
     const base = fresh("harvey-knip-refs-");
     write(join(base, "public", "a.svg"), "<svg/>\n");
     const deep = join(base, ...Array.from({ length: 5 }, (_, index) => `d${index}`));
@@ -272,15 +273,40 @@ describe("outwardKnipReferences and its sentence (GitLab #2351)", () => {
       asked += 1;
       return existsSync(path);
     };
-    expect(outwardKnipReferences(base, () => false, counting)).toEqual({ references: [], unread: 0 });
+    expect(outwardKnipReferences(base, () => false, counting)).toEqual({ references: [], unread: 0, unchecked: 0 });
     expect(asked).toBeLessThanOrEqual(6 * 2);
+  });
 
-    const wide = fresh("harvey-knip-refs-");
-    for (let index = 0; index < 1100; index += 1) write(join(wide, "public", `f${index}.svg`), "<svg/>\n");
-    write(join(wide, "src", "many.ts"), `${Array.from({ length: 1100 }, (_, index) => `import "/f${index}.svg";`).join("\n")}\nexport const m = 1;\n`);
-    asked = 0;
-    expect(outwardKnipReferences(wide, () => false, counting).references).toEqual([{ kind: "absolute import", place: "src/many.ts" }]);
-    expect(asked).toBeLessThanOrEqual(1024 * 2 * 2);
+  // 396-R2-1 remainder: capping only the distinct specifiers left the cost growing with the folders a client creates
+  // (each file in its own chain of folders, all importing the same specifiers). One budget now bounds the work itself.
+  // 396-R4-1: the imports past it were described as checked and not found; they are now counted and said to be unchecked.
+  it("stops at one budget however the folders, files and specifiers are shaped, and says the imports past it were not checked", () => {
+    const base = fresh("harvey-knip-refs-");
+    const budget = 2_000;
+    const assets = Array.from({ length: 30 }, (_, index) => `a${index}.svg`);
+    for (const asset of assets) write(join(base, "public", asset), "<svg/>\n");
+    const imports = `${assets.map((asset) => `import "/${asset}";`).join("\n")}\nexport const x = 1;\n`;
+    for (let chain = 0; chain < 10; chain += 1) {
+      write(join(base, `c${chain}`, ...Array.from({ length: 20 }, (_, depth) => `d${depth}`), "f.ts"), imports);
+    }
+    let asked = 0;
+    let entries = 0;
+    const scan = outwardKnipReferences(base, () => false, (path) => {
+      asked += 1;
+      // Each (folder, specifier) asked costs one unit and asks its public/ candidate first, so these are the entries.
+      if (path.includes(`${join("public", "a")}`)) entries += 1;
+      return existsSync(path);
+    }, budget);
+    // Unbounded, this shape asks 10 x 21 x 30 + 30 = 6,330 (folder, specifier) pairs. The budget is passed in small so a
+    // shape past it stays small here; production uses the same code with its default.
+    expect(entries).toBeLessThanOrEqual(budget);
+    expect(asked).toBeLessThanOrEqual(2 * budget);
+    expect(scan.references).toEqual([]);
+    expect(scan.unchecked).toBeGreaterThan(0);
+    const sentence = outwardReferenceSentence(scan);
+    expect(sentence).toBe(`This look was partial: ${scan.unchecked} import(s) of a path written from the root (\`/...\`) were not checked, because Harvey's limit for this check was reached, so they may lead outside the audited folder.`);
+    expect(sentence).not.toContain("no file in the project's public folder");
+    expect(knipReachFinding(true, sentence).evidence).toContain(sentence);
   });
 });
 
