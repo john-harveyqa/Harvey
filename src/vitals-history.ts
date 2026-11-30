@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -20,6 +19,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { cloneClientRepository, runClientGit } from "./client-git.js";
 import type { Finding } from "./findings.js";
 import { isPermissionError, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
@@ -174,16 +174,18 @@ function backupSqlite(source: HistoryFiles, destination: string): void {
   }
 }
 
-const noGitLocks = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_OPTIONAL_LOCKS: "0" });
-
 // GitLab #2259, 362-S2-1: execFileSync's default 1 MiB limit made a long file list fail, and the failure read as an empty
 // answer. The limit is explicit (a repository can list far more than 1 MiB of paths), and a caller whose answer decides what
 // is read or whether the tree is clean uses gitRequired, which never turns a failure into an empty list.
 const GIT_OUTPUT_LIMIT = 256 * 1024 * 1024;
 
+// GitLab #2348: the status and diff-index below read the client's own checkout, whose .git/config can name commands
+// (fsmonitor, a clean filter, hooks); src/client-git.ts runs none of them. A clean filter that no longer runs can make
+// status report a file modified: the scratch copy is made from those same unfiltered bytes, so sourceDirty then says
+// truly that the population Vitals measures is not HEAD's.
 const gitText = (cwd: string, args: string[]): string | undefined => {
   try {
-    const output = execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: noGitLocks(), maxBuffer: GIT_OUTPUT_LIMIT });
+    const output = runClientGit(cwd, args, { maxBuffer: GIT_OUTPUT_LIMIT });
     return args.includes("-z") ? output : output.trim();
   } catch {
     return undefined;
@@ -231,13 +233,7 @@ function knowledgePopulations(repoRoot: string, report: VitalsReport): Pick<Vita
   const candidates = Object.keys(report.file_health ?? {}).slice(0, 50);
   if (!candidates.length) return { knowledgeCandidateFiles: 0, knowledgeFilesWithAuthorship: 0 };
   try {
-    const raw = execFileSync("git", ["log", "--format=", "--name-only", "--no-merges", "--no-renames", "--since=2.years.ago", "--", ...candidates], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: noGitLocks(),
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const raw = runClientGit(repoRoot, ["log", "--format=", "--name-only", "--no-merges", "--no-renames", "--since=2.years.ago", "--", ...candidates], { maxBuffer: 64 * 1024 * 1024 });
     const observed = new Set(raw.split("\n").map((line) => line.trim()).filter(Boolean));
     return { knowledgeCandidateFiles: candidates.length, knowledgeFilesWithAuthorship: candidates.filter((path) => observed.has(path)).length };
   } catch {
@@ -476,11 +472,7 @@ export function prepareVitalsRun(input: {
   let declined: DeclinedLink[] = [];
   try {
     if (gitRootText) {
-      execFileSync("git", ["clone", "--quiet", "--no-hardlinks", sourceRoot, scratchRepo], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        env: noGitLocks(),
-      });
+      cloneClientRepository(sourceRoot, scratchRepo);
       ({ unreadable, declinedLinks: declined } = copyCurrentCheckout(sourceRoot, scratchRepo, requestedTarget));
       // The clone holds HEAD's bytes for a path the checkout would not let the audit read. Those are not the current
       // file, so they are removed rather than scored as if they were.

@@ -10,6 +10,7 @@
 // confirm applies).
 
 import { execFile } from "node:child_process";
+import { runClientGitAsync } from "../client-git.js";
 import type { SuggestedFix } from "../findings.js";
 import { blastRadiusOf, checkDiffCap, isDenied, parseDiffFacts, type DiffCap } from "../fix/rails.js";
 
@@ -33,8 +34,13 @@ type Runner = (file: string, args: string[], input: string | undefined, cwd: str
 
 // #1464: async so the whole ingest chain can yield — a caller running independent fixes under the §4
 // concurrency caps needs every child process on this path off the event loop, not just the long ones.
-const defaultRunner: Runner = (file, args, input, cwd) =>
-  new Promise<CmdResult>((resolve) => {
+// GitLab #2348: git applies the diff in a worktree of the client's repository, whose configuration can name a filter.
+const defaultRunner: Runner = (file, args, input, cwd) => file === "git"
+  ? runClientGitAsync(cwd, args, input === undefined ? {} : { input }).then(
+    (output) => ({ ok: true, output }),
+    (err: { stdout?: string; stderr?: string; message?: string }) => ({ ok: false, output: err.stderr || err.stdout || err.message || "" }),
+  )
+  : new Promise<CmdResult>((resolve) => {
     const child = execFile(file, args, { cwd, encoding: "utf8" }, (err, stdout, stderr) => {
       if (!err) return resolve({ ok: true, output: stdout });
       resolve({ ok: false, output: stderr || stdout || err.message || "" });

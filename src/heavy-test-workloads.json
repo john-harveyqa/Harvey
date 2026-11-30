@@ -56,7 +56,8 @@
         "src/cli/cpu-bound-child-test-support.ts",
         "src/process-group-cpu.ts",
         "src/python-child.ts",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -66,7 +67,8 @@
       "paths": [
         "src/fix/",
         "src/cli/fix-",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -98,7 +100,8 @@
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
         "src/process-group-cpu.ts",
-        "src/python-child.ts"
+        "src/python-child.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -138,7 +141,8 @@
         "src/source-inventory.ts",
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
-        "src/scan/knip-sandbox.ts"
+        "src/scan/knip-sandbox.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -173,7 +177,8 @@
         "src/source-inventory.ts",
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
-        "src/scan/knip-sandbox.ts"
+        "src/scan/knip-sandbox.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -201,7 +206,8 @@
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
         "src/process-group-cpu.ts",
-        "src/python-child.ts"
+        "src/python-child.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -229,7 +235,8 @@
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
         "src/process-group-cpu.ts",
-        "src/python-child.ts"
+        "src/python-child.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -257,7 +264,8 @@
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
         "src/process-group-cpu.ts",
-        "src/python-child.ts"
+        "src/python-child.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -269,7 +277,8 @@
         "src/cli/fix-",
         "src/scan/semgrep.ts",
         "src/python-child.ts",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -529,7 +538,8 @@
         "src/capacity-metrics.ts",
         "src/capacity-observers.ts",
         "src/capacity-postgres.ts",
-        "src/capacity-runner.ts"
+        "src/capacity-runner.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -644,7 +654,8 @@
         "src/capacity-metrics.ts",
         "src/capacity-observers.ts",
         "src/capacity-postgres.ts",
-        "src/capacity-runner.ts"
+        "src/capacity-runner.ts",
+        "src/client-git.ts"
       ]
     },
     {
@@ -684,7 +695,8 @@
         "src/python-child.ts",
         "src/cli/corpus-preflight-cpu-bound-test-support.ts",
         "src/cli/cpu-bound-child-test-support.ts",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-git.ts"
       ]
     }
   ],

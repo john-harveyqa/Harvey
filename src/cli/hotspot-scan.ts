@@ -35,9 +35,9 @@
 // functions in src/hotspot-scan.ts.
 
 import "./sync-stdio.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { runClientGit } from "../client-git.js";
 import { isolatedPythonCommand, pythonScriptOnPath, runIsolatedPython } from "../python-child.js";
 import { isPermissionError, readFileInside, readNamesSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { homedir } from "node:os";
@@ -227,7 +227,7 @@ function initializeHistorySchema(scriptPath: string, dbPath: string): void {
 function buildReducedReport(): { report: VitalsReport; qualifying: number; unreadable: string[]; declinedLinks: UnassessedAlias[] } {
   let log: string;
   try {
-    log = execFileSync("git", ["log", "--since=90 days ago", "--name-only", "--pretty=format:"], { cwd: targetDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+    log = runClientGit(targetDir, ["log", "--since=90 days ago", "--name-only", "--pretty=format:"], { maxBuffer: 64 * 1024 * 1024 });
   } catch (err) {
     const e = err as { stderr?: string; message?: string };
     console.error(`✗ M3 reduced tier: vitals plugin unavailable AND \`git log\` failed in ${targetDir} (not a git checkout, or git missing): ${e.stderr || e.message}`);

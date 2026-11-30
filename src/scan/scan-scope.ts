@@ -20,13 +20,13 @@
 // The scratch copy has no `.git` directory, so the git-history secret scan (which needs a
 // real, clonable repo) must keep operating on the ORIGINAL directory — callers pass both.
 
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runClientGit } from "../client-git.js";
 import { runGuardCommand, type GuardCommandResult } from "../guard-mutation-process.js";
 import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
@@ -64,7 +64,7 @@ export interface UnassessedAlias {
 // over the working tree, and the refusal travels with the scope so it is disclosed (#1663).
 function gitWorkTreeState(dir: string): { workTree: boolean; refusal?: string } {
   try {
-    return { workTree: execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } }).trim() === "true" };
+    return { workTree: runClientGit(dir, ["rev-parse", "--is-inside-work-tree"]).trim() === "true" };
   } catch (error) {
     const refusal = gitProbeRefusal(error);
     if (refusal === undefined) return { workTree: false };
@@ -76,7 +76,7 @@ function gitWorkTreeState(dir: string): { workTree: boolean; refusal?: string } 
 // `git -C dir ls-files -z` (no pathspec) lists tracked files with paths relative to `dir`
 // itself, not the repo root — exactly what we need to mirror into the scratch copy.
 function trackedFiles(dir: string): string[] {
-  const out = execFileSync("git", ["-C", dir, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 1024 * 1024 * 64 });
+  const out = runClientGit(dir, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64 });
   return out.split("\0").filter(Boolean);
 }
 

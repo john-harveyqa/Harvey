@@ -9,6 +9,7 @@
 // a verified-green result, and `--dry-run` (the default) withholds every push.
 
 import { execFileSync } from "node:child_process";
+import { runClientGit } from "../client-git.js";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,9 @@ import type { VerificationEvidence } from "./verify.js";
 export type CommandRunner = (file: "git" | "gh", args: string[], cwd: string, input?: string) => string;
 
 const defaultRunner: CommandRunner = (file, args, cwd, input) => {
+  // GitLab #2348: a local git command in the client checkout runs none of the commands its configuration names. A push
+  // still reads the client's remote, credential and ssh configuration with the operator's environment: GitLab #2413.
+  if (file === "git" && args[0] !== "push") return runClientGit(cwd, args, input === undefined ? {} : { input }).trim();
   // git is scoped with -C so it acts on the client checkout; gh reads the repo from cwd.
   const full = file === "git" ? ["-C", cwd, ...args] : args;
   try {

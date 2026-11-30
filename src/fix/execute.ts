@@ -11,12 +11,11 @@
 // touched, and src/trackers/fix-diff.ts verifySuggestedFix owns apply/effect/revert. The rails run
 // BEFORE a worktree exists, so a denylisted or oversized diff never reaches git at all.
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join } from "node:path";
+import { runClientGitAsync } from "../client-git.js";
 import { verifySuggestedFix } from "../trackers/fix-diff.js";
 import { blastRadiusOf, checkBlastRadius, parseDiffFacts, type DiffCap } from "./rails.js";
 import type { DetectorRun, VerificationEvidence } from "./verify.js";
@@ -66,13 +65,11 @@ interface ExecuteOptions {
   evidence?: (worktreeDir: string, detectorAfter: DetectorRun) => VerificationEvidence | Promise<VerificationEvidence>;
 }
 
-const execFileAsync = promisify(execFile);
-
 // stderr is piped, not inherited: the client repo's git chatter ("Preparing worktree…", a failed
-// rev-parse) is this module's control flow, not the operator's report.
+// rev-parse) is this module's control flow, not the operator's report. GitLab #2348: the worktree add,
+// apply and remove below would otherwise run the client's smudge filter and hooks.
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  return stdout.trim();
+  return (await runClientGitAsync(cwd, args)).trim();
 }
 
 async function gitCommonDir(dir: string): Promise<string> {
@@ -155,11 +152,8 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   }
 }
 
-function applyDiff(worktree: string, diff: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = execFile("git", ["-C", worktree, "apply", "-"], { encoding: "utf8" }, (err) => (err ? reject(err) : resolve()));
-    child.stdin?.end(diff);
-  });
+async function applyDiff(worktree: string, diff: string): Promise<void> {
+  await runClientGitAsync(worktree, ["apply", "-"], { input: diff });
 }
 
 // #1464 — a hazard this async conversion CREATED, recorded here because it is real and unproven

@@ -1,20 +1,16 @@
 import "./sync-stdio.js";
-import { execFileSync } from "node:child_process";
 import { readSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, relative, sep } from "node:path";
+import { runClientGit } from "../client-git.js";
 import { observeFilteredSourceSelection, SourceCopyError, type VerifiedSourceCopyLimits } from "../source-copy.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
 
 // Only this trusted entry point observes potentially blocking configuration. The parent owns
 // its process group, CPU-progress bound and output bound; target scripts/configuration are never executed.
 // The git calls carry no wall-clock timeout of their own: it would measure host load, not git (#1497, #1535).
+// GitLab #2348: they go through src/client-git.ts, which runs nothing the target's .git/config names.
 function trackedFiles(root: string): string[] | undefined {
-  const git = (args: string[]): string => execFileSync("git", [
-    "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args,
-  ], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
-    env: { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
-  });
+  const git = (args: string[]): string => runClientGit(root, args, { maxBuffer: 16 * 1024 * 1024 });
   try {
     if (git(["rev-parse", "--is-inside-work-tree"]).trim() !== "true") throw new SourceCopyError("Git membership unavailable");
   } catch (error) {

@@ -83,8 +83,11 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({
   file, args, cwd: process.cwd(), stdin,
   canaryInEnvironment: Object.values(process.env).some(value => value?.includes(${JSON.stringify(canary)})),
 }) + "\\n");
-if (file === "git" && args[2] === "rev-parse") {
-  process.stdout.write(args[1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
+if (file === "git" && args.includes("rev-parse")) {
+  // GitLab #2348: src/client-git.ts names the repository with -C after its own global options.
+  process.stdout.write(args[args.indexOf("-C") + 1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
+} else if (file === "git" && args.includes("--get-regexp")) {
+  process.exitCode = 1;
 } else if (file === "gh") {
   if (${opts.fail ?? false}) {
     process.stdout.write(stdin);
@@ -174,9 +177,11 @@ describe("default PR process transport", () => {
     const client = createClient({ targetDir: fixture.targetDir, dryRun: false });
     expect(() => pushFixBranch(client, "harvey/fix/F-1")).toThrow(/Harvey's own repository/);
     expect(() => openDraftPr(client, { base: "main", head: "harvey/fix/F-1", title: "t", body: "b" })).toThrow(/Harvey's own repository/);
+    // Each rev-parse goes through src/client-git.ts, which first reads configuration and runs nothing else (GitLab #2348).
     const calls = fixture.calls();
-    expect(calls).toHaveLength(4);
-    expect(calls.every((call) => call.file === "git" && call.args[2] === "rev-parse")).toBe(true);
+    expect(calls.every((call) => call.file === "git")).toBe(true);
+    expect(calls.filter((call) => call.args.includes("rev-parse"))).toHaveLength(4);
+    expect(calls.filter((call) => !call.args.includes("rev-parse")).every((call) => call.args.includes("config"))).toBe(true);
   });
 
   it("withholds echoed stdin, stdout, and stderr from process-failure diagnostics", () => {

@@ -86,17 +86,19 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string }> = {
 };
 
 const CLIENT_PROGRAMS = new Set(["npm", "npx", "node", "yarn", "bun", "corepack", "pnpm"]);
-const HARVEY_TOOLS = new Set(["psql", "curl", "docker", "supabase", "lsof", "git", "bash"]);
+// git is not one: in a target's checkout it goes through src/client-git.ts (GitLab #2348).
+const HARVEY_TOOLS = new Set(["psql", "curl", "docker", "supabase", "lsof", "bash"]);
 
 /** Wrappers that start both kinds of child: each call site is classified by the literal program it starts. */
 const WRAPPERS: Record<string, { reason: string; files: Record<string, string[]> }> = {
   "src/pentest/live-standup.ts#createStandUpCommands.sh": {
-    reason: "the stand-ups' command runner: psql, curl, docker, supabase, lsof, git and Harvey's own pentest CLI, and the target's npm install, npm build and npx prisma",
+    reason: "the stand-ups' command runner: psql, curl, docker, supabase, lsof and Harvey's own pentest CLI, and the target's npm install, npm build and npx prisma",
     files: { "src/pentest/live-standup.ts": ["Sh"], "src/pentest/prisma-standup.ts": ["Sh"], "src/pentest/app-bind.ts": ["Run"] },
   },
 };
 
-const GIT = "git, with the client checkout as data; git's own reading of a client .git/config is GitLab #2348";
+const GIT = "git in a repository Harvey created or its own, never a client checkout (src/client-git.test.ts reviews every git child, GitLab #2348)";
+const CLIENT_GIT = "git in a client checkout through src/client-git.ts, which runs nothing the checkout's configuration names and builds the environment (GitLab #2348)";
 const HARVEY_REPO = "runs in or on Harvey's own repository";
 const SCANNER = "a scanner binary reading client files as data";
 const FORGE = "a forge CLI (glab or gh) on Harvey's own tracker";
@@ -129,7 +131,6 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/genai-admission-census.ts#<module>": GIT,
   "src/cli/genai-admission-census.ts#tallyFor": GIT,
   "src/cli/guard-mutation-census.ts#main.<callback:Promise:0>": FORGE,
-  "src/cli/hotspot-scan.ts#buildReducedReport": GIT,
   "src/cli/osv-fixture-drift.ts#osvVersion": "a scanner --version probe",
   "src/cli/osv-fixture-drift.ts#runOsvScanner": "osv-scanner on Harvey's own calibration lockfile",
   "src/cli/path-scope-census.ts#git": HARVEY_REPO,
@@ -159,7 +160,6 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/validate-source-recall.ts#git": GIT,
   "src/cli/validate-supervised-declines.ts#gh": FORGE,
   "src/cli/validate-test-only-exports.ts#runKnip": "knip on Harvey's own repository",
-  "src/cli/verified-source-policy.ts#trackedFiles.git": GIT,
   "src/corpus-dependency-preparation.ts#discoverKnipExecutableConfigs.<callback:Promise:0>": "Harvey's discovery script importing only knip's own modules; it reads client configuration as JSON",
   "src/corpus-drift-relevance.ts#git": GIT,
   "src/corpus-drift-relevance.ts#prefetchBlobs": GIT,
@@ -168,19 +168,19 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/corpus-mechanical-readiness.ts#materializePinnedTrackedTree": GIT,
   "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget": GIT,
   "src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>": HARVEY_CLI,
+  "src/client-git.ts#cloneClientRepository": CLIENT_GIT,
+  "src/client-git.ts#operatorSafeDirectories": "git config listing the operator's own safe.directory entries, started outside any repository",
+  "src/client-git.ts#runClientGit.run": CLIENT_GIT,
+  "src/client-git.ts#runClientGitAsync.run.<callback:Promise:0>": CLIENT_GIT,
   "src/coverage-census.ts#git": HARVEY_REPO,
-  "src/disposable-target.ts#gitSentinel": GIT,
-  "src/disposable-target.ts#gitSentinel.flatten": GIT,
+  "src/disposable-target.ts#gitSentinel": "git reading a client checkout through a private control view Harvey writes (only inert settings, no hooks) with a fixed environment",
+  "src/disposable-target.ts#gitSentinel.flatten": "git config --no-includes --file on a copy of the client's config, in Harvey's private control view, with a fixed environment",
   "src/doctrine.ts#checkoutDrift.git": HARVEY_REPO,
   "src/doctrine.ts#supervisedFiles": HARVEY_REPO,
   "src/environment-dependency-census-discovery.ts#readCensusSnapshot.git": HARVEY_REPO,
-  "src/fix/execute.ts#applyDiff.<callback:Promise:0>": GIT,
-  "src/fix/execute.ts#git": GIT,
-  "src/fix/gate.ts#targetCommit": GIT,
   "src/fix/materialize-calibration.ts#git": "git in Harvey's own generated calibration worktree",
   "src/fix/syntax-checkers.ts#runChecker": "gofmt or rustfmt parsing a client file as data",
-  "src/fix/transport.ts#defaultRunner": GIT,
-  "src/fix/verify-harness.ts#withBaselineWorktree.git": GIT,
+  "src/fix/transport.ts#defaultRunner": "git push and gh in the client checkout (every other git subcommand goes through src/client-git.ts); their client configuration and environment are GitLab #2413",
   "src/grouped-spawn.ts#runInOwnGroup.<callback:Promise:0>": "its only caller, src/cli/test-deps.ts, runs Harvey's own vitest",
   "src/guard-mutation-process.ts#runGuardCommand": HARVEY_REPO,
   "src/heavy-test-plan.mjs#main": HARVEY_REPO,
@@ -203,15 +203,12 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/scan/duplication.ts#runJscpd": SCANNER,
   "src/scan/git-history-secret-gate.ts#git": "git in Harvey's own generated history fixture",
   "src/scan/git-history-secret-gate.ts#runTruffleHogGitJson": SCANNER,
-  "src/scan/git-probe.ts#gitRepoRootStatus": GIT,
   "src/scan/knip-calibration.ts#scoreKnipCalibration": HARVEY_CLI,
   "src/scan/knip-sandbox.ts#detectKnipSandbox": "node -e 0 under sandbox-exec, probing the sandbox",
   "src/scan/knip-sandbox.ts#nodeImageFiles": "node -e 0, listing the images Node loads",
   "src/scan/mechanical-phase-cache.ts#binaryVersion": "a scanner --version probe",
   "src/scan/mechanical-phase-cache.ts#resolveGitTree": GIT,
   "src/scan/rule-corpus-pairing.ts#pairUnits": HARVEY_REPO,
-  "src/scan/scan-scope.ts#gitWorkTreeState": GIT,
-  "src/scan/scan-scope.ts#trackedFiles": GIT,
   "src/scan/secrets.ts#runGitleaks": SCANNER,
   "src/scan/secrets.ts#runTruffleHogJson": SCANNER,
   "src/scan/semgrep-pin.ts#semgrepEngineMismatch": "a scanner --version probe",
@@ -221,10 +218,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/scan/semgrep.ts#fetchRegistryPack": "curl fetching a Semgrep registry pack",
   "src/scan/semgrep.ts#validateRegistryPackConfigs": SCANNER,
   "src/scan/supabase-splinter.ts#runSplinter": "psql running Harvey's own SQL against the stand-up database",
-  "src/trackers/fix-diff.ts#defaultRunner.<callback:Promise:0>": GIT,
-  "src/vitals-history.ts#gitText": GIT,
-  "src/vitals-history.ts#knowledgePopulations": GIT,
-  "src/vitals-history.ts#prepareVitalsRun": GIT,
+  "src/trackers/fix-diff.ts#defaultRunner.<callback:Promise:0>": "the effect command a caller names (no production caller names one); git goes through src/client-git.ts",
   "src/readiness-process-containment.ts#template:OBSERVER": "Harvey's own observer program text inside the readiness container",
 };
 

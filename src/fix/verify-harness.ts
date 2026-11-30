@@ -5,12 +5,11 @@
 // VerificationEvidence whose `green` is DECIDED by computeGreen — no caller asserts it. Paired with the
 // detector re-run (§2.3, src/fix/detector-rerun.ts): green needs both halves.
 
-import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { runClientGitAsync } from "../client-git.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { parse } from "yaml";
 import {
   computeGreen,
@@ -32,8 +31,6 @@ export interface DiscoveredCommand {
 }
 
 type Runner = (command: string, cwd: string) => Promise<CommandRun>;
-
-const execFileAsync = promisify(execFile);
 
 function readScripts(dir: string): Record<string, string> | undefined {
   const p = join(dir, "package.json");
@@ -254,7 +251,7 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
 // root. It is a real checkout of the pinned commit, never the operator's working tree, so a dirty or
 // moved-on client checkout never leaks into the baseline the fix is measured against.
 export async function withBaselineWorktree<T>(targetDir: string, commit: string, fn: (root: string) => Promise<T>): Promise<T> {
-  const git = (args: string[]) => execFileAsync("git", ["-C", targetDir, ...args], { encoding: "utf8" });
+  const git = (args: string[]) => runClientGitAsync(targetDir, args);
   const root = mkdtempSync(join(tmpdir(), "harvey-baseline-"));
   try {
     await git(["worktree", "add", "--detach", root, commit]);

@@ -55,6 +55,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { recordMeasured } from "../ci-liveness.js";
+import { runClientGit } from "../client-git.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import {
@@ -145,7 +146,11 @@ for (const t of targets) {
       execFileSync("git", ["-C", dir, "remote", "add", "origin", `https://github.com/${t.repo}`], { stdio: "ignore" });
       execFileSync("git", ["-C", dir, "fetch", "-q", "--filter=blob:none", "origin", t.commit], { stdio: ["ignore", "ignore", "pipe"] });
     }
-    const log = execFileSync("git", ["-C", dir, "log", ...(localRoot ? [] : [t.commit]), "--no-merges", "--name-only", `--format=${CENSUS_FORMAT}`], { maxBuffer: 512 * 1024 * 1024 }).toString();
+    // GitLab #2348: with --local the directory is the operator's (often a client's) checkout, so its configuration names
+    // nothing that runs. The pinned clone is Harvey's own, and its rename detection may lazily fetch blobs.
+    const log = localRoot
+      ? runClientGit(dir, ["log", "--no-merges", "--name-only", `--format=${CENSUS_FORMAT}`], { maxBuffer: 512 * 1024 * 1024 })
+      : execFileSync("git", ["-C", dir, "log", t.commit, "--no-merges", "--name-only", `--format=${CENSUS_FORMAT}`], { maxBuffer: 512 * 1024 * 1024 }).toString();
     rows.push({ slug: t.slug, tier: t.tier, history: localRoot ? "local HEAD" : "live", ...censusOfLog(log) });
   } finally {
     if (!localRoot) rmSync(dir, { recursive: true, force: true });
