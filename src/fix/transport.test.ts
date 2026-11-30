@@ -83,7 +83,12 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({
   file, args, cwd: process.cwd(), stdin,
   canaryInEnvironment: Object.values(process.env).some(value => value?.includes(${JSON.stringify(canary)})),
 }) + "\\n");
-if (file === "git" && args.includes("rev-parse")) {
+if (file === "git" && args[0] === "version") {
+  // src/client-git.ts reads the operator's git version, then the override channel back, before any command.
+  process.stdout.write("git version 2.54.0\\n");
+} else if (file === "git" && args.includes("core.hooksPath")) {
+  process.stdout.write("/dev/null\\n");
+} else if (file === "git" && args.includes("rev-parse")) {
   // GitLab #2348: src/client-git.ts names the repository with -C after its own global options.
   process.stdout.write(args[args.indexOf("-C") + 1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
 } else if (file === "git" && args.includes("--get-regexp")) {
@@ -181,7 +186,7 @@ describe("default PR process transport", () => {
     const calls = fixture.calls();
     expect(calls.every((call) => call.file === "git")).toBe(true);
     expect(calls.filter((call) => call.args.includes("rev-parse"))).toHaveLength(4);
-    expect(calls.filter((call) => !call.args.includes("rev-parse")).every((call) => call.args.includes("config"))).toBe(true);
+    expect(calls.filter((call) => !call.args.includes("rev-parse")).every((call) => call.args.includes("config") || call.args[0] === "version")).toBe(true);
   });
 
   it("withholds echoed stdin, stdout, and stderr from process-failure diagnostics", () => {

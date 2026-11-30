@@ -104,6 +104,9 @@ function absolutePathEntries(path: string | undefined): string {
 interface OperatorGit { home: string; safeDirectories: readonly string[]; excludesFile?: string; refusal?: string }
 /** What is read from the operator's own git, once for each value of the variables that choose that git and its configuration. */
 const OPERATOR = new Map<string, OperatorGit>();
+process.once("exit", () => {
+  for (const { home } of OPERATOR.values()) rmSync(home, { recursive: true, force: true });
+});
 /** Repositories this process cloned from a client checkout: the only ones a writing subcommand may run in. */
 const OWN_CLONES = new Set<string>();
 
@@ -125,7 +128,6 @@ function operatorGit(): OperatorGit {
   const known = OPERATOR.get(key);
   if (known) return known;
   const home = mkdtempSync(join(tmpdir(), "harvey-git-home-"));
-  process.once("exit", () => rmSync(home, { recursive: true, force: true }));
   const safeDirectories = (operatorRead(["config", "--type=path", "--null", "--get-all", "safe.directory"]) ?? "").split("\0").filter(Boolean);
   const configured = operatorRead(["config", "--type=path", "--get", "core.excludesFile"])?.trim();
   const xdg = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? "", ".config"), "git", "ignore");

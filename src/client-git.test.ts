@@ -7,11 +7,13 @@ import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
+import { buildHtml } from "../report-template/render.mjs";
 import { checkoutClientCommit, cloneClientRepository, runClientGit, runClientGitAsync } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { createClient, deliverFix } from "./fix/transport.js";
 import { withBaselineWorktree } from "./fix/verify-harness.js";
+import type { Finding } from "./findings.js";
 import { readNamesSafe } from "./fs-walk.js";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
@@ -495,10 +497,15 @@ describe("Harvey's git call sites in a client checkout run nothing it names (Git
     expect(run.stdout).toContain("M3 hotspot table");
     // Both changed files carry a filter attribute: not compared (the filter is the client's program), counted, and the
     // count reaches the delivered M3-AVAILABILITY-00 row.
-    const artifact = JSON.parse(readFileSync(join(client.outside, "M3.json"), "utf8")) as { historyBinding: { sourceDirty: boolean; filteredPathsNotCompared?: number }; findings: Array<{ id: string; evidence: string }> };
+    const artifact = JSON.parse(readFileSync(join(client.outside, "M3.json"), "utf8")) as { historyBinding: { sourceDirty: boolean; filteredPathsNotCompared?: number }; findings: Finding[] };
     expect(artifact.historyBinding.sourceDirty).toBe(false);
     expect(artifact.historyBinding.filteredPathsNotCompared).toBe(2);
-    expect(artifact.findings.find((finding) => finding.id === "M3-AVAILABILITY-00")?.evidence).toContain("Source comparison: 2 changed tracked path(s) carry a git filter attribute");
+    const disclosure = "Source comparison: 2 changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with";
+    expect(artifact.findings.find((finding) => finding.id === "M3-AVAILABILITY-00")?.evidence).toContain(disclosure);
+    // ...and from the artifact's findings into the rendered client report.
+    const meta = { client: "Acme", subtitle: "q", date: "2026-11-30", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+    const html = buildHtml({ meta, findings: artifact.findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+    expect(html).toContain(disclosure);
     expect(client.ran()).toEqual([]);
   });
 
