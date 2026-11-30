@@ -50,7 +50,11 @@ supabase start --workdir targets/calibration \
 
 # Two independent gates (GitLab #1042): a red score must not skip the control that proves the gate
 # can go red, and the control must not hide a red score.
+# GitLab #2272: the connection string, password included, goes to the gate in SUPABASE_LOCAL_DB_URL, never in argv,
+# which every user on the runner can read and the job log keeps; validate-connected refuses --db with a password.
+# The assignment prefixes the `gate` call, so bash exports it to that one gate's command and to nothing after it,
+# and no process (not even `env`) carries it in its argv.
 source ci/gitlab/independent-gates.sh
-gate connected-gate pnpm validate:connected --db "$db_url" --rest-url "$rest_url"
-gate connected-stack-down ci/gitlab/expect-failure.sh --exit 2 "connected gate with the stack unreachable scores nothing and exits 2" pnpm validate:connected --db postgresql://postgres:postgres@127.0.0.1:1/postgres --rest-url http://127.0.0.1:1/rest/v1
+SUPABASE_LOCAL_DB_URL="$db_url" gate connected-gate pnpm validate:connected --rest-url "$rest_url"
+SUPABASE_LOCAL_DB_URL=postgresql://postgres:postgres@127.0.0.1:1/postgres gate connected-stack-down ci/gitlab/expect-failure.sh --exit 2 "connected gate with the stack unreachable scores nothing and exits 2" pnpm validate:connected --rest-url http://127.0.0.1:1/rest/v1
 gates_verdict connected-gate connected-stack-down

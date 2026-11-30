@@ -12,11 +12,13 @@
 //
 //   pnpm validate:connected                     # local `supabase start` stack on the default ports
 //   SUPABASE_LOCAL_DB_URL=<url> pnpm validate:connected --rest-url <url>
-//   pnpm validate:connected --db <url> --rest-url <url>
+//   pnpm validate:connected --db <url without a password> --rest-url <url>
 //
-// GitLab #2272: a connection string with a password belongs in SUPABASE_LOCAL_DB_URL (the variable `scan --supabase
-// local` reads), not in --db: every local user can read a process's arguments through `ps`, and shell history keeps
-// them. --db, when given, wins over the variable.
+// GitLab #2272 (operator ruling 2026-11-29: refuse): a connection string with a password goes in SUPABASE_LOCAL_DB_URL
+// (the variable `scan --supabase local` reads), never in --db: every local user can read a process's arguments through
+// `ps`, and shell history and CI job logs keep them. --db carrying a password is refused before anything runs, with
+// exit 64, never 2 (2 is UNVERIFIABLE, which the CI stack-down control demands exactly). --db without a password, when
+// given, wins over the variable.
 //
 // THREE VENUES, because the rows need different surfaces (see LiveTier, calibration/types.ts):
 //   local     — a Postgres connection to the stack. runSupabaseScan({ local: true }) IS the product
@@ -58,6 +60,24 @@ import { connectionTarget, redactConnectionText } from "../scan/pg-connection-di
 import type { Finding } from "../findings.js";
 
 const FLAGS = ["--db", "--rest-url"] as const;
+
+// GitLab #2272: a password in --db, in the userinfo (any `:` followed by text before the last `@` after the scheme) or as
+// a `password=` parameter or keyword. Read before assertKnownFlags, which would print a `--db=<string>` token whole as
+// an unrecognised flag. A string is never printed: the reason is a fixed sentence.
+function carriesPassword(connection: string): boolean {
+  const rest = connection.slice(connection.indexOf("://") + 3);
+  const at = rest.lastIndexOf("@");
+  return (at !== -1 && /:[^@]/.test(rest.slice(0, at))) || /(?:^|[?&\s])password\s*=\s*[^&\s]/i.test(connection);
+}
+const dbArguments = process.argv.slice(2).flatMap((token, i, all) => (token === "--db" ? [all[i + 1] ?? ""] : token.startsWith("--db=") ? [token.slice("--db=".length)] : []));
+if (dbArguments.some(carriesPassword)) {
+  console.error(
+    "validate-connected refuses a --db connection string that carries a password: every local user can read a running process's arguments (`ps`), and shell history and CI job logs keep them. " +
+      "The gate did not run and made no connection. Put the connection string in the SUPABASE_LOCAL_DB_URL environment variable and run without --db " +
+      "(SUPABASE_LOCAL_DB_URL='postgresql://<role>:<password>@<host>:<port>/<database>' pnpm validate:connected --rest-url <url>), and clear the command from your shell history (GitLab #2272).",
+  );
+  process.exit(64);
+}
 assertKnownFlags(FLAGS);
 
 const DEFAULT_DB = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";

@@ -122,22 +122,37 @@ function leakedPieces(password: string, printed: string, baseline: string): stri
 }
 const GENERATED = [...generatedPasswords(64)].map((password, i) => [password, i % 2 === 1] as const);
 
+// GitLab #2272: validate-connected takes a connection string with a password from SUPABASE_LOCAL_DB_URL only.
+const runGate = (connection: string): Promise<number | undefined> => {
+  vi.stubEnv("SUPABASE_LOCAL_DB_URL", connection);
+  return runCli("./validate-connected.ts", ["--rest-url", "http://127.0.0.1:1"]);
+};
+
 describe("connected-tier CLIs print no connection password (GitLab #2262)", () => {
-  it.each(CONNECTIONS)("validate-connected, --db with %s", async (_label, connection) => {
-    expect(await runCli("./validate-connected.ts", ["--db", connection, "--rest-url", "http://127.0.0.1:1"])).toBe(2);
+  it.each(CONNECTIONS)("validate-connected, SUPABASE_LOCAL_DB_URL with %s", async (_label, connection) => {
+    expect(await runGate(connection)).toBe(2);
     const out = written.join("\n");
     expect(out).toContain("Live corpus gate (#1428) — db ");
     expect(out).toContain("UNVERIFIABLE");
     expect(out).not.toContain(PASSWORD);
   });
 
+  // GitLab #2272: the same strings in --db are refused before the gate reads them, and the refusal prints none of them.
+  it.each(CONNECTIONS)("validate-connected, --db with %s: refused with exit 64, printing no password", async (_label, connection) => {
+    expect(await runCli("./validate-connected.ts", ["--db", connection, "--rest-url", "http://127.0.0.1:1"])).toBe(64);
+    const out = written.join("\n");
+    expect(out).toContain("SUPABASE_LOCAL_DB_URL");
+    expect(out).not.toContain("Live corpus gate (#1428)");
+    expect(out).not.toContain(PASSWORD);
+  });
+
   it("validate-connected names the target by role, host, port and database", async () => {
-    await runCli("./validate-connected.ts", ["--db", CONNECTIONS[0][1], "--rest-url", "http://127.0.0.1:1"]);
+    await runGate(CONNECTIONS[0][1]);
     expect(written.join("\n")).toContain("db role harvey_admin at 127.0.0.1:1, database postgres, rest http://127.0.0.1:1");
   });
 
   it.each(ENCODED_TWINS)("validate-connected still names the target of a percent-encoded twin: %s", async (connection, banner) => {
-    expect(await runCli("./validate-connected.ts", ["--db", connection, "--rest-url", "http://127.0.0.1:1"])).toBe(2);
+    expect(await runGate(connection)).toBe(2);
     const out = written.join("\n");
     expect(out).toContain(banner);
     expect(out).not.toContain(PASSWORD);
@@ -165,7 +180,7 @@ describe("connected-tier CLIs print no connection password (GitLab #2262)", () =
     const outputs = async (password: string, multi: boolean): Promise<string> => {
       written = [];
       vi.resetModules();
-      await runCli("./validate-connected.ts", ["--db", urlFor(password, multi), "--rest-url", "http://127.0.0.1:1"]);
+      await runGate(urlFor(password, multi));
       return written.join("\n");
     };
     const baselines = [await outputs("kq", false), await outputs("kq", true)];

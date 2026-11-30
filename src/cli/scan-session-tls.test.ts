@@ -592,7 +592,8 @@ describe("the trust matrix: PGSSLMODE x root certificate x server certificate, a
 describe("the live-corpus gate honours PGSSLMODE on its own session (GitLab #2261)", () => {
   async function runGate(): Promise<{ code: number | undefined; out: string }> {
     const path = fileURLToPath(new URL("./validate-connected.ts", import.meta.url));
-    process.argv = ["node", path, "--db", process.env.SUPABASE_LOCAL_DB_URL!, "--rest-url", "http://127.0.0.1:1/rest/v1"];
+    // GitLab #2272: the gate reads the connection string start() put in SUPABASE_LOCAL_DB_URL; --db refuses a password.
+    process.argv = ["node", path, "--rest-url", "http://127.0.0.1:1/rest/v1"];
     const written: string[] = [];
     vi.mocked(console.log).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });
     vi.mocked(console.error).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });
@@ -831,7 +832,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
   it("the validate-connected gate stops at the same place and says why, not that the TLS was the cause", async () => {
     await configure("url", "0177.0.0.1");
     const path = fileURLToPath(new URL("./validate-connected.ts", import.meta.url));
-    process.argv = ["node", path, "--db", process.env.SUPABASE_LOCAL_DB_URL!, "--rest-url", "http://127.0.0.1:1/rest/v1"];
+    process.argv = ["node", path, "--rest-url", "http://127.0.0.1:1/rest/v1"];
     const written: string[] = [];
     vi.mocked(console.log).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });
     vi.mocked(console.error).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });

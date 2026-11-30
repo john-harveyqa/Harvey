@@ -8,15 +8,30 @@ const { db } = vi.hoisted(() => ({
   // `shrink`: the read-only role sees one public bucket fewer than postgres. `refuse`: the stack refuses
   // the read-only role's sign-in. `opened`: every connection string a session was opened with. GitLab #2344:
   // openTlsSession first reads the driver's resolution of the string from a client it never connects, so only a client
-  // given the session's socket dialler is a session.
-  db: { shrink: false, refuse: false, opened: [] as string[] },
+  // given the session's socket dialler is a session. `clients`: every client the driver was asked for, connected or not.
+  // GitLab #2272: `realSplinter` runs the shipping runSplinter, whose psql child is recorded in `children` (its file,
+  // argv and the password it was handed in PGPASSWORD) and not started.
+  db: { shrink: false, refuse: false, opened: [] as string[], clients: 0, realSplinter: false, children: [] as { file: string; args: string[]; password?: string }[] },
 }));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFileSync: vi.fn((file: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => {
+      if (!db.realSplinter) return (actual.execFileSync as (...a: unknown[]) => unknown)(file, args, options);
+      db.children.push({ file, args: [...args], ...(options?.env?.PGPASSWORD === undefined ? {} : { password: options.env.PGPASSWORD }) });
+      throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: "ENOENT" });
+    }),
+  };
+});
 
 // `options` is what the real driver resolves from the string; the scan rebuilds the Splinter child's connection from it (GitLab #2207).
 vi.mock("postgres", async (importOriginal) => {
   const actual = await importOriginal<{ default: (url: string) => { options: unknown } }>();
   return {
   default: vi.fn((connection: string, opts?: { socket?: unknown }) => {
+    db.clients++;
     if (typeof opts?.socket === "function") db.opened.push(connection);
     const options = actual.default(connection).options as { user: string };
     const role = options.user;
@@ -43,10 +58,13 @@ vi.mock("postgres", async (importOriginal) => {
   };
 });
 
-vi.mock("../scan/supabase-splinter.js", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  runSplinter: () => ({ lints: [] }),
-}));
+vi.mock("../scan/supabase-splinter.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../scan/supabase-splinter.js")>();
+  return {
+    ...actual,
+    runSplinter: (...args: Parameters<typeof actual.runSplinter>) => (db.realSplinter ? actual.runSplinter(...args) : { lints: [] }),
+  };
+});
 
 // One live row the planted bucket satisfies, so a run whose two roles agree scores 1/1 and passes.
 vi.mock("../scan/calibration.js", async (importOriginal) => ({
@@ -60,15 +78,20 @@ class Exit extends Error {
 
 const argv = process.argv;
 let printed: string[] = [];
+let errors: string[] = [];
 
 beforeEach(() => {
   db.shrink = false;
   db.refuse = false;
   db.opened = [];
+  db.clients = 0;
+  db.realSplinter = false;
+  db.children = [];
   printed = [];
+  errors = [];
   vi.resetModules();
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => { printed.push(args.join(" ")); });
-  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args.join(" ")); });
   vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Exit(code); }) as never);
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "PGRST106", hint: "Only the following schemas are exposed: public" }), { status: 406 })));
   vi.stubEnv("SUPABASE_LOCAL_DB_URL", undefined);
@@ -81,9 +104,14 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// The exit code, or 0 when the CLI ran to its end without calling process.exit. With no `dbUrl` the gate runs without --db.
+// The exit code, or 0 when the CLI ran to its end without calling process.exit. GitLab #2272: the connection string goes
+// in SUPABASE_LOCAL_DB_URL, as ci/gitlab/run-connected-gate.sh passes it; with no `dbUrl` the variable is left unset.
 async function runGate(dbUrl?: string): Promise<number | undefined> {
-  process.argv = ["node", "validate-connected.ts", ...(dbUrl === undefined ? [] : ["--db", dbUrl]), "--rest-url", "http://docker:54321/rest/v1"];
+  if (dbUrl !== undefined) vi.stubEnv("SUPABASE_LOCAL_DB_URL", dbUrl);
+  return runGateWith([]);
+}
+async function runGateWith(args: string[]): Promise<number | undefined> {
+  process.argv = ["node", "validate-connected.ts", ...args, "--rest-url", "http://docker:54321/rest/v1"];
   try {
     await import("./validate-connected.js");
     return 0;
@@ -162,10 +190,56 @@ describe("validate:connected takes its connection string from SUPABASE_LOCAL_DB_
     expect(sessions("postgresql://postgres:postgres@127.0.0.1:54322/postgres?")).toHaveLength(2);
   });
 
-  it("--db, when given, wins over the variable", async () => {
+  it("--db without a password, when given, wins over the variable", async () => {
     vi.stubEnv("SUPABASE_LOCAL_DB_URL", "postgresql://postgres:Env-2272-pw@docker:6544/postgres");
-    expect(await runGate("postgresql://postgres:postgres@docker:6543/postgres")).toBe(0);
-    expect(sessions("postgresql://postgres:postgres@docker:6543/postgres?")).toHaveLength(2);
+    expect(await runGateWith(["--db", "postgresql://postgres@docker:6543/postgres"])).toBe(0);
+    expect(sessions("postgresql://postgres@docker:6543/postgres?")).toHaveLength(2);
     expect(db.opened.some((c) => c.includes("docker:6544"))).toBe(false);
+  });
+
+  // The children the gate starts: the Advisor pass's psql, once for the variable's run and once for the default path's.
+  // Each gets its password in PGPASSWORD, and no argument of any child carries any part of it.
+  it("no child the gate starts carries the password in its argv", async () => {
+    db.realSplinter = true;
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", "postgresql://postgres:Env-2272-child-pw@docker:6544/postgres");
+    await runGate();
+    expect(process.argv.join(" ")).not.toContain("Env-2272");
+    expect(db.children.map((c) => c.file)).toEqual(["psql", "psql"]);
+    expect(db.children.some((c) => c.password === "Env-2272-child-pw")).toBe(true);
+    for (const child of db.children) for (const arg of child.args) expect(arg).not.toContain("Env-2272-child-pw");
+  });
+});
+
+// GitLab #2272 (operator ruling 2026-11-29: refuse): --db carrying a password is refused before anything runs, with a
+// reason that names SUPABASE_LOCAL_DB_URL, quotes nothing from the string, and exits 64, never 2 (the CI stack-down
+// control demands exactly 2, so a refusal must not satisfy it).
+describe("validate:connected refuses --db carrying a password (GitLab #2272)", () => {
+  const SECRET = "S3nt-2272-argv";
+  it.each([
+    ["in the userinfo", ["--db", `postgresql://postgres:${SECRET}@docker:6543/postgres`]],
+    ["in the userinfo, the stack's well-known default", ["--db", "postgresql://postgres:postgres@127.0.0.1:1/postgres"]],
+    ["in the userinfo, written --db=<url>", [`--db=postgresql://postgres:${SECRET}@docker:6543/postgres`]],
+    ["in the userinfo, with a raw @ in it", ["--db", `postgresql://postgres:${SECRET}@x@docker:6543/postgres`]],
+    ["as a password= query parameter", ["--db", `postgresql://postgres@docker:6543/postgres?sslmode=disable&password=${SECRET}`]],
+    ["as a password= keyword", ["--db", `host=docker port=6543 user=postgres password=${SECRET}`]],
+  ])("%s: exit 64, the reason names the variable, nothing is opened and the password is not printed", async (_label, args) => {
+    expect(await runGateWith(args)).toBe(64);
+    const out = [...errors, ...printed].join("\n");
+    expect(out).toContain("refuses a --db connection string that carries a password");
+    expect(out).toContain("SUPABASE_LOCAL_DB_URL");
+    expect(out).toContain("did not run and made no connection");
+    expect(out).not.toContain(SECRET);
+    expect(db.clients).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no password", "postgresql://postgres@docker:6543/postgres"],
+    ["an empty password", "postgresql://postgres:@docker:6543/postgres"],
+    ["a port but no userinfo", "postgresql://docker:6543/postgres"],
+  ])("control, --db with %s: not refused", async (_label, connection) => {
+    expect(await runGateWith(["--db", connection])).not.toBe(64);
+    expect(errors.join("\n")).not.toContain("refuses a --db connection string");
+    expect(db.clients).toBeGreaterThan(0);
   });
 });

@@ -253,8 +253,8 @@ case "$*" in
   "validate:calibration") gate=calibration-gate ;;
   "validate:source-recall") gate=source-recall-gate ;;
   # GitLab #887: the live gate against a closed port scores nothing (exit 2, modelled); against the stack it scores.
-  "validate:connected --db postgresql://postgres:postgres@127.0.0.1:1/postgres --rest-url http://127.0.0.1:1/rest/v1") touch "$FAKE_STACK_DOWN_MARKER"; exit "\${FAKE_STACK_DOWN_EXIT:-2}" ;;
-  "validate:connected --db "*) printf 'pnpm %s\\n' "$*" >> "$FAKE_INVOCATION_LOG"; exit "\${FAKE_CONNECTED_EXIT:-0}" ;;
+  "validate:connected --rest-url http://127.0.0.1:1/rest/v1") [ "\${SUPABASE_LOCAL_DB_URL:-}" = "postgresql://postgres:postgres@127.0.0.1:1/postgres" ] || { printf 'stack-down control without its closed-port SUPABASE_LOCAL_DB_URL\\n' >&2; exit 98; }; touch "$FAKE_STACK_DOWN_MARKER"; exit "\${FAKE_STACK_DOWN_EXIT:-2}" ;;
+  "validate:connected "*) printf 'SUPABASE_LOCAL_DB_URL=%s pnpm %s\\n' "\${SUPABASE_LOCAL_DB_URL:-}" "$*" >> "$FAKE_INVOCATION_LOG"; exit "\${FAKE_CONNECTED_EXIT:-0}" ;;
   "exec tsx src/cli/pentest.ts --mode=coverage --repo targets/vuln-seam-app --tested app:root") gate=m2-coverage-gate ;;
   "exec vitest run "*)
     out=""; for arg in "$@"; do case "$arg" in --outputFile.json=*) out="\${arg#--outputFile.json=}" ;; esac; done
@@ -333,7 +333,7 @@ if [ -n "\${gate:-}" ] && [ "\${FAKE_FAIL_GATE:-}" = "$gate" ]; then exit 1; fi
     if (noPsql.status === 0 || !/psql is not on PATH/.test(noPsql.stderr) || noPsql.controlRan) fail(`connected helper ran without psql instead of dying at setup: ${noPsql.stderr}`);
     const invocations = readFileSync(invocationLog, "utf8");
     if (!/^supabase start --workdir targets\/calibration -x (?:[\w-]+,)*edge-runtime(?:,[\w-]+)*$/m.test(invocations)) fail(`connected helper did not stand the fixture up without edge-runtime: ${invocations}`);
-    if (!/^pnpm validate:connected --db postgresql:\/\/postgres:postgres@docker:54322\/postgres --rest-url http:\/\/docker:54321\/rest\/v1$/m.test(invocations)) fail(`connected helper did not dial the published host: ${invocations}`);
+    if (!/^SUPABASE_LOCAL_DB_URL=postgresql:\/\/postgres:postgres@docker:54322\/postgres pnpm validate:connected --rest-url http:\/\/docker:54321\/rest\/v1$/m.test(invocations) || /--db/.test(invocations)) fail(`connected helper did not dial the published host through SUPABASE_LOCAL_DB_URL, or passed --db, which puts the connection string in argv (GitLab #2272): ${invocations}`);
     const redScore = connected({ FAKE_CONNECTED_EXIT: "1" });
     if (redScore.status === 0 || !redScore.controlRan || !/GATES FAILED: connected-gate/.test(redScore.stderr)) fail(`a red live score skipped the stack-down control or passed: ${redScore.stderr}`);
     if (connected({ FAKE_STACK_DOWN_EXIT: "0" }).status === 0) fail("connected helper accepted a stack-down control that passed");
