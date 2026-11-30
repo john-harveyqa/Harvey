@@ -1934,7 +1934,7 @@ const rendered = (findings: Finding[]): string => buildHtml({ meta: META, findin
 // operator named (--checkout-root); above it is the operator's machine, which a client document never names.
 describe("quality-scan CLI — ignore rules above the audited folder are disclosed (#2395)", () => {
   const OPERATOR_FOLDER = "operator-notes-q7z";
-  type Shape = { git?: boolean; link?: boolean; nested?: boolean };
+  type Shape = { git?: boolean; link?: boolean; nested?: boolean; noIgnore?: boolean };
   /** The checkout, the target folder in it, and the findings file. `nested` puts the checkout in an outer repository. */
   function fixture(shape: Shape): { top: string; checkout: string; app: string; output: string } {
     const top = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2395-")));
@@ -1948,7 +1948,7 @@ describe("quality-scan CLI — ignore rules above the audited folder are disclos
     }
     mkdirSync(checkout, { recursive: true });
     if (shape.git) mkdirSync(join(checkout, ".git"));
-    writeFileSync(join(checkout, ".gitignore"), "build/\n");
+    if (!shape.noIgnore) writeFileSync(join(checkout, ".gitignore"), "build/\n");
     const app = join(checkout, "apps", "web");
     for (const file of ["src/a.ts", "src/b.ts", "build/c.ts", "build/d.ts"]) {
       mkdirSync(join(app, file, ".."), { recursive: true });
@@ -1968,6 +1968,7 @@ describe("quality-scan CLI — ignore rules above the audited folder are disclos
     const findings = JSON.parse(text) as Finding[];
     return { row: findings.find((finding) => finding.id === "M4-CONFIG-00"), findings, text };
   }
+  const GENERIC = "Ignore rules above the audited folder, if any exist, were not applied to this measurement, so build output, generated files or vendored code inside the folder may have been compared";
   const SENTENCE = `the ignore rules above it, inside the client's checkout, were not applied: ".gitignore" (paths from the checkout's root)`;
 
   it.each([["a checkout with no .git", {}], ["a checkout that is a Git repository", { git: true }]] as const)(
@@ -1976,15 +1977,35 @@ describe("quality-scan CLI — ignore rules above the audited folder are disclos
       const { checkout, app, output, top } = fixture(shape);
       const { row, findings, text } = await run(app, output, checkout);
       expect(row?.evidence).toContain(SENTENCE);
+      expect(row?.evidence).not.toContain("if any exist");
       expect(rendered(findings)).toContain(`M4-CONFIG-00 ${row!.title} — ${row!.evidence}`);
       // What the row warns about happened: the root's `build/` rule was not applied, so its files were compared.
       expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
       expect(text).not.toContain(top);
     }, 120_000);
 
-  it("a target the operator pointed Harvey at, with no checkout root, discloses nothing even inside a repository", async () => {
-    const { app, output } = fixture({ git: true });
+  // Operator ruling 2026-11-30 (395-R2-1): with no checkout folder known Harvey looks at nothing above the folder, and says
+  // conditionally that rules above it, if any, were not applied.
+  it("a subfolder with no .git of its own and no checkout root gets the generic sentence, naming no file and no path above it", async () => {
+    const { app, output, top } = fixture({ git: true });
+    const { row, findings, text } = await run(app, output);
+    expect(row?.evidence).toContain(GENERIC);
+    expect(row?.evidence).not.toContain(".gitignore");
+    expect(row?.title).toBe("the ignore rules above the audited folder not applied");
+    expect(rendered(findings)).toContain(`M4-CONFIG-00 ${row!.title} — ${row!.evidence}`);
+    expect(findings.some((finding) => finding.location.includes("build/"))).toBe(true);
+    expect(text).not.toContain(top);
+  }, 120_000);
+
+  it("a target with a .git of its own and no checkout root discloses nothing", async () => {
+    const { app, output } = fixture({});
+    mkdirSync(join(app, ".git"));
     expect((await run(app, output)).row).toBeUndefined();
+  }, 120_000);
+
+  it("a checkout root with no ignore file between it and the target discloses nothing: Harvey looked and found none", async () => {
+    const { checkout, app, output } = fixture({ noIgnore: true });
+    expect((await run(app, output, checkout)).row).toBeUndefined();
   }, 120_000);
 
   it("a target that is the checkout root applies its .gitignore and discloses nothing", async () => {
@@ -2005,8 +2026,7 @@ describe("quality-scan CLI — ignore rules above the audited folder are disclos
     async (_name, withRoot) => {
       const { checkout, app, output } = fixture({ nested: true });
       const { row, findings, text } = await run(withRoot ? app : checkout, output, withRoot ? checkout : undefined);
-      if (withRoot) expect(row?.evidence).toContain(SENTENCE);
-      else expect(row).toBeUndefined();
+      expect(row?.evidence).toContain(withRoot ? SENTENCE : GENERIC);
       for (const document of [text, rendered(findings)]) {
         expect(document).not.toContain(OPERATOR_FOLDER);
         expect(document).not.toContain("operator-private");

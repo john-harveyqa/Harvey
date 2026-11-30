@@ -250,7 +250,10 @@ const IGNORE_FILES_SHOWN = 5;
  * GitLab #2395 (operator ruling 2026-11-29): the `.gitignore` files above the audited folder, inside the checkout the operator
  * named, which this scan does not apply (src/scan/duplication.ts). The paths are relative to the checkout's root and bounded.
  */
-function jscpdIgnoreAboveTargetSentence(files: readonly string[]): string | undefined {
+function jscpdIgnoreAboveTargetSentence(files: readonly string[] | "unchecked"): string | undefined {
+  // Operator ruling 2026-11-30: with no checkout folder known Harvey does not look above the folder, so it says what a
+  // reader needs and asserts nothing about what exists there.
+  if (files === "unchecked") return "This scan applies only the audited folder's own ignore rules. Ignore rules above the audited folder, if any exist, were not applied to this measurement, so build output, generated files or vendored code inside the folder may have been compared, which can raise the duplication percentage and the number of clones reported.";
   if (files.length === 0) return undefined;
   const shown = files.slice(0, IGNORE_FILES_SHOWN).map((file) => {
     const quoted = JSON.stringify(file);
@@ -259,7 +262,7 @@ function jscpdIgnoreAboveTargetSentence(files: readonly string[]): string | unde
   return `This scan applies only the audited folder's own ignore rules, so the ignore rules above it, inside the client's checkout, were not applied: ${shown} (paths from the checkout's root). Build output, generated files or vendored code that those files ignore, where it is present in the folder, may have been compared, which can raise the duplication percentage and the number of clones reported.`;
 }
 
-export function jscpdSettingsFinding(names: readonly string[], ignoreFilesAbove: readonly string[] = []): Finding | undefined {
+export function jscpdSettingsFinding(names: readonly string[], ignoreFilesAbove: readonly string[] | "unchecked" = []): Finding | undefined {
   const settings = jscpdSettingsNotAppliedSentence(names);
   const above = jscpdIgnoreAboveTargetSentence(ignoreFilesAbove);
   if (!settings && !above) return undefined;
@@ -271,7 +274,7 @@ export function jscpdSettingsFinding(names: readonly string[], ignoreFilesAbove:
   ];
   const fixes = [
     ...(settings ? ["No change is needed for this audit. To narrow which files are compared, use an ignore entry or a pattern relative to the project root."] : []),
-    ...(above ? ["To keep build output out of the comparison, list it in the audited folder's own .gitignore or in an ignore entry of its jscpd configuration, then rerun M4."] : []),
+    ...(above ? ["To keep build output out of the comparison, list it in the audited folder's own .gitignore or in an ignore entry of its jscpd configuration, or audit from the checkout's root, then rerun M4."] : []),
   ];
   return {
     id: "M4-CONFIG-00",
