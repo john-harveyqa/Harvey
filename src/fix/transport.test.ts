@@ -83,8 +83,16 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({
   file, args, cwd: process.cwd(), stdin,
   canaryInEnvironment: Object.values(process.env).some(value => value?.includes(${JSON.stringify(canary)})),
 }) + "\\n");
-if (file === "git" && args[2] === "rev-parse") {
-  process.stdout.write(args[1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
+if (file === "git" && args[0] === "version") {
+  // src/client-git.ts reads the operator's git version, then the override channel back, before any command.
+  process.stdout.write("git version 2.54.0\\n");
+} else if (file === "git" && args.includes("core.hooksPath")) {
+  process.stdout.write("/dev/null\\n");
+} else if (file === "git" && args.includes("rev-parse")) {
+  // GitLab #2348: src/client-git.ts names the repository with -C after its own global options.
+  process.stdout.write(args[args.indexOf("-C") + 1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
+} else if (file === "git" && args.includes("--get-regexp")) {
+  process.exitCode = 1;
 } else if (file === "gh") {
   if (${opts.fail ?? false}) {
     process.stdout.write(stdin);
@@ -174,9 +182,11 @@ describe("default PR process transport", () => {
     const client = createClient({ targetDir: fixture.targetDir, dryRun: false });
     expect(() => pushFixBranch(client, "harvey/fix/F-1")).toThrow(/Harvey's own repository/);
     expect(() => openDraftPr(client, { base: "main", head: "harvey/fix/F-1", title: "t", body: "b" })).toThrow(/Harvey's own repository/);
+    // Each rev-parse goes through src/client-git.ts, which first reads configuration and runs nothing else (GitLab #2348).
     const calls = fixture.calls();
-    expect(calls).toHaveLength(4);
-    expect(calls.every((call) => call.file === "git" && call.args[2] === "rev-parse")).toBe(true);
+    expect(calls.every((call) => call.file === "git")).toBe(true);
+    expect(calls.filter((call) => call.args.includes("rev-parse"))).toHaveLength(4);
+    expect(calls.filter((call) => !call.args.includes("rev-parse")).every((call) => call.args.includes("config") || call.args[0] === "version")).toBe(true);
   });
 
   it("withholds echoed stdin, stdout, and stderr from process-failure diagnostics", () => {
@@ -260,14 +270,29 @@ describe("deliverFix", () => {
     expect(r.downgradeOrAbortReason).toContain("rollback-unsafe");
   });
 
-  it("under dry-run, a green fix creates the branch but withholds the PR", () => {
+  // GitLab #2348 (398-R1-2, 398-S1-4): the dry run used to `checkout -b` in the client's own working copy, writing into
+  // it and firing its hooks. It now names the branch and runs nothing there; the branch is made only by a live push.
+  it("under dry-run, a green fix names the branch, runs no command in the client checkout and withholds the PR", () => {
     const { calls, run } = recorder();
     const client = createClient({ targetDir: "/x", run }); // dry-run default
     const r = deliverFix(client, { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "Drop unused param", tiersUsed: ["cheap"] });
     expect(r.outcome).toBe("recommend-only");
     expect(r.branch).toBe("harvey/fix/F-1");
     expect(r.downgradeOrAbortReason).toContain("withheld");
-    expect(calls.some((c) => c.file === "gh")).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it("live, creates the branch at the baseline with `git branch` (no checkout) right before the push", () => {
+    const calls: { file: string; args: string[] }[] = [];
+    // The self-check reads each repository's common directory: Harvey's own resolves to its checkout, the target's elsewhere.
+    const run: CommandRunner = (file, args, cwd) => {
+      calls.push({ file, args });
+      return args[0] === "rev-parse" ? (cwd === "/x" ? tmpdir() : cwd) : "";
+    };
+    const client = createClient({ targetDir: "/x", dryRun: false, run });
+    expect(pushFixBranch(client, "harvey/fix/F-1", "base").pushed).toBe(true);
+    const writes = calls.filter((c) => c.file === "git" && c.args[0] !== "rev-parse").map((c) => c.args);
+    expect(writes).toEqual([["branch", "harvey/fix/F-1", "base"], ["push", "-u", "origin", "harvey/fix/F-1"]]);
   });
 });
 

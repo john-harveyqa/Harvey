@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -20,6 +19,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { cloneClientRepository, runClientGit } from "./client-git.js";
 import type { Finding } from "./findings.js";
 import { isPermissionError, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
@@ -39,6 +39,8 @@ interface VitalsAvailability {
   historyTrend: VitalsSignalAvailability;
   knowledgeRisk: VitalsSignalAvailability;
   aiProvenance: VitalsSignalAvailability;
+  /** GitLab #2348: why some changed paths were not compared with the bound revision, when any were not. */
+  sourceComparison?: string;
 }
 
 interface VitalsMeasuredPopulations {
@@ -51,6 +53,8 @@ interface VitalsMeasuredPopulations {
 export interface VitalsHistoryBinding {
   sourceRevision?: string;
   sourceDirty: boolean;
+  /** Tracked paths the checkout reports changed that carry a git filter attribute, left out of sourceDirty (GitLab #2348). */
+  filteredPathsNotCompared?: number;
   capturedAt: string;
   toolVersion: string;
   windows: { churnDays: 90; couplingDays: 180; knowledgeDays: 730; provenanceDays: 30 };
@@ -174,21 +178,54 @@ function backupSqlite(source: HistoryFiles, destination: string): void {
   }
 }
 
-const noGitLocks = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_OPTIONAL_LOCKS: "0" });
-
 // GitLab #2259, 362-S2-1: execFileSync's default 1 MiB limit made a long file list fail, and the failure read as an empty
 // answer. The limit is explicit (a repository can list far more than 1 MiB of paths), and a caller whose answer decides what
 // is read or whether the tree is clean uses gitRequired, which never turns a failure into an empty list.
 const GIT_OUTPUT_LIMIT = 256 * 1024 * 1024;
 
-const gitText = (cwd: string, args: string[]): string | undefined => {
+// GitLab #2348: the status, check-attr and diff-index below read the client's own checkout, whose .git/config can name
+// commands (fsmonitor, a clean filter, hooks); src/client-git.ts runs none of them.
+const gitText = (cwd: string, args: string[], input?: string): string | undefined => {
   try {
-    const output = execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: noGitLocks(), maxBuffer: GIT_OUTPUT_LIMIT });
+    const output = runClientGit(cwd, args, { maxBuffer: GIT_OUTPUT_LIMIT, ...(input === undefined ? {} : { input }) });
     return args.includes("-z") ? output : output.trim();
   } catch {
     return undefined;
   }
 };
+
+/**
+ * Whether the checkout differs from HEAD, judged only on what Harvey can compare. A tracked path that carries a git
+ * `filter` attribute (git-lfs, a client's own clean filter) is compared through that filter's program, which Harvey does
+ * not run on client content (GitLab #2348): without it every such file reads as modified. Those paths are left out and
+ * counted, and the count reaches M3-AVAILABILITY-00. A status or attribute read that failed is a dirty tree (362-S2-1).
+ */
+function compareWithHead(sourceRoot: string, requestedTarget: string): { dirty: boolean; filtered: number } {
+  const status = gitText(requestedTarget, ["status", "--porcelain", "-z", "--untracked-files=normal"]);
+  if (status === undefined) return { dirty: true, filtered: 0 };
+  const entries = status.split("\0");
+  const changed: string[] = [];
+  let untracked = false;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    if (code === "??") untracked = true;
+    else changed.push(entry.slice(3));
+    // A rename or copy is followed by its source path, which is not an entry of its own.
+    if (code[0] === "R" || code[0] === "C") index++;
+  }
+  if (changed.length === 0) return { dirty: untracked, filtered: 0 };
+  // Porcelain paths are relative to the repository root, and check-attr reads paths relative to its directory.
+  const attributes = gitText(sourceRoot, ["check-attr", "-z", "--stdin", "filter"], `${changed.join("\0")}\0`);
+  if (attributes === undefined) return { dirty: true, filtered: 0 };
+  const values = attributes.split("\0");
+  const filtered = new Set<string>();
+  for (let index = 0; index + 2 < values.length; index += 3) {
+    if (values[index + 1] === "filter" && !["unspecified", "unset"].includes(values[index + 2]!)) filtered.add(values[index]!);
+  }
+  return { dirty: untracked || changed.some((path) => !filtered.has(path)), filtered: filtered.size };
+}
 
 function gitRequired(cwd: string, args: string[], what: string): string {
   const output = gitText(cwd, args);
@@ -231,13 +268,7 @@ function knowledgePopulations(repoRoot: string, report: VitalsReport): Pick<Vita
   const candidates = Object.keys(report.file_health ?? {}).slice(0, 50);
   if (!candidates.length) return { knowledgeCandidateFiles: 0, knowledgeFilesWithAuthorship: 0 };
   try {
-    const raw = execFileSync("git", ["log", "--format=", "--name-only", "--no-merges", "--no-renames", "--since=2.years.ago", "--", ...candidates], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: noGitLocks(),
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const raw = runClientGit(repoRoot, ["log", "--format=", "--name-only", "--no-merges", "--no-renames", "--since=2.years.ago", "--", ...candidates], { maxBuffer: 64 * 1024 * 1024 });
     const observed = new Set(raw.split("\n").map((line) => line.trim()).filter(Boolean));
     return { knowledgeCandidateFiles: candidates.length, knowledgeFilesWithAuthorship: candidates.filter((path) => observed.has(path)).length };
   } catch {
@@ -450,8 +481,8 @@ export function prepareVitalsRun(input: {
   const targetRelative = gitRootText ? relative(sourceRoot, requestedTarget) : "";
   const sourceRevision = gitRootText ? gitText(requestedTarget, ["rev-parse", "HEAD"]) : undefined;
   // A status that could not be read is not a clean tree (362-S2-1): the population is then not bound to the revision.
-  const status = gitRootText ? gitText(requestedTarget, ["status", "--porcelain", "--untracked-files=normal"]) : "";
-  const sourceDirty = status === undefined || Boolean(status);
+  const comparison = gitRootText ? compareWithHead(sourceRoot, requestedTarget) : { dirty: false, filtered: 0 };
+  const sourceDirty = comparison.dirty;
   const cacheKey = createHash("sha256").update(sourceRoot).digest("hex");
   const cacheRoot = resolve(input.cacheRoot ?? process.env.HARVEY_VITALS_HISTORY_DIR ?? join(homedir(), ".cache", "harvey", "vitals-history"));
   const cacheDbPath = join(cacheRoot, cacheKey, "store.db");
@@ -476,11 +507,7 @@ export function prepareVitalsRun(input: {
   let declined: DeclinedLink[] = [];
   try {
     if (gitRootText) {
-      execFileSync("git", ["clone", "--quiet", "--no-hardlinks", sourceRoot, scratchRepo], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        env: noGitLocks(),
-      });
+      cloneClientRepository(sourceRoot, scratchRepo);
       ({ unreadable, declinedLinks: declined } = copyCurrentCheckout(sourceRoot, scratchRepo, requestedTarget));
       // The clone holds HEAD's bytes for a path the checkout would not let the audit read. Those are not the current
       // file, so they are removed rather than scored as if they were.
@@ -579,6 +606,7 @@ export function prepareVitalsRun(input: {
   const binding: VitalsHistoryBinding = {
     ...(sourceRevision ? { sourceRevision } : {}),
     sourceDirty,
+    ...(comparison.filtered > 0 ? { filteredPathsNotCompared: comparison.filtered } : {}),
     capturedAt: (input.now ?? new Date()).toISOString(),
     toolVersion: input.toolVersion,
     windows: { churnDays: 90, couplingDays: 180, knowledgeDays: 730, provenanceDays: 30 },
@@ -696,6 +724,9 @@ export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistory
     aiProvenance: (measured?.aiFilesInWindow ?? report.provenance?.ai_files?.length ?? 0) > 0
       ? { status: "examined", unitsExamined: measured?.aiFilesInWindow ?? report.provenance!.ai_files!.length }
       : { status: "not-assessed", unitsExamined: 0, reason: "no Vitals AI provenance files were present inside the 30-day window" },
+    ...(binding?.filteredPathsNotCompared
+      ? { sourceComparison: `${binding.filteredPathsNotCompared} changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with ${binding.sourceRevision ?? "HEAD"}: the comparison runs the filter's own program, which Harvey does not run on client content. Whether the measured files are that revision's was judged on the other paths.` }
+      : {}),
   };
 }
 
@@ -715,6 +746,7 @@ export function vitalsAvailabilityFinding(availability: VitalsAvailability): Fin
       line("History trend", availability.historyTrend),
       line("Knowledge risk", availability.knowledgeRisk),
       line("AI provenance", availability.aiProvenance),
+      ...(availability.sourceComparison ? [`Source comparison: ${availability.sourceComparison}`] : []),
     ].join("\n"),
     impact: "Separates an examined clean result from a signal that was unavailable or failed.",
     fix: "Restore the named history or runtime prerequisite before treating an unavailable signal as assessed.",

@@ -9,6 +9,7 @@
 // a verified-green result, and `--dry-run` (the default) withholds every push.
 
 import { execFileSync } from "node:child_process";
+import { runClientGit } from "../client-git.js";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,10 @@ import type { VerificationEvidence } from "./verify.js";
 export type CommandRunner = (file: "git" | "gh", args: string[], cwd: string, input?: string) => string;
 
 const defaultRunner: CommandRunner = (file, args, cwd, input) => {
+  // GitLab #2348: a git read in the client checkout runs none of the commands its configuration names. The live
+  // delivery's two writes, the branch and its push, still read the client's hook, remote, credential and ssh
+  // configuration with the operator's environment: GitLab #2413.
+  if (file === "git" && args[0] !== "push" && args[0] !== "branch") return runClientGit(cwd, args, input === undefined ? {} : { input }).trim();
   // git is scoped with -C so it acts on the client checkout; gh reads the repo from cwd.
   const full = file === "git" ? ["-C", cwd, ...args] : args;
   try {
@@ -70,11 +75,12 @@ function assertNotHarveyItself(client: GitGhClient): void {
   }
 }
 
-// Branch creation at the pinned baseline, ref-checked at the wrapper.
-function createFixBranch(client: GitGhClient, findingId: string, baselineCommit: string): string {
+// The fix branch's name, ref-checked at the wrapper. GitLab #2348: nothing is created here. It used to be `checkout -b`
+// in the client's own working copy, even in a dry run, which wrote into it (unfiltered bytes, a tree a client
+// core.worktree could send anywhere) and fired its hooks; the branch is now made only by a live push, beside it.
+function fixBranchRef(client: GitGhClient, findingId: string): string {
   const ref = fixBranch(findingId);
   assertRefPushable(client, ref);
-  client.run("git", ["checkout", "-b", ref, baselineCommit], client.targetDir);
   return ref;
 }
 
@@ -87,10 +93,13 @@ function assertRefPushable(client: GitGhClient, ref: string): void {
   if (isProtectedBranch(branch, client.protectedBranches)) throw new Error(`refusing push to protected branch: ${branch}`);
 }
 
-export function pushFixBranch(client: GitGhClient, ref: string): { pushed: boolean; reason?: string } {
+// A live push of `ref`, made first at `baselineCommit` when one is given: `git branch` writes the ref only, never the
+// client's working tree.
+export function pushFixBranch(client: GitGhClient, ref: string, baselineCommit?: string): { pushed: boolean; reason?: string } {
   assertRefPushable(client, ref);
   if (client.dryRun) return { pushed: false, reason: "--dry-run: push withheld" };
   assertNotHarveyItself(client);
+  if (baselineCommit !== undefined) client.run("git", ["branch", ref, baselineCommit], client.targetDir);
   client.run("git", ["push", "-u", "origin", ref], client.targetDir);
   return { pushed: true };
 }
@@ -172,9 +181,9 @@ export function deliverFix(client: GitGhClient, input: DeliverInput): FixResult 
     return { ...base, outcome: "aborted", downgradeOrAbortReason: `rollback-unsafe path in fix: ${unsafe}` };
   }
 
-  const ref = createFixBranch(client, finding.id, evidence.baselineCommit);
+  const ref = fixBranchRef(client, finding.id);
   const body = renderPrBody({ ...base, outcome: "pr-opened", branch: ref }, finding, input.operator);
-  const push = pushFixBranch(client, ref);
+  const push = pushFixBranch(client, ref, evidence.baselineCommit);
   if (!push.pushed) {
     railEvents.push(push.reason ?? "push withheld");
     return { ...base, branch: ref, downgradeOrAbortReason: `${push.reason} — draft PR withheld pending a live run` };

@@ -1,0 +1,1004 @@
+// GitLab #2348: the client git launcher, the call sites that run git in a client's checkout, and the discovery ratchet
+// that keeps every other git child out of one.
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { afterEach, describe, expect, it } from "vitest";
+import { buildHtml } from "../report-template/render.mjs";
+import { checkoutClientCommit, cloneClientRepository, runClientGit, runClientGitAsync } from "./client-git.js";
+import { captureSourceSentinel } from "./disposable-target.js";
+import { executeFixDiff } from "./fix/execute.js";
+import { createClient, deliverFix } from "./fix/transport.js";
+import { withBaselineWorktree } from "./fix/verify-harness.js";
+import type { Finding } from "./findings.js";
+import { readNamesSafe } from "./fs-walk.js";
+import { gitRefusalOf } from "./scan/git-probe.js";
+import { resolveScanScope } from "./scan/scan-scope.js";
+import type { VitalsReport } from "./hotspot-scan.js";
+import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
+
+const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const LAUNCHER = "src/client-git.ts";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const scratch = (): string => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-client-git-")));
+  dirs.push(dir);
+  return dir;
+};
+
+// ---- A client checkout whose own configuration names marker-only commands -----------------------------------------
+// Each planted command appends its label to `marker` and does nothing else a caller could notice: a filter or textconv
+// passes its content through, every other command exits non-zero.
+// Neither the operator's configuration nor this machine's is read while building it or in the unisolated runs.
+const SETUP_ENV = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, HOME: tmpdir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LC_ALL: "C" });
+const setup = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", "-c", "init.defaultBranch=main", ...args], { cwd, env: SETUP_ENV(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+interface Client { repo: string; marker: string; bin: string; outside: string; ran: () => string[] }
+
+function markerBin(root: string, marker: string): string {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "mark"), `#!/bin/sh\necho "$1" >> '${marker}'\ncase "$1" in\n  *clean|*smudge) exec cat ;;\n  textconv) exec cat "$2" ;;\n  hookcfg-*) exit 0 ;;\nesac\nexit 1\n`);
+  // Programs git starts without a shell (a signature program, upload-pack) take no label argument.
+  for (const name of ["gpg-ssh", "uploadpack", "ssh"]) writeFileSync(join(bin, name), `#!/bin/sh\necho ${name} >> '${marker}'\nexit 1\n`);
+  for (const name of ["mark", "gpg-ssh", "uploadpack", "ssh"]) chmodSync(join(bin, name), 0o755);
+  return bin;
+}
+
+function hook(dir: string, name: string, marker: string, label = `hook-${name}`): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), `#!/bin/sh\ncat > /dev/null\necho ${label} >> '${marker}'\n`);
+  chmodSync(join(dir, name), 0o755);
+}
+
+// git trusts an index entry's stat data unless the entry is racily clean (modified no earlier than the index file was
+// written), when it reads the file again through its clean filter. A modification time far in the future makes every
+// entry racy on every index write, so whether status and diff-index read the files does not depend on the clock.
+const FUTURE = new Date("2100-01-01T00:00:00Z");
+const racy = (path: string, text?: string): void => {
+  if (text !== undefined) writeFileSync(path, text);
+  utimesSync(path, FUTURE, FUTURE);
+};
+
+function plantClient(): Client {
+  const root = scratch();
+  const [repo, outside] = [join(root, "client"), join(root, "outside")];
+  const marker = join(root, "marker");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  mkdirSync(join(repo, "data"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  const bin = markerBin(root, marker);
+  const mark = (label: string) => `${join(bin, "mark")} ${label}`;
+  setup(repo, "init", "-q");
+  writeFileSync(join(repo, "src", "a.ts"), "export const a = 1;\n");
+  writeFileSync(join(repo, "src", "b.ts"), "export const b = 2;\n");
+  writeFileSync(join(repo, "data", "x.pr"), "process-filtered\n");
+  writeFileSync(join(repo, "data", "w.wt"), "worktree-filtered\n");
+  // Never racy: its marker process filter fails, and a command that read it would stop before the other files.
+  for (const path of ["data/x.pr", "data/w.wt"]) utimesSync(join(repo, path), new Date("2001-01-01T00:00:00Z"), new Date("2001-01-01T00:00:00Z"));
+  setup(repo, "add", "-A");
+  setup(repo, "commit", "-qm", "one");
+  writeFileSync(join(repo, "src", "a.ts"), "export const a = 3;\n");
+  writeFileSync(join(repo, ".gitattributes"), "*.ts filter=mk diff=mk merge=mk\n*.pr filter=pr\nsrc/b.ts filter=inc\n*.wt filter=wt\n");
+  for (const path of ["src/a.ts", "src/b.ts"]) racy(join(repo, path));
+  setup(repo, "add", "-A");
+  setup(repo, "commit", "-qm", "two");
+  // A commit carrying an SSH signature header: with log.showSignature, git hands it to gpg.ssh.program.
+  const tree = setup(repo, "rev-parse", "HEAD^{tree}").trim();
+  const parent = setup(repo, "rev-parse", "HEAD").trim();
+  const signedText = join(root, "signed.txt");
+  // Dated now, so a log bounded by --since (the reduced tier's 90 days) still walks it.
+  const now = Math.floor(Date.now() / 1000);
+  writeFileSync(signedText, `tree ${tree}\nparent ${parent}\nauthor t <t@example.invalid> ${now} +0000\ncommitter t <t@example.invalid> ${now} +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lHAAAAAQ==\n -----END SSH SIGNATURE-----\n\nsigned\n`);
+  setup(repo, "update-ref", "refs/heads/signed", setup(repo, "hash-object", "-t", "commit", "-w", signedText).trim());
+  const extra = join(outside, "extra.config");
+  // A hook declared in configuration (git 2.54: `hook.<name>.command` and `.event`), here in the included file.
+  writeFileSync(extra, `[filter "inc"]\n\tclean = ${mark("inc-clean")}\n\tsmudge = ${mark("inc-smudge")}\n[hook "inc"]\n\tevent = post-checkout\n\tcommand = ${mark("hookcfg-inc-pc")}\n`);
+  // A filter only a linked worktree's own context includes (398-S1-2): a read in the main checkout never sees it.
+  const worktreeOnly = join(outside, "worktree-only.config");
+  writeFileSync(worktreeOnly, `[filter "wt"]\n\tsmudge = ${mark("wt-smudge")}\n\tclean = ${mark("wt-clean")}\n`);
+  for (const [key, value] of [
+    ["core.fsmonitor", mark("fsmonitor")],
+    ["filter.mk.clean", mark("clean")],
+    ["filter.mk.smudge", mark("smudge")],
+    ["filter.pr.process", mark("process")],
+    ["diff.mk.textconv", mark("textconv")],
+    ["diff.mk.command", mark("diffcommand")],
+    ["merge.mk.driver", mark("mergedriver")],
+    ["diff.external", mark("diffexternal")],
+    ["core.pager", mark("pager")],
+    ["log.showSignature", "true"],
+    ["gpg.ssh.program", join(bin, "gpg-ssh")],
+    ["gpg.ssh.allowedSignersFile", join(outside, "allowed")],
+    ["include.path", extra],
+    ["includeIf.gitdir:**/.git/worktrees/**.path", worktreeOnly],
+    ["hook.pc.event", "post-checkout"],
+    ["hook.pc.command", mark("hookcfg-pc")],
+    ["hook.rt.event", "reference-transaction"],
+    ["hook.rt.command", mark("hookcfg-rt")],
+    ["hook.pic.event", "post-index-change"],
+    ["hook.pic.command", mark("hookcfg-pic")],
+  ] as const) setup(repo, "config", key, value);
+  for (const name of ["post-index-change", "reference-transaction", "post-checkout"]) hook(join(repo, ".git", "hooks"), name, marker);
+  // A dirty tree, read through each file's filter because every entry is racy.
+  for (const [path, text] of [["src/a.ts", "export const a = 7;\n"], ["src/b.ts", "export const b = 7;\n"]] as const) racy(join(repo, path), text);
+  writeFileSync(marker, "");
+  return { repo, marker, bin, outside, ran: () => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean) : []) };
+}
+
+/** The same command with no isolation: the direction that shows the planted command is reachable. */
+const plain = (repo: string, args: readonly string[]): void => {
+  spawnSync("git", ["-C", repo, ...args], { env: SETUP_ENV(), stdio: "ignore" });
+};
+
+/** Run `fn` with `vars` set (undefined unsets one) in this process's environment, then put every value back. */
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
+  const saved = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]));
+  const apply = (values: Record<string, string | undefined>): void => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  apply(vars);
+  try {
+    return fn();
+  } finally {
+    apply(saved);
+  }
+}
+
+/** A stand-in git that records each call; it reports `version`, and reads the override channel back only if it `honours` it. */
+const fakeGit = (log: string, version: string, honours: boolean): string => `#!${process.execPath}
+const argv = process.argv.slice(2);
+require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, cwd: process.cwd(), env: process.env }) + "\\n");
+if (argv[0] === "version") process.stdout.write("git version ${version}\\n");
+else if (argv.includes("core.hooksPath") && ${honours}) process.stdout.write("/dev/null\\n");
+else if (argv.includes("--get-regexp")) process.exit(1);
+`;
+
+const PATCH = "diff --git a/data/x.pr b/data/x.pr\n--- a/data/x.pr\n+++ b/data/x.pr\n@@ -1 +1 @@\n-process-filtered\n+process-filtered!\n";
+
+/** Whether this git runs hooks declared in configuration (`hook.<name>.command`), measured, not assumed from a version. */
+const CONFIG_HOOKS = ((): boolean => {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-config-hooks-"));
+  try {
+    spawnSync("git", ["init", "-q", dir], { env: SETUP_ENV() });
+    const out = spawnSync("git", ["-c", "hook.probe.event=post-checkout", "-c", "hook.probe.command=echo config-hook-ran", "hook", "run", "--ignore-missing", "post-checkout"], { cwd: dir, env: SETUP_ENV(), encoding: "utf8" });
+    return `${out.stdout}${out.stderr}`.includes("config-hook-ran");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+describe("the client git launcher runs nothing a client checkout's configuration names (GitLab #2348)", () => {
+  // Each row: what a client's .git/config names, the read that reaches it, and what that read runs without isolation.
+  // `configHook` marks a hook declared in configuration, which only a git that has them (2.54 here) runs unisolated.
+  const CASES: Array<{ mechanism: string; args: string[]; reaches: string[]; configHook?: boolean; prepare?: (client: Client) => void }> = [
+    { mechanism: "core.fsmonitor (status)", args: ["status", "--porcelain", "--untracked-files=normal"], reaches: ["fsmonitor"] },
+    { mechanism: "core.fsmonitor (ls-files)", args: ["ls-files", "-z"], reaches: ["fsmonitor"] },
+    { mechanism: "core.fsmonitor (the Vitals preflight's diff-index)", args: ["diff-index", "--name-only", "--no-renames", "--diff-filter=D", "-z", "HEAD", "--"], reaches: ["fsmonitor"] },
+    { mechanism: "filter clean, a hook in .git/hooks (status)", args: ["status", "--porcelain"], reaches: ["clean", "hook-post-index-change"] },
+    { mechanism: "a filter driver named only in an included file", args: ["status", "--porcelain"], reaches: ["inc-clean"] },
+    { mechanism: "a post-index-change hook declared in configuration (status)", args: ["status", "--porcelain"], reaches: ["hookcfg-pic"], configHook: true },
+    { mechanism: "filter smudge and diff textconv (log -p)", args: ["log", "-p", "-1", "--format=%H"], reaches: ["smudge", "textconv"] },
+    { mechanism: "log.showSignature and gpg.ssh.program (log --name-only)", args: ["log", "-1", "--name-only", "--format=", "signed"], reaches: ["gpg-ssh"] },
+    { mechanism: "a client core.hooksPath (status)", args: ["status", "--porcelain"], reaches: ["hookspath-post-index-change"], prepare: (client) => {
+      hook(join(client.outside, "hooks"), "post-index-change", client.marker, "hookspath-post-index-change");
+      setup(client.repo, "config", "core.hooksPath", join(client.outside, "hooks"));
+    } },
+  ];
+
+  it.each(CASES)("$mechanism", ({ args, reaches, configHook, prepare }) => {
+    const unisolated = plantClient();
+    prepare?.(unisolated);
+    plain(unisolated.repo, args);
+    if (!configHook || CONFIG_HOOKS) for (const label of reaches) expect(unisolated.ran(), `${label} runs without the launcher`).toContain(label);
+
+    const client = plantClient();
+    prepare?.(client);
+    runClientGit(client.repo, args);
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("refuses an external diff or textconv a caller asks for, rather than running the client's", () => {
+    const client = plantClient();
+    expect(() => runClientGit(client.repo, ["log", "-p", "-1", "--ext-diff", "--textconv", "--format=%H"])).toThrow();
+    expect(client.ran()).toEqual([]);
+  });
+
+  // Unisolated, each of these writes ran the client's hooks (file and configuration ones) and filters. In the client's own
+  // repository the launcher now refuses them before a child starts; they run only in a clone it made.
+  it("refuses a writing subcommand in the client's own repository, before starting git", () => {
+    const unisolated = plantClient();
+    plain(unisolated.repo, ["checkout", "-q", "-b", "harvey-fix", "HEAD"]);
+    expect(unisolated.ran()).toContain("hook-reference-transaction");
+    if (CONFIG_HOOKS) expect(unisolated.ran()).toEqual(expect.arrayContaining(["hookcfg-rt", "hookcfg-pc", "hookcfg-inc-pc"]));
+
+    const client = plantClient();
+    expect(() => runClientGit(client.repo, ["checkout", "-q", "-b", "harvey-fix", "HEAD"])).toThrow(/runs only in a repository Harvey cloned/);
+    expect(() => runClientGit(client.repo, ["apply", "--check", "-"], { input: PATCH })).toThrow(/runs only in a repository Harvey cloned/);
+    expect(() => runClientGit(client.repo, ["worktree", "add", "--detach", join(dirname(client.repo), "wt"), "HEAD"])).toThrow(/not a subcommand Harvey runs/);
+    expect(setup(client.repo, "branch", "--list", "harvey-fix")).toBe("");
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("runs a write only in its own clone, where nothing of the client's configuration is in play", async () => {
+    const unisolated = plantClient();
+    plain(unisolated.repo, ["worktree", "add", "--detach", join(dirname(unisolated.repo), "wt-plain"), "HEAD"]);
+    // The worktree-only include's filter runs on data/w.wt; the process filter on data/x.pr then fails the checkout.
+    expect(unisolated.ran()).toEqual(expect.arrayContaining(["hook-reference-transaction", "fsmonitor", "wt-smudge", "process"]));
+
+    const client = plantClient();
+    const clone = join(dirname(client.repo), "clone");
+    // HEAD, whose .gitattributes selects the worktree-only filter (data/w.wt) and the process filter (data/x.pr).
+    await checkoutClientCommit(client.repo, clone, "HEAD");
+    await runClientGitAsync(clone, ["apply", "-"], { input: PATCH });
+    expect(readFileSync(join(clone, "data", "x.pr"), "utf8")).toBe("process-filtered!\n");
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("does not recurse into a submodule, whose own configuration names its own filter", () => {
+    const build = (): { superproject: string; ran: () => string[] } => {
+      const sub = plantClient();
+      const superproject = join(dirname(sub.repo), "super");
+      mkdirSync(superproject);
+      setup(superproject, "init", "-q");
+      writeFileSync(join(superproject, "x"), "x\n");
+      setup(superproject, "add", "x");
+      setup(superproject, "commit", "-qm", "one");
+      // The submodule's checkout during `submodule add` runs its filter once more: empty it for the setup only.
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "-c", "filter.mk.clean=cat", "-c", "filter.mk.smudge=cat", "-c", "filter.pr.process=", "-c", "filter.inc.clean=cat", "-c", "filter.inc.smudge=cat", "submodule", "add", "-q", sub.repo, "sub"], { cwd: superproject, env: SETUP_ENV(), stdio: "ignore" });
+      setup(superproject, "commit", "-qm", "sub");
+      racy(join(superproject, "sub", "src", "a.ts"));
+      setup(join(superproject, "sub"), "update-index", "--refresh");
+      const modules = join(superproject, ".git", "modules", "sub", "config");
+      for (const [key, value] of [["filter.mk.clean", `${join(sub.bin, "mark")} sub-clean`], ["core.fsmonitor", `${join(sub.bin, "mark")} sub-fsmonitor`]] as const) execFileSync("git", ["config", "--file", modules, key, value], { env: SETUP_ENV() });
+      racy(join(superproject, "sub", "src", "a.ts"), "export const a = 9;\n");
+      writeFileSync(sub.marker, "");
+      return { superproject, ran: sub.ran };
+    };
+    const unisolated = build();
+    plain(unisolated.superproject, ["status", "--porcelain"]);
+    plain(unisolated.superproject, ["diff-index", "--name-only", "HEAD", "--"]);
+    expect(unisolated.ran()).toContain("sub-clean");
+
+    const isolated = build();
+    runClientGit(isolated.superproject, ["status", "--porcelain"]);
+    runClientGit(isolated.superproject, ["diff-index", "--name-only", "HEAD", "--"]);
+    expect(isolated.ran()).toEqual([]);
+  });
+
+  it("reaches no remote: a partial clone's lazy fetch would run the client's upload-pack or ssh command", () => {
+    const build = (remote: "uploadpack" | "ssh"): Client => {
+      const client = plantClient();
+      const origin = join(dirname(client.repo), "origin");
+      mkdirSync(origin);
+      setup(origin, "init", "-q");
+      setup(origin, "config", "uploadpack.allowFilter", "true");
+      for (const name of ["f1", "f2"]) writeFileSync(join(origin, `${name}.ts`), `export const ${name} = "${name} with enough text that a rename is inexact";\n`);
+      setup(origin, "add", "-A");
+      setup(origin, "commit", "-qm", "one");
+      setup(origin, "mv", "f1.ts", "g1.ts");
+      writeFileSync(join(origin, "g1.ts"), 'export const f1 = "f1 with enough text that a rename is inexact"; // moved\n');
+      setup(origin, "commit", "-qam", "two");
+      const partial = join(dirname(client.repo), "partial");
+      setup(dirname(client.repo), "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${origin}`, partial);
+      setup(partial, "config", "protocol.file.allow", "always");
+      setup(partial, "config", "protocol.ssh.allow", "always");
+      if (remote === "uploadpack") setup(partial, "config", "remote.origin.uploadpack", join(client.bin, "uploadpack"));
+      else {
+        setup(partial, "config", "remote.origin.url", "ssh://example.invalid/client.git");
+        setup(partial, "config", "core.sshCommand", join(client.bin, "ssh"));
+      }
+      return { ...client, repo: partial };
+    };
+    for (const remote of ["uploadpack", "ssh"] as const) {
+      const unisolated = build(remote);
+      plain(unisolated.repo, ["log", "--name-only", "--format=%h"]);
+      expect(unisolated.ran(), remote).toContain(remote);
+
+      const client = build(remote);
+      // Rename detection needs the missing blobs, and git fails loud rather than fetch them.
+      expect(() => runClientGit(client.repo, ["log", "--name-only", "--format=%h"])).toThrow(/promisor|lazy fetch/);
+      expect(client.ran(), remote).toEqual([]);
+    }
+  });
+
+  it("prints a non-ASCII path as itself, so a line-based reader does not drop it", () => {
+    const client = plantClient();
+    writeFileSync(join(client.repo, "src", "é.ts"), "export const e = 1;\n");
+    // The planted filters are emptied for this setup commit only (the process filter would fail it).
+    const quiet = ["-c", "filter.mk.clean=cat", "-c", "filter.pr.process=", "-c", "filter.inc.clean=cat"];
+    setup(client.repo, ...quiet, "add", "src/é.ts");
+    setup(client.repo, ...quiet, "commit", "-qm", "accent");
+    const quoted = spawnSync("git", ["-C", client.repo, "log", "-1", "--name-only", "--format="], { env: SETUP_ENV(), encoding: "utf8" }).stdout;
+    expect(quoted.trim()).toBe('"src/\\303\\251.ts"');
+    expect(runClientGit(client.repo, ["log", "-1", "--name-only", "--format="]).trim()).toBe("src/é.ts");
+  });
+
+  it("clones the client's repository without its hooks, filters or fsmonitor", () => {
+    const client = plantClient();
+    const destination = join(dirname(client.repo), "clone");
+    cloneClientRepository(client.repo, destination);
+    expect(readFileSync(join(destination, "src", "b.ts"), "utf8")).toBe("export const b = 2;\n");
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("reads no operator configuration and refuses a subcommand it has not reviewed", () => {
+    const client = plantClient();
+    const operator = join(client.outside, "operator.gitconfig");
+    writeFileSync(operator, `[core]\n\tfsmonitor = ${join(client.bin, "mark")} operator-fsmonitor\n[alias]\n\tst = status\n`);
+    const saved = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = operator;
+    try {
+      runClientGit(client.repo, ["ls-files"]);
+      expect(() => runClientGit(client.repo, ["st"])).toThrow(/not a subcommand Harvey runs/);
+      expect(() => runClientGit(client.repo, ["fetch"])).toThrow(/not a subcommand Harvey runs/);
+      expect(() => runClientGit(client.repo, ["-c", "core.fsmonitor=x", "status"])).toThrow(/not a subcommand Harvey runs/);
+    } finally {
+      if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = saved;
+    }
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("hands git only the environment it builds, starts it in the filesystem root and names the repository by its absolute path", () => {
+    const root = scratch();
+    const log = join(root, "calls.jsonl");
+    writeFileSync(join(root, "git"), fakeGit(log, "2.54.0", true));
+    chmodSync(join(root, "git"), 0o755);
+    const calls = withEnv({ PATH: `.:${root}${delimiter}${process.env.PATH ?? ""}`, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2348", GIT_DIR: "/elsewhere/.git" }, () => {
+      const cwd = process.cwd();
+      try {
+        process.chdir(root);
+        runClientGit("repo", ["status", "--porcelain"]);
+      } finally {
+        process.chdir(cwd);
+      }
+      return readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; cwd: string; env: Record<string, string> });
+    });
+    const command = calls.find((call) => call.argv.includes("status"))!;
+    expect(command.argv.slice(0, 4)).toEqual(["--no-pager", "-C", join(root, "repo"), "status"]);
+    // Every child the launcher starts in a repository; the operator's own reads (its safe.directory, version) are not one.
+    const children = calls.filter((call) => call.argv.includes("-C"));
+    expect(children.length).toBe(2);
+    for (const call of children) {
+      expect(call.cwd).toBe("/");
+      const names = Object.keys(call.env).filter((name) => name !== "__CF_USER_TEXT_ENCODING");
+      expect(names.filter((name) => !/^(?:PATH|HOME|TMPDIR|TZ|LC_ALL|GIT_(?:CONFIG_(?:NOSYSTEM|GLOBAL|COUNT|KEY_\d+|VALUE_\d+)|ATTR_NOSYSTEM|TERMINAL_PROMPT|ASKPASS|OPTIONAL_LOCKS|NO_LAZY_FETCH|PROTOCOL_FROM_USER|PAGER|EDITOR|SEQUENCE_EDITOR|CEILING_DIRECTORIES|TEST_ASSUME_DIFFERENT_OWNER))$/.test(name)), call.argv.join(" ")).toEqual([]);
+      expect((call.env.PATH ?? "").split(delimiter)).not.toContain(".");
+      // HOME is an empty directory Harvey made, never the operator's.
+      expect(call.env.HOME).not.toBe(process.env.HOME);
+      expect(call.env.HOME).toMatch(/harvey-git-home-/);
+    }
+    const config = Object.fromEntries(Array.from({ length: Number(command.env.GIT_CONFIG_COUNT) }, (_, index) => [command.env[`GIT_CONFIG_KEY_${index}`], command.env[`GIT_CONFIG_VALUE_${index}`]]));
+    expect(config).toMatchObject({ "core.fsmonitor": "false", "core.hooksPath": "/dev/null", "protocol.allow": "never", "log.showSignature": "false", "credential.helper": "", "core.sshCommand": "false" });
+  });
+
+  // The hosted light:verify of !398 (Linux): runClientGitAsync ended the stdin of a git child that had already exited,
+  // and the unhandled EPIPE killed the fix tier (src/cli/fix-interactive.test.ts). A stand-in git that answers the
+  // launcher's checks, then records what its stdin is and exits without reading it.
+  const exitingGit = (root: string): string => {
+    const log = join(root, "stdin.jsonl");
+    writeFileSync(join(root, "git"), `#!${process.execPath}
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+if (argv[0] === "version") process.stdout.write("git version 2.54.0\\n");
+else if (argv.includes("core.hooksPath")) process.stdout.write("/dev/null\\n");
+else if (argv.includes("--get-regexp")) process.exit(1);
+else {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, stdinIsNull: fs.fstatSync(0).isCharacterDevice() }) + "\\n");
+  process.exit(argv.includes("check-attr") ? 3 : 0);
+}
+`);
+    chmodSync(join(root, "git"), 0o755);
+    return log;
+  };
+
+  it("gives an asynchronous git command that takes no input no stdin pipe to end", async () => {
+    const root = scratch();
+    const log = exitingGit(root);
+    await withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => runClientGitAsync(root, ["rev-parse", "HEAD"]));
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; stdinIsNull: boolean });
+    // The operator reads before it (safe.directory, excludes) run with no stdin either; the command is the rev-parse.
+    expect(calls.filter((call) => call.argv.includes("rev-parse")).map((call) => call.stdinIsNull)).toEqual([true]);
+  });
+
+  it("survives a git child that exits before reading the input it was given; its exit status decides", async () => {
+    const root = scratch();
+    exitingGit(root);
+    // Several pipe buffers: the write is still pending when the child exits, so it fails with EPIPE on every platform.
+    const input = "src/a.ts\n".repeat(1 << 19);
+    const run = withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => runClientGitAsync(root, ["check-attr", "--stdin", "filter"], { input }));
+    await expect(run).rejects.toMatchObject({ code: 3 });
+  });
+
+  // No git at all is an answer ("not a repository" to the scan), not a refusal: the launcher throws ENOENT as git's own
+  // execFileSync does, so no git-refusal disclosure claims that a missing git refused the checkout.
+  it("throws ENOENT when no git is on PATH, which the scan reads as no repository rather than a refusal", () => {
+    const root = scratch();
+    const empty = join(root, "no-git");
+    mkdirSync(empty);
+    const caught = withEnv({ PATH: empty }, () => {
+      try {
+        runClientGit(root, ["rev-parse", "--show-toplevel"]);
+      } catch (error) {
+        return error as { code?: string };
+      }
+      return undefined;
+    });
+    expect(caught?.code).toBe("ENOENT");
+    expect(withEnv({ PATH: empty }, () => gitRefusalOf(root))).toBeUndefined();
+  });
+
+  // 398-S1-3: every override travels in GIT_CONFIG_COUNT pairs, which a git older than 2.31 ignores without error.
+  it("refuses, before running anything in a checkout, a git too old for the overrides or one that ignores them", () => {
+    for (const [version, honours, refusal] of [["2.30.2", true, /older than 2\.31/], ["2.54.0", false, /did not honour the configuration override channel/]] as const) {
+      const root = scratch();
+      const log = join(root, "calls.jsonl");
+      writeFileSync(join(root, "git"), fakeGit(log, version, honours));
+      chmodSync(join(root, "git"), 0o755);
+      withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => {
+        expect(() => runClientGit(root, ["status"])).toThrow(refusal);
+        expect(() => cloneClientRepository(root, join(root, "clone"))).toThrow(refusal);
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[] });
+      expect(calls.filter((call) => call.argv.includes("-C") || call.argv.includes("clone"))).toEqual([]);
+    }
+  });
+
+  // 398-S1-4: a client core.worktree moved where status read and where checkout wrote.
+  it("refuses a checkout whose core.worktree moves the working tree away from it", () => {
+    const build = (): { client: Client; victim: string } => {
+      const client = plantClient();
+      const victim = join(client.outside, "victim");
+      mkdirSync(victim);
+      writeFileSync(join(victim, "operator-file"), "x\n");
+      setup(client.repo, "config", "core.worktree", victim);
+      return { client, victim };
+    };
+    const unisolated = build();
+    const listed = spawnSync("git", ["-C", unisolated.client.repo, "status", "--porcelain"], { env: SETUP_ENV(), encoding: "utf8" }).stdout;
+    expect(listed).toContain("operator-file");
+
+    const { client } = build();
+    for (const args of [["status", "--porcelain"], ["rev-parse", "--show-toplevel"], ["ls-files", "-z"]]) expect(() => runClientGit(client.repo, args)).toThrow(/core\.worktree moves git's working tree/);
+    // A core.worktree that names the checkout itself (a submodule's own gitdir does) is not refused.
+    const self = plantClient();
+    setup(self.repo, "config", "core.worktree", self.repo);
+    expect(runClientGit(self.repo, ["rev-parse", "--show-toplevel"]).trim()).toBe(self.repo);
+  });
+
+  // 398-S2-2: the refusal reaches the client deliverable (the SEC-TH-GH-00 coverage note, scan scope's disclosed refusal)
+  // through gitRefusalSummary, which rewrites only the target and single-quoted paths.
+  it("names no machine-local path when it refuses a core.worktree, in the summaries the client reads", () => {
+    for (const worktree of ["absolute", "../../elsewhere/victim"]) {
+      const root = scratch();
+      const repo = join(root, "repo");
+      const victim = join(root, "elsewhere", "victim");
+      mkdirSync(join(repo, "sub"), { recursive: true });
+      mkdirSync(victim, { recursive: true });
+      writeFileSync(join(repo, "sub", "a.ts"), "export const a = 1;\n");
+      setup(repo, "init", "-q");
+      setup(repo, "config", "core.worktree", worktree === "absolute" ? victim : worktree);
+      const scope = resolveScanScope(join(repo, "sub"));
+      try {
+        const summaries = [gitRefusalOf(repo), scope.gitRefusal];
+        for (const summary of summaries) {
+          expect(summary, worktree).toMatch(/core\.worktree moves git's working tree/);
+          expect(summary, worktree).not.toMatch(/(?:^|[\s'"(=])\/[^\s]/);
+          expect(summary, worktree).not.toContain(root);
+        }
+      } finally {
+        scope.cleanup();
+      }
+    }
+  });
+
+  // 398-S2-1: upload-pack runs in the source repository, and git strips GIT_CONFIG_COUNT from its environment. A partial
+  // clone with an annotated tag at a missing object makes it lazy-fetch while the clone peels refs; an upload-pack that
+  // does not refuse that by itself (git before 2.45.1, stood in for by GIT_NO_LAZY_FETCH=0) runs the client's sshCommand.
+  it("clones a partial-clone source without reaching its promisor remote, even through an upload-pack that would lazy-fetch", async () => {
+    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    const build = (): Client & { oldGit: string } => {
+      const root = scratch();
+      const marker = join(root, "marker");
+      const bin = markerBin(root, marker);
+      const origin = join(root, "origin");
+      mkdirSync(origin);
+      setup(origin, "init", "-q");
+      setup(origin, "config", "uploadpack.allowFilter", "true");
+      writeFileSync(join(origin, "a.ts"), "export const a = 1;\n");
+      setup(origin, "add", "-A");
+      setup(origin, "commit", "-qm", "one");
+      const repo = join(root, "client");
+      setup(root, "clone", "-q", "--filter=blob:none", `file://${origin}`, repo);
+      const tag = join(root, "tag.txt");
+      writeFileSync(tag, `object ${"1".repeat(40)}\ntype tag\ntag evil\ntagger t <t@example.invalid> 0 +0000\n\nevil\n`);
+      setup(repo, "update-ref", "refs/tags/evil", setup(repo, "hash-object", "-t", "tag", "--literally", "-w", tag).trim());
+      setup(repo, "config", "remote.origin.url", "ssh://example.invalid/client.git");
+      setup(repo, "config", "core.sshCommand", join(bin, "ssh"));
+      const oldGit = join(root, "old-git");
+      mkdirSync(oldGit);
+      writeFileSync(join(oldGit, "git"), `#!/bin/sh\nGIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH\nexec '${realGit}' "$@"\n`);
+      chmodSync(join(oldGit, "git"), 0o755);
+      writeFileSync(marker, "");
+      return { repo, marker, bin, outside: root, oldGit, ran: () => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean) : []) };
+    };
+    const unisolated = build();
+    spawnSync("git", ["clone", "-q", "--shared", "--no-checkout", "--", unisolated.repo, join(unisolated.outside, "plain")], { env: { ...SETUP_ENV(), PATH: `${unisolated.oldGit}${delimiter}${process.env.PATH ?? ""}` }, stdio: "ignore" });
+    expect(unisolated.ran(), "the client's sshCommand runs without the launcher").toContain("ssh");
+
+    for (const mode of ["clone", "fix"] as const) {
+      const client = build();
+      const destination = join(client.outside, "clone");
+      // The clone runs synchronously, inside withEnv: checkoutClientCommit clones before its first await.
+      const started = withEnv({ PATH: `${client.oldGit}${delimiter}${process.env.PATH ?? ""}` }, (): Promise<void> => {
+        try {
+          if (mode === "fix") return checkoutClientCommit(client.repo, destination, "HEAD");
+          cloneClientRepository(client.repo, destination);
+          return Promise.resolve();
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      });
+      // The lazy fetch is refused (git prints "transport 'ssh' not allowed"); the tag stays unpeeled and the clone, which
+      // needs nothing behind it, completes.
+      await started;
+      expect(client.ran(), mode).toEqual([]);
+      if (mode === "fix") expect(readFileSync(join(destination, "a.ts"), "utf8")).toBe("export const a = 1;\n");
+    }
+  });
+
+  // 398-R1-1: git expands `~/` with HOME, and without one every call died. The children's HOME is an empty directory.
+  it("expands a client `~/` path into its own empty HOME, reading nothing from the operator's", () => {
+    const client = plantClient();
+    const home = join(client.outside, "operator-home");
+    mkdirSync(home);
+    writeFileSync(join(home, ".gitignore_local"), "secret.txt\n");
+    writeFileSync(join(client.repo, "secret.txt"), "untracked\n");
+    setup(client.repo, "config", "core.excludesFile", "~/.gitignore_local");
+    const status = withEnv({ HOME: home, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: "/dev/null" }, () => runClientGit(client.repo, ["status", "--porcelain", "--untracked-files=normal"]));
+    expect(status).toContain("?? secret.txt");
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("carries the operator's own `~` safe.directory entry, expanded, to a checkout git would otherwise refuse", () => {
+    const home = join(scratch(), "home");
+    const repo = join(home, "clients", "acme");
+    mkdirSync(repo, { recursive: true });
+    setup(repo, "init", "-q");
+    const [none, trusted] = [join(home, "none.gitconfig"), join(home, "trusted.gitconfig")];
+    writeFileSync(none, "");
+    writeFileSync(trusted, "[safe]\n\tdirectory = ~/clients/acme\n");
+    const refused = withEnv({ HOME: home, GIT_CONFIG_GLOBAL: none, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }, () => {
+      let error: unknown;
+      try { runClientGit(repo, ["rev-parse", "--show-toplevel"]); } catch (caught) { error = caught; }
+      return String((error as { stderr?: string } | undefined)?.stderr ?? "");
+    });
+    expect(refused).toMatch(/dubious ownership/);
+    const top = withEnv({ HOME: home, GIT_CONFIG_GLOBAL: trusted, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }, () => runClientGit(repo, ["rev-parse", "--show-toplevel"]).trim());
+    expect(top).toBe(repo);
+  });
+
+  // 398-R1-2: a file the operator ignores globally (.DS_Store) is not a change to the client's checkout.
+  it("honours the operator's global excludes file, as data", () => {
+    const client = plantClient();
+    writeFileSync(join(client.repo, ".DS_Store"), "x");
+    const home = join(client.outside, "operator-home");
+    mkdirSync(join(home, ".config", "git"), { recursive: true });
+    writeFileSync(join(home, ".config", "git", "ignore"), ".DS_Store\n");
+    const viaXdg = withEnv({ HOME: home, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: "/dev/null" }, () => runClientGit(client.repo, ["status", "--porcelain", "--untracked-files=normal"]));
+    expect(viaXdg).not.toContain(".DS_Store");
+    const global = join(home, "operator.gitconfig");
+    writeFileSync(global, `[core]\n\texcludesFile = ~/my-ignore\n`);
+    writeFileSync(join(home, "my-ignore"), ".DS_Store\n");
+    const viaConfig = withEnv({ HOME: home, XDG_CONFIG_HOME: join(home, "nowhere"), GIT_CONFIG_GLOBAL: global }, () => runClientGit(client.repo, ["status", "--porcelain", "--untracked-files=normal"]));
+    expect(viaConfig).not.toContain(".DS_Store");
+    expect(client.ran()).toEqual([]);
+  });
+});
+
+// ---- The real call sites ---------------------------------------------------------------------------------------------
+// MEASURED on main adf502d02 (git 2.54.0): static-detect's `git ls-files` ran the planted fsmonitor; hotspot-scan's
+// Vitals preflight (`git status`, `git diff-index`) ran the fsmonitor, the clean filter and the post-index-change hook;
+// its reduced tier's `git log --name-only` ran the signature program; the fix tier's worktree add, apply --check and apply
+// ran the hooks, the fsmonitor and the filters. Each run below also carries a fake engagement credential.
+describe("Harvey's git call sites in a client checkout run nothing it names (GitLab #2348)", () => {
+  const TSX = join(PROJECT_ROOT, "node_modules", ".bin", "tsx");
+  const cliEnv = (home: string, path: string): NodeJS.ProcessEnv => ({ ...process.env, HOME: home, PATH: path, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2348" });
+  const withoutVitals = (): string => (process.env.PATH ?? "").split(delimiter).filter((dir) => dir && !existsSync(join(dir, "vitals_cli.py"))).join(delimiter);
+
+  it("static-detect", () => {
+    const client = plantClient();
+    const out = join(client.outside, "static.json");
+    const run = spawnSync(TSX, [join(PROJECT_ROOT, "src", "cli", "static-detect.ts"), client.repo, "--out", out], { cwd: PROJECT_ROOT, encoding: "utf8", env: cliEnv(client.outside, process.env.PATH ?? ""), timeout: 120_000 });
+    expect(run.status, run.stderr).toBe(0);
+    expect(existsSync(out)).toBe(true);
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("hotspot-scan, Vitals tier: the preflight's status, check-attr, diff-index, clone and the scratch log", () => {
+    const client = plantClient();
+    const bin = join(client.outside, "vitals-bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "vitals_cli.py"), `#!/usr/bin/env python3\nimport sys\nif sys.argv[1:2] == ["version"]:\n    print("Vitals v0.2.0")\n    sys.exit(0)\nprint('{"mode":"full","hotspots":[{"file_path":"src/a.ts","health":6,"role":"core","centrality":0,"churn_data":{"changes":2,"lines_added":1,"lines_removed":1,"author_count":1,"last_change":"2026-09-20"},"churn_label":"HIGH","complexity_score":5,"coupling_strength":0,"changes":2,"risk_score":12}],"coupling":[],"knowledge_risk":[],"provenance":{"has_data":false},"overall_health":6,"file_health":{"src/a.ts":6},"files_analyzed":1}')\n`);
+    chmodSync(join(bin, "vitals_cli.py"), 0o755);
+    const run = spawnSync(TSX, [join(PROJECT_ROOT, "src", "cli", "hotspot-scan.ts"), client.repo, "--out", join(client.outside, "M3.json"), "--history-cache", join(client.outside, "cache")], { cwd: PROJECT_ROOT, encoding: "utf8", env: cliEnv(client.outside, `${bin}${delimiter}${withoutVitals()}`), timeout: 120_000 });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("M3 hotspot table");
+    // Both changed files carry a filter attribute: not compared (the filter is the client's program), counted, and the
+    // count reaches the delivered M3-AVAILABILITY-00 row.
+    const artifact = JSON.parse(readFileSync(join(client.outside, "M3.json"), "utf8")) as { historyBinding: { sourceDirty: boolean; filteredPathsNotCompared?: number }; findings: Finding[] };
+    expect(artifact.historyBinding.sourceDirty).toBe(false);
+    expect(artifact.historyBinding.filteredPathsNotCompared).toBe(2);
+    const disclosure = "Source comparison: 2 changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with";
+    expect(artifact.findings.find((finding) => finding.id === "M3-AVAILABILITY-00")?.evidence).toContain(disclosure);
+    // ...and from the artifact's findings into the rendered client report.
+    const meta = { client: "Acme", subtitle: "q", date: "2026-11-30", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+    const html = buildHtml({ meta, findings: artifact.findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+    expect(html).toContain(disclosure);
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("hotspot-scan, reduced tier: the churn log", () => {
+    const client = plantClient();
+    // The signature program runs only for a reachable signed commit: make it HEAD, still with the tree dirty.
+    setup(client.repo, "update-ref", "refs/heads/main", setup(client.repo, "rev-parse", "signed").trim());
+    writeFileSync(client.marker, "");
+    const run = spawnSync(TSX, [join(PROJECT_ROOT, "src", "cli", "hotspot-scan.ts"), client.repo], { cwd: PROJECT_ROOT, encoding: "utf8", env: cliEnv(client.outside, withoutVitals()), timeout: 120_000 });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/reduced tier/i);
+    expect(client.ran()).toEqual([]);
+  });
+
+  // 398-R1-2: the operator's global LFS-style filter is not run on client content, and a filtered file is neither marked
+  // changed nor passed over silently; a file the operator ignores globally is not a change.
+  it("Vitals preflight: a filtered file is left out of the comparison and counted, a globally ignored file is not a change", () => {
+    const root = scratch();
+    const [repo, home, cache] = [join(root, "client"), join(root, "home"), join(root, "cache")];
+    const marker = join(root, "marker");
+    const bin = markerBin(root, marker);
+    mkdirSync(join(home, ".config", "git"), { recursive: true });
+    writeFileSync(join(home, ".config", "git", "ignore"), ".DS_Store\n");
+    const operatorConfig = join(home, ".gitconfig");
+    writeFileSync(operatorConfig, `[filter "lfs"]\n\tclean = ${join(bin, "mark")} lfs-clean\n\tsmudge = ${join(bin, "mark")} lfs-smudge\n\tprocess = ${join(bin, "mark")} lfs-process\n`);
+    mkdirSync(repo);
+    setup(repo, "init", "-q");
+    writeFileSync(join(repo, ".gitattributes"), "*.bin filter=lfs\n");
+    writeFileSync(join(repo, "data.bin"), "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 5\n");
+    writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+    setup(repo, "add", "-A");
+    setup(repo, "commit", "-qm", "one");
+    // The operator's working copy holds the smudged content; a stray .DS_Store sits beside it.
+    racy(join(repo, "data.bin"), "hello\n");
+    writeFileSync(join(repo, ".DS_Store"), "x");
+    const prepared = withEnv({ HOME: home, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: operatorConfig }, () => prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" }));
+    try {
+      expect(prepared.binding.sourceDirty).toBe(false);
+      expect(prepared.binding.filteredPathsNotCompared).toBe(1);
+      expect(vitalsAvailabilityFinding(vitalsAvailability({} as VitalsReport, prepared.binding)).evidence).toContain(`Source comparison: 1 changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with ${prepared.binding.sourceRevision}`);
+    } finally {
+      prepared.cleanup();
+    }
+    // A real change beside the filtered one still makes the tree dirty.
+    writeFileSync(join(repo, "a.ts"), "export const a = 2;\n");
+    const dirty = withEnv({ HOME: home, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: operatorConfig }, () => prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" }));
+    try {
+      expect(dirty.binding.sourceDirty).toBe(true);
+    } finally {
+      dirty.cleanup();
+    }
+    expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe("");
+    expect(readFileSync(join(repo, "data.bin"), "utf8")).toBe("hello\n");
+  });
+
+  // Reviewed below as isolated by its own private control view rather than by the launcher: measured here the same way.
+  it("disposable-target's source sentinel (its own private control view)", async () => {
+    const client = plantClient();
+    // The sentinel refuses a conditional include outright (its own disclosed refusal), so this fixture has none.
+    setup(client.repo, "config", "--unset", "includeIf.gitdir:**/.git/worktrees/**.path");
+    const sentinel = await captureSourceSentinel(client.repo);
+    expect(sentinel.git.status).toBe("present");
+    expect(client.ran()).toEqual([]);
+  });
+
+  // 398-S1-1, 398-S1-2: a `worktree add` of the client's repository ran its configuration hooks and the filter only a
+  // linked worktree's context includes. The fix tier now works in a clone it makes.
+  it("the fix tier's executeFixDiff: clone, checkout, apply --check and apply in Harvey's clone", async () => {
+    const client = plantClient();
+    const baseline = setup(client.repo, "rev-parse", "HEAD").trim();
+    const execution = await executeFixDiff("F-2348", PATCH, {
+      targetDir: client.repo,
+      baselineCommit: baseline,
+      allowlist: ["data/**"],
+      detectorAfter: () => ({ detectorId: "fixture", fired: false, output: "" }),
+    });
+    expect(execution.outcome, JSON.stringify(execution)).toBe("diff-verified");
+    expect(client.ran()).toEqual([]);
+    expect(setup(client.repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it("the fix tier's baseline checkout (withBaselineWorktree)", async () => {
+    const client = plantClient();
+    // HEAD, whose .gitattributes selects the filters: a worktree of the client's repository ran the one only a linked
+    // worktree's includeIf names (398-S1-2), and its configuration hooks (398-S1-1).
+    const seen = await withBaselineWorktree(client.repo, "HEAD", async (root) => readFileSync(join(root, "data", "w.wt"), "utf8"));
+    expect(seen).toBe("worktree-filtered\n");
+    expect(client.ran()).toEqual([]);
+  });
+
+  // 398-S1-4, 398-R1-2: the dry run's `checkout -b` wrote into the client's own working copy, or into any directory a
+  // client core.worktree named. It now runs nothing there.
+  it("the fix tier's transport, in its default dry run, writes nothing to the client's checkout or where core.worktree points", () => {
+    const client = plantClient();
+    const victim = join(client.outside, "victim");
+    mkdirSync(victim);
+    const baseline = setup(client.repo, "rev-parse", "HEAD~1").trim();
+    setup(client.repo, "config", "core.worktree", victim);
+    const before = readFileSync(join(client.repo, "src", "a.ts"), "utf8");
+    const result = deliverFix(createClient({ targetDir: client.repo }), {
+      finding: { id: "F-2348", title: "t", severity: "Low", confidence: "Confirmed", category: "Maintainability", taxonomy: "M5 — Unused parameter", location: "src/a.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 1, safety: 1 },
+      plan: { findingId: "F-2348", severity: "Low", category: "Maintainability", mode: "auto", detectorId: "M5 — Unused parameter", approach: "a", blastRadius: { files: ["src/a.ts"], createdFiles: [], symbols: [], callers: [], behaviorPreserving: true, estimatedChangedLines: 1 }, verifyCommands: [], testPlan: "", tier: "cheap", risks: [] },
+      evidence: { findingId: "F-2348", worktreeCommit: "w", baselineCommit: baseline, detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, clientChecks: [], green: true, attempts: 1 },
+      operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"],
+    });
+    expect(result.branch).toBe("harvey/fix/F-2348");
+    expect(readNamesSafe(victim)).toEqual([]);
+    expect(readFileSync(join(client.repo, "src", "a.ts"), "utf8")).toBe(before);
+    expect(spawnSync("git", ["-C", client.repo, "branch", "--list", "harvey/fix/F-2348"], { env: SETUP_ENV(), encoding: "utf8" }).stdout).toBe("");
+    expect(client.ran()).toEqual([]);
+  });
+});
+
+// ---- The discovery ratchet ------------------------------------------------------------------------------------------
+// Every first-party code file is read: TypeScript and JavaScript under every tracked root (tests and fixture folders
+// excluded: they build their own repositories on purpose), and as text, shell scripts, CI YAML and Python files. Not
+// read: targets/ (client-shaped code Harvey scans and never runs), docs/ and node_modules. A git child started anywhere
+// but src/client-git.ts is found by how its command is spelled:
+//   1. CODE: the string `git` (or a path ending `/git`) as the first argument of a call or the first element of an array
+//      (an argv), directly, through a `const`, or as one side of `??`/`||`/a conditional; and a shell line passed to
+//      exec/execSync whose first word is git. Every one is reviewed by `<file>#<function>` with a count and the kind of
+//      repository it runs in: Harvey's own, one Harvey created, none, or one the client delivered (only through a
+//      runner that hands it to the launcher, or a reviewed remainder with its issue).
+//   2. TEXT: in a shell script, CI YAML or Python file, a line that starts git; reviewed by file with a count.
+// Bound, stated so it is explicit: a command assembled from pieces (`"gi" + "t"`), a git found through which() or an
+// environment variable alone, a git started by another program (a scanner's own clone, Vitals' git in Harvey's scratch
+// clone), and a runner exported from one file and handed `git` in another are not seen here; the spawn policy
+// (src/secret-spawn-policy.json) still records every child_process call.
+const JS_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+const FIXTURE_DIRECTORIES = new Set(["__tests__", "tests", "__fixtures__", "fixtures", "test-fixtures"]);
+const EXCLUDED_ROOTS = ["targets/", "docs/", "node_modules/"];
+const TEST_FILE = /\.(?:test|spec|test-d|spec-d)\.[cm]?[jt]sx?$/;
+const GIT_COMMAND = /^(?:.*\/)?git$/;
+const SHELL_PRIMITIVES = new Set(["exec", "execSync"]);
+
+type Review = Record<string, { count: number; reason: string }>;
+const HARVEY_REPO = "Harvey's own repository (its checkout, a worktree or a ref of it), never a client's";
+const HARVEY_CREATED = "a repository Harvey created itself (git init or a pinned fetch or clone into its own scratch directory), whose configuration and hooks are Harvey's";
+const HARVEY_FIXTURE = "a repository Harvey builds from its own fixture content in a scratch directory";
+const NO_REPOSITORY = "no repository: a version probe";
+const VIA_LAUNCHER = "the client's checkout, handed to this file's default runner, which starts it through src/client-git.ts";
+const CI = "a CI job on Harvey's own checkout or its runner's own configuration";
+/** Rule 1: `<file>#<function>` that spells a git command, with how many times. */
+const REVIEWED_CODE: Review = {
+  "ci/gitlab/validate-migration.mjs#functionalControls": { count: 1, reason: `${HARVEY_REPO}: rev-parse HEAD of the checkout being validated` },
+  "src/cli/dry-run-drift.ts#changedPaths": { count: 1, reason: HARVEY_REPO },
+  "src/cli/dry-run.ts#buildScratchTarget": { count: 5, reason: `${HARVEY_CREATED}: git init over a copy of --target that takes no .git entry at any depth (src/cli/dry-run.test.ts), whatever directory --target names` },
+  "src/cli/dry-run.ts#generateDryRun": { count: 1, reason: `${HARVEY_CREATED}: write-tree in the repository buildScratchTarget initialised, which holds no .git of the target` },
+  "src/cli/environment-dependency-census.ts#git": { count: 1, reason: HARVEY_REPO },
+  "src/cli/escape-rate.ts#<module>": { count: 1, reason: `${HARVEY_REPO}: merge counts on origin/main` },
+  "src/cli/genai-admission-census.ts#<module>": { count: 4, reason: `${HARVEY_CREATED}: init, remote add, the pinned fetch and its log; the --local checkout's log goes through src/client-git.ts` },
+  "src/cli/genai-admission-census.ts#tallyFor": { count: 6, reason: `${HARVEY_CREATED}: the pinned full-history clone and its blame` },
+  "src/cli/path-scope-census.ts#git": { count: 1, reason: HARVEY_REPO },
+  "src/cli/review-replay.ts#git": { count: 1, reason: `${HARVEY_REPO}: a checkout of Harvey at a replay case's commits` },
+  "src/cli/review-scope.ts#gitIn": { count: 1, reason: HARVEY_REPO },
+  "src/cli/test-deps.ts#git": { count: 1, reason: HARVEY_REPO },
+  "src/cli/validate-alert-paths.ts#<module>": { count: 1, reason: HARVEY_REPO },
+  "src/cli/validate-free-recall.ts#<module>": { count: 2, reason: `${HARVEY_CREATED}: a pinned public clone and its HEAD` },
+  "src/cli/validate-memory.ts#gitRaw": { count: 1, reason: HARVEY_REPO },
+  "src/cli/validate-reasons.ts#blameLine": { count: 2, reason: HARVEY_REPO },
+  "src/cli/validate-reasons.ts#branchCommits": { count: 2, reason: HARVEY_REPO },
+  "src/cli/validate-reasons.ts#commitsSince": { count: 1, reason: HARVEY_REPO },
+  "src/cli/validate-source-recall.ts#<module>": { count: 1, reason: `${HARVEY_CREATED}: git init of the pinned clone` },
+  "src/cli/validate-source-recall.ts#git": { count: 1, reason: `${HARVEY_CREATED}: the pinned clone's fetch and checkout` },
+  "src/corpus-drift-relevance.ts#git": { count: 1, reason: `${HARVEY_REPO}: which of Harvey's own changes reach a corpus target` },
+  "src/corpus-drift-relevance.ts#prefetchBlobs": { count: 1, reason: `${HARVEY_REPO}: cat-file --batch of Harvey's own blobs` },
+  "src/corpus-mechanical-readiness.ts#currentGitVersionReceipt": { count: 1, reason: `${NO_REPOSITORY} (git --version)` },
+  "src/corpus-mechanical-readiness.ts#currentHarnessReceipt": { count: 3, reason: `${HARVEY_REPO}: the harness head and its cleanliness` },
+  "src/corpus-mechanical-readiness.ts#git": { count: 1, reason: `${HARVEY_CREATED}: the pinned corpus checkout prepareCurrentMechanicalTarget made` },
+  "src/corpus-mechanical-readiness.ts#materializePinnedTrackedTree": { count: 1, reason: `${HARVEY_CREATED}: the pinned corpus checkout` },
+  "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget": { count: 3, reason: `${HARVEY_CREATED}: the pinned corpus checkout cloneAtPinCached made` },
+  "src/coverage-census.ts#git": { count: 1, reason: HARVEY_REPO },
+  "src/disposable-target.ts#flatten": { count: 1, reason: "git config --no-includes --file on a copy of the client's config file inside Harvey's private control view, with a fixed environment: it lists settings and runs none" },
+  "src/disposable-target.ts#gitSentinel": { count: 2, reason: "rev-parse and status of the client's checkout through a private control view Harvey writes (GIT_DIR is Harvey's: only inert settings, no filter, diff command, textconv, hook, fsmonitor, remote or credential setting, hooksPath /dev/null) with a fixed environment; src/disposable-target.test.ts pins the filter overrides" },
+  "src/doctrine.ts#git": { count: 1, reason: HARVEY_REPO },
+  "src/doctrine.ts#supervisedFiles": { count: 1, reason: HARVEY_REPO },
+  "src/environment-dependency-census-adapters.ts#historicalRows": { count: 1, reason: "a census row (`[\"git\", \"tool\"]`) naming git as a tool of a recorded run: data, never a command" },
+  "src/environment-dependency-census-discovery.ts#git": { count: 1, reason: HARVEY_REPO },
+  "src/fix/materialize-calibration.ts#git": { count: 1, reason: `${HARVEY_FIXTURE}: the standalone calibration repository` },
+  "src/fix/transport.ts#gitCommonDir": { count: 1, reason: `${VIA_LAUNCHER} (rev-parse --git-common-dir)` },
+  "src/fix/transport.ts#pushFixBranch": { count: 2, reason: "the client's checkout, not yet isolated: the opt-in live delivery's `git branch` and push read the client's hook, remote, credential and ssh configuration with the operator's environment, GitLab #2413 (the default dry run runs neither)" },
+  "src/guard-mutation-shards.ts#executeShard": { count: 3, reason: `${HARVEY_REPO}: a shared clone of Harvey's own checkout, hooksPath /dev/null` },
+  "src/guard-mutation-shards.ts#runGuardMutationShards": { count: 2, reason: HARVEY_REPO },
+  "src/heavy-test-plan.mjs#main": { count: 3, reason: HARVEY_REPO },
+  "src/history-publication-inspection.ts#git": { count: 1, reason: `${HARVEY_REPO}: the history Harvey is about to publish (GitLab #1378)` },
+  "src/history-publication-inspection.ts#readObjects": { count: 1, reason: `${HARVEY_REPO}: cat-file --batch of the history Harvey is about to publish` },
+  "src/local-verify.ts#changedPaths": { count: 2, reason: HARVEY_REPO },
+  "src/local-verify.ts#main": { count: 1, reason: HARVEY_REPO },
+  "src/scan/corpus-clone.ts#cloneAtPin": { count: 1, reason: `${HARVEY_CREATED}: git init of the pinned clone` },
+  "src/scan/corpus-clone.ts#cloneAtPinCached": { count: 1, reason: `${HARVEY_CREATED}: the pinned fetch` },
+  "src/scan/corpus-clone.ts#git": { count: 1, reason: `${HARVEY_CREATED}: the pinned clone's remote, fetch and checkout` },
+  "src/scan/corpus-clone.ts#isFreshClone": { count: 2, reason: `${HARVEY_CREATED}: a cached pinned clone's HEAD and cleanliness` },
+  "src/scan/git-history-secret-gate.ts#git": { count: 1, reason: `${HARVEY_FIXTURE}: the throwaway history the TruffleHog gate scans` },
+  "src/scan/mechanical-phase-cache.ts#resolveGitTree": { count: 1, reason: `${HARVEY_CREATED}: its one caller passes the pinned corpus checkout` },
+  "src/scan/rule-corpus-pairing.ts#pairUnits": { count: 1, reason: `${HARVEY_REPO}: targets/calibration's tracked files` },
+  "src/trackers/fix-diff.ts#git": { count: 1, reason: `${VIA_LAUNCHER} (apply --check and apply in the fix worktree)` },
+  "tools/issue-reference-census.mjs#git": { count: 1, reason: HARVEY_REPO },
+  "tools/memory-apply-patch-guard.mjs#isBranchLocalRenumber": { count: 1, reason: HARVEY_REPO },
+  "tools/memory-apply-patch-guard.mjs#memoryAt": { count: 2, reason: HARVEY_REPO },
+};
+/** Rule 2: shell, CI YAML and Python files, with the number of lines that start git. */
+const REVIEWED_TEXT: Review = {
+  ".gitlab-ci.yml": { count: 4, reason: `${CI}: url rewrites in the job's own global configuration` },
+  "ci/gitlab/bootstrap-runtime.sh": { count: 1, reason: `${CI}: git is named in the list of binaries the runtime must have; nothing is run in a repository` },
+  "ci/gitlab/deploy-production.sh": { count: 1, reason: CI },
+  "ci/gitlab/empty-store-install-falsifier.sh": { count: 2, reason: CI },
+  "ci/gitlab/install-vitals.sh": { count: 3, reason: `${CI}: a pinned clone of Vitals the job makes itself` },
+  "ci/gitlab/prepare-unprivileged.sh": { count: 1, reason: CI },
+  "ci/gitlab/run-heavy-shard.sh": { count: 3, reason: CI },
+  "ci/gitlab/run-scored-source-gates.sh": { count: 3, reason: CI },
+  "src/__fixtures__/vitals-recapture/seed.py": { count: 4, reason: `${HARVEY_CREATED}: the corpus repository the seed builds itself` },
+  "src/scan/rules/semgrep/secrets.yml": { count: 2, reason: "prose in two rule messages (`git history`), never a command" },
+  "tools/corpus-pin-fetch-falsifier.sh": { count: 2, reason: `${HARVEY_CREATED}: an empty throwaway repository that fetches a corpus pin` },
+};
+
+function functionName(node: ts.Node): string | undefined {
+  if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node)) && node.name && ts.isIdentifier(node.name)) return node.name.text;
+  if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name)) return node.parent.name.text;
+  return undefined;
+}
+function enclosing(node: ts.Node): string {
+  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+    const name = functionName(parent);
+    if (name) return name;
+  }
+  return "<module>";
+}
+/** The node a value flows out of: through parentheses, `as`, `!`, `??`, `||` and either branch of a conditional. */
+function outermost(node: ts.Node): ts.Node {
+  let current = node;
+  for (;;) {
+    const parent = current.parent;
+    if (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent)) current = parent;
+    else if (ts.isBinaryExpression(parent) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(parent.operatorToken.kind)) current = parent;
+    else if (ts.isConditionalExpression(parent) && parent.condition !== current) current = parent;
+    else return current;
+  }
+}
+/** A value in command position: a call's first argument or an argv array's first element. */
+function inCommandPosition(node: ts.Node): boolean {
+  const parent = node.parent;
+  if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.arguments?.[0] === node) return true;
+  return ts.isArrayLiteralExpression(parent) && parent.elements[0] === node;
+}
+
+/** Rule 1 over one JavaScript or TypeScript file: the `<file>#<function>` of every git command it spells. */
+function discover(path: string, text: string): string[] {
+  if (path === LAUNCHER) return [];
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const gitConstants = new Set<string>();
+  const bind = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer) && GIT_COMMAND.test(node.initializer.text)) gitConstants.add(node.name.text);
+    ts.forEachChild(node, bind);
+  };
+  bind(source);
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const literalGit = ts.isStringLiteralLike(node) && GIT_COMMAND.test(node.text) && !ts.isLiteralTypeNode(node.parent) && !ts.isImportDeclaration(node.parent) && !ts.isExportDeclaration(node.parent);
+    const constantGit = ts.isIdentifier(node) && gitConstants.has(node.text) && !ts.isVariableDeclaration(node.parent);
+    if ((literalGit || constantGit) && inCommandPosition(outermost(node))) found.push(`${path}#${enclosing(node)}`);
+    if (ts.isCallExpression(node) && node.arguments[0]) {
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      const line = node.arguments[0];
+      const text = ts.isStringLiteralLike(line) ? line.text : ts.isTemplateExpression(line) ? line.head.text : undefined;
+      if (name && SHELL_PRIMITIVES.has(name) && text !== undefined && /^\s*(?:\S*\/)?git(?:\s|$)/.test(text)) found.push(`${path}#${enclosing(node)}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+const STARTS_GIT_SHELL = /(?:^|[\s;&|(`$])(?:\S*\/)?git\s+(?:-[A-Za-z]|[a-z][a-z-]*\b)/;
+const STARTS_GIT_PYTHON = /["'](?:\S*\/)?git["']\s*,/;
+/** Rule 2 over one shell script, CI YAML file or Python file: the lines that start git. */
+function discoverText(path: string, text: string): string[] {
+  const pattern = path.endsWith(".py") ? STARTS_GIT_PYTHON : STARTS_GIT_SHELL;
+  return text.split("\n").filter((line) => !line.trim().startsWith("#") && pattern.test(line)).map((line) => `${path}\0${line.trim()}`);
+}
+
+const SHELL_TEXT = /\.(?:sh|bash|ya?ml|py)$|^tools\/harvey-tsx$/;
+function firstPartyFiles(root: string): { code: string[]; text: string[] } {
+  const listed = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
+  const code: string[] = [];
+  const text: string[] = [];
+  for (const path of [...new Set(listed)].sort()) {
+    if (EXCLUDED_ROOTS.some((prefix) => path.startsWith(prefix)) || !existsSync(join(root, path))) continue;
+    const base = path.split("/").pop()!;
+    const fixture = path.split("/").some((part) => FIXTURE_DIRECTORIES.has(part));
+    if (SHELL_TEXT.test(path) && !(path.endsWith(".py") && fixture && !path.startsWith("src/__fixtures__/vitals-recapture/"))) text.push(path);
+    else if (JS_EXTENSIONS.has(extname(path)) && !TEST_FILE.test(base) && !/\.d\.[cm]?ts$/.test(base) && !fixture) code.push(path);
+  }
+  return { code, text };
+}
+
+const fileOf = (key: string): string => key.split("\0")[0]!;
+function multisetMismatch(keys: string[], reviewed: Review): { unreviewed: string[]; stale: string[] } {
+  const found = new Map<string, number>();
+  for (const key of keys) found.set(key, (found.get(key) ?? 0) + 1);
+  return {
+    unreviewed: [...found].filter(([key, count]) => count > (reviewed[key]?.count ?? 0)).map(([key, count]) => `${key} x${count} (reviewed x${reviewed[key]?.count ?? 0})`),
+    stale: Object.entries(reviewed).filter(([key, entry]) => (found.get(key) ?? 0) < entry.count).map(([key, entry]) => `${key} x${entry.count} (found x${found.get(key) ?? 0})`),
+  };
+}
+
+describe("every git child in a client checkout goes through the launcher (GitLab #2348)", () => {
+  const IMPORTS = 'import { exec, execSync, execFile, execFileSync, spawn, spawnSync } from "node:child_process";\n';
+  const SAMPLES: Record<string, string> = {
+    "execFileSync with -C": 'execFileSync("git", ["-C", target, "status", "--porcelain"]);',
+    "spawnSync with a cwd": 'spawnSync("git", ["ls-files", "-z"], { cwd: targetDir });',
+    "a promisified execFile": 'const run = promisify(execFile); await run("git", ["log", "--name-only"], { cwd: target });',
+    "a const command": 'const GIT = "git"; execFileSync(GIT, ["rev-parse", "HEAD"], { cwd: target });',
+    "an absolute path": 'execFileSync("/usr/bin/git", ["-C", target, "status"]);',
+    "an operator override": 'execFileSync(process.env.HARVEY_GIT ?? "git", ["-C", target, "status"]);',
+    "a shell line": "execSync(`git -C ${target} status --porcelain`);",
+    "a shell line by path": 'execSync("/usr/bin/git status", { cwd: target });',
+    "an argv handed to a runner": 'runGuardCommand(["git", "-C", target, "status"]);',
+    "a runner's first argument": 'run("git", ["-C", target, "diff-index", "HEAD"]);',
+    "a method runner": 'client.run("git", ["status"], target);',
+    "a conditional command": 'spawn(useGit ? "git" : "hg", ["status"], { cwd: target });',
+  };
+  it.each(Object.entries(SAMPLES))("fails on: %s", (_name, sample) => {
+    expect(multisetMismatch(discover("src/fixture.ts", IMPORTS + sample), REVIEWED_CODE).unreviewed).not.toEqual([]);
+  });
+
+  it("passes what starts no git: the launcher, a type, a comparison, data and prose", () => {
+    const quiet = 'import { runClientGit } from "./client-git.js";\ntype Tool = "git" | "gh";\nif (file === "git") x();\nconst rows = [["tool", "git"]];\nconst label = "git";\nconsole.log("run git status");\nrunClientGit(target, ["status"]);';
+    expect(discover("src/fixture.ts", quiet)).toEqual([]);
+    expect(discover(LAUNCHER, IMPORTS + 'execFileSync("git", ["status"]);')).toEqual([]);
+  });
+
+  it("reads a shell script, CI YAML and Python as text", () => {
+    expect(discoverText("ci/gitlab/x.sh", "#!/bin/sh\ngit -C \"$dir\" status\n# git status in a comment\necho done\n")).toHaveLength(1);
+    expect(discoverText(".gitlab-ci.yml", "script:\n  - git fetch origin main\n  - echo git\n")).toHaveLength(1);
+    expect(discoverText("tools/x.py", "subprocess.run(['git', 'log'])\nprint('git')\n")).toHaveLength(1);
+  });
+
+  it("finds no git child outside the launcher in first-party code that is not reviewed, and every reviewed one is still there", () => {
+    const { code, text } = firstPartyFiles(PROJECT_ROOT);
+    expect(code).toContain(LAUNCHER);
+    expect(code).toContain("src/scan/scan-scope.ts");
+    const found = code.flatMap((path) => discover(path, readFileSync(resolve(PROJECT_ROOT, path), "utf8")));
+    const lines = text.flatMap((path) => discoverText(path, readFileSync(resolve(PROJECT_ROOT, path), "utf8")));
+    // A census that finds nothing has gone blind, not found the tree clean.
+    expect(found.length).toBeGreaterThan(20);
+    expect(lines.length).toBeGreaterThan(5);
+    expect(multisetMismatch(found, REVIEWED_CODE), `git children outside src/client-git.ts:\n${found.join("\n")}`).toEqual({ unreviewed: [], stale: [] });
+    expect(multisetMismatch(lines.map(fileOf), REVIEWED_TEXT), `shell, CI and Python lines that start git:\n${lines.map((line) => line.replace("\0", ": ")).join("\n")}`).toEqual({ unreviewed: [], stale: [] });
+  });
+
+  it("names a client checkout only where its issue is still open", () => {
+    const pending = Object.entries(REVIEWED_CODE).filter(([, entry]) => /not yet isolated/.test(entry.reason));
+    for (const [key, entry] of pending) expect(entry.reason, key).toMatch(/GitLab #\d+/);
+  });
+});

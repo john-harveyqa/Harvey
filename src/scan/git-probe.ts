@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { runClientGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { redactSecrets } from "../secret-redact.js";
 
@@ -41,7 +41,7 @@ type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "r
 export function gitRepoRootStatus(dir: string): GitRepoRootStatus {
   let top: string;
   try {
-    top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } }).trim();
+    top = runClientGit(dir, ["rev-parse", "--show-toplevel"]).trim();
   } catch (error) {
     const refusal = gitProbeRefusal(error);
     if (refusal === undefined) return { state: "not-root" };

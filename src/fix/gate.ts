@@ -19,7 +19,7 @@
 // Ticket write-back lives in src/trackers/verify-writeback.ts, keyed on the same marker
 // findings-to-tickets stamped when it filed the ticket.
 
-import { execFileSync } from "node:child_process";
+import { runClientGit } from "../client-git.js";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";
@@ -71,7 +71,7 @@ interface GateOptions extends Pick<FindingIdentityOptions, "caseSensitive"> {
 
 function targetCommit(targetDir: string): string {
   try {
-    return execFileSync("git", ["-C", targetDir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return runClientGit(targetDir, ["rev-parse", "HEAD"], { stderr: "ignore" }).trim();
   } catch {
     return "unknown (target is not a git checkout)";
   }

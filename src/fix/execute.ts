@@ -11,12 +11,11 @@
 // touched, and src/trackers/fix-diff.ts verifySuggestedFix owns apply/effect/revert. The rails run
 // BEFORE a worktree exists, so a denylisted or oversized diff never reaches git at all.
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join } from "node:path";
+import { checkoutClientCommit, runClientGitAsync } from "../client-git.js";
 import { verifySuggestedFix } from "../trackers/fix-diff.js";
 import { blastRadiusOf, checkBlastRadius, parseDiffFacts, type DiffCap } from "./rails.js";
 import type { DetectorRun, VerificationEvidence } from "./verify.js";
@@ -66,13 +65,10 @@ interface ExecuteOptions {
   evidence?: (worktreeDir: string, detectorAfter: DetectorRun) => VerificationEvidence | Promise<VerificationEvidence>;
 }
 
-const execFileAsync = promisify(execFile);
-
-// stderr is piped, not inherited: the client repo's git chatter ("Preparing worktree…", a failed
-// rev-parse) is this module's control flow, not the operator's report.
+// stderr is piped, not inherited: the client repo's git chatter (a failed rev-parse) is this module's
+// control flow, not the operator's report. GitLab #2348: only reads run in the client's repository.
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  return stdout.trim();
+  return (await runClientGitAsync(cwd, args)).trim();
 }
 
 async function gitCommonDir(dir: string): Promise<string> {
@@ -90,7 +86,7 @@ async function assertNotHarveyItself(targetDir: string): Promise<void> {
   }
 }
 
-// #1464: async end to end. Every child process this reaches — the git worktree calls here,
+// #1464: async end to end. Every child process this reaches — the git checkout here (its clone is synchronous),
 // verifySuggestedFix's `git apply`, and the client's own suite under the evidence hook — is now
 // spawned rather than spawnSync'd, so an independent fix running in another slot makes progress
 // while this one waits on the OS. The detector-after hook is awaited too, so a resolver that is
@@ -129,9 +125,12 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
     return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in ${opts.targetDir}` };
   }
 
+  // GitLab #2348: a clone Harvey makes, not a worktree of the client's repository. A `worktree add` there ran the
+  // hooks (file and configuration ones) and filters the client's configuration names, including configuration only a
+  // linked worktree's context includes; a clone copies none of it, and nothing is written into the client's repository.
   const worktree = mkdtempSync(join(tmpdir(), "harvey-fix-"));
   try {
-    await git(opts.targetDir, ["worktree", "add", "--detach", worktree, opts.baselineCommit]);
+    await checkoutClientCommit(opts.targetDir, worktree, opts.baselineCommit);
     const result = await verifySuggestedFix(diff, { targetDir: worktree, effectCommand: opts.effectCommand });
     if (!result.verified) return { ...base, outcome: "verify-failed", verification: result.detail };
     // Detector-after (§2.3): verifySuggestedFix only `git apply --check`s, so the worktree is still at
@@ -151,34 +150,11 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
       ...(evidence ? { evidence } : {}),
     };
   } finally {
-    await disposeWorktree(opts.targetDir, worktree);
+    // The clone is Harvey's own directory: removing it touches nothing of the client's repository.
+    rmSync(worktree, { recursive: true, force: true });
   }
 }
 
-function applyDiff(worktree: string, diff: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = execFile("git", ["-C", worktree, "apply", "-"], { encoding: "utf8" }, (err) => (err ? reject(err) : resolve()));
-    child.stdin?.end(diff);
-  });
-}
-
-// #1464 — a hazard this async conversion CREATED, recorded here because it is real and unproven
-// either way. `worktree add` above and the `prune` below both mutate the shared `.git` of the
-// CLIENT checkout (`targetDir`), which every concurrent worker shares. While runCommand was
-// spawnSync the event loop was blocked for each verify, so two workers never reached these lines at
-// the same instant and git's own index locking was never exercised; with the async runner and §4's
-// maxClientChecks semaphore admitting several workers at once, they genuinely overlap — one
-// worker's `prune` can run while a sibling is mid-`add`. Status: MEASURED green on macOS and on
-// Linux CI at the concurrency this pipeline runs today, and no test forces contention, so the
-// overlap is disclosed rather than demonstrated safe. If a `.git/worktrees` lock error ever surfaces
-// here, this is the seam.
-async function disposeWorktree(targetDir: string, worktree: string): Promise<void> {
-  try {
-    await git(targetDir, ["worktree", "remove", "--force", worktree]);
-  } catch {
-    // `worktree add` may have failed before registering the path; the rm + prune below still
-    // clean up, and swallowing here keeps the original failure as the thrown error.
-  }
-  rmSync(worktree, { recursive: true, force: true });
-  await git(targetDir, ["worktree", "prune"]);
+async function applyDiff(worktree: string, diff: string): Promise<void> {
+  await runClientGitAsync(worktree, ["apply", "-"], { input: diff });
 }

@@ -5,12 +5,11 @@
 // VerificationEvidence whose `green` is DECIDED by computeGreen — no caller asserts it. Paired with the
 // detector re-run (§2.3, src/fix/detector-rerun.ts): green needs both halves.
 
-import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { checkoutClientCommit } from "../client-git.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { parse } from "yaml";
 import {
   computeGreen,
@@ -32,8 +31,6 @@ export interface DiscoveredCommand {
 }
 
 type Runner = (command: string, cwd: string) => Promise<CommandRun>;
-
-const execFileAsync = promisify(execFile);
 
 function readScripts(dir: string): Record<string, string> | undefined {
   const p = join(dir, "package.json");
@@ -250,24 +247,19 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
   }
 }
 
-// Run `fn` against a disposable worktree of `targetDir` pinned at `commit` — the §2.1 step-3 baseline
+// Run `fn` against a disposable checkout of `targetDir` pinned at `commit` — the §2.1 step-3 baseline
 // root. It is a real checkout of the pinned commit, never the operator's working tree, so a dirty or
-// moved-on client checkout never leaks into the baseline the fix is measured against.
+// moved-on client checkout never leaks into the baseline the fix is measured against. GitLab #2348: it is
+// a clone Harvey makes (checkoutClientCommit), not a worktree of the client's repository, so none of the
+// hooks, filters or includes of the client's configuration run and nothing is written into its repository.
 export async function withBaselineWorktree<T>(targetDir: string, commit: string, fn: (root: string) => Promise<T>): Promise<T> {
-  const git = (args: string[]) => execFileAsync("git", ["-C", targetDir, ...args], { encoding: "utf8" });
   const root = mkdtempSync(join(tmpdir(), "harvey-baseline-"));
   try {
-    await git(["worktree", "add", "--detach", root, commit]);
+    await checkoutClientCommit(targetDir, root, commit);
     linkNodeModules(targetDir, root);
     return await fn(root);
   } finally {
-    try {
-      await git(["worktree", "remove", "--force", root]);
-    } catch {
-      // `worktree add` may have failed before registering the path; the rm + prune still clean up.
-    }
     rmSync(root, { recursive: true, force: true });
-    await git(["worktree", "prune"]);
   }
 }
 

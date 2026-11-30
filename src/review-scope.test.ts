@@ -348,7 +348,9 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     ["src/cli/validate-acceptance.ts", '"issue", "view", String(issue), ...where,', (l: string) => l.replace("...where,", '...where, process.env.GITLAB_HOST ?? "",')],
     ["src/history-publication-inspection.ts", "const env = { PATH: process.env.PATH", (l: string) => l.replace("const env = { PATH:", "const env = { ...process.env, PATH:")],
     ["src/history-publication-inspection.ts", 'version = (await run(pin.path, ["version"]', (l: string) => l.replace('["version"]', '["version", dir]')],
-    ["src/fix/execute.ts", 'await execFileAsync("git", ["-C", cwd, ...args]', (l: string) => l.replace("...args]", '...args, process.env.GIT_DIR ?? ""]')],
+    // The fix tier's git argv: since GitLab #2348 execute.ts hands it to src/client-git.ts (an input of the launcher's
+    // policy rows) instead of spawning git itself, so the repro now slips the variable into that call's arguments.
+    ["src/fix/execute.ts", "return (await runClientGitAsync(cwd, args)).trim();", (l: string) => l.replace("cwd, args)", 'cwd, [...args, process.env.GIT_DIR ?? ""])')],
   ])("keeps the !246 review's repro in %s High, with and without a policy re-stamp", (path, find, replace) => {
     expect(POLICY.has(path), path).toBe(true);
     const edit = lineEdit(path, find, replace);
