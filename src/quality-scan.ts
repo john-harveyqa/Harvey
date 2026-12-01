@@ -71,8 +71,8 @@ export interface JscpdReport {
   };
   duplicates: JscpdDuplicate[];
   /**
-   * GitLab #2446: the files of the target whose path names a credential and whose format jscpd reads, outside build and
-   * dependency folders, whether or not jscpd compared them (runJscpd). Absent from a report built by hand.
+   * GitLab #2446: the credential-named files jscpd was asked to consider (its ignore rules, pattern and format step applied),
+   * whether or not it compared them (runJscpd). Absent from a report built by hand.
    */
   credentialFilesInTarget?: readonly string[];
 }
@@ -444,7 +444,7 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   // 404-R3-1: every clone of the report is given, and only the significant ones are quoted in a finding. A clone under
   // the floor still says which files hold the same text, and a value hidden for one copy is hidden for all of them.
   // GitLab #2446: a clone can name only a file jscpd compared; a credential-named file of the target that it did not compare
-  // (over its line or size limit, or left out by an ignore rule) is read for its values instead. A report that says neither gives no such file.
+  // (over its line or size limit) is read for its values instead. A report that says neither gives no such file.
   const unprefixed = (name: string): string => name.replace(/^\.\//, "");
   const compared = report.statistics.formats === undefined ? undefined
     : new Set(Object.values(report.statistics.formats).flatMap((format) => Object.keys(format.sources ?? {}).map(unprefixed)));

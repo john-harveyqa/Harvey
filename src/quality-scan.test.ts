@@ -1280,24 +1280,19 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(evidenceOf([...ordinary, ["ui/auth-form.tsx", `// form\n${keys}`]])).toEqual(without);
       });
 
-      // 409-S2-2 (operator ruling 2026-12-01): a file an ignore rule left out is read too, except under build and dependency folders.
-      it.each<[string, Array<[string, string]>, string]>([
-        ["gitignored config/secrets.json", [[".gitignore", "config/"], ["config/secrets.json", jsonKeys]], "ts"],
-        ["gitignored config/secrets.ts", [[".gitignore", "config/"], ["config/secrets.ts", keys]], "ts"],
-        ["client-ignored config/secrets.ts", [[".jscpd.json", JSON.stringify({ ignore: ["config/**"] })], ["config/secrets.ts", keys]], "ts"],
-      ])("hides the values two tracked copies share when %s holds them", (_what, hidden, ext) => {
-        const ordinary: Array<[string, string]> = [[`lib/a.${ext}`, `// one\nexport const lead = 1;\n${keys}`], [`lib/b.${ext}`, `// two\n${keys}`]];
-        const { report, runs } = bothOrders([...hidden, ...ordinary]);
-        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER) && dup.lines >= 10)).toBe(true);
-        for (const findings of runs) expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
-        expectNoValue(runs);
-      });
-      it("still leaves a build folder alone at any depth", () => {
-        const ordinary: Array<[string, string]> = [[".gitignore", "packages/*/build/"], ["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+      // Operator ruling 2026-12-01 (GitLab #2455): a file an ignore rule kept from jscpd is not read, so these leave the quote of
+      // an ordinary clone as written. Defect probes 409-R3-1: a test file the client's jscpd config ignores, and a gitignored
+      // tool sandbox that copies the project.
+      it.each<[string, Array<[string, string]>]>([
+        ["a credential-named test file the client's jscpd ignore leaves out", [[".jscpd.json", JSON.stringify({ ignore: ["**/*.test.ts"] })], ["lib/auth.test.ts", `${keys}\n${LINES}`]]],
+        ["a gitignored .stryker-tmp copy of the project", [[".gitignore", ".stryker-tmp/"], [".stryker-tmp/sandbox-1/lib/auth.ts", `${keys}\n${LINES}`]]],
+      ])("leaves the quote of the ordinary clone as written when %s holds the same strings", (_what, excluded) => {
+        const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
         const evidenceOf = (files: Array<[string, string]>): string[] =>
           scannedAt(files, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))).map((finding) => finding.evidence));
-        const without = evidenceOf(ordinary);
-        expect(evidenceOf([...ordinary, ["packages/web/build/auth.ts", `${keys}\n${LINES}`]])).toEqual(without);
+        const without = evidenceOf([...excluded.filter(([name]) => name.startsWith(".")), ...ordinary]);
+        expect(without.some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
+        expect(evidenceOf([...excluded, ...ordinary])).toEqual(without);
       });
 
       // 409-S2-1: a value is matched by what it decodes to, and a number by its spelling.
@@ -1318,6 +1313,43 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
           for (const clone of clonesOf(findings)) expect(clone.evidence).not.toMatch(/98765432109876543210|4821\.50|-----BEGIN/);
         }
+        expectNoValue(runs);
+      });
+
+      // 409-R3-2 and 409-S2-1: raw and verbatim literals of the other lexed languages, and a negative JSON number. A skipped JSON
+      // file holds the value and two ordinary files of the language copy it as that language writes it.
+      const goValue = String.raw`Zq9\dQm7vRt9xK2zzw`, plainValue = "Qm7vRt9xK9zzw";
+      const langBlock = (ext: string, literal: string, tag: string): string => {
+        const rows = (make: (i: number, lit: string) => string): string => Array.from({ length: 14 }, (_, i) => make(i, i === 3 ? literal : `"y${i}"`)).join("\n");
+        switch (ext) {
+          case "go": return `package p\n// ${tag}\nfunc F${tag}() []string {\n${rows((i, l) => `\tx${i} := call("${i}", ${l}, ${i})`)}\n\treturn nil\n}\n`;
+          case "kt": return `// ${tag}\nfun f${tag}() {\n${rows((i, l) => `    val x${i} = call("${i}", ${l}, ${i})`)}\n}\n`;
+          case "cs": return `// ${tag}\nclass C${tag} { void F() {\n${rows((i, l) => `    var x${i} = Call("${i}", ${l}, ${i});`)}\n} }\n`;
+          case "rs": return `// ${tag}\nfn f${tag}() {\n${rows((i, l) => `    let x${i} = call("${i}", ${l}, ${i});`)}\n}\n`;
+          default: return `// ${tag}\nvoid f${tag}() {\n${rows((i, l) => `    auto x${i} = call("${i}", ${l}, ${i});`)}\n}\n`;
+        }
+      };
+      it.each<[string, string, string, string]>([
+        ["a Go backtick string", "go", goValue, "`" + goValue + "`"],
+        ["a Kotlin triple-quoted string", "kt", goValue, `"""${goValue}"""`],
+        ["a C# verbatim string", "cs", plainValue, `@"${plainValue}"`],
+        ["a Rust raw string", "rs", plainValue, `r#"${plainValue}"#`],
+        ["a C++ raw string", "cpp", plainValue, `R"(${plainValue})"`],
+      ])("hides the values two ordinary copies share when a skipped JSON file holds %s's value", (_what, ext, value, literal) => {
+        const json = JSON.stringify({ p: value, pad: "x".repeat(110_000) });
+        const { report, runs } = bothOrders([["secrets/credentials.json", json], [`a.${ext}`, langBlock(ext, literal, "a")], [`b.${ext}`, langBlock(ext, literal, "b")]]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes("Qm7vRt9xK"))).toBe(true);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).not.toContain("Qm7vRt9xK");
+        }
+      });
+      it("hides the values two ordinary .ts copies share when a skipped JSON file holds a negative number", () => {
+        const line = "export const n = -7391842;";
+        const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${copiedWith(line)}`], ["lib/b.ts", `// two\n${copiedWith(line)}`]];
+        const { report, runs } = bothOrders([["config/secrets.json", padded('"n": -7391842')], ...ordinary]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER))).toBe(true);
+        for (const findings of runs) for (const clone of clonesOf(findings)) expect(clone.evidence).not.toContain("7391842");
         expectNoValue(runs);
       });
 
