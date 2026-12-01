@@ -1603,6 +1603,20 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
     // A token gets its number in the file that holds it, so every number given since `before` is this file's.
     if (credentialName(name)) for (let id = before; id < ids.next; id++) { meter.steps++; ids.pathed.push(id); }
   }
+  // 404-S3-1: a credential-path file that was not read through (a syntax error, too large, nested too deep) numbers no
+  // token, so the copy in the other file of its clone carries the mark, and sameLiterals takes it to every copy matched
+  // to that one. Only then: where both files were read the copies are matched (below), and a second copy's tokens run
+  // on past where it ends, as its own end is not known, so here its mark can reach past the copy and hide more.
+  // MEASURED by the review through real jscpd at 14a051eaa: 12 lines in `zz/secrets.ts` above a syntax error, and in
+  // `lib/b.ts` under a preamble spread over 25 lines, gave `lib/a.ts:2-14 <-> lib/b.ts:2-13`, whose values printed.
+  for (const index of planned) {
+    const copies = [firsts[index], seconds[index]];
+    if (byPath[index] !== 1 || copies.every((copy) => typeof copy === "object")) continue;
+    for (const copy of copies) {
+      if (typeof copy !== "object") continue;
+      for (let t = 4; t < copy.length; t += STRIDE) { meter.steps++; if (copy[t]! >= 0) ids.pathed.push(copy[t]!); }
+    }
+  }
   const withheld = (why: Withheld): CloneQuote => ({ withheld: why, named: -1, headless: -1 });
   const same = disjointSets(ids.next);
   const quoted: Array<[clone: number, copy: Int32Array]> = [];

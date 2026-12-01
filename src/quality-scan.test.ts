@@ -1157,6 +1157,28 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       const alone = scannedAt(ordinary, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))));
       expect(alone.some((finding) => finding.evidence.includes(`export const k0 = "${MARKER}0";`))).toBe(true);
     });
+
+    // 404-S3-1, round 4 at 14a051eaa: a secrets file that is not read through (here a syntax error below the copy) gives
+    // no tokens to mark, so the clone between the two ordinary files, which jscpd ends 25 lines short, printed.
+    it.each(["ts", "js"])("hides the clone between two ordinary .%s files when the file whose path names a credential has a syntax error", (extension) => {
+      const secrets = `zz/secrets.${extension}`, spreadAt = `lib/b.${extension}`, compactAt = `lib/a.${extension}`;
+      const ordinary: Array<[string, string]> = [[spreadAt, `// k\n${spread}\n${keys}`], [compactAt, `// p\n${compact}\n${keys}`]];
+      const { report, runs } = bothOrders([[secrets, `// keys\n${keys}\nexport const = ;\n`], ...ordinary]);
+      const location = (dup: JscpdDuplicate): string => `${dup.firstFile.name}:${dup.firstFile.start}-${dup.firstFile.end} ↔ ${dup.secondFile.name}:${dup.secondFile.start}-${dup.secondFile.end}`;
+      const direct = report.duplicates.find((dup) => names(dup).includes(secrets));
+      const between = report.duplicates.find((dup) => !names(dup).includes(secrets) && dup.fragment.includes(MARKER));
+      expect(direct, "a clone that names the secrets file").toBeDefined();
+      expect(between, "a clone between the two ordinary files").toBeDefined();
+      // The layout that printed: no line jscpd gives the clone between the two files meets the one that names secrets.
+      const spreadSide = (dup: JscpdDuplicate) => (dup.firstFile.name === spreadAt ? dup.firstFile : dup.secondFile);
+      expect(spreadSide(between!).end).toBeLessThan(spreadSide(direct!).start);
+      for (const findings of runs) {
+        const clones = clonesOf(findings);
+        expect(clones.find((clone) => clone.location === location(direct!))!.evidence).toMatch(/^The cloned text is not quoted.*has a syntax error/);
+        expect(clones.find((clone) => clone.location === location(between!))!.evidence.endsWith(NOTE_PATH_SHARED)).toBe(true);
+      }
+      expectNoValue(runs);
+    });
   });
 });
 
