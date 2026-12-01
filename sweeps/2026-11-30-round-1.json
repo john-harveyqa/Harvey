@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "source": {
-    "file": "/Users/johnharvieux/ClaudeCodeProjects/Harvey/issue-sweep-ledger.json",
-    "sha256": "673808077f6af023fdbe167f1602ef2366a9e500390042a6d73292561e6639cd",
-    "bytes": 186710
+    "file": "/Users/johnharvieux/.codex/issue-backups/gitlab.com/harvieux-enterprises-group/Harvey/sweep-ledgers/2026-11-30-issue-sweep-ledger-wrap-up.json",
+    "sha256": "27f4932c9aeff58488d89977fbaeea46bdd88511ec175d244a03b396b6cb9a93",
+    "bytes": 191651
   },
-  "generatedAt": "2026-11-30",
+  "generatedAt": "2026-12-01",
   "phase": "wrap-up",
   "round": 1,
   "approval": {
@@ -17,7 +17,7 @@
   },
   "counts": {
     "closed": 49,
-    "filed": 120,
+    "filed": 122,
     "batches": 102,
     "instructionUpdates": 4
   },
@@ -192,7 +192,9 @@
     2420,
     2421,
     2422,
-    2423
+    2423,
+    2424,
+    2425
   ],
   "instructionUpdates": [
     {
