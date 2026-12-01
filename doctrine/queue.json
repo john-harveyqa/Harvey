@@ -2824,5 +2824,21 @@
     "approvedAt": "2026-11-29",
     "appliedAt": "2026-11-29",
     "appliedHash": "c923326e9c802aa2eb0b2fc2eafc9ce780767166d12b1aa55df0d4bd2d36246f"
+  },
+  {
+    "id": "DD-0180",
+    "file": "CLAUDE.md",
+    "anchor": "Git commands in a client checkout (GitLab #2348), children that run client code by design (GitLab #2350) and children started by name through a relative or empty PATH entry (GitLab #2353) are not yet isolated the same way.",
+    "recommended": "Git commands Harvey's own code runs in a client checkout go through `src/client-git.ts` (GitLab #2348); `src/client-git.test.ts` fails on one started any other way. The fix tier's opt-in push and `gh` (GitLab #2413), git started by a scanner rooted at a client checkout (GitLab #2422), a clone on a git older than 2.45.1 (GitLab #2421), children that run client code by design (GitLab #2350) and children started by name through a relative or empty PATH entry (GitLab #2353) are not yet isolated the same way.",
+    "claim": "Git in a client checkout is isolated through src/client-git.ts since !398 (dcaa762f0); remainders are #2413, #2422, #2421",
+    "provenance": "MEASURED 2026-11-30: !398 merged; src/client-git.test.ts ratchet passed in hosted job 18508185880; acceptance verdict review-398/verdict-acceptance-r2.json",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-30",
+    "status": "applied",
+    "approvedWording": "Git commands Harvey's own code runs in a client checkout go through `src/client-git.ts` (GitLab #2348); `src/client-git.test.ts` fails on one started any other way. The fix tier's opt-in push and `gh` (GitLab #2413), git started by a scanner rooted at a client checkout (GitLab #2422), a clone on a git older than 2.45.1 (GitLab #2421), children that run client code by design (GitLab #2350) and children started by name through a relative or empty PATH entry (GitLab #2353) are not yet isolated the same way.",
+    "approvedBy": "operator (2026-11-30, AskUserQuestion: Approve as written)",
+    "approvedAt": "2026-11-30",
+    "appliedAt": "2026-11-30",
+    "appliedHash": "1ce4edf5529d24e3cd9b733bc8873f1332d2be3b943ee8fa27e9802a224a987d"
   }
 ]
