@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
-import { isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
+import { CLONE_FILE_LIMIT } from "../clone-evidence.js";
+import { cloneSourceIn, isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -1228,5 +1229,69 @@ describe("the M4 measure reads only the target's own ignore rules (#2315)", () =
     }
     expect(reason).toBe(`the project's ${file} is not a regular file inside the scanned folder, so the duplication pass was not run; replace it with a regular file or remove it`);
     expect(existsSync(join(root, "started"))).toBe(false);
+  });
+});
+
+// GitLab #2400: a clone's quoted text is judged on what its two files show, and those files are read here. The reader
+// answers for a regular file inside the target and for nothing else; whatever it does not answer for leaves the clone's
+// text to be judged alone, as it was before any file was read.
+describe("cloneSourceIn reads a clone's files inside the target only (GitLab #2400)", () => {
+  const SECRET_OUTSIDE = "operator-only text";
+  function scene(): { root: string; target: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-clone-source-")));
+    dirs.push(root);
+    const dir = join(root, "target");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(root, "outside.ts"), `export const note = "${SECRET_OUTSIDE}";\n`);
+    return { root, target: dir };
+  }
+
+  it("returns a file's text by the name jscpd reports, relative to the target", () => {
+    const { target: dir } = scene();
+    const read = cloneSourceIn(dir);
+    expect(read("src/a.ts")).toEqual({ text: "export const a = 1;\n" });
+    expect(read("./src/../src/a.ts")).toEqual({ text: "export const a = 1;\n" });
+    // A link that stays inside the target is the file it names.
+    symlinkSync(join(dir, "src", "a.ts"), join(dir, "src", "alias.ts"));
+    expect(read("src/alias.ts")).toEqual({ text: "export const a = 1;\n" });
+  });
+
+  it("answers for nothing outside the target: a name that leaves it, an absolute path, a link out, a link to a link out", () => {
+    const { root, target: dir } = scene();
+    const read = cloneSourceIn(dir);
+    expect(readFileSync(join(root, "outside.ts"), "utf8")).toContain(SECRET_OUTSIDE);
+    expect(read("../outside.ts")).toBeUndefined();
+    expect(read(join(root, "outside.ts"))).toBeUndefined();
+    symlinkSync(join(root, "outside.ts"), join(dir, "src", "out.ts"));
+    expect(read("src/out.ts")).toBeUndefined();
+    symlinkSync(join(dir, "src", "out.ts"), join(dir, "src", "hop.ts"));
+    expect(read("src/hop.ts")).toBeUndefined();
+    // A linked folder that leads out.
+    symlinkSync(root, join(dir, "up"));
+    expect(read("up/outside.ts")).toBeUndefined();
+  });
+
+  it("answers for nothing that is not a readable regular file: a missing file, a folder, a dangling link, a FIFO", () => {
+    const { target: dir } = scene();
+    const read = cloneSourceIn(dir);
+    expect(read("src/missing.ts")).toBeUndefined();
+    expect(read("src")).toBeUndefined();
+    symlinkSync(join(dir, "src", "nowhere.ts"), join(dir, "src", "dangling.ts"));
+    expect(read("src/dangling.ts")).toBeUndefined();
+    const made = spawnSync("mkfifo", [join(dir, "src", "pipe.ts")]);
+    expect(made.status).toBe(0);
+    // Opened without blocking: a FIFO with no writer returns at once instead of hanging the scan.
+    expect(read("src/pipe.ts")).toBeUndefined();
+  });
+
+  it("reports a file over the size limit as too large, and reads one at the limit", () => {
+    const { target: dir } = scene();
+    const read = cloneSourceIn(dir);
+    writeFileSync(join(dir, "src", "edge.ts"), "x".repeat(CLONE_FILE_LIMIT));
+    writeFileSync(join(dir, "src", "over.ts"), "x".repeat(CLONE_FILE_LIMIT + 1));
+    const edge = read("src/edge.ts");
+    expect(edge !== undefined && "text" in edge && edge.text.length).toBe(CLONE_FILE_LIMIT);
+    expect(read("src/over.ts")).toEqual({ tooLarge: true });
   });
 });

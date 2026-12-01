@@ -277,6 +277,9 @@ function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: r
     const { percentage, duplicatedLines, totalLines } = duplicationSummary(report);
     return {
       duplication: { percentage, duplicatedLines, totalLines },
+      // No file reader (GitLab #2400): the scorecard shows a clone's title and location (rollupExamples) and never its
+      // quoted text, so reading every cloned file here would buy nothing. Before this scan shows a clone's evidence
+      // anywhere, pass cloneSourceIn(dir) as quality-scan does: without it a quote judges the copied text alone.
       duplicationFindings: jscpdToFindings(report),
       duplicationSettingsNotApplied: report.settingsNotApplied,
     };

@@ -1,5 +1,9 @@
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { cloneEvidence, quoteCodeClone, readCodeClone } from "./clone-evidence.js";
+import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource } from "./clone-evidence.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
 // GitLab #2330, the quoted text of an M4 code clone (383-S3-1, 383-R4-1). Every row goes through jscpdToFindings, the
@@ -19,10 +23,12 @@ function findingOf(format: string, fragment: string): string {
   return finding!.evidence;
 }
 
-// GitLab #2330, ruling 5: a finding no longer quotes the JavaScript family (javascript, jsx, tsx, typescript), and the
-// rule that reads those formats is kept for GitLab #2400. The rows below that name one of them therefore read what the
-// RULE answers (readCodeClone, composed into evidence by cloneEvidence exactly as a finding composes it), not what a
-// finding shows; the tests on findingOf say what a finding shows. Every other format goes through the finding.
+// GitLab #2330, ruling 5: a finding does not quote the JavaScript family (javascript, jsx, tsx, typescript) from the
+// copied text alone. Since GitLab #2400 it quotes them from the clone's two files, read by TypeScript's parser (the
+// rows from "the two files a clone names" on); readCodeClone's own reading of the four is reached by no finding. The
+// rows below that name one of them therefore read what that RULE answers (readCodeClone, composed into evidence by
+// cloneEvidence exactly as a finding composes it), not what a finding shows; the tests on findingOf say what a finding
+// shows without its files. Every other format goes through the finding.
 const KEPT_FOR_2400 = new Set(["javascript", "jsx", "tsx", "typescript"]);
 function evidenceOf(format: string, fragment: string): string {
   if (!KEPT_FOR_2400.has(format)) return findingOf(format, fragment);
@@ -100,7 +106,13 @@ const AUTH_FLOW_CORPUS: ReadonlyArray<readonly [format: string, fragment: string
 // default, `||` / `??` / ternary / elvis defaults, templates and interpolation, triple-quoted, raw and verbatim strings,
 // a number) x layouts (same line, value on the next line, keyless start, property, argument, function or getter body,
 // class member, comment) x ten formats of six language families.
-interface GridCase { id: string; format: string; fragment: string; value: string; neighbourKept: boolean; /** The copy starts inside an interpolation: its quote is withheld. */ inside: boolean }
+interface GridCase {
+  id: string; format: string; fragment: string; value: string; neighbourKept: boolean;
+  /** The copy starts inside an interpolation: its quote is withheld. */
+  inside: boolean;
+  /** GitLab #2400: what a file holds before and after the copy where the copy is not a whole file (a keyless start, a start inside a string). */
+  above: string; below: string;
+}
 
 const camel = ["signingKey", "apiToken", "clientSecret", "dbPassword", "privateKey", "authHeader"];
 const snake = ["signing_key", "api_token", "client_secret", "db_password", "private_key", "auth_header"];
@@ -314,14 +326,21 @@ const INSIDE_A_STRING: Record<string, [string, string]> = {
   typescript: ["`;", "const tail = `"], tsx: ["`;", "const tail = `"], python: ['"""', 'tail = f"""'], kotlin: ['"""', 'val tail = """'],
   csharp: ['\n""";', 'var tail = $"""'],
 };
+// GitLab #2400, the same copies in their files: how the string each starts inside opens above it (up to the token that
+// differs), and how the string it ends inside closes below it.
+const INTERPOLATION_HEADS: Record<string, string> = { ")": "f(a", "]": "a[i", ".base": "a", host: "", "+ host": "a " };
+const AROUND_A_STRING: Record<string, [string, string]> = {
+  typescript: ["const hook = `https://x.example/${", "`;\n"], tsx: ["const hook = `https://x.example/${", "`;\n"], python: ['hook = f"""https://x.example/{', '"""\n'],
+  kotlin: ['val hook = """https://x.example/${', '"""\n'], csharp: ['var hook = $"""\nhttps://x.example/{', '\n""";\n'],
+};
 
 /** Every case of the grid: names x value shapes x layouts, per language. Each value is made up and unique to its case. */
 function gridCases(): GridCase[] {
   const cases: GridCase[] = [];
   let serial = 0;
   for (const lang of LANGS) {
-    const add = (label: string, body: string, value: string, neighbourKept = lang.neighbourKept): void => {
-      cases.push({ id: `${lang.format}/${label}`, format: lang.format, fragment: `${body}\n${lang.neighbour}`, value, neighbourKept, inside: false });
+    const add = (label: string, body: string, value: string, neighbourKept = lang.neighbourKept, above = ""): void => {
+      cases.push({ id: `${lang.format}/${label}`, format: lang.format, fragment: `${body}\n${lang.neighbour}`, value, neighbourKept, inside: false, above, below: "\n" });
     };
     for (const name of lang.names) {
       const shapes: Array<[string, (v: string) => string]> = [...Object.entries(lang.shapes), ["number", () => lang.number]];
@@ -330,7 +349,8 @@ function gridCases(): GridCase[] {
         const expr = make(value);
         add(`${name}/${shape}/same-line`, lang.variable(name, expr), value);
         add(`${name}/${shape}/next-line`, lang.wrapped(name, expr), value);
-        add(`${name}/${shape}/keyless`, lang.keyless(expr), value);
+        // In its file the keyless copy follows the declaration's name: `variable` ends with `keyless` in every language.
+        add(`${name}/${shape}/keyless`, lang.keyless(expr), value, lang.neighbourKept, lang.variable(name, expr).slice(0, -lang.keyless(expr).length));
         add(`${name}/${shape}/property`, lang.property(name, expr), value);
         add(`${name}/${shape}/argument`, lang.argument(name, expr), value);
         add(`${name}/${shape}/body`, lang.body(name, expr), value);
@@ -345,7 +365,8 @@ function gridCases(): GridCase[] {
       if (strings) {
         for (const start of INTERPOLATION_TAILS) {
           const value = `Zq${(serial++).toString(36)}k3Hd6Wy5`;
-          cases.push({ id: `${lang.format}/${name}/inside-interpolation/${start}`, format: lang.format, fragment: `${start}}/hook?${name}=${value}${strings[0]}\n${lang.neighbour}\n${strings[1]}\n  tail text`, value, neighbourKept: false, inside: true });
+          const [opens, closes] = AROUND_A_STRING[lang.format]!;
+          cases.push({ id: `${lang.format}/${name}/inside-interpolation/${start}`, format: lang.format, fragment: `${start}}/hook?${name}=${value}${strings[0]}\n${lang.neighbour}\n${strings[1]}\n  tail text`, value, neighbourKept: false, inside: true, above: `${opens}${INTERPOLATION_HEADS[start]}`, below: closes });
         }
       }
     }
@@ -353,7 +374,7 @@ function gridCases(): GridCase[] {
   return cases;
 }
 
-const SLASH_FORMAT = "The cloned text is not quoted (format: typescript): this is JavaScript-family source code, in which a `/` starts either a division or a regular expression, and this report has no sure way to tell strings from code in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+const SLASH_FORMAT = "The cloned text is not quoted (format: typescript): this is JavaScript-family source code, in which a `/` starts either a division or a regular expression, and without the lines above the copy this report has no sure way to tell strings from code in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
 const MARKUP_FORMAT = "The cloned text is not quoted (format: tsx): this is source code in a format that can mix markup with code, and without the lines above the copy this report has no sure way to tell markup text from the strings in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
 
 describe("the reviewers' shapes: a value tied to a credential name is hidden wherever its line breaks (383-S3-1)", () => {
@@ -502,6 +523,20 @@ describe("(b) the statement that names a credential owns every literal in it", (
     expect(evidence.endsWith(NOTE_NAMED)).toBe(true);
   });
 
+  // MEASURED 2026-11-30 on main 87cc2849a: the 240-character cut landed inside the only placeholder of a preview, which
+  // then ended `pwd = [RED…` and carried no note. A placeholder is kept whole, at every place the cut can land in it.
+  it("keeps whole a placeholder that the cut of the preview lands in, and still says what it stands for", () => {
+    for (let before = 231; before <= 242; before++) {
+      const lead = `${"filler_call()\n".repeat(16)}${"x".repeat(before - 231)}\npwd = `;
+      expect(lead.length).toBe(before);
+      const evidence = findingOf("python", `${lead}"${V}"\nlast = 1\n`);
+      expect(evidence).not.toContain(V);
+      // The placeholder starts inside the first 240 characters: shown whole, then the cut, then the note.
+      if (before < 240) expect([before, evidence.endsWith(` / pwd = [REDACTED]… ${NOTE_NAMED}`)]).toEqual([before, true]);
+      // It starts at the cut or after it: none of it is shown, and no note is owed.
+      else expect([before, evidence.includes("[") || evidence.includes("Hidden as"), evidence.endsWith("…")]).toEqual([before, false, true]);
+    }
+  });
 });
 
 describe("(d) the opening statement of a copy whose name is outside the copied text", () => {
@@ -916,5 +951,1049 @@ describe("(g) the work grows in step with the input, on text built to make a lex
     const quote = readCodeClone(fragment, "typescript")!;
     expect(quote.text!.endsWith("const password = [REDACTED];")).toBe(true);
     expect(quote.text!.length).toBe(fragment.length - V.length - 2 + "[REDACTED]".length);
+  });
+});
+
+// ---- GitLab #2400: the two files a clone names ----------------------------------------------------------------------
+// The copied text alone does not show what is around it: the name that owns a value can sit above the copy or in the
+// other copy's file, markup text can come with none of its tags, and a copy can start inside a string. These rows give
+// jscpdToFindings the clone's two files, as quality-scan does, and read the finding. src/quality-scan.test.ts runs the
+// same shapes through real jscpd. Every value is made up.
+const NOTE_IN_FILES = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential (statements are read whole from the files this text is copied in, so the name can be outside the quoted lines or in another copy).)";
+const NOTE_PARTIAL = "(Hidden as [REDACTED] in this quote: the part of a string or comment that the copy starts or ends partway through.)";
+const NOTE_IN_FILES_AND_PARTIAL = `${NOTE_IN_FILES.slice(0, -2)}; and the part of a string or comment that the copy starts or ends partway through.)`;
+const notQuoted = (format: string, why: string): string => `The cloned text is not quoted (format: ${format}): ${why}, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).`;
+const TOO_LARGE = "a file this clone is in is over 1,000,000 bytes, the most this report reads of one file to tell a copy's strings from its code, so the check that hides credential values was not run on this copy";
+const FILE_UNREAD = "this report did not tell strings and comments from code in a file this clone is in when it read that file from its start (a string or comment there does not close, or is written in a form this report does not read), so the check that hides credential values had no sure way to tell this copy's strings from its code";
+const FILE_UNPAIRED = "this report did not find the brackets in a file this clone is in to pair up when it read that file from its start to its end, so the check that hides credential values had no sure way to tell where the statements around this copy begin and end";
+const FILE_SYNTAX = "this report did not read a file this clone is in as JavaScript or TypeScript from its start to its end (the file has a syntax error, is nested too deeply, or uses a form this report does not read), so the check that hides credential values had no sure way to tell this copy's strings and markup text from its code";
+const PARTIAL_LITERAL = "read from the start of its file, this copy starts or ends partway through a string or comment, and this report reads such a string as one piece, any code inside it included, so the check that hides credential values had no sure way to tell strings from code in the part that was copied";
+const COPIES_UNMATCHED = "read from the start of their files, the two copies do not begin with the same code, so the check that hides credential values had no sure way to apply what the second file shows around its copy";
+// The two sentences a clone gets only when the copied text is judged alone (the files are not read).
+const UNCERTAIN_START = /the copy closes a brace that it does not open and later holds a multi-line string|the copy starts at a point where a multi-line string from above it could end/;
+
+type Around = readonly [above: string, below?: string];
+type Duplicate = Parameters<typeof jscpdToFindings>[0]["duplicates"][number];
+interface Placed { duplicate: Duplicate; files: Map<string, string> }
+/** The 1-based line and column of an offset, as jscpd reports where a copy starts. */
+const placeOf = (text: string, at: number): { line: number; column: number } => {
+  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
+  return { line: text.slice(0, lineStart).split("\n").length, column: at - lineStart + 1 };
+};
+const NOTE_PATH = "(Hidden as [REDACTED] in this quote: each string, number and comment, because the path of a file this clone is in names a credential.)";
+const NOTE_PATH_SHARED = "(Hidden as [REDACTED] in this quote: each string, number and comment, because this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential.)";
+/**
+ * One clone of `copy` between two files, each `above + copy + below`. The second file may hold its own text for the
+ * copy. The files are `src/a` and `lib/b` unless `names` says otherwise: neither path names a credential.
+ */
+function cloneIn(format: string, extension: string, copy: string, first: Around, second: Around = first, secondCopy = copy, names: readonly [string, string] = [`src/a.${extension}`, `lib/b.${extension}`]): Placed {
+  const texts = [`${first[0]}${copy}${first[1] ?? "\n"}`, `${second[0]}${secondCopy}${second[1] ?? "\n"}`] as const;
+  const ref = (side: 0 | 1, above: string, held: string) => ({ name: names[side], start: placeOf(texts[side], above.length).line, end: placeOf(texts[side], above.length + held.length).line, startLoc: placeOf(texts[side], above.length) });
+  return { duplicate: { format, lines: 12, tokens: 90, fragment: copy, firstFile: ref(0, first[0], copy), secondFile: ref(1, second[0], secondCopy) }, files: new Map([[names[0], texts[0]], [names[1], texts[1]]]) };
+}
+const reportOf = (duplicates: Duplicate[]): Parameters<typeof jscpdToFindings>[0] => ({ statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 } }, duplicates });
+const reading = (files: ReadonlyMap<string, string>): CloneSource => (name) => (files.has(name) ? { text: files.get(name)! } : undefined);
+const evidenceIn = ({ duplicate, files }: Placed): string => jscpdToFindings(reportOf([duplicate]), reading(files))[0]!.evidence;
+const evidenceAlone = ({ duplicate }: Placed): string => jscpdToFindings(reportOf([duplicate]))[0]!.evidence;
+const asWritten = (copy: string): string => copy.replace(/\n/g, " / ");
+
+describe("(h) a name above the copy owns the values below it (GitLab #2400)", () => {
+  const cBody = `log(stage);\n    return "${V}";\n}\nconst char* k = "KEPT";`;
+  // [what the copy is, format, extension, the lines above it under a credential's name, the same lines under an ordinary name, the copy]
+  const OWNERS: Array<[string, string, string, string, string, string]> = [
+    ["a function body", "typescript", "ts", `export function getSigningKey(): string {\n  `, `export function getLabel(): string {\n  `, `log(stage);\n  return "${V}";\n}\nconst k = "KEPT";`],
+    ["an arrow function body", "typescript", "ts", `export const getSigningKey = () => {\n  `, `export const getLabel = () => {\n  `, `log(stage);\n  return "${V}";\n};\nconst k = "KEPT";`],
+    ["a class body", "typescript", "ts", `class Secrets {\n  `, `class Labels {\n  `, `foo() {}\n  webhook = "${V}";\n}\nconst k = "KEPT";`],
+    ["an object body from a member key", "typescript", "ts", `const secrets = {\n  `, `const labels = {\n  `, `stripe: "${V}",\n  github: "${V}2",\n};\nconst k = "KEPT";`],
+    ["a method of a credential-named class", "typescript", "ts", `class TokenStore {\n  load() {\n    `, `class LabelStore {\n  load() {\n    `, `log(stage);\n    return "${V}";\n  }\n}\nconst k = "KEPT";`],
+    ["a call's arguments", "typescript", "ts", `setPassword(\n  `, `setLabel(\n  `, `stage,\n  "${V}",\n);\nconst k = "KEPT";`],
+    ["a statement under a comment that names a credential", "typescript", "ts", `// the production api key\nconst x =\n  `, `// the production label\nconst x =\n  `, `"${V}";\nconst k = "KEPT";`],
+    ["a function body with no semicolons", "typescript", "ts", `export function getSigningKey() {\n  `, `export function getLabel() {\n  `, `log(stage)\n  return "${V}"\n}\nconst k = "KEPT"`],
+    ["a component's body", "tsx", "tsx", `export function PasswordHint() {\n  `, `export function Hint() {\n  `, `const text = "${V}";\n  return <p>{text}</p>;\n}\nconst k = "KEPT";`],
+    ["a function body", "javascript", "js", `function getSigningKey() {\n  `, `function getLabel() {\n  `, `log(stage);\n  return '${V}';\n}\nconst k = 'KEPT';`],
+    ["a function body", "jsx", "jsx", `function getSigningKey() {\n  `, `function getLabel() {\n  `, `log(stage);\n  return <b>{'${V}'}</b>;\n}\nconst k = 'KEPT';`],
+    ["a function body", "python", "py", `def get_signing_key():\n    `, `def get_label():\n    `, `log(stage)\n    return "${V}"\n\nk = "KEPT"`],
+    ["a class body", "python", "py", `class Credentials:\n    `, `class Labels:\n    `, `stage = load()\n    stripe = "${V}"\n\nk = "KEPT"`],
+    // The acceptance verifier's row on GitLab #2330 (pyStartsInDict): judged alone, the first member is hidden and the second prints.
+    ["a dict body from its first key", "python", "py", `SECRETS = {\n    `, `LABELS = {\n    `, `"stripe": "${V}",\n    "github": "${V}2",\n}\nk = "KEPT"`],
+    ["a method body", "java", "java", `class A {\n  String getSigningKey() {\n    `, `class A {\n  String getLabel() {\n    `, `log(stage);\n    return "${V}";\n  }\n  String k = "KEPT";\n}`],
+    ["a class body", "java", "java", `class Secrets {\n  `, `class Labels {\n  `, `static final String STAGE = load();\n  static final String WEBHOOK = "${V}";\n}\nclass K { String k = "KEPT"; }`],
+    ["a function body", "go", "go", `func signingKey() string {\n\t`, `func label() string {\n\t`, `log(stage)\n\treturn "${V}"\n}\n\nvar k = "KEPT"`],
+    ["a map body from its first key", "go", "go", `var secrets = map[string]string{\n\t`, `var labels = map[string]string{\n\t`, `"stripe": "${V}",\n\t"github": "${V}2",\n}\n\nvar k = "KEPT"`],
+    ["a function body", "kotlin", "kt", `fun signingKey(): String {\n    `, `fun label(): String {\n    `, `log(stage)\n    return "${V}"\n}\n\nval k = "KEPT"`],
+    ["a method body", "csharp", "cs", `class A\n{\n    string GetSigningKey()\n    {\n        `, `class A\n{\n    string GetLabel()\n    {\n        `, `Log(stage);\n        return "${V}";\n    }\n    string k = "KEPT";\n}`],
+    ["a function body", "rust", "rs", `fn signing_key() -> &'static str {\n    `, `fn label() -> &'static str {\n    `, `log(stage);\n    "${V}"\n}\nconst K: &str = "KEPT";`],
+    ["a function body", "cpp", "cpp", `const char* get_signing_key() {\n    `, `const char* get_label() {\n    `, cBody],
+    ["a function body", "c", "c", `const char* get_signing_key() {\n    `, `const char* get_label() {\n    `, cBody],
+    ["a function body in a header", "c-header", "h", `const char* get_signing_key() {\n    `, `const char* get_label() {\n    `, cBody],
+    ["a function body in a header", "cpp-header", "hpp", `const char* get_signing_key() {\n    `, `const char* get_label() {\n    `, cBody],
+    ["a form's body", "clojure", "clj", `(defn signing-key []\n  (let [stage (load-stage)]\n    `, `(defn label []\n  (let [stage (load-stage)]\n    `, `(log stage)\n    "${V}"))\n(def k "KEPT")`],
+  ];
+  it.each(OWNERS)("%s (%s): hidden when either file names a credential above it, quoted as written when neither does", (_label, format, extension, named, plain, copy) => {
+    for (const [first, second] of [[named, named], [named, plain], [plain, named]] as const) {
+      const evidence = evidenceIn(cloneIn(format, extension, copy, [first], [second]));
+      expect(evidence).not.toMatch(WITHHELD);
+      expect(evidence).not.toContain(V);
+      expect(evidence).toContain("KEPT");
+      expect(evidence.endsWith(NOTE_IN_FILES)).toBe(true);
+    }
+    // The control: with the same lines under an ordinary name in both files, nothing is hidden. The name is what hides.
+    expect(evidenceIn(cloneIn(format, extension, copy, [plain]))).toBe(asWritten(copy));
+  });
+
+  // GitLab #2430 (operator ruling 2026-12-01): the control above, moved to a file whose path names a credential. No
+  // statement names one, and every string and number is hidden all the same, in each format, from either file's path
+  // and whether or not the files are read. src/a and lib/b, the control's own paths, are the ordinary-path direction.
+  it.each(OWNERS)("%s (%s): under ordinary names, every literal is hidden when either file's path names a credential", (_label, format, extension, _named, plain, copy) => {
+    const secrets = `config/secrets.${extension}`, ordinary = `src/components/form.${extension}`;
+    for (const names of [[secrets, `lib/secrets.${extension}`], [secrets, ordinary], [ordinary, secrets]] as const) {
+      const placed = cloneIn(format, extension, copy, [plain], [plain], copy, names);
+      const evidence = evidenceIn(placed);
+      expect(evidence).not.toMatch(WITHHELD);
+      for (const hidden of [V, "KEPT"]) expect(evidence).not.toContain(hidden);
+      expect(evidence.endsWith(NOTE_PATH)).toBe(true);
+      // Judged alone, the JavaScript family quotes no text, as before; every other format is hidden the same way.
+      const alone = evidenceAlone(placed);
+      if (KEPT_FOR_2400.has(format)) expect(alone).toBe(format === "typescript" ? SLASH_FORMAT : MARKUP_FORMAT.replace("tsx", format));
+      else {
+        for (const hidden of [V, "KEPT"]) expect(alone).not.toContain(hidden);
+        expect(alone.endsWith(NOTE_PATH)).toBe(true);
+      }
+    }
+    expect(evidenceIn(cloneIn(format, extension, copy, [plain], [plain], copy, [ordinary, `src/components/panel.${extension}`]))).toBe(asWritten(copy));
+  });
+
+  // In a JavaScript-family file a statement ends where TypeScript's parser says it does, with or without a semicolon,
+  // and nowhere else. A line end after `}` is not taken for one, as it is when the copied text is judged alone.
+  it("ends a JavaScript-family statement where the parser ends it", () => {
+    const whole = (copy: string): string => evidenceIn(cloneIn("typescript", "ts", copy, [""]));
+    // No semicolons: three statements, and the one that names a credential holds no literal.
+    expect(whole(`const label = "KEPT"\nconst password = load()\nconst other = "KEPT2"`)).toBe(`const label = "KEPT" / const password = load() / const other = "KEPT2"`);
+    expect(whole(`class Settings {\n  region = "KEPT"\n  apiKey = "${V}"\n  zone = "KEPT2"\n}`)).toBe(`class Settings { /   region = "KEPT" /   apiKey = [REDACTED] /   zone = "KEPT2" / } ${NOTE_IN_FILES}`);
+    expect(whole(`interface Settings {\n  region: "KEPT"\n  apiKey: "${V}"\n}`)).toBe(`interface Settings { /   region: "KEPT" /   apiKey: [REDACTED] / } ${NOTE_IN_FILES}`);
+    // One declaration over a line end that follows `}`: the class's name still owns its body.
+    expect(whole(`class SecretHolder<T extends {}>\n  implements Base {\n  value = "${V}"\n}\nconst k = "KEPT"`)).toBe(`class SecretHolder<T extends {}> /   implements Base { /   value = [REDACTED] / } / const k = "KEPT" ${NOTE_IN_FILES}`);
+    // A comment on a statement's own line trails it; one on a line of its own leads the next.
+    expect(whole(`const a = "${V}" // the api key\nconst k = "KEPT"`)).toBe(`const a = [REDACTED] [REDACTED] / const k = "KEPT" ${NOTE_IN_FILES}`);
+    expect(whole(`const a = "KEPT"\n// the api key\nconst b = "${V}"`)).toBe(`const a = "KEPT" / [REDACTED] / const b = [REDACTED] ${NOTE_IN_FILES}`);
+  });
+
+  it("reads past a byte-order mark at the start of a file", () => {
+    // Built here, not written out: a literal mark in this file is irregular whitespace to the linter.
+    const BOM = String.fromCharCode(0xfeff);
+    const body = `log(stage)\n    return "${V}"\n\nk = "KEPT"`;
+    expect(evidenceIn(cloneIn("python", "py", body, [`${BOM}def get_signing_key():\n    `], [`${BOM}def get_label():\n    `]))).toBe(`log(stage) /     return [REDACTED] /  / k = "KEPT" ${NOTE_IN_FILES}`);
+    const script = `log(stage);\n  return "${V}";\n}\nconst k = "KEPT";`;
+    expect(evidenceIn(cloneIn("typescript", "ts", script, [`${BOM}function getSigningKey() {\n  `], [`${BOM}function getLabel() {\n  `]))).toBe(`log(stage); /   return [REDACTED]; / } / const k = "KEPT"; ${NOTE_IN_FILES}`);
+  });
+
+  // What the same clones got before the files were read, and still get when they are not readable: the JavaScript family
+  // quotes no text, and every other row but one prints the value (the Clojure copy starts inside a form, so its
+  // literals are hidden with the opening statement).
+  it("judged alone, the same copies print the value, in whole or in part, or quote no text", () => {
+    const alone = OWNERS.map(([label, format, extension, named, , copy]) => [`${format}: ${label}`, format, evidenceAlone(cloneIn(format, extension, copy, [named]))] as const);
+    for (const [, format, evidence] of alone.filter(([, format]) => KEPT_FOR_2400.has(format))) expect(evidence).toBe(format === "typescript" ? SLASH_FORMAT : MARKUP_FORMAT.replace("tsx", format));
+    const others = alone.filter(([, format]) => !KEPT_FOR_2400.has(format));
+    expect(others.filter(([, , evidence]) => !evidence.includes(V)).map(([label]) => label)).toEqual(["clojure: a form's body"]);
+    expect(others.length).toBe(15);
+  });
+});
+
+describe("(i) markup text with none of its element's tags in the copy (GitLab #2400)", () => {
+  const TEXT = `Billing reference\n        {show}\n        ${V} more text`;
+  const HIDDEN = `[REDACTED] /         {show} /         [REDACTED] ${NOTE_IN_FILES}`;
+  // [what names the credential, above and below the copy with the name, above and below without it]
+  const TREES: Array<[string, Around, Around]> = [
+    ["the element's own tag", [`export const panel = (\n  <Panel>\n    <TokenBox>\n        `, `\n    </TokenBox>\n  </Panel>\n);\n`], [`export const panel = (\n  <Panel>\n    <Box>\n        `, `\n    </Box>\n  </Panel>\n);\n`]],
+    ["an ancestor's tag", [`export const panel = (\n  <ApiKeyPanel>\n    <p>\n        `, `\n    </p>\n  </ApiKeyPanel>\n);\n`], [`export const panel = (\n  <Panel>\n    <p>\n        `, `\n    </p>\n  </Panel>\n);\n`]],
+    ["an attribute of an ancestor", [`export const panel = (\n  <Panel kind="secret">\n    <p>\n        `, `\n    </p>\n  </Panel>\n);\n`], [`export const panel = (\n  <Panel kind="plain">\n    <p>\n        `, `\n    </p>\n  </Panel>\n);\n`]],
+    ["a label beside it", [`export const panel = (\n  <Panel>\n    <label>Password</label>\n    <p>\n        `, `\n    </p>\n  </Panel>\n);\n`], [`export const panel = (\n  <Panel>\n    <label>Name</label>\n    <p>\n        `, `\n    </p>\n  </Panel>\n);\n`]],
+    ["the function that returns the markup", [`export function PasswordPanel() {\n  return (\n    <p>\n        `, `\n    </p>\n  );\n}\n`], [`export function NamePanel() {\n  return (\n    <p>\n        `, `\n    </p>\n  );\n}\n`]],
+  ];
+  const MARKUP_FORMATS = [["tsx", "tsx"], ["jsx", "jsx"], ["javascript", "js"]] as const;
+  it.each(TREES)("hides the text when %s names a credential, in either file, and quotes it as written when nothing does", (_label, named, plain) => {
+    for (const [format, extension] of MARKUP_FORMATS) {
+      expect(evidenceIn(cloneIn(format, extension, TEXT, named))).toBe(HIDDEN);
+      expect(evidenceIn(cloneIn(format, extension, TEXT, plain, named))).toBe(HIDDEN);
+      expect(evidenceIn(cloneIn(format, extension, TEXT, plain))).toBe(asWritten(TEXT));
+      // Without its files a copy in these formats quotes no text, as before.
+      expect(evidenceAlone(cloneIn(format, extension, TEXT, named))).toBe(MARKUP_FORMAT.replace("tsx", format));
+    }
+  });
+
+  // 404-R1-1 and 404-S1-1: a credential's name inside a `{}` container. MEASURED at ee473a208 through real jscpd:
+  // `<Input type={"password"} defaultValue="…" />` printed the value beside `type={[REDACTED]}`, and
+  // `<input name={FIELD_PASSWORD} defaultValue="…" />` printed it beside the name. The statement walk reads a container
+  // as a block, and a name in a block named nothing outside it. A tree is now judged whole.
+  // [the shape, the part of the tree that carries the name, the part that carries the value, a credential's name, an ordinary one]
+  const CONTAINERS: Array<[string, (name: string) => string, string, string, string]> = [
+    ['a string in an attribute\'s container, type={"password"}', (name) => `<Input type={"${name}"} `, `defaultValue="${V}" />\n`, "password", "text"],
+    ["a constant in an attribute's container, name={FIELD_PASSWORD}", (name) => `<input name={${name}} `, `defaultValue="${V}" />\n`, "FIELD_PASSWORD", "FIELD_REGION"],
+    ['a call in an attribute\'s container, label={t("api_key")}, beside another attribute', (name) => `<Field label={t("${name}")} `, `placeholder="${V}" />\n`, "api_key", "region"],
+    ['a call in an attribute\'s container, label={t("api_key")}, over the element\'s text', (name) => `<Row label={t("${name}")}>`, `${V}</Row>\n`, "api_key", "region"],
+    ["a spread, {...passwordProps}", (name) => `<Field {...${name}} `, `value="${V}" />\n`, "passwordProps", "regionProps"],
+    ["a child container in the element beside it, {labels.apiKey}", (name) => `<dt>{labels.${name}}</dt>\n    `, `<dd>${V}</dd>\n`, "apiKey", "region"],
+    ['a child container before the text, {t("apiKey")}: value', (name) => `<p>\n      {t("${name}")}`, `: ${V}\n    </p>\n`, "apiKey", "region"],
+    ["a word in a child container, {passwordLabel} value", (name) => `<p>{${name}} `, `${V}</p>\n`, "passwordLabel", "regionLabel"],
+    ["an element in a child container, {show && <b>API key:</b>} value", (name) => `<p>{show && <b>${name}:</b>} `, `${V}</p>\n`, "API key", "Region"],
+    ['a condition in a child container, {apiKey ? "set" : "unset"} value', (name) => `<p>{${name} ? "set" : "unset"} `, `${V}</p>\n`, "apiKey", "region"],
+    ["a name in one container and the value in another", (name) => `<Field name={${name}} `, `value={"${V}"} />\n`, "PASSWORD", "REGION"],
+    ["an attribute of an element in a child container", (name) => `<div>{show && <Label text="${name}" />}`, `<span>${V}</span></div>\n`, "API token", "Region"],
+    ["a name deep in a function in a child container", (name) => `<ul>{rows.map((r) => { const ${name} = r.value; return <li key={r.id}>{r.name}</li>; })}`, `<li>${V}</li></ul>\n`, "token", "label"],
+    ['a string in the container of an ancestor\'s attribute, kind={"secret"}', (name) => `<Group kind={"${name}"}>\n      `, `<span>${V}</span>\n    </Group>\n`, "secret", "plain"],
+    ["a comment in a child container", (name) => `{/* the ${name} */}\n    `, `<code>${V}</code>\n`, "api key", "region"],
+  ];
+  const FORM = `export const panel = (\n  <form>\n    `;
+  // The tree ends inside the copy, and one more statement follows it.
+  const AFTER = `  </form>\n);\nexport const k = "KEPT";`;
+  const hiddenInTree = (evidence: string): void => {
+    expect(evidence).not.toMatch(WITHHELD);
+    expect(evidence).not.toContain(V);
+    // The tree is hidden whole, and the statement after it is not part of it.
+    expect(evidence).toContain(`export const k = "KEPT";`);
+    expect(evidence.endsWith(NOTE_IN_FILES)).toBe(true);
+  };
+  it.each(CONTAINERS)("hides every value of a tree that names a credential in %s, and quotes it as written under an ordinary name", (_label, lead, value, name, ordinary) => {
+    for (const [format, extension] of MARKUP_FORMATS) {
+      // The name inside the copy: both copies hold it.
+      hiddenInTree(evidenceIn(cloneIn(format, extension, `${lead(name)}${value}${AFTER}`, [FORM])));
+      expect(evidenceIn(cloneIn(format, extension, `${lead(ordinary)}${value}${AFTER}`, [FORM]))).toBe(asWritten(`${lead(ordinary)}${value}${AFTER}`));
+      // The name above the copy, in the same tree, in both files or in either one.
+      const named: Around = [`${FORM}${lead(name)}`], plain: Around = [`${FORM}${lead(ordinary)}`];
+      for (const [first, second] of [[named, named], [named, plain], [plain, named]] as const) hiddenInTree(evidenceIn(cloneIn(format, extension, `${value}${AFTER}`, first, second)));
+      expect(evidenceIn(cloneIn(format, extension, `${value}${AFTER}`, plain))).toBe(asWritten(`${value}${AFTER}`));
+    }
+  });
+
+  it("judges a tree whole: a name below the copy, and a value beside the tree in the statement that holds it", () => {
+    for (const [format, extension] of MARKUP_FORMATS) {
+      // The container that names the credential comes after the copy, in the same tree.
+      const below = (name: string): Around => [FORM, `\n    <dt>{labels.${name}}</dt>\n  </form>\n);\n`];
+      expect(evidenceIn(cloneIn(format, extension, `<dd>${V}</dd>\n    <dd>KEPT</dd>`, below("apiKey")))).toBe(`<dd>[REDACTED]</dd> /     <dd>[REDACTED]</dd> ${NOTE_IN_FILES}`);
+      expect(evidenceIn(cloneIn(format, extension, `<dd>${V}</dd>\n    <dd>KEPT</dd>`, below("region"), below("apiKey")))).toBe(`<dd>[REDACTED]</dd> /     <dd>[REDACTED]</dd> ${NOTE_IN_FILES}`);
+      expect(evidenceIn(cloneIn(format, extension, `<dd>${V}</dd>\n    <dd>KEPT</dd>`, below("region")))).toBe(`<dd>${V}</dd> /     <dd>KEPT</dd>`);
+      // A tree stands in its statement as one value: its name owns the string beside it, as a string's name would.
+      const beside = (name: string): string => `export const row = [<Label text={t("${name}")} />, "${V}"];\nexport const k = "KEPT";`;
+      expect(evidenceIn(cloneIn(format, extension, beside("apiKey"), [""]))).toBe(`export const row = [<Label text={t([REDACTED])} />, [REDACTED]]; / export const k = "KEPT"; ${NOTE_IN_FILES}`);
+      expect(evidenceIn(cloneIn(format, extension, beside("region"), [""]))).toBe(asWritten(beside("region")));
+      // As the value of an object's entry it labels the entries beside it (the rule for a string there).
+      const entry = (name: string): string => `export const field = { label: <b>{t("${name}")}</b>, value: "${V}" };\nexport const k = "KEPT";`;
+      expect(evidenceIn(cloneIn(format, extension, entry("apiKey"), [""]))).toBe(`export const field = { label: <b>{t([REDACTED])}</b>, value: [REDACTED] }; / export const k = "KEPT"; ${NOTE_IN_FILES}`);
+      expect(evidenceIn(cloneIn(format, extension, entry("region"), [""]))).toBe(asWritten(entry("region")));
+      // Where the rule stops: another tree, in another statement, is not named by this one (the residual GitLab #2330 accepted).
+      const apart = `export const label = <b>{t("apiKey")}</b>;\nexport const other = <i>KEPT</i>;`;
+      expect(evidenceIn(cloneIn(format, extension, apart, [""]))).toBe(`export const label = <b>{t([REDACTED])}</b>; / export const other = <i>KEPT</i>; ${NOTE_IN_FILES}`);
+    }
+  });
+
+  it("reads the issue's own copy, and the inputs that printed a value in !383, as the markup they are", () => {
+    const box: Around = [`export const hint = (\n  <Box>\n    `, `\n  </Box>\n);\n`];
+    // GitLab #2400's second case: text and a container of one element, whose text names the credential itself.
+    expect(evidenceIn(cloneIn("tsx", "tsx", `API key:\n    {show}\n    ${V} more text`, box))).toBe(`[REDACTED] /     {show} /     [REDACTED] ${NOTE_IN_FILES}`);
+    // Ruling 5's two inputs. An apostrophe in markup text is text: nothing is read out of step, and nothing is withheld.
+    expect(evidenceIn(cloneIn("tsx", "tsx", `don't share the token {mask('${V}')} if you can't`, box))).toBe(`[REDACTED] {mask([REDACTED])} [REDACTED] ${NOTE_IN_FILES}`);
+    expect(evidenceIn(cloneIn("tsx", "tsx", `don't share it {mask('${V}')} if you can't`, box))).toBe(`don't share it {mask('${V}')} if you can't`);
+    // A backtick in markup text, then code, with the copy ending inside a later template.
+    const backtick = "Press the ` key</p>;\nconst signingKey = `" + V + "`;\nconst note = `tail: staging;";
+    expect(evidenceIn(cloneIn("tsx", "tsx", backtick, ["export const hint = <p>", " more`;\n"]))).toBe(`Press the \` key</p>; / const signingKey = [REDACTED]; / const note = [REDACTED] ${NOTE_IN_FILES_AND_PARTIAL}`);
+    // Whole elements in the copy.
+    expect(evidenceIn(cloneIn("tsx", "tsx", `<p>Say "hi" {t("${V}")}</p>`, ["export const a = ", ";\n"]))).toBe(`<p>Say "hi" {t("${V}")}</p>`);
+    expect(evidenceIn(cloneIn("tsx", "tsx", `<Input type="password" defaultValue="${V}" />`, ["export const a = ", ";\n"]))).toBe(`<Input type=[REDACTED] defaultValue=[REDACTED] /> ${NOTE_IN_FILES}`);
+    // An attribute that follows a container on the next line is still the same element's.
+    expect(evidenceIn(cloneIn("tsx", "tsx", `<Input type="password" onChange={handle}\n  defaultValue="${V}" />`, ["export const a = ", ";\n"]))).toBe(`<Input type=[REDACTED] onChange={handle} /   defaultValue=[REDACTED] /> ${NOTE_IN_FILES}`);
+  });
+
+  // 383-S8-1: the three inputs whose `/` the hand-written reading took the wrong way at aa35dd66a, each printing the
+  // template that followed. In their files the parser reads them: the division divides, the regular expression is one
+  // literal, and the template is hidden with the statement that names a credential.
+  it("reads a `/` as the parser does, in the inputs that printed a value in !383's last round", () => {
+    const tail = "\nconst f0 = 0;\nconst note = `see: docs, ${f0}`;";
+    const quotedTail = " / const f0 = 0; / const note = `see: docs, ${f0}`;";
+    for (const [format, extension] of [["typescript", "ts"], ["tsx", "tsx"], ["javascript", "js"]] as const) {
+      const whole = (copy: string): string => evidenceIn(cloneIn(format, extension, copy, [""]));
+      // A reserved-word property cut off from its `.` by a comment, then by a line end: a division follows either.
+      expect(whole("const r = obj./* x */in / total; const signingKey = `/" + V + "`;" + tail)).toBe(`const r = obj./* x */in / total; const signingKey = [REDACTED];${quotedTail} ${NOTE_IN_FILES}`);
+      expect(whole("const r = obj.\n  in / total; const signingKey = `/" + V + "`;" + tail)).toBe(`const r = obj. /   in / total; const signingKey = [REDACTED];${quotedTail} ${NOTE_IN_FILES}`);
+      // A regular expression that opens the body of a `for await` loop, holding a backtick.
+      expect(whole("async function scan(lines) {\n  for await (const l of lines) /`/.test(l) && n++;\n  const signingKey = `" + V + "`;\n  return signingKey;\n}"))
+        .toBe("async function scan(lines) { /   for await (const l of lines) /`/.test(l) && n++; /   const signingKey = [REDACTED]; /   return signingKey; / } " + NOTE_IN_FILES);
+    }
+  });
+});
+
+describe("(j) where a copy starts and ends is what its file shows (GitLab #2400)", () => {
+  const seen: string[] = [];
+  const inFile = (placed: Placed): string => {
+    const evidence = evidenceIn(placed);
+    seen.push(evidence);
+    return evidence;
+  };
+  // [format, extension, above, the copy: a closing brace it does not open, then a multi-line string, a credential and a neighbour]
+  const AT_A_BRACE: Array<[string, string, string, string, string]> = [
+    ["typescript", "ts", `function load() {\n  go();\n`, "}\nconst label = `plain ${stage}`;\nconst signingKey = \"" + V + "\";\nconst k = \"KEPT\";", "}\nconst label = `plain ${stage}`;\nconst signingKey = [REDACTED];\nconst k = \"KEPT\";"],
+    ["python", "py", `CONFIG = {\n    "region": stage,\n`, `}\nnote = """plain"""\nsigning_key = "${V}"\nk = "KEPT"`, `}\nnote = """plain"""\nsigning_key = [REDACTED]\nk = "KEPT"`],
+    ["csharp", "cs", `void Load()\n{\n    Go();\n`, `}\nvar note = """plain""";\nvar signingKey = "${V}";\nvar k = "KEPT";`, `}\nvar note = """plain""";\nvar signingKey = [REDACTED];\nvar k = "KEPT";`],
+    // Kotlin statements have no terminator this model reads, so the three declarations are one statement, which names a credential.
+    ["kotlin", "kt", `fun load() {\n    go()\n`, `}\nval note = """plain"""\nval signingKey = "${V}"\nval k = "KEPT"`, `}\nval note = [REDACTED]\nval signingKey = [REDACTED]\nval k = [REDACTED]`],
+  ];
+  it.each(AT_A_BRACE)("%s: a copy that starts at a closing brace and later holds a multi-line string is quoted", (format, extension, above, copy, quoted) => {
+    const placed = cloneIn(format, extension, copy, [above]);
+    expect(inFile(placed)).toBe(`${asWritten(quoted)} ${NOTE_IN_FILES}`);
+    // Judged alone it has no sure start, and says so (or, in the JavaScript family, quotes no text).
+    expect(evidenceAlone(placed)).toMatch(format === "typescript" ? /JavaScript-family source code/ : /the copy closes a brace that it does not open and later holds a multi-line string/);
+  });
+
+  it("tells a mark that opens a string from one that closes a string above the copy", () => {
+    const opens = cloneIn("python", "py", `"""\n${V}\n"""\nk = "KEPT"`, ["PASSWORD = "]);
+    expect(inFile(opens)).toBe(`[REDACTED] / k = "KEPT" ${NOTE_IN_FILES}`);
+    expect(evidenceAlone(opens)).toMatch(/the copy starts at a point where a multi-line string from above it could end/);
+    const brace = cloneIn("python", "py", `{\n    "region": "eu",\n}\nnote = """plain"""\nk = "KEPT"`, ["SETTINGS = "]);
+    expect(inFile(brace)).toBe(asWritten(`{\n    "region": "eu",\n}\nnote = """plain"""\nk = "KEPT"`));
+    expect(evidenceAlone(brace)).toMatch(/the copy starts at a point where a multi-line string from above it could end/);
+    // The same first mark, closing a string that began above the copy: the copy starts inside that string.
+    const closes = cloneIn("python", "py", `"""\nsigning_key = "${V}"\nnote = """`, [`NOTE = """see\n`, `tail"""\n`]);
+    expect(inFile(closes)).toBe(notQuoted("python", PARTIAL_LITERAL));
+  });
+
+  it("quotes a copy that ends at the closing mark of a multi-line string", () => {
+    for (const [format, extension, copy] of [
+      ["python", "py", `signing_key = load()\nnote = """plain"""`], ["kotlin", "kt", `val label = load()\nval note = """plain"""`],
+      ["csharp", "cs", `var signingKey = Load();\nvar note = """plain"""`], ["typescript", "ts", "const signingKey = load();\nconst note = `plain`"],
+    ] as const) {
+      const placed = cloneIn(format, extension, copy, [""], [""]);
+      expect(inFile(placed)).toBe(asWritten(copy));
+      if (format !== "typescript") expect(evidenceAlone(placed)).toMatch(/the copy ends at the closing mark of a multi-line string/);
+    }
+  });
+
+  // 383-S3-1's copies, in the files they come from: each starts inside an interpolation, after the token that differs.
+  it("reads a copy that starts inside an interpolation by what its file shows", () => {
+    const script = cloneIn("typescript", "ts", ")}/hook?passphrase=" + V + "`;\nconst neighbour_7 = 1;\nconst note = `", ["const hook = `https://x.example/${f(a", "tail`;\n"], ["const hook = `https://x.example/${f(b", "tail`;\n"]);
+    // The template's last piece names a credential in its own text; the copy ends one mark into the next template.
+    expect(inFile(script)).toBe(`)[REDACTED]; / const neighbour_7 = 1; / const note = [REDACTED] ${NOTE_IN_FILES_AND_PARTIAL}`);
+    const plain = cloneIn("typescript", "ts", ")}/hook?id=" + V + "`;\nconst neighbour_7 = 1;", ["const hook = `https://x.example/${f(a"], ["const hook = `https://x.example/${f(b"]);
+    expect(inFile(plain)).toBe(`)}/hook?id=${V}\`; / const neighbour_7 = 1;`);
+    // A hand-written lexer reads a string that carries code as one token: the copy starts partway through it.
+    for (const [format, extension, above, copy, below] of [
+      ["python", "py", `hook = f"""https://x.example/{f(a`, `)}/hook?passphrase=${V}"""\nneighbour_7 = 1\nnote = f"""`, `tail"""\n`],
+      ["kotlin", "kt", `val hook = """https://x.example/\${f(a`, `)}/hook?passphrase=${V}"""\nval neighbour_7 = 1\nval note = """`, `tail"""\n`],
+      ["csharp", "cs", `var hook = $"""\nhttps://x.example/{f(a`, `)}/hook?passphrase=${V}\n""";\nvar neighbour_7 = 1;\nvar note = $"""`, `\ntail\n""";\n`],
+    ] as const) {
+      const placed = cloneIn(format, extension, copy, [above, below]);
+      expect(inFile(placed)).toBe(notQuoted(format, PARTIAL_LITERAL));
+      expect(evidenceAlone(placed)).toMatch(/the copy closes a brace that it does not open and later holds a multi-line string/);
+    }
+  });
+
+  it("with its files, no clone above is told its start is uncertain", () => {
+    expect(seen.length).toBeGreaterThanOrEqual(16);
+    expect(seen.filter((evidence) => UNCERTAIN_START.test(evidence))).toEqual([]);
+  });
+});
+
+describe("(k) a file that is not there, or that this report did not read through (GitLab #2400)", () => {
+  const copy = `log(stage)\n    return "${V}"\n\nk = "KEPT"`;
+  const placed = cloneIn("python", "py", copy, [`def get_signing_key():\n    `]);
+  const script = cloneIn("typescript", "ts", `log(stage);\n  return "${V}";\n}\nconst k = "KEPT";`, [`export function getSigningKey() {\n  `]);
+  const withFiles = (duplicate: Duplicate, source: CloneSource): string => jscpdToFindings(reportOf([duplicate]), source)[0]!.evidence;
+
+  it("judges the copied text alone, and says what it said before, when a file is not readable", () => {
+    const alone = evidenceAlone(placed);
+    expect(alone).toBe(asWritten(copy));
+    for (const gone of [["src/a"], ["lib/b"], ["src/a", "lib/b"]]) {
+      const without = (files: ReadonlyMap<string, string>): CloneSource => (name) => (gone.some((stem) => name.startsWith(stem)) ? undefined : reading(files)(name));
+      expect(withFiles(placed.duplicate, without(placed.files))).toBe(alone);
+      expect(withFiles(script.duplicate, without(script.files))).toBe(SLASH_FORMAT);
+    }
+    expect(evidenceIn(script)).toBe(`log(stage); /   return [REDACTED]; / } / const k = "KEPT"; ${NOTE_IN_FILES}`);
+    // The file is there and does not hold the copy where the report says: it changed after jscpd read it.
+    const moved = new Map([...placed.files].map(([name, text]) => [name, `# a new first line\n${text}`]));
+    expect(withFiles(placed.duplicate, reading(moved))).toBe(alone);
+    // The second copy's start is not given, or is no place in its file.
+    const lineOnlyRef = (ref: Duplicate["firstFile"]): Duplicate["firstFile"] => ({ name: ref.name, start: ref.start, end: ref.end });
+    expect(withFiles({ ...placed.duplicate, secondFile: lineOnlyRef(placed.duplicate.secondFile) }, reading(placed.files))).toBe(alone);
+    for (const startLoc of [{ line: 99, column: 1 }, { line: 1, column: 999 }, { line: 0, column: 1 }, { line: 1.5, column: 1 }]) {
+      expect(withFiles({ ...placed.duplicate, secondFile: { ...placed.duplicate.secondFile, startLoc } }, reading(placed.files))).toBe(alone);
+    }
+    // A report built by hand names a start line only: the copy is found on it.
+    const lineOnly = lineOnlyRef(placed.duplicate.firstFile);
+    expect(withFiles({ ...placed.duplicate, firstFile: lineOnly }, reading(placed.files))).toBe(evidenceIn(placed));
+    expect(withFiles({ ...placed.duplicate, firstFile: { ...lineOnly, start: lineOnly.start + 1 } }, reading(placed.files))).toBe(alone);
+    expect(evidenceIn(placed)).toBe(`log(stage) /     return [REDACTED] /  / k = "KEPT" ${NOTE_IN_FILES}`);
+  });
+
+  it("withholds the quote when a file is over the size limit, whichever copy it holds", () => {
+    const [first, second] = [...placed.files.keys()] as [string, string];
+    for (const large of [first, second]) {
+      expect(withFiles(placed.duplicate, (name) => (name === large ? { tooLarge: true } : reading(placed.files)(name)))).toBe(notQuoted("python", TOO_LARGE));
+    }
+    // A reader that hands over a text past the limit all the same.
+    const long = cloneIn("python", "py", copy, [`# ${"x".repeat(CLONE_FILE_LIMIT)}\ndef get_label():\n    `]);
+    expect(evidenceIn(long)).toBe(notQuoted("python", TOO_LARGE));
+    expect(TOO_LARGE).toContain(CLONE_FILE_LIMIT.toLocaleString("en-US"));
+    // A file that is too large withholds the quote even when the other file is not there.
+    expect(withFiles(placed.duplicate, (name) => (name === first ? undefined : { tooLarge: true }))).toBe(notQuoted("python", TOO_LARGE));
+  });
+
+  it.each([
+    ["a syntax error above the copy", `const broken = (;\n`],
+    ["a string that does not close", `const open = "abc\n`],
+    ["nesting the parser overflows on", `const deep = ${"(".repeat(20_000)}1${")".repeat(20_000)};\n`],
+    ["a merge conflict marker", `<<<<<<< HEAD\nconst a = 1;\n=======\nconst a = 2;\n>>>>>>> other\n`],
+  ])("withholds a JavaScript-family quote when its file has %s", (_label, broken) => {
+    const copyText = `log(stage);\n  return "${V}";\n}\nconst k = "KEPT";`;
+    expect(evidenceIn(cloneIn("typescript", "ts", copyText, [`${broken}export function getLabel() {\n  `]))).toBe(notQuoted("typescript", FILE_SYNTAX));
+    // In the second file alone it withholds the quote as well.
+    expect(evidenceIn(cloneIn("typescript", "ts", copyText, [`export function getLabel() {\n  `], [`${broken}export function getLabel() {\n  `]))).toBe(notQuoted("typescript", FILE_SYNTAX));
+  });
+
+  it("withholds a JavaScript quote where an HTML-like comment would change what is code", () => {
+    const body = `log(stage);\n  return '${V}';\n}\nconst k = 'KEPT';`;
+    // In a JavaScript file `<!--` starts a comment; TypeScript's parser reads it as operators, with no error.
+    expect(evidenceIn(cloneIn("javascript", "js", body, [`x = y <!--apiKeyVq7\nfunction getLabel() {\n  `]))).toBe(notQuoted("javascript", FILE_SYNTAX));
+    expect(evidenceIn(cloneIn("javascript", "js", body, [`x = 1\n--> apiKeyVq7\nfunction getLabel() {\n  `]))).toBe(notQuoted("javascript", FILE_SYNTAX));
+    // `x --> 0` inside a line is two operators in every reading, and a TypeScript file has no such comment.
+    expect(evidenceIn(cloneIn("javascript", "js", body, [`while (x --> 0) go();\nfunction getLabel() {\n  `]))).toBe(asWritten(body));
+    expect(evidenceIn(cloneIn("typescript", "ts", body, [`const x = y <!--z;\nfunction getLabel() {\n  `]))).toBe(asWritten(body));
+  });
+
+  it("withholds a quote when a hand-lexed file has a string that does not close, or brackets that do not pair up", () => {
+    expect(evidenceIn(cloneIn("python", "py", copy, [`note = "abc\ndef get_label():\n    `]))).toBe(notQuoted("python", FILE_UNREAD));
+    expect(evidenceIn(cloneIn("python", "py", copy, [`def get_label():\n    `, `\nnote = """never closed\n`]))).toBe(notQuoted("python", FILE_UNREAD));
+    expect(evidenceIn(cloneIn("python", "py", copy, [`def get_label():\n    `], [`note = 'abc\ndef get_label():\n    `]))).toBe(notQuoted("python", FILE_UNREAD));
+    const java = `log(stage);\n    return "${V}";\n  }\n  String k = "KEPT";\n}`;
+    const header = `class A {\n  String getLabel() {\n    `;
+    expect(evidenceIn(cloneIn("java", "java", java, [header]))).toBe(asWritten(java));
+    expect(evidenceIn(cloneIn("java", "java", java, [`}\n${header}`]))).toBe(notQuoted("java", FILE_UNPAIRED));
+    expect(evidenceIn(cloneIn("java", "java", java, [`class Open {\n${header}`]))).toBe(notQuoted("java", FILE_UNPAIRED));
+    expect(evidenceIn(cloneIn("java", "java", java, [`int[] a = (1];\n${header}`]))).toBe(notQuoted("java", FILE_UNPAIRED));
+    expect(evidenceIn(cloneIn("java", "java", java, [header], [`class Open {\n${header}`]))).toBe(notQuoted("java", FILE_UNPAIRED));
+  });
+
+  it("withholds the quote when the second copy does not begin as the first does", () => {
+    const elsewhere = { ...placed.duplicate, secondFile: { ...placed.duplicate.secondFile, startLoc: { line: 1, column: 1 } } };
+    expect(withFiles(elsewhere, reading(placed.files))).toBe(notQuoted("python", COPIES_UNMATCHED));
+    const scriptElsewhere = { ...script.duplicate, secondFile: { ...script.duplicate.secondFile, startLoc: { line: 1, column: 1 } } };
+    expect(withFiles(scriptElsewhere, reading(script.files))).toBe(notQuoted("typescript", COPIES_UNMATCHED));
+  });
+
+  it("states what this report found in each sentence, and never claims a credential", () => {
+    for (const sentence of [TOO_LARGE, FILE_UNREAD, FILE_UNPAIRED, FILE_SYNTAX, PARTIAL_LITERAL, COPIES_UNMATCHED]) expect(sentence).not.toMatch(/names a credential/);
+    expect(NOTE_PARTIAL).toContain("the part of a string or comment that the copy starts or ends partway through");
+    // Only the cut piece is hidden, and the note says only that.
+    expect(evidenceIn(cloneIn("typescript", "ts", "const k = 1;\nconst note = `", ["", "tail`;\n"]))).toBe(`const k = 1; / const note = [REDACTED] ${NOTE_PARTIAL}`);
+  });
+});
+
+describe("(l) the second file's names reach as far as the two copies agree (GitLab #2400)", () => {
+  const named = `function getSigningKey() {\n  `, plain = `function getLabel() {\n  `;
+
+  it("applies them up to the token where the copies part, and judges the rest by the quoted file alone", () => {
+    // jscpd chains frames, so the first file's text can run on past what the second file holds (see the module).
+    const first = `log(stage);\n  const one = "${V}";\n  run(one);\n  const two = "second-value";\n}`;
+    const second = `log(stage);\n  const one = "${V}";\n  halt();\n}`;
+    expect(evidenceIn(cloneIn("typescript", "ts", first, [plain], [named], second))).toBe(`log(stage); /   const one = [REDACTED]; /   run(one); /   const two = "second-value"; / } ${NOTE_IN_FILES}`);
+    // The other way round the quoted file names the credential itself, to its end.
+    expect(evidenceIn(cloneIn("typescript", "ts", first, [named], [plain], second))).toBe(`log(stage); /   const one = [REDACTED]; /   run(one); /   const two = [REDACTED]; / } ${NOTE_IN_FILES}`);
+  });
+
+  it("reads past the one token jscpd adds to a fragment after the last shared one", () => {
+    const body = `log(stage);\n  return "${V}";\n}\nconst after = `;
+    expect(evidenceIn(cloneIn("typescript", "ts", `${body}1`, [plain, ";\n"], [named, ";\n"], `${body}2`))).toBe(`log(stage); /   return [REDACTED]; / } / const after = 1 ${NOTE_IN_FILES}`);
+  });
+
+  it("keeps step when the copies differ in comments, letter case or layout, as jscpd's own settings allow", () => {
+    const first = `log(stage);\n  // only in the first copy\n  return "${V}";\n}`;
+    // `weak` mode leaves comments out of the comparison.
+    expect(evidenceIn(cloneIn("typescript", "ts", first, [plain], [named], `log(stage);\n  return "${V}"; // only in the second\n}`))).toBe(`log(stage); /   // only in the first copy /   return [REDACTED]; / } ${NOTE_IN_FILES}`);
+    // `ignoreCase` compares lower-cased tokens.
+    expect(evidenceIn(cloneIn("typescript", "ts", `log(stage);\n  return "${V}";\n}`, [plain], [named], `LOG(Stage);\n  return "${V.toUpperCase()}";\n}`))).toBe(`log(stage); /   return [REDACTED]; / } ${NOTE_IN_FILES}`);
+    // Line ends and indentation are never compared: a block that is a function's body in one file and a method's in the other.
+    const py = `log(stage)\n    return "${V}"\n`;
+    expect(evidenceIn(cloneIn("python", "py", py, [`def get_label():\n    `], [`class Tokens:\n    def get(self):\n        `], `log(stage)\n        return "${V}"\n`))).toBe(`log(stage) /     return [REDACTED] /  ${NOTE_IN_FILES}`);
+  });
+
+  it("reads both copies of a clone inside one file", () => {
+    const body = `log(stage);\n  return "${V}";\n}\n`;
+    const text = `${named}${body}${plain}${body}`;
+    const name = "src/keys.ts";
+    const at = (offset: number) => ({ name, start: placeOf(text, offset).line, end: placeOf(text, offset + body.length).line, startLoc: placeOf(text, offset) });
+    const [inNamed, inPlain] = [named.length, named.length + body.length + plain.length];
+    for (const [first, second] of [[inPlain, inNamed], [inNamed, inPlain]] as const) {
+      const duplicate = { format: "typescript", lines: 12, tokens: 90, fragment: body, firstFile: at(first), secondFile: at(second) };
+      expect(jscpdToFindings(reportOf([duplicate]), reading(new Map([[name, text]])))[0]!.evidence).toBe(`log(stage); /   return [REDACTED]; / } /  ${NOTE_IN_FILES}`);
+    }
+  });
+});
+
+describe("(m) several clones in one run, in every order (GitLab #2400)", () => {
+  // [format, extension, a function of that name around a body, three bodies, the function names]
+  const SETS: Array<[string, string, (name: string, body: string) => string, [string, string, string], string[]]> = [
+    ["typescript", "ts", (name, body) => `export function ${name}() {\n  ${body}}\n`, [`log(one);\n  return "${V}";\n`, `log(two);\n  return "second-value";\n`, `log(three);\n  return "third-value";\n`],
+      ["getSigningKey", "getLabel", "getTitle", "getNote", "getToken", "getPlain", "getOther"]],
+    ["python", "py", (name, body) => `def ${name}():\n    ${body}\n`, [`log(one)\n    return "${V}"\n`, `log(two)\n    return "second-value"\n`, `log(three)\n    return "third-value"\n`],
+      ["get_signing_key", "get_label", "get_title", "get_note", "get_token", "get_plain", "get_other"]],
+  ];
+  /** Where `body` is in a file of `files`, as jscpd reports a copy. */
+  const placed = (files: ReadonlyMap<string, string>) => (name: string, body: string) => {
+    const text = files.get(name)!;
+    const offset = text.indexOf(body);
+    return { name, start: placeOf(text, offset).line, end: placeOf(text, offset + body.length).line, startLoc: placeOf(text, offset) };
+  };
+  const ORDERS: number[][] = [];
+  const permute = (rest: number[], taken: number[]): void => {
+    if (rest.length === 0) ORDERS.push(taken);
+    rest.forEach((item, index) => permute([...rest.slice(0, index), ...rest.slice(index + 1)], [...taken, item]));
+  };
+  permute([0, 1, 2, 3, 4], []);
+
+  // Three files, three copied bodies and five clones between them. Each file is the first copy of one clone and the
+  // second of another, two clones share a file at different places, and what is hidden differs clone by clone. A
+  // reading kept from one clone, or from one file, to the next would show here and in no row that holds one clone.
+  // 404-R2-1: jscpd reports three matching copies as pairs. The second body is in all three files, under a
+  // credential's name in one of them only, and its clone between the other two files is hidden with the rest: the same
+  // value is under that name in the third copy. In a report of its own that clone prints, as nothing in it says more.
+  it.each(SETS)("%s: a name above one copy hides the value in every clone of that text, in every order, and each file is read once", (format, extension, wrap, [bodyOne, bodyTwo, bodyThree], [key, label, title, note, token, plain, other]) => {
+    const files = new Map([
+      [`src/keys.${extension}`, wrap(key!, bodyOne) + wrap(label!, bodyTwo)],
+      [`lib/labels.${extension}`, wrap(title!, bodyOne) + wrap(note!, bodyTwo) + wrap(plain!, bodyThree)],
+      // Not `lib/tokens`: a path that names a credential hides every literal by itself (GitLab #2430, the rows below).
+      [`lib/extra.${extension}`, wrap(token!, bodyTwo) + wrap(other!, bodyThree)],
+    ]);
+    const at = placed(files);
+    const [keys, labels, extra] = [...files.keys()] as [string, string, string];
+    const clone = (body: string, first: string, second: string): Duplicate => ({ format, lines: 12, tokens: 90, fragment: body, firstFile: at(first, body), secondFile: at(second, body) });
+    const clones = [clone(bodyOne, keys, labels), clone(bodyTwo, keys, labels), clone(bodyTwo, labels, extra), clone(bodyTwo, extra, keys), clone(bodyThree, labels, extra)];
+    // Each clone in a report of its own: the second one's two files name no credential, and it is quoted as written.
+    const single = clones.map((duplicate) => jscpdToFindings(reportOf([duplicate]), reading(files))[0]!.evidence);
+    expect(single.map((evidence) => evidence.includes("[REDACTED]"))).toEqual([true, false, true, true, false]);
+    expect(single[1]).toBe(asWritten(bodyTwo));
+    // In one report the third file's name reaches it through the two clones that share its text.
+    const together = jscpdToFindings(reportOf(clones), reading(files)).map((finding) => finding.evidence);
+    expect(together.map((evidence) => evidence.includes("[REDACTED]"))).toEqual([true, true, true, true, false]);
+    expect(together[1]).toBe(`${asWritten(bodyTwo).replace('"second-value"', "[REDACTED]")} ${NOTE_IN_FILES}`);
+    expect(together.filter((_, index) => index !== 1)).toEqual(single.filter((_, index) => index !== 1));
+    // The third body is under no credential's name anywhere, in the same files: it stays quoted.
+    expect(together[4]).toBe(asWritten(bodyThree));
+    for (const evidence of together) for (const hidden of [V, "second-value"]) expect(evidence).not.toContain(hidden);
+
+    expect(ORDERS.length).toBe(120);
+    for (const order of ORDERS) {
+      let reads = 0;
+      const findings = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), (name) => { reads++; return reading(files)(name); });
+      expect(findings.map((finding) => finding.evidence)).toEqual(order.map((index) => together[index]));
+      expect(reads).toBe(3);
+    }
+  });
+
+  // GitLab #2430 and 404-R2-1: the path verdict belongs to a group of clones, not to a pair. MEASURED by the review
+  // through real jscpd at 79bb6a713: with the same text in `config/secrets.ts` and two ordinary files, the pair that
+  // named the secrets file was hidden and the pair between the other two printed the value. Four files under ordinary
+  // function names: the first body is in all four, one of them at a path that names a credential, and the clones of it
+  // are a chain (secrets-form, labels-form, extra-labels). The second body is in the same ordinary files, on other
+  // lines, and in no file named for a credential: sharing a file is not sharing copied lines.
+  it.each(SETS)("%s: a path that names a credential hides every clone that shares copied lines with one in that file, and no other, in every order", (format, extension, wrap, [bodyOne, bodyTwo]) => {
+    const files = new Map([
+      [`config/secrets.${extension}`, wrap("first", bodyOne)],
+      [`src/components/form.${extension}`, wrap("second", bodyOne) + wrap("third", bodyTwo)],
+      [`lib/labels.${extension}`, wrap("fourth", bodyOne) + wrap("fifth", bodyTwo)],
+      [`lib/extra.${extension}`, wrap("sixth", bodyOne) + wrap("seventh", bodyTwo)],
+    ]);
+    const at = placed(files);
+    const [secrets, form, labels, extra] = [...files.keys()] as [string, string, string, string];
+    const clone = (body: string, first: string, second: string): Duplicate => ({ format, lines: 12, tokens: 90, fragment: body, firstFile: at(first, body), secondFile: at(second, body) });
+    const clones = [clone(bodyOne, secrets, form), clone(bodyOne, labels, form), clone(bodyOne, extra, labels), clone(bodyTwo, form, labels), clone(bodyTwo, extra, labels)];
+    const NOTES = [NOTE_PATH, NOTE_PATH_SHARED, NOTE_PATH_SHARED, "", ""];
+    for (const withFiles of [true, false]) {
+      // Without its files a TypeScript clone quotes no text at all, so only the Python set is judged alone.
+      if (!withFiles && KEPT_FOR_2400.has(format)) continue;
+      const source = withFiles ? reading(files) : undefined;
+      // In a report of its own, only the clone that names the secrets file is hidden.
+      const single = clones.map((duplicate) => jscpdToFindings(reportOf([duplicate]), source)[0]!.evidence);
+      expect(single.map((evidence) => evidence.includes("[REDACTED]"))).toEqual([true, false, false, false, false]);
+      expect(single[1]).toBe(asWritten(bodyOne));
+      const together = jscpdToFindings(reportOf(clones), source).map((finding) => finding.evidence);
+      together.forEach((evidence, index) => {
+        expect(evidence).not.toMatch(WITHHELD);
+        if (NOTES[index] === "") expect([index, evidence]).toEqual([index, asWritten(bodyTwo)]);
+        else {
+          expect([index, evidence.endsWith(NOTES[index]!)]).toEqual([index, true]);
+          expect(evidence).not.toContain(V);
+          expect(evidence.replace(` ${NOTES[index]}`, "")).toBe(asWritten(bodyOne).replace(`"${V}"`, "[REDACTED]"));
+        }
+      });
+      for (const order of ORDERS) {
+        const findings = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), source);
+        expect(findings.map((finding) => finding.evidence)).toEqual(order.map((index) => together[index]));
+      }
+    }
+  });
+
+  // A second copy's reported end is not its own (the module says how jscpd comes by it; GitLab #2428). One clone copies
+  // the last line of a body from the secrets file; another copies the whole body, and the report gives its second
+  // copy an end on its first line. Their lines in the shared file still overlap, by the length of the copied text.
+  it.each(SETS)("%s: a second copy reported to end where it starts still shares its lines", (format, extension, wrap, [bodyOne]) => {
+    const files = new Map([
+      [`config/secrets.${extension}`, wrap("first", bodyOne)],
+      [`src/components/form.${extension}`, wrap("second", bodyOne)],
+      [`lib/labels.${extension}`, wrap("third", bodyOne)],
+    ]);
+    const at = placed(files);
+    const [secrets, form, labels] = [...files.keys()] as [string, string, string];
+    const tail = bodyOne.slice(bodyOne.indexOf("return"));
+    const whole = at(form, bodyOne);
+    const clones: Duplicate[] = [
+      { format, lines: 12, tokens: 90, fragment: tail, firstFile: at(secrets, tail), secondFile: at(form, tail) },
+      { format, lines: 12, tokens: 90, fragment: bodyOne, firstFile: at(labels, bodyOne), secondFile: { ...whole, end: whole.start } },
+    ];
+    expect(whole.start).toBeLessThan(at(form, tail).start);
+    const hidden = (copy: string): string => asWritten(copy).replace(`"${V}"`, "[REDACTED]");
+    for (const order of [[0, 1], [1, 0]]) {
+      const evidence = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), reading(files)).map((finding) => finding.evidence);
+      expect(evidence[order.indexOf(0)]).toBe(`${hidden(tail)} ${NOTE_PATH}`);
+      expect(evidence[order.indexOf(1)]).toBe(`${hidden(bodyOne)} ${NOTE_PATH_SHARED}`);
+    }
+    // The whole-body clone in a report of its own is quoted as written.
+    expect(jscpdToFindings(reportOf([clones[1]!]), reading(files))[0]!.evidence).toBe(asWritten(bodyOne));
+  });
+
+  // 404-R3-1: a clone under the 10-line floor gets no finding of its own, and it still says which files hold the same
+  // text. MEASURED by the review through real jscpd at fb56d9c5a: a 6-line block in `api-keys/stripe.ts` and at the top
+  // of two longer files gave a 7-line clone that named the keys file and a 21-line clone between the other two, and
+  // the longer one printed the values. Here the only clone with a finding reaches the secrets file through two clones
+  // under the floor, one of them between two places in one file.
+  const SIX_ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  it.each(SETS)("%s: a clone under the significance floor carries the path of its file to the clone that is quoted, in every order", (format, extension, wrap, [bodyOne]) => {
+    const files = new Map([
+      [`config/secrets.${extension}`, wrap("first", bodyOne)],
+      [`src/components/form.${extension}`, wrap("second", bodyOne) + wrap("third", bodyOne)],
+      [`lib/labels.${extension}`, wrap("fourth", bodyOne)],
+    ]);
+    const at = placed(files);
+    const [secrets, form, labels] = [...files.keys()] as [string, string, string];
+    const text = files.get(form)!;
+    const again = text.indexOf(bodyOne, text.indexOf(bodyOne) + 1);
+    const lower = { name: form, start: placeOf(text, again).line, end: placeOf(text, again + bodyOne.length).line, startLoc: placeOf(text, again) };
+    const clones: Duplicate[] = [
+      { format, lines: 7, tokens: 90, fragment: bodyOne, firstFile: at(secrets, bodyOne), secondFile: at(form, bodyOne) },
+      { format, lines: 7, tokens: 90, fragment: bodyOne, firstFile: at(form, bodyOne), secondFile: lower },
+      { format, lines: 12, tokens: 90, fragment: bodyOne, firstFile: at(labels, bodyOne), secondFile: lower },
+    ];
+    const quotedOf = (findings: ReturnType<typeof jscpdToFindings>) => findings.filter((finding) => finding.title.startsWith("Duplicated code"));
+    for (const withFiles of [true, false]) {
+      if (!withFiles && KEPT_FOR_2400.has(format)) continue;
+      const source = withFiles ? reading(files) : undefined;
+      for (const order of SIX_ORDERS) {
+        const findings = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), source);
+        // One finding, for the one clone at the floor; the two under it are counted in the rows that disclose them.
+        expect(quotedOf(findings).map((finding) => finding.evidence)).toEqual([`${asWritten(bodyOne).replace(`"${V}"`, "[REDACTED]")} ${NOTE_PATH_SHARED}`]);
+        expect(findings.map((finding) => finding.id).sort()).toEqual(["M4-00", "M4-01", "M4-SELF-00"]);
+        expect(JSON.stringify(findings)).not.toContain(V);
+      }
+      // Without the two clones under the floor nothing ties the quoted clone to the secrets file.
+      expect(jscpdToFindings(reportOf([clones[2]!]), source)[0]!.evidence).toBe(asWritten(bodyOne));
+    }
+  });
+
+  // 404-R3-1, the same for a name: the function that names a credential is around the copy in one file only, and the
+  // clone that names that file is under the floor.
+  it.each(SETS)("%s: a clone under the significance floor carries the name above its copy to the clone that is quoted, in both orders", (format, extension, wrap, [, bodyTwo], [key, label, , note]) => {
+    const files = new Map([
+      [`src/keys.${extension}`, wrap(key!, bodyTwo)],
+      [`lib/labels.${extension}`, wrap(label!, bodyTwo)],
+      [`lib/extra.${extension}`, wrap(note!, bodyTwo)],
+    ]);
+    const at = placed(files);
+    const [keys, labels, extra] = [...files.keys()] as [string, string, string];
+    const clones: Duplicate[] = [
+      { format, lines: 7, tokens: 90, fragment: bodyTwo, firstFile: at(keys, bodyTwo), secondFile: at(labels, bodyTwo) },
+      { format, lines: 12, tokens: 90, fragment: bodyTwo, firstFile: at(extra, bodyTwo), secondFile: at(labels, bodyTwo) },
+    ];
+    for (const order of [[0, 1], [1, 0]]) {
+      const findings = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), reading(files));
+      expect(findings.find((finding) => finding.id === "M4-01")!.evidence).toBe(`${asWritten(bodyTwo).replace('"second-value"', "[REDACTED]")} ${NOTE_IN_FILES}`);
+      expect(JSON.stringify(findings)).not.toContain("second-value");
+    }
+    expect(jscpdToFindings(reportOf([clones[1]!]), reading(files))[0]!.evidence).toBe(asWritten(bodyTwo));
+  });
+
+  // 404-S3-1: the lines a report gives for a second copy are not that copy's own (GitLab #2428), and counting the
+  // fragment's lines from its start falls short when the second copy has more line breaks than the first. MEASURED by
+  // the review through real jscpd at fb56d9c5a: `lib/a.ts:2-14 <-> lib/b.ts:2-13` for a copy that ends on line 38 of
+  // lib/b.ts, beside `lib/b.ts:27-38 <-> zz/secrets.ts:2-13`, and the first printed what the second hid. So the group
+  // is decided on the tokens the copies hold. The held text is under a call on one line in one file and over thirteen
+  // in the other, and the second copy's end is given as its first line.
+  const SPREAD: Array<[string, string, string, string, string, string]> = [
+    ["typescript", "ts", "prepare(one, two);\n", `prepare(\n${"\n".repeat(8)}  one,\n\n\n\n  two);\n`, `log(one);\nconst stripe = "${V}";\nreport(two);`, `note(three);\nconst label = "plain-value";\nreport(four);`],
+    ["python", "py", "prepare(one, two)\n", `prepare(\n${"\n".repeat(8)}    one,\n\n\n\n    two)\n`, `log(one)\nstripe = "${V}"\nreport(two)`, `note(three)\nlabel = "plain-value"\nreport(four)`],
+  ];
+  it.each(SPREAD)("%s: a path that names a credential hides a clone whose reported lines share none with the clone in that file, and no other, in every order", (format, extension, compactLead, spreadLead, held, other) => {
+    const files = new Map([
+      [`zz/secrets.${extension}`, `${held}\n`],
+      [`lib/compact.${extension}`, `${compactLead}${held}\n\n${other}\n`],
+      [`lib/spread.${extension}`, `${spreadLead}${held}\n\n${other}\n`],
+    ]);
+    const at = placed(files);
+    const [secrets, compact, spread] = [...files.keys()] as [string, string, string];
+    const whole = `${compactLead}${held}`;
+    const start = { line: 1, column: 1 };
+    const clones: Duplicate[] = [
+      { format, lines: 12, tokens: 90, fragment: held, firstFile: at(spread, held), secondFile: at(secrets, held) },
+      { format, lines: 12, tokens: 90, fragment: whole, firstFile: at(compact, whole), secondFile: { name: spread, start: 1, end: 1, startLoc: start } },
+      { format, lines: 12, tokens: 90, fragment: other, firstFile: at(compact, other), secondFile: at(spread, other) },
+    ];
+    // The copy's lines as the report and the fragment give them stop short of the lines the secrets clone names.
+    expect(1 + whole.split("\n").length).toBeLessThan(at(spread, held).start);
+    const hidden = (copy: string): string => asWritten(copy).replace(`"${V}"`, "[REDACTED]");
+    for (const order of SIX_ORDERS) {
+      const evidence = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), reading(files)).map((finding) => finding.evidence);
+      expect(evidence[order.indexOf(0)]).toBe(`${hidden(held)} ${NOTE_PATH}`);
+      expect(evidence[order.indexOf(1)]).toBe(`${hidden(whole)} ${NOTE_PATH_SHARED}`);
+      // The same two files, other tokens: sharing a file is not sharing copied text.
+      expect(evidence[order.indexOf(2)]).toBe(asWritten(other));
+    }
+    expect(jscpdToFindings(reportOf([clones[1]!]), reading(files))[0]!.evidence).toBe(asWritten(whole));
+  });
+});
+
+describe("(n) reading the files grows in step with them (GitLab #2400)", () => {
+  // [format, extension, what the file repeats above the copy, the copy]
+  const UNITS: Array<[string, string, string, string]> = [
+    ["typescript", "ts", "call([\"a\", { b: 'c' }], `d ${e / 2}`); // f\n", `const password = "${V}";`],
+    ["tsx", "tsx", `export const row = <li key={id} className="row">item {id / 2}</li>;\n`, `const password = "${V}";`],
+    ["javascript", "js", `const half = total / parts; /* per part */ const re = /[/"']/g;\n`, `const password = '${V}';`],
+    ["python", "py", `def step(value, label="x"):\n    return f"{label}: {value / 3}"  # per third\n\n`, `password = "${V}"`],
+    ["go", "go", "func step(value int) string {\n\treturn fmt.Sprintf(`%d`, value/3) // per third\n}\n", `var password = "${V}"`],
+    ["java", "java", `class Step { String step(int v) { return "v: " + v / 3 + '"'; } } /* per third */\n`, `class K { String password = "${V}"; }`],
+    ["kotlin", "kt", `fun step(v: Int): String { return "v: \${v / 3}" }\n`, `val password = "${V}"`],
+    ["csharp", "cs", `class Step { string Go(int v) { return $"v: {v / 3}" + @"a""b"; } }\n`, `class K { string password = "${V}"; }`],
+    ["rust", "rs", `fn step<'a>(v: &'a str) -> String { format!("v: {}", v) } // per third\n`, `const PASSWORD: &str = "${V}";`],
+    ["cpp", "cpp", `const char* step(int v) { return R"x(v: "3")x"; } /* per third */\n`, `const char* password = "${V}";`],
+    ["clojure", "clj", `(defn step [v] (str "v: " (/ v 3))) ; per third\n`, `(def password "${V}")`],
+  ];
+  const stepsFor = (format: string, extension: string, unit: string, copy: string, length: number, clones = 1): number => {
+    const { duplicate, files } = cloneIn(format, extension, copy, [unit.repeat(Math.ceil(length / unit.length))]);
+    const meter = { steps: 0 };
+    const quotes = quoteClones(Array.from({ length: clones }, () => duplicate), reading(files), meter);
+    for (const quote of quotes) expect(quote!.text).toBe(copy.replace(/["'][^"']*["']/, "[REDACTED]"));
+    return meter.steps;
+  };
+  it.each(UNITS)("%s: twice the file is at most twice the work", (format, extension, unit, copy) => {
+    const small = stepsFor(format, extension, unit, copy, 60_000), large = stepsFor(format, extension, unit, copy, 120_000);
+    expect(large).toBeLessThanOrEqual(8 * 2 * 120_000);
+    expect(large).toBeLessThanOrEqual(2 * small + 64);
+  });
+
+  it("reads a file once for every clone that names it", () => {
+    const [format, extension, unit, copy] = UNITS[0]!;
+    const one = stepsFor(format, extension, unit, copy, 120_000), fifty = stepsFor(format, extension, unit, copy, 120_000, 50);
+    // Fifty clones cost the two files once and fifty small copies, not fifty readings of the files.
+    expect(fifty).toBeLessThan(one + 50 * 4 * copy.length);
+  });
+
+  it("hides a value at the end of a file just under the size limit", () => {
+    const unit = "call([\"a\", { b: 'c' }], `d ${e}`);\n";
+    const copy = `const signingKey = "${V}";`;
+    const text = `${unit.repeat(Math.floor((CLONE_FILE_LIMIT - copy.length - 1) / unit.length))}${copy}\n`;
+    expect(text.length).toBeGreaterThan(CLONE_FILE_LIMIT - unit.length);
+    expect(text.length).toBeLessThanOrEqual(CLONE_FILE_LIMIT);
+    // Both copies are the same lines of one file, so the megabyte is read once.
+    const at = text.length - copy.length - 1;
+    const ref = { name: "src/big.ts", start: placeOf(text, at).line, end: placeOf(text, at).line, startLoc: placeOf(text, at) };
+    const [finding] = jscpdToFindings(reportOf([{ format: "typescript", lines: 12, tokens: 90, fragment: copy, firstFile: ref, secondFile: ref }]), () => ({ text }));
+    expect(finding!.evidence).toBe(`const signingKey = [REDACTED]; ${NOTE_IN_FILES}`);
+  });
+});
+
+describe("(o) the generated grid, each copy in its file (GitLab #2400)", () => {
+  const cases = gridCases();
+  const EXTENSION: Record<string, string> = { typescript: "ts", tsx: "tsx", python: "py", go: "go", java: "java", kotlin: "kt", csharp: "cs", rust: "rs", clojure: "clj", cpp: "cpp" };
+  const SCRIPT = new Set(["typescript", "tsx"]);
+
+  it("places every keyless copy after the name it lost, and every copy that starts inside a string after that string's start", () => {
+    expect(cases.filter((row) => row.above !== "").length).toBe(cases.filter((row) => row.inside || row.id.endsWith("/keyless")).length);
+    for (const row of cases.filter((row) => row.id.endsWith("/keyless"))) expect(row.above).toMatch(/\S\s*$/);
+  });
+
+  it.each(Object.keys(EXTENSION))("%s: read in its file, no case prints its value, every case keeps a preview unless a hand-lexed copy starts inside a string, and the neighbouring statement is quoted", (format) => {
+    const rows = cases.filter((row) => row.format === format);
+    expect(rows.length).toBeGreaterThan(200);
+    const printed: string[] = [], withheld: string[] = [], neighbourLost: string[] = [], uncertain: string[] = [];
+    for (const row of rows) {
+      const evidence = evidenceIn(cloneIn(row.format, EXTENSION[format]!, row.fragment, [row.above, row.below]));
+      if (evidence.includes(row.value)) printed.push(row.id);
+      if (UNCERTAIN_START.test(evidence)) uncertain.push(row.id);
+      if (row.inside && !SCRIPT.has(format)) {
+        if (evidence !== notQuoted(format, PARTIAL_LITERAL)) withheld.push(row.id);
+      } else if (WITHHELD.test(evidence)) withheld.push(row.id);
+      else if (row.neighbourKept && !evidence.includes("…") && !evidence.includes(`"neighbour_7"`)) neighbourLost.push(row.id);
+    }
+    expect(printed).toEqual([]);
+    expect(withheld).toEqual([]);
+    expect(neighbourLost).toEqual([]);
+    expect(uncertain).toEqual([]);
+  });
+});
+
+// The grid above varies the statement that holds a value. This one varies what is AROUND the copy: a name (six
+// credential names, and an ordinary one as the control) x the construct that carries it above the copy x what the
+// copy holds. Every copy starts after its first statement's differing token, as a clone does, so no name is in it.
+describe("(q) the context grid: names x what encloses the copy x what the copy holds (GitLab #2400)", () => {
+  interface Family {
+    format: string; extension: string; names: string[]; plain: string;
+    /** What encloses the copy: `body` is the copy's lines, indented to the depth given. */
+    wrappers: Record<string, (name: string, body: (depth: number) => string) => string>;
+    /** What the copy holds, as lines; the first is the statement the clone starts partway through. */
+    bodies: Record<string, (value: string) => string[]>;
+    /** Where in the first line the copy starts. */
+    startsAt: string;
+    indent: string;
+  }
+  const spoken = (name: string): string => name.replace(/[_-]|(?<=[a-z])(?=[A-Z])/g, " ").toLowerCase();
+  const FAMILIES: Family[] = [
+    {
+      format: "typescript", extension: "ts", names: camel, plain: "stageLabel", startsAt: ");", indent: "  ",
+      wrappers: {
+        "a function": (name, body) => `export function ${name}() {\n${body(1)}\n}\n`,
+        "an arrow function": (name, body) => `export const ${name} = () => {\n${body(1)}\n};\n`,
+        "a function expression": (name, body) => `export const ${name} = function () {\n${body(1)}\n};\n`,
+        "a method": (name, body) => `class Holder {\n  ${name}() {\n${body(2)}\n  }\n}\n`,
+        "a getter": (name, body) => `class Holder {\n  get ${name}() {\n${body(2)}\n    return 1;\n  }\n}\n`,
+        "a class": (name, body) => `class ${name[0]!.toUpperCase()}${name.slice(1)} {\n  load() {\n${body(2)}\n  }\n}\n`,
+        "an object's method": (name, body) => `const handlers = {\n  ${name}() {\n${body(2)}\n  },\n};\n`,
+        "an object's arrow member": (name, body) => `const handlers = {\n  ${name}: () => {\n${body(2)}\n  },\n};\n`,
+        "a namespace": (name, body) => `namespace ${name} {\n  export function load() {\n${body(2)}\n  }\n}\n`,
+        "an if": (name, body) => `if (${name}) {\n${body(1)}\n}\n`,
+        "a case label": (name, body) => `switch (kind) {\n  case "${name}": {\n${body(2)}\n  }\n}\n`,
+        "a comment above the function": (name, body) => `/** Loads the ${spoken(name)}. */\nexport function load() {\n${body(1)}\n}\n`,
+        "a decorator": (name, body) => `@${name}()\nclass Holder {\n  load() {\n${body(2)}\n  }\n}\n`,
+        "a nested member of a default export": (name, body) => `export default {\n  ${name}: {\n    load() {\n${body(3)}\n    },\n  },\n};\n`,
+        "a call that takes the block": (name, body) => `register("${name}", () => {\n${body(1)}\n});\n`,
+        "an async generator": (name, body) => `async function* ${name}() {\n${body(1)}\n}\n`,
+        "a static initialiser": (name, body) => `class Holder {\n  static ${name} = (() => {\n${body(2)}\n  })();\n}\n`,
+        "an inner function": (name, body) => `function outer() {\n  function ${name}() {\n${body(2)}\n  }\n  return ${name};\n}\n`,
+        "a hook's result": (name, body) => `const ${name} = useMemo(() => {\n${body(1)}\n}, []);\n`,
+      },
+      bodies: {
+        "a declaration": (v) => ["log(stage);", `const value = "${v}";`, "use(value);"],
+        "an object argument": (v) => ["log(stage);", `use({ id: 1, value: "${v}" });`],
+        "a template": (v) => ["log(stage);", `use(\`prefix-\${stage}-${v}\`);`],
+        "a list over lines": (v) => ["log(stage);", "const list = [", `  "${v}",`, "];"],
+        "a comment": (v) => ["log(stage);", `// ${v}`, "use(stage);"],
+        "a ternary": (v) => ["log(stage);", `use(stage ? "${v}" : "");`],
+        "an inner arrow": (v) => ["log(stage);", "const inner = () => {", `  use("${v}");`, "};"],
+        "a regular expression": (v) => ["log(stage);", `use(stage.replace(/${v}/g, ""));`],
+      },
+    },
+    {
+      format: "python", extension: "py", names: snake, plain: "stage_label", startsAt: ")", indent: "    ",
+      wrappers: {
+        "a function": (name, body) => `def ${name}():\n${body(1)}\n`,
+        "a class": (name, body) => `class ${name.split("_").map((word) => word[0]!.toUpperCase() + word.slice(1)).join("")}:\n    def load(self):\n${body(2)}\n`,
+        "a method": (name, body) => `class Holder:\n    def ${name}(self):\n${body(2)}\n`,
+        "an if": (name, body) => `if ${name}:\n${body(1)}\n`,
+        "a with": (name, body) => `with open(${name}) as handle:\n${body(1)}\n`,
+        "an inner function": (name, body) => `def outer():\n    def ${name}():\n${body(2)}\n    return ${name}\n`,
+        "a comment above the function": (name, body) => `# the ${spoken(name)}\ndef load():\n${body(1)}\n`,
+        "an async function": (name, body) => `async def ${name}():\n${body(1)}\n`,
+        "a for loop": (name, body) => `for item in ${name}:\n${body(1)}\n`,
+      },
+      bodies: {
+        "an assignment": (v) => ["log(stage)", `value = "${v}"`, "use(value)"],
+        "a dict argument": (v) => ["log(stage)", `use({"id": 1, "value": "${v}"})`],
+        "an f-string": (v) => ["log(stage)", `use(f"prefix-{stage}-${v}")`],
+        "a list over lines": (v) => ["log(stage)", "items = [", `    "${v}",`, "]"],
+        "a comment": (v) => ["log(stage)", `# ${v}`, "use(stage)"],
+        "a triple-quoted string": (v) => ["log(stage)", `use("""`, v, `""")`],
+      },
+    },
+    {
+      format: "java", extension: "java", names: camel, plain: "stageLabel", startsAt: ");", indent: "  ",
+      wrappers: {
+        "a method": (name, body) => `class Holder {\n  String ${name}() {\n${body(2)}\n    return "";\n  }\n}\n`,
+        "a class": (name, body) => `class ${name[0]!.toUpperCase()}${name.slice(1)} {\n  void load() {\n${body(2)}\n  }\n}\n`,
+        "an if": (name, body) => `class Holder {\n  void load() {\n    if (${name} != null) {\n${body(3)}\n    }\n  }\n}\n`,
+        "an annotation": (name, body) => `class Holder {\n  @Value("${name}")\n  void load() {\n${body(2)}\n  }\n}\n`,
+        "a lambda held by a field": (name, body) => `class Holder {\n  Runnable ${name} = () -> {\n${body(2)}\n  };\n}\n`,
+        "a comment above the method": (name, body) => `class Holder {\n  /** Loads the ${spoken(name)}. */\n  void load() {\n${body(2)}\n  }\n}\n`,
+      },
+      bodies: {
+        "a declaration": (v) => ["log(stage);", `String value = "${v}";`, "use(value);"],
+        "a call argument": (v) => ["log(stage);", `use(1, "${v}");`],
+        "a concatenation over lines": (v) => ["log(stage);", `String value = "pre-" +`, `    "${v}";`],
+        "a text block": (v) => ["log(stage);", `String value = """`, `    ${v}`, `    """;`],
+        "a comment": (v) => ["log(stage);", `// ${v}`, "use(stage);"],
+      },
+    },
+    {
+      format: "go", extension: "go", names: camel, plain: "stageLabel", startsAt: ")", indent: "\t",
+      wrappers: {
+        "a function": (name, body) => `package keys\n\nfunc ${name}() {\n${body(1)}\n}\n`,
+        "a method": (name, body) => `package keys\n\nfunc (h *Holder) ${name}() {\n${body(1)}\n}\n`,
+        "an if": (name, body) => `package keys\n\nfunc load() {\n\tif ${name} != nil {\n${body(2)}\n\t}\n}\n`,
+        "a function literal held by a name": (name, body) => `package keys\n\nvar ${name} = func() {\n${body(1)}\n}\n`,
+        "a comment above the function": (name, body) => `package keys\n\n// load returns the ${spoken(name)}.\nfunc load() {\n${body(1)}\n}\n`,
+      },
+      bodies: {
+        "an assignment": (v) => ["log(stage)", `value := "${v}"`, "use(value)"],
+        "a struct literal": (v) => ["log(stage)", `use(Options{ID: 1, Value: "${v}"})`],
+        "a raw string": (v) => ["log(stage)", "value := `", v, "`", "use(value)"],
+        "a comment": (v) => ["log(stage)", `// ${v}`, "use(stage)"],
+      },
+    },
+  ];
+
+  it.each(FAMILIES.map((family) => [family.format, family] as const))("%s: no value prints under a credential's name in either file, and every value prints under an ordinary one", (_format, family) => {
+    const printed: string[] = [], withheld: string[] = [], hiddenUnderPlain: string[] = [];
+    let serial = 0, cases = 0;
+    for (const [wrapperLabel, wrapper] of Object.entries(family.wrappers)) {
+      for (const [bodyLabel, lines] of Object.entries(family.bodies)) {
+        const value = `Zc${(serial++).toString(36)}q4Wn7Rt2`;
+        const body = (depth: number): string => lines(value).map((line) => `${family.indent.repeat(depth)}${line}`).join("\n");
+        const placedIn = (first: string, second: string): Placed => {
+          const texts = [wrapper(first, body), wrapper(second, body)] as const;
+          // The copy: from just after the first statement's differing token to the end of the body's last line.
+          const from = texts.map((text) => text.indexOf(family.startsAt, text.indexOf("log(stage")));
+          const last = lines(value).at(-1)!;
+          const to = texts.map((text) => text.lastIndexOf(last) + last.length);
+          const copy = texts[0].slice(from[0]!, to[0]!);
+          expect(texts[1].slice(from[1]!, to[1]!)).toBe(copy);
+          expect(copy).toContain(value);
+          return cloneIn(family.format, family.extension, copy, [texts[0].slice(0, from[0]!), texts[0].slice(to[0]!)], [texts[1].slice(0, from[1]!), texts[1].slice(to[1]!)]);
+        };
+        for (const name of family.names) {
+          for (const [first, second] of [[name, family.plain], [family.plain, name]] as const) {
+            cases++;
+            const evidence = evidenceIn(placedIn(first, second));
+            if (evidence.includes(value)) printed.push(`${wrapperLabel} / ${bodyLabel} / ${first} / ${second}`);
+            else if (WITHHELD.test(evidence)) withheld.push(`${wrapperLabel} / ${bodyLabel} / ${first} / ${second}`);
+          }
+        }
+        // The control: the same two files under ordinary names quote the value. The name is what hides it.
+        if (!evidenceIn(placedIn(family.plain, `${family.plain}Two`)).includes(value)) hiddenUnderPlain.push(`${wrapperLabel} / ${bodyLabel}`);
+      }
+    }
+    expect(printed).toEqual([]);
+    expect(withheld).toEqual([]);
+    expect(hiddenUnderPlain).toEqual([]);
+    expect(cases).toBe(Object.keys(family.wrappers).length * Object.keys(family.bodies).length * family.names.length * 2);
+    expect(cases).toBeGreaterThanOrEqual(240);
+  });
+});
+
+// GitLab #2430, operator ruling 2026-12-01 ("Hide by path"): a clone in a file whose path names a credential has every
+// string, number and comment of its quote hidden, in every format, while the finding and its location still report.
+// MEASURED at ee473a208, through jscpdToFindings with the two files: `config/secrets.ts` and `config/secrets.py`
+// holding `stripe = "<value>"` printed the value, because `stripe` names nothing. Each of the fifteen formats, from
+// either file's path, with the files and without: the OWNERS rows in (h). Several clones in one run: (m).
+describe("(r) a file whose path names a credential (GitLab #2430)", () => {
+  const TS = `export const stripe = "${V}";\nexport const retries = 3; // per region\nexport const region = load(stage);`;
+  const TS_HIDDEN = `export const stripe = [REDACTED]; / export const retries = [REDACTED]; [REDACTED] / export const region = load(stage); ${NOTE_PATH}`;
+  const PY = `stripe = "${V}"\nretries = 3  # per region\nregion = load(stage)`;
+  const PY_HIDDEN = `stripe = [REDACTED] / retries = [REDACTED]  [REDACTED] / region = load(stage) ${NOTE_PATH}`;
+  const at = (format: string, extension: string, copy: string, names: readonly [string, string], around: Around = [""]): Placed => cloneIn(format, extension, copy, around, around, copy, names);
+
+  it("hides the two rows the issue measured, and quotes the same text from files at ordinary paths", () => {
+    expect(evidenceIn(at("typescript", "ts", TS, ["config/secrets.ts", "lib/secrets.ts"]))).toBe(TS_HIDDEN);
+    expect(evidenceIn(at("python", "py", PY, ["config/secrets.py", "lib/secrets.py"]))).toBe(PY_HIDDEN);
+    expect(evidenceAlone(at("python", "py", PY, ["config/secrets.py", "lib/secrets.py"]))).toBe(PY_HIDDEN);
+    // The other direction: nothing in the path or the code names a credential, and the text is quoted as written.
+    expect(evidenceIn(at("tsx", "tsx", TS, ["src/components/form.tsx", "src/components/panel.tsx"]))).toBe(asWritten(TS));
+    expect(evidenceIn(at("typescript", "ts", TS, ["src/components/form.ts", "src/components/panel.ts"]))).toBe(asWritten(TS));
+    expect(evidenceIn(at("python", "py", PY, ["src/components/form.py", "src/components/panel.py"]))).toBe(asWritten(PY));
+    expect(evidenceAlone(at("python", "py", PY, ["src/components/form.py", "src/components/panel.py"]))).toBe(asWritten(PY));
+  });
+
+  it("takes either file's path, the first copy's or the second's", () => {
+    expect(evidenceIn(at("typescript", "ts", TS, ["config/secrets.ts", "src/components/form.ts"]))).toBe(TS_HIDDEN);
+    expect(evidenceIn(at("typescript", "ts", TS, ["src/components/form.ts", "config/secrets.ts"]))).toBe(TS_HIDDEN);
+    expect(evidenceAlone(at("python", "py", PY, ["src/components/form.py", "config/secrets.py"]))).toBe(PY_HIDDEN);
+  });
+
+  // The path is read with the vocabulary a name in the code is read with (credentialName), over the whole path: a
+  // folder counts as a file name does, and a `key` counts beside its qualifier across the `/`. The second list is the
+  // vocabulary's own ordinary words. Both are pinned so a change to the vocabulary shows here as a change to the rule.
+  const NAMES_A_CREDENTIAL = [
+    "config/secrets.ts", "auth/keys.ts", "lib/api-keys.ts", "src/api/keys.ts", "src/auth/login-form.ts", "app/(auth)/reset-password/page.ts", "server/tokens.ts",
+    "internal/credentials/store.ts", "src/Passwords.ts", "pkg/apikey/client.ts", "src/privateKey.ts", "lib/oauth/callback.ts", "pages/api/[apiKeyId].ts", "src/tokenizer.ts",
+    "SECRETS/index.ts",
+  ];
+  const NAMES_NONE = [
+    "src/components/form.ts", "src/keys.ts", "lib/keyboard.ts", "src/authors/list.ts", "src/authenticated/page.ts", "src/compass.ts", "src/bypass/rules.ts",
+    "src/passenger/list.ts", "src/session/store.ts", "lib/crypto/hash.ts",
+  ];
+  it("reads the path with the vocabulary a name in the code is read with", () => {
+    for (const name of NAMES_A_CREDENTIAL) {
+      expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, TS_HIDDEN]);
+      expect([name, evidenceIn(at("typescript", "ts", TS, ["src/components/form.ts", name]))]).toEqual([name, TS_HIDDEN]);
+    }
+    for (const name of NAMES_NONE) expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, asWritten(TS)]);
+  });
+
+  it("hides every literal for the path alone, and says so once, whatever the statements name", () => {
+    // A statement that names a credential, markup text, a template's pieces (each with its `${` or `}`) and a regular
+    // expression: all hidden, one reason given.
+    const mixed = `export const signingKey = "${V}";\nexport const hint = <p title="KEPT">Plain text {count} more</p>;\nexport const url = \`https://x.example/\${stage}/v2\`;\nexport const pattern = /KEPT+/g;`;
+    expect(evidenceIn(at("tsx", "tsx", mixed, ["src/auth/Panel.tsx", "lib/Panel.tsx"])))
+      .toBe(`export const signingKey = [REDACTED]; / export const hint = <p title=[REDACTED]>[REDACTED] {count} [REDACTED]</p>; / export const url = [REDACTED]stage[REDACTED]; / export const pattern = [REDACTED]; ${NOTE_PATH}`);
+    // Nothing to hide: the quote is as written, with no note.
+    expect(evidenceIn(at("typescript", "ts", "export const region = load(stage);\nexport const zone = pick(region);", ["config/secrets.ts", "lib/secrets.ts"]))).toBe("export const region = load(stage); / export const zone = pick(region);");
+  });
+
+  it("still reports the finding, its two files and its line ranges", () => {
+    const hidden = at("typescript", "ts", TS, ["config/secrets.ts", "lib/secrets.ts"]);
+    const quoted = at("typescript", "ts", TS, ["src/components/form.ts", "src/components/panel.ts"]);
+    const [byPath] = jscpdToFindings(reportOf([hidden.duplicate]), reading(hidden.files));
+    const [plain] = jscpdToFindings(reportOf([quoted.duplicate]), reading(quoted.files));
+    expect(byPath!.location).toBe("config/secrets.ts:1-3 ↔ lib/secrets.ts:1-3");
+    expect(plain!.location).toBe("src/components/form.ts:1-3 ↔ src/components/panel.ts:1-3");
+    expect(byPath!.title).toBe(plain!.title.replace("src/components/form.ts", "config/secrets.ts").replace("src/components/panel.ts", "lib/secrets.ts"));
+    expect(byPath!.title).toMatch(/^Duplicated code/);
+    expect({ ...byPath, title: "", location: "", evidence: "" }).toEqual({ ...plain, title: "", location: "", evidence: "" });
+  });
+
+  it("leaves a quote that is withheld withheld, and a format that quotes no text unquoted", () => {
+    const names = (extension: string): [string, string] => [`config/secrets.${extension}`, `lib/secrets.${extension}`];
+    // A file the parser does not read through, and a copy that starts inside a string this report reads as one piece.
+    expect(evidenceIn(at("typescript", "ts", TS, names("ts"), ["const broken = (;\n"]))).toBe(notQuoted("typescript", FILE_SYNTAX));
+    expect(evidenceIn(at("python", "py", `}/hook?passphrase=${V}"""\nk = "KEPT"`, names("py"), ['u = f"""x {host']))).toBe(notQuoted("python", PARTIAL_LITERAL));
+    for (const [format, extension] of [["yaml", "yaml"], ["ruby", "rb"], ["markup", "html"]] as const) {
+      const evidence = evidenceIn(at(format, extension, `stripe: ${V}`, names(extension)));
+      expect(evidence).toMatch(WITHHELD);
+      expect(evidence).not.toContain(V);
+    }
+  });
+});
+
+describe("(p) which files are read whole (GitLab #2400)", () => {
+  const jscpd = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "jscpd", "package.json"));
+  const { FORMATS } = createRequire(createRequire(jscpd).resolve("@jscpd/finder"))("@jscpd/tokenizer") as { FORMATS: Record<string, { exts: string[] }> };
+  const READ = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure"];
+  // A list under a credential's name, with the copy starting at its first member: judged alone, the member is hidden as
+  // part of an opening statement; read in its file, as part of a statement that names a credential.
+  const sample = (format: string): [above: string, copy: string, below: string] => format === "clojure"
+    ? [`(def signing-key [\n  `, `"${V}"\n  "x"`, `])\n`] : [`signingKey = [\n  `, `"${V}",\n  "x"`, `]\n`];
+  const readWhole = (format: string, extension: string): boolean => {
+    const [above, copy, below] = sample(format);
+    const placed = cloneIn(format, extension, copy, [above, below]);
+    const evidence = evidenceIn(placed);
+    expect(evidence).not.toContain(V);
+    if (evidence.endsWith(NOTE_IN_FILES)) return true;
+    expect(evidence).toBe(evidenceAlone(placed));
+    return false;
+  };
+
+  it("reads a file whole under exactly the extensions jscpd files under its format, the two data extensions aside", () => {
+    const DATA = ["edn", "z80"];
+    for (const format of READ) {
+      const native = FORMATS[format]!.exts;
+      expect(native.length).toBeGreaterThan(0);
+      for (const extension of native) expect([format, extension, readWhole(format, extension)]).toEqual([format, extension, !DATA.includes(extension)]);
+      expect(readWhole(format, native[0]!.toUpperCase())).toBe(true);
+      // Under any other name the file reached its format some other way (the client's own formatsExts, a block of code
+      // in a document), and the copy is judged alone.
+      const foreign = [...new Set(READ.filter((other) => other !== format).flatMap((other) => FORMATS[other]!.exts))];
+      for (const extension of [...foreign, "md", "html", "vue", "txt", ""]) expect([format, extension, readWhole(format, extension)]).toEqual([format, extension, false]);
+    }
   });
 });

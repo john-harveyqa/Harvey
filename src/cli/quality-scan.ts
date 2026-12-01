@@ -44,7 +44,7 @@ import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, who
 import type { Finding } from "../findings.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
-import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
+import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
@@ -1286,8 +1286,9 @@ const ignoreFilesAbove: readonly string[] | "unchecked" = !jscpdMeasured ? []
 const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied, ignoreFilesAbove);
 const knipSettingsDisclosure = knipSettingsFinding([...knipSettingsNotAppliedNames].sort());
 
+// GitLab #2400: each quoted clone is judged on what its two files show around the copy, read inside the target only.
 const findings: Finding[] = [
-  ...jscpdToFindings(jscpdReport),
+  ...jscpdToFindings(jscpdReport, cloneSourceIn(targetDir)),
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),

@@ -1856,7 +1856,7 @@ describe("quality-scan CLI — the M4 measure does not depend on the operator's 
 // holding the made-up line below gave M4-01 quoting it, and it printed in the rendered report and the SARIF. Operator
 // ruling 2026-11-29 on !383: code clones keep a preview with credential-named literals blanked; other formats quote no text.
 describe("quality-scan CLI — clone evidence carries no credential from a cloned configuration file (#2330)", () => {
-  it("quotes no text from data, markup and TypeScript clones, and blanks credential-named literals in a Python clone", async () => {
+  it("quotes no text from data and markup clones, and blanks credential-named literals in a TypeScript and a Python clone", async () => {
     const MARKER = "FAKEMARKERpw0x7Q9z";
     const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2330-"));
     dirs.push(repo);
@@ -1875,18 +1875,83 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
     const code = ['export const signingKey = "MKCODEKEY";', ...rows.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
     write(repo, "src/a.ts", `${code}\n`);
     write(repo, "src/b.ts", `${code}\n`);
-    // Python: a code format a finding still quotes. TypeScript above is not one since ruling 5 on GitLab #2330.
-    const python = ['signing_key = "MKCODEPY"', ...rows.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
+    // Python: a code format a finding quotes from the copied text. TypeScript above is quoted only from its two files
+    // (ruling 5 on GitLab #2330, then GitLab #2400), which this CLI reads inside the target.
+    const python =['signing_key = "MKCODEPY"', ...rows.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
     write(repo, "lib/a.py", `${python}\n`);
     write(repo, "lib/b.py", `${python}\n`);
     const findings = await runCli(repo, ["--timeout", "60"]);
     const clone = (prefix: string) => findings.find((f) => f.title.startsWith(`Duplicated code: ${prefix}`));
     for (const prefix of ["config/", "web/", "keyless/"]) expect(clone(prefix)?.evidence).toMatch(/^The cloned text is not quoted for this kind of file \(format: (yaml|markup|properties)\)\./);
-    expect(clone("src/")?.evidence).toMatch(/^The cloned text is not quoted \(format: typescript\): this is JavaScript-family source code, in which a `\/` starts either a division or a regular expression, and this report has no sure way to tell strings from code in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over \d+ lines \(\d+ tokens\)\.$/);
+    expect(clone("src/")?.evidence).toMatch(/^export const signingKey = \[REDACTED\]; \/ export const neighbour0 = compute\(0, "neighbour_0"\);/);
     expect(clone("lib/")?.evidence).toMatch(/^signing_key = \[REDACTED\] \/ neighbour_0 = compute\(0, "neighbour_0"\)/);
     const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
     for (const document of documents) {
       for (const value of [MARKER, "MKPHRASE", "MKADD", "MKKEYLESS9", "MKCODEKEY", "MKCODEPY", "setting_7", "other.7", "neighbour30"]) expect(document).not.toContain(value);
+    }
+  }, 120_000);
+
+  // GitLab #2400: the copied text alone does not show the name that owns a value. MEASURED on main 91d4a6aa7 through
+  // jscpdToFindings: a clone that starts inside the body of a credential-named Python function printed the value it
+  // returns, and a TypeScript clone was not quoted at all. The CLI now reads each clone's two files inside the target.
+  it("hides a value whose owning name is above the copy, in a markup container or in its file's path, and keeps the preview (#2400, #2430)", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2400-"));
+    dirs.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "m4-2400", private: true }));
+    write(repo, "src/index.ts", "export function main(): number {\n  return 1;\n}\n");
+    const rows = Array.from({ length: 40 }, (_, i) => i);
+    const script = (name: string, stage: string): string => [`export function ${name}(): string {`, `  log(${stage});`, '  return "MKABOVETS";', "}", ...rows.map((i) => `export const fn${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    // The credential's name is in the first file of one pair and the second of the other, whichever jscpd reads first.
+    write(repo, "one/a/store.ts", `${script("getSigningKey", "stageA")}\n`);
+    write(repo, "one/b/store.ts", `${script("getLabel", "stageB")}\n`);
+    const python = (name: string, stage: string): string => [`def ${name}():`, `    log(${stage})`, '    return "MKABOVEPY"', "", ...rows.map((i) => `py_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
+    write(repo, "two/a/store.py", `${python("get_label", "stage_a")}\n`);
+    write(repo, "two/b/store.py", `${python("get_signing_key", "stage_b")}\n`);
+    // The same Python pair under ordinary names: nothing owns the value, and it is quoted as written.
+    const plain = (name: string, stage: string): string => python(name, stage).replace("MKABOVEPY", "MKPLAINPY").replaceAll("py_", "plain_");
+    write(repo, "three/a/store.py", `${plain("get_label", "stage_a")}\n`);
+    write(repo, "three/b/store.py", `${plain("get_title", "stage_b")}\n`);
+    // 404-R1-1 and 404-S1-1: the credential's name inside a `{}` container of a markup tree, in one file only, and the
+    // value in another attribute of the same element. MEASURED at ee473a208: the value printed beside the name.
+    const field = (name: string, side: string): string => [`export const field${side} = (`, "  <Form>", `    <input name={${name}} id="${side}" defaultValue="MKCONTAINER" />`,
+      ...Array.from({ length: 60 }, (_, i) => `    <p>{field${i}} neighbour_${i} text</p>`), "  </Form>", ");"].join("\n");
+    write(repo, "four/a/Input.tsx", `${field("FIELD_PASSWORD", "a")}\n`);
+    write(repo, "four/b/Input.tsx", `${field("FIELD_REGION", "b")}\n`);
+    // GitLab #2430: two files whose path names a credential. `stripe` names nothing, and its value is hidden all the same.
+    const byPath = ['export const stripe = "MKBYPATHTS";', ...rows.map((i) => `export const sec${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    write(repo, "five/config/secrets.ts", `${byPath}\n`);
+    write(repo, "five/lib/secrets.ts", `${byPath}\n`);
+    // 404-R2-1: three copies of one text, which jscpd reports as pairs. One is in a file named for secrets; the other
+    // two are ordinary files that share one more line, so there is a clone between them that names no such file.
+    const group = ['export const stripe = "MKGROUPTS";', ...rows.map((i) => `export const grp${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    write(repo, "six/config/secrets.ts", `${group}\n`);
+    write(repo, "six/app/panel.ts", `export const lead = start(stage);\n${group}\n`);
+    write(repo, "six/app/form.ts", `export const lead = start(stage);\n${group}\n`);
+    const findings = await runCli(repo, ["--timeout", "60"]);
+    const clone = (folder: string) => findings.find((f) => f.title.startsWith("Duplicated code") && f.location.startsWith(`${folder}/`));
+    const note = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential (statements are read whole from the files this text is copied in, so the name can be outside the quoted lines or in another copy).)";
+    expect(clone("one")?.evidence).toMatch(/^\); \/ {3}return \[REDACTED\]; \/ \} \/ export const fn0 = compute\(0, "neighbour_0"\);/);
+    expect(clone("one")?.evidence.endsWith(note)).toBe(true);
+    expect(clone("two")?.evidence).toMatch(/^\) \/ {5}return \[REDACTED\] \/ {2}\/ py_0 = compute\(0, "neighbour_0"\)/);
+    expect(clone("two")?.evidence.endsWith(note)).toBe(true);
+    expect(clone("three")?.evidence).toMatch(/^\) \/ {5}return "MKPLAINPY" \/ {2}\/ plain_0 = compute\(0, "neighbour_0"\)/);
+    expect(clone("four")?.evidence).toMatch(/defaultValue=\[REDACTED\] \/> \/ {5}<p>\{field0\} \[REDACTED\]<\/p>/);
+    expect(clone("four")?.evidence).toContain("in a statement that names a credential (statements are read whole from the files this text is copied in");
+    // The clone and its place still report; its strings and numbers do not.
+    expect(clone("five")?.location).toMatch(/^five\/(?:config|lib)\/secrets\.ts:1-41 ↔ five\/(?:config|lib)\/secrets\.ts:1-41$/);
+    expect(clone("five")?.evidence).toMatch(/^export const stripe = \[REDACTED\]; \/ export const sec0 = compute\(\[REDACTED\], \[REDACTED\]\);/);
+    expect(clone("five")?.evidence.endsWith("(Hidden as [REDACTED] in this quote: each string, number and comment, because the path of a file this clone is in names a credential.)")).toBe(true);
+    // The clone between the two ordinary files is hidden with the one that names the secrets file, and says why.
+    const between = findings.find((f) => f.title.startsWith("Duplicated code") && /^six\/app\/\w+\.ts:\d+-\d+ ↔ six\/app\/\w+\.ts:\d+-\d+$/.test(f.location));
+    expect(between?.evidence).toMatch(/^export const lead = start\(stage\); \/ export const stripe = \[REDACTED\]; \/ export const grp0 = compute\(\[REDACTED\], \[REDACTED\]\);/);
+    expect(between?.evidence.endsWith("(Hidden as [REDACTED] in this quote: each string, number and comment, because this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential.)")).toBe(true);
+    expect(findings.some((f) => f.title.startsWith("Duplicated code") && f.location.includes("six/config/secrets.ts"))).toBe(true);
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+    for (const document of documents) {
+      for (const value of ["MKABOVETS", "MKABOVEPY", "MKCONTAINER", "MKBYPATHTS", "MKGROUPTS"]) expect(document).not.toContain(value);
+      expect(document).toContain("statements are read whole from the files this text is copied in");
+      expect(document).toContain("because the path of a file this clone is in names a credential");
+      expect(document).toContain("shares copied lines, directly or through other clones, with a clone in a file whose path names a credential");
     }
   }, 120_000);
 });
