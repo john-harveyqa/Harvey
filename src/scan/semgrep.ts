@@ -29,6 +29,7 @@ import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, Tai
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
+import { scannerChildEnv, scannerPathRefusal, singleFileScanRoot } from "./scanner-root.js";
 import { CODE_HANDLER_TREE, FRAMEWORK_ROUTE_PATH, isNonShippingPath, isTestPath } from "./shipping-path.js";
 import {
   assertSemgrepFamilyPlan,
@@ -1097,19 +1098,25 @@ let liveAsyncSemgrepCommands = 0;
 let peakAsyncSemgrepCommands = 0;
 export const observedSemgrepCommandConcurrency = (): number => peakAsyncSemgrepCommands;
 
+// GitLab #2422: both helpers refuse a path inside a git checkout that is not Harvey's own, and build the child's
+// environment (src/scan/scanner-root.ts).
 export function execSemgrep(argv: string[], maxBufferMb = 128, cwd?: string): SemgrepExec {
+  const refusal = scannerPathRefusal([...argv, cwd]);
+  if (refusal !== undefined) return { failure: refusal, enoent: false };
   try {
-    return { out: execFileSync("semgrep", argv, { encoding: "utf8", maxBuffer: 1024 * 1024 * maxBufferMb, ...(cwd ? { cwd } : {}) }) };
+    return { out: execFileSync("semgrep", argv, { encoding: "utf8", env: scannerChildEnv(), maxBuffer: 1024 * 1024 * maxBufferMb, ...(cwd ? { cwd } : {}) }) };
   } catch (err) {
     return semgrepFailure(err as SemgrepExecError);
   }
 }
 
 function execSemgrepAsync(argv: string[], maxBufferMb = 128): Promise<SemgrepExec> {
+  const refusal = scannerPathRefusal(argv);
+  if (refusal !== undefined) return Promise.resolve({ failure: refusal, enoent: false });
   liveAsyncSemgrepCommands++;
   peakAsyncSemgrepCommands = Math.max(peakAsyncSemgrepCommands, liveAsyncSemgrepCommands);
   return new Promise((resolve) => {
-    execFile("semgrep", argv, { encoding: "utf8", maxBuffer: 1024 * 1024 * maxBufferMb }, (err, stdout) => {
+    execFile("semgrep", argv, { encoding: "utf8", env: scannerChildEnv(), maxBuffer: 1024 * 1024 * maxBufferMb }, (err, stdout) => {
       liveAsyncSemgrepCommands--;
       if (err) {
         resolve(semgrepFailure({ ...(err as SemgrepExecError), stdout }));
@@ -2960,21 +2967,32 @@ export function harveyRuleIds(): Set<string> {
 // harvey-void-async) silently matched nothing — a false clean, which computeGreen would have read as
 // a fixed bug. `paths.scanned` is then checked so the narrowing itself can't reintroduce the same
 // silence: a file the run never reached is a failure, not a clean detector.
+//
+// GitLab #2422: the scan is rooted at a copy of that one file (singleFileScanRoot), at the same relative path and with
+// the ignore files on its way, never at the client's checkout, where Semgrep's own git ran the checkout's configured
+// commands. The returned result names the target's paths again, as it did when the scan was rooted there.
 export async function runSemgrepOnFile(absFile: string, root: string): Promise<{ result: SemgrepOutput; failure?: string }> {
   const rel = relative(root, absFile);
-  // #1664: same completeness classification as runSemgrep — a non-zero exit or a signal means the
-  // run did not complete (see execSemgrep's measurement), and its partial output must not feed the
-  // pathError/paths.scanned checks below as if it were a finished scan.
-  const run = await execSemgrepAsync(["--config", CUSTOM_RULES, "--include", rel, "--exclude", "node_modules", "--json", "--quiet", root]);
-  if ("failure" in run) return { result: {}, failure: run.failure };
-  const { result, failure } = parseEnvelope(run.out);
-  if (failure) return { result: {}, failure };
-  const pathError = (result.errors ?? []).find((e) => e.path === absFile);
-  if (pathError) return { result, failure: `semgrep could not scan the file: ${pathError.message ?? pathError.type ?? "unknown error"}` };
-  if (!(result.paths?.scanned ?? []).includes(absFile)) {
-    return { result, failure: `semgrep did not scan ${rel} under ${root} (ignored by .gitignore/.semgrepignore, or an unrecognised extension)` };
+  const copy = singleFileScanRoot(absFile, root);
+  if ("failure" in copy) return { result: {}, failure: copy.failure };
+  try {
+    // #1664: same completeness classification as runSemgrep — a non-zero exit or a signal means the
+    // run did not complete (see execSemgrep's measurement), and its partial output must not feed the
+    // pathError/paths.scanned checks below as if it were a finished scan.
+    const run = await execSemgrepAsync(["--config", CUSTOM_RULES, "--include", rel, "--exclude", "node_modules", "--json", "--quiet", copy.root]);
+    if ("failure" in run) return { result: {}, failure: run.failure };
+    const parsed = parseEnvelope(run.out);
+    if (parsed.failure) return { result: {}, failure: parsed.failure };
+    const result = replaceRoot(parsed.result, copy.root, resolve(root));
+    const pathError = (parsed.result.errors ?? []).find((e) => e.path === copy.file);
+    if (pathError) return { result, failure: `semgrep could not scan the file: ${pathError.message ?? pathError.type ?? "unknown error"}` };
+    if (!(parsed.result.paths?.scanned ?? []).includes(copy.file)) {
+      return { result, failure: `semgrep did not scan ${rel} under ${root} (ignored by .semgrepignore, or an unrecognised extension)` };
+    }
+    return { result };
+  } finally {
+    copy.cleanup();
   }
-  return { result };
 }
 
 // #1365: WHY a snapshot replay did not produce a usable scan of the file, as a closed set rather
@@ -3005,16 +3023,24 @@ export async function runRegistrySnapshotOnFile(absFile: string, root: string, c
   const semgrepVersion = version.out.trim();
   const rel = relative(root, absFile);
   const configArgs = configFiles.flatMap((path) => ["--config", path]);
-  const run = await execSemgrepAsync([...configArgs, "--metrics=off", "--disable-version-check", "--include", rel, "--exclude", "node_modules", "--json", "--quiet", root]);
-  if ("failure" in run) return failed({}, semgrepVersion, "semgrep-run-incomplete", run.failure);
-  const { result, failure } = parseEnvelope(run.out);
-  if (failure) return failed({}, semgrepVersion, "envelope-unparseable", failure);
-  const pathError = (result.errors ?? []).find((e) => e.path === absFile);
-  if (pathError) return failed(result, semgrepVersion, "file-unparseable", `semgrep could not scan the file: ${pathError.message ?? pathError.type ?? "unknown error"}`);
-  if (!(result.paths?.scanned ?? []).includes(absFile)) {
-    return failed(result, semgrepVersion, "file-not-scanned", `semgrep did not scan ${rel} under ${root} (ignored by .gitignore/.semgrepignore, or an unrecognised extension)`);
+  // GitLab #2422: rooted at a copy of the one file, as runSemgrepOnFile is.
+  const copy = singleFileScanRoot(absFile, root);
+  if ("failure" in copy) return failed({}, semgrepVersion, "file-not-scanned", copy.failure);
+  try {
+    const run = await execSemgrepAsync([...configArgs, "--metrics=off", "--disable-version-check", "--include", rel, "--exclude", "node_modules", "--json", "--quiet", copy.root]);
+    if ("failure" in run) return failed({}, semgrepVersion, "semgrep-run-incomplete", run.failure);
+    const parsed = parseEnvelope(run.out);
+    if (parsed.failure) return failed({}, semgrepVersion, "envelope-unparseable", parsed.failure);
+    const result = replaceRoot(parsed.result, copy.root, resolve(root));
+    const pathError = (parsed.result.errors ?? []).find((e) => e.path === copy.file);
+    if (pathError) return failed(result, semgrepVersion, "file-unparseable", `semgrep could not scan the file: ${pathError.message ?? pathError.type ?? "unknown error"}`);
+    if (!(parsed.result.paths?.scanned ?? []).includes(copy.file)) {
+      return failed(result, semgrepVersion, "file-not-scanned", `semgrep did not scan ${rel} under ${root} (ignored by .semgrepignore, or an unrecognised extension)`);
+    }
+    return { result, snapshotRuleIds, semgrepVersion };
+  } finally {
+    copy.cleanup();
   }
-  return { result, snapshotRuleIds, semgrepVersion };
 }
 
 // Same disclosure contract as DEP-OSV-00/SEC-TH-GH-00/SEC-BUNDLE-00: a visible not-assessed row,

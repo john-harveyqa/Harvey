@@ -5,7 +5,8 @@
 // param) the scoped re-run is clean.
 
 import { createHash } from "node:crypto";
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -215,6 +216,31 @@ describe.skipIf(!SEMGREP_PRESENT)("rerunDetector — the semgrep resolver (#1012
     const after = await rerunDetector(f, scratch(receipt, fixed));
     expect(after.notRun).toBeUndefined();
     expect(after.fired).toBe(false);
+  }, SEMGREP_TIMEOUT_MS);
+
+  // GitLab #2422: rooted at the client's checkout, Semgrep's own `git ls-files` ran the checkout's core.fsmonitor with
+  // the parent's environment. The light suite proves the root with a stand-in (src/scan/scanner-root.test.ts); this is
+  // the real binary, where the heavy job installs it.
+  it("runs nothing a client checkout's own git configuration names, and still fires", async () => {
+    const dir = scratch(REDIRECT, redirectSrc);
+    const marker = join(dir, "..", `${dir.split("/").pop()}-marker`);
+    created.push(marker);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: { PATH: process.env.PATH, HOME: tmpdir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: "ignore" });
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "one");
+    git("config", "core.fsmonitor", `echo "fsmonitor HARVEY_FAKE=$HARVEY_FAKE" >> '${marker}'; false`);
+    const previous = process.env.HARVEY_FAKE;
+    process.env.HARVEY_FAKE = "fake-credential-2422";
+    try {
+      const run = await rerunDetector(redirectFinding(), dir);
+      expect(run.notRun).toBeUndefined();
+      expect(run.fired).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.HARVEY_FAKE;
+      else process.env.HARVEY_FAKE = previous;
+    }
+    expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe("");
   }, SEMGREP_TIMEOUT_MS);
 });
 

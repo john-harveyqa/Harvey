@@ -175,12 +175,17 @@ describe("registry replay receipt preserves each side's native semgrep result an
     extra: { message: "open redirect", severity: "WARNING", lines: "window.location = new URLSearchParams(location.search).get(\"to\")", fingerprint: "requires login", is_ignored: false, metadata: { cwe: ["CWE-601"] } },
   });
   const envelope = (abs: string, o: Record<string, unknown>) => JSON.stringify({ version: "1.164.0", results: [], errors: [], paths: { scanned: [abs] }, skipped_rules: [], ...o });
+  // GitLab #2422: semgrep scans a copy of the one file, never the tree it came from. The side is the tree whose file the
+  // copy holds; semgrep prints the copy's paths, and the receipt names that tree's paths again, so each side scripts
+  // its output against its own tree and the copy's root is put in what "semgrep" prints.
   function script(sides: Record<string, (abs: string) => string>): void {
     fakeSemgrep.respond = (args) => {
       if (args[0] === "--version") return "1.164.0\n";
-      const root = args.at(-1)!;
-      const abs = join(root, args[args.indexOf("--include") + 1]!);
-      return sides[root]!(abs);
+      const copy = args.at(-1)!;
+      const rel = args[args.indexOf("--include") + 1]!;
+      expect(Object.keys(sides)).not.toContain(copy);
+      const root = Object.keys(sides).find((tree) => readFileSync(join(tree, rel), "utf8") === readFileSync(join(copy, rel), "utf8"))!;
+      return sides[root]!(join(root, rel)).replaceAll(root, copy);
     };
   }
 
