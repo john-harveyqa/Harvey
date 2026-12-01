@@ -5,11 +5,12 @@
 // VerificationEvidence whose `green` is DECIDED by computeGreen — no caller asserts it. Paired with the
 // detector re-run (§2.3, src/fix/detector-rerun.ts): green needs both halves.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { checkoutClientCommit } from "../client-git.js";
+import { clientSandbox } from "../client-sandbox.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import {
   computeGreen,
@@ -30,7 +31,22 @@ export interface DiscoveredCommand {
   discoveryFailure?: string; // fail-closed evidence when an admitted workflow cannot be inspected
 }
 
-type Runner = (command: string, cwd: string) => Promise<CommandRun>;
+/** Runs one client command in `cwd`, inside the disposable checkout `runCopy` Harvey made (GitLab #2383). */
+type Runner = (command: string, cwd: string, runCopy: string) => Promise<CommandRun>;
+// 410-S1-1: the node_modules links Harvey made, by the checkout it made them in. A node_modules link in a checkout that
+// is not here came with the client's commit, and runCommand refuses to run beside it.
+const linkedByHarvey = new Map<string, string>();
+// 410-S1-1 (round 2): checkouts Harvey made and linked nothing into, because the operator's node_modules is itself a
+// link or leads out of the operator's checkout. The operator's working tree is client content too: a pulled commit can
+// replace the installed folder with a link to anywhere. The client's commands are not run beside that.
+const notLinked = new Map<string, string>();
+const sandboxedRunner: Runner = (command, cwd, runCopy) => {
+  const refused = notLinked.get(resolve(runCopy));
+  if (refused !== undefined) return Promise.resolve({ command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${refused}`, notRun: refused });
+  return runCommand(command, cwd, undefined, { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) });
+};
+
+const SANDBOX_BASELINE_NOTE = "[harvey] this check failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout. Harvey does not tell a failure the sandbox caused from one the client's code already had, so the check was not run on the fix and the fix is not reported verified. HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server; HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox.";
 
 function readScripts(dir: string): Record<string, string> | undefined {
   const p = join(dir, "package.json");
@@ -220,11 +236,11 @@ function extractRunCommands(yaml: string, file: string): DiscoveredCommand[] {
 // Serial WITHIN one baseline root on purpose: these commands share a single worktree (and its linked
 // node_modules), so overlapping them would have two builds writing the same caches. Cross-component
 // overlap is the scheduler's job (§4 maxClientChecks), not this loop's.
-export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: string, run: Runner = runCommand): Promise<Map<string, CommandRun>> {
+export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: string, run: Runner = sandboxedRunner): Promise<Map<string, CommandRun>> {
   const m = new Map<string, CommandRun>();
   for (const c of commands) {
     if (c.discoveryFailure) continue;
-    m.set(cmdKey(c), await run(c.command, join(baselineRoot, c.workspace)));
+    m.set(cmdKey(c), await run(c.command, join(baselineRoot, c.workspace), baselineRoot));
   }
   return m;
 }
@@ -239,8 +255,19 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
   const src = join(fromDir, "node_modules");
   const dest = join(toDir, "node_modules");
   if (!existsSync(src) || existsSync(dest)) return;
+  const installed = lstatSync(src);
+  const real = realpathSync(src);
+  const checkout = realpathSync(fromDir);
+  // 410-R3-1: only where the commands will run sandboxed. With no sandbox (a host without one, or the operator's
+  // HARVEY_CLIENT_SANDBOX=unavailable) they already run with the operator's own file access, so refusing the link
+  // contained nothing and only took away the green such a checkout gets on main.
+  if (clientSandbox().kind !== "none" && (!installed.isDirectory() || !real.startsWith(`${checkout}/`))) {
+    notLinked.set(resolve(toDir), "the client checkout's node_modules is a link, or leads outside the checkout, so Harvey did not open it to the client's sandboxed commands and did not run them; install the project's dependencies into a real node_modules folder in the checkout");
+    return;
+  }
   try {
     symlinkSync(src, dest, "dir");
+    linkedByHarvey.set(resolve(toDir), real);
   } catch {
     // A read-only or cross-device destination just means the checks run without it; the baseline
     // comparison still keeps the resulting failures off the fix's record.
@@ -280,7 +307,7 @@ interface EvidenceInputs {
 // the baseline is recorded once as skipped:"pre-existing-failure-on-baseline" and never re-attributed to
 // the fix; a needs-ci command is recorded skipped:"needs-ci" and not run locally. `green` is DECIDED by
 // computeGreen — every output is already secrets-scrubbed by runCommand.
-export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoot: string, run: Runner = runCommand): Promise<VerificationEvidence> {
+export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoot: string, run: Runner = sandboxedRunner): Promise<VerificationEvidence> {
   const clientChecks: CommandRun[] = [];
   for (const c of inputs.commands) {
     const cwd = join(fixedRoot, c.workspace);
@@ -301,10 +328,14 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
     }
     const baselineRun = inputs.baseline.get(cmdKey(c));
     if (baselineRun && baselineRun.exitCode !== 0) {
-      clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
+      // 410-R1-3: only a baseline failure outside the sandbox is known to be the client's own.
+      if (baselineRun.notRun !== undefined) clientChecks.push({ ...baselineRun, cwd, skipped: "not-verified-in-sandbox" });
+      else if (baselineRun.sandboxed) clientChecks.push({ ...baselineRun, cwd, skipped: "not-verified-in-sandbox", outputTail: `${baselineRun.outputTail}\n${SANDBOX_BASELINE_NOTE}` });
+      else clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
       continue;
     }
-    clientChecks.push(await run(c.command, cwd));
+    const fixedRun = await run(c.command, cwd, fixedRoot);
+    clientChecks.push(fixedRun.notRun !== undefined ? { ...fixedRun, skipped: "not-verified-in-sandbox" } : fixedRun);
   }
 
   const evidence: Omit<VerificationEvidence, "green"> = {

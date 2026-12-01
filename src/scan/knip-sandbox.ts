@@ -7,75 +7,43 @@
 //
 // Operator decision on #2349 (2026-11-28): sandbox knip. So every knip child:
 //   - gets an environment built here, never the parent's: no HARVEY_* or engagement variable reaches it;
-//   - runs under a sandbox where this host has one (macOS Seatbelt, `sandbox-exec`): no network, no write outside a
-//     folder Harvey creates and deletes for that one run, and file reads limited to the client checkout the operator
-//     gave (the audit target when none was given), the node_modules and a few manifest files above it, the Node binary
-//     and the libraries it loads, knip's own package closure, the two Harvey source files an executable configuration's
-//     wrapper imports, and named system folders;
+//   - runs under a sandbox where this host has one (macOS Seatbelt, `sandbox-exec`; the profile rules are in
+//     src/client-sandbox.ts): no network, no write outside a folder Harvey creates and deletes for that one run, no view
+//     of another process, and file reads limited to the client checkout the operator gave (the audit target when none
+//     was given), the Node binary and the libraries it loads, knip's own package closure, the two Harvey source files
+//     an executable configuration's wrapper imports, and named system folders;
 //   - never starts while a link knip could follow leads outside that checkout (outwardKnipLinks).
-// What the sandbox stops: network access, writes outside the per-run folder, and file reads outside the folders listed
-// above; and the child gets no credentials. What it does NOT stop (MEASURED in !373's reviews; GitLab #2371): the
-// client's configuration can list processes and read their command lines and any file's metadata, and it can write
-// knip's report itself, so text it learned at run time can appear in the names of M5 findings. That residual is
-// narrower than before this change, when the same configuration code ran with the operator's whole environment and
-// filesystem. Separately, knip's stderr and failure text are not copied into M5-98 or M5-00 rows: Harvey picks one of its
-// own sentences by the kind of failure (knipFailureKind) and keeps the raw text in the operator's log.
-// Operator ruling 2026-11-29 on GitLab #2371 and #2351 (redact and disclose; process isolation stays on GitLab #2383):
-// quality-scan redacts every credential it holds from knip's report and from the text it keeps in the operator's log,
-// before any cut, and run-audit redacts the credentials it was given from the M5 rows; and M5-SCOPE-00 tells the client
-// that knip ran the project's configuration code and followed its TypeScript configuration and imports outside the
-// audited folder, naming each such setting or import found there (outwardKnipReferences).
+// GitLab #2383 (operator decision 2026-12-01) closed what !373's reviews measured as left open (GitLab #2371, #2351,
+// #2412): the child reads no other process's command line, nothing in the folders above the checkout (their
+// node_modules and manifest files were open until then), and neither the checkout's `.git` contents nor the state files
+// a package manager writes into node_modules, which hold the audit machine's paths and clone address, not the
+// project's text. The configuration can still write knip's report itself, so M5 names can carry a choice among what the
+// checkout's other files hold; knip's stderr and failure text are not copied into M5-98 or M5-00 rows: Harvey picks
+// one of its own sentences by the kind of failure (knipFailureKind) and keeps the raw text in the operator's log.
+// Operator ruling 2026-11-29 on GitLab #2371 and #2351 (redact and disclose): quality-scan redacts every credential it
+// holds from knip's report and from the text it keeps in the operator's log, before any cut, and run-audit redacts the
+// credentials it was given from the M5 rows; and M5-SCOPE-00 tells the client that knip ran the project's configuration
+// code and which of its TypeScript settings and imports name a file outside the audited folder (outwardKnipReferences).
 // On a host with no sandbox the client's configuration is not run at all: quality-scan falls back to the reduced
 // tier (plugins off, Harvey's own static configuration), unless the operator declared the checkout trusted.
-import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import ts from "typescript";
+import { type ClientSandbox, OPENSSL_CONF, detectClientSandbox, packageClosure, realOrSelf } from "../client-sandbox.js";
 import { isDirectorySafe, readEntriesLstatSafe, readFileInside } from "../fs-walk.js";
 
-const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const PASSED_VARIABLES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
-// A Node linked against a shared OpenSSL (Homebrew's) reads its configuration file at start, outside every folder the
-// profile opens (MEASURED: "OpenSSL configuration error ... fopen(/opt/homebrew/etc/openssl@3/openssl.cnf)"). knip makes
-// no TLS connection, so the child reads an empty configuration instead.
-const OPENSSL_CONF = "/dev/null";
-
-/** Whether this host can sandbox the knip child, measured, and why not when it has no sandbox. */
-type KnipSandbox = { kind: "seatbelt"; nodeFiles: string[] } | { kind: "none"; reason: string };
 
 /**
- * The files the Node binary at `execPath` loads at start: the binary and every image dyld maps outside the system
- * folders the profile already opens (a Homebrew Node loads libuv, OpenSSL, ICU and more from /opt/homebrew). Listed by
- * dyld itself (DYLD_PRINT_LIBRARIES), so the paths are the ones it opens, already resolved.
+ * This host's sandbox for the knip child (detectClientSandbox). HARVEY_KNIP_SANDBOX=unavailable treats the host as
+ * having none; it can only take the sandbox away, which without --trusted-checkout means the client's configuration is
+ * not run.
  */
-function nodeImageFiles(execPath: string): string[] {
-  const listing = spawnSync(execPath, ["-e", "0"], { env: { DYLD_PRINT_LIBRARIES: "1" }, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 20_000 });
-  const images = (listing.stderr ?? "").split("\n")
-    .map((line) => /^dyld\[\d+\]: <[0-9A-Fa-f-]+> (\/.+)$/.exec(line)?.[1])
-    .filter((path): path is string => path !== undefined && !path.startsWith("/usr/lib/") && !path.startsWith("/System/"));
-  return [...new Set([realOrSelf(execPath), ...images])];
+export function detectKnipSandbox(options: { platform?: NodeJS.Platform; override?: string; execPath?: string } = {}): Exclude<ClientSandbox, { kind: "failed" }> {
+  const sandbox = detectClientSandbox({ ...options, override: "override" in options ? options.override : process.env.HARVEY_KNIP_SANDBOX });
+  // For knip a sandbox that did not start is a host without one: quality-scan then runs no client configuration.
+  return sandbox.kind === "failed" ? { kind: "none", reason: sandbox.reason } : sandbox;
 }
-
-/**
- * Seatbelt is used only when the real Node starts under a profile holding nothing but the system folders and the files
- * that Node loads (373-R1-2: probing /usr/bin/true passed while a Homebrew Node aborted at dyld on every knip run).
- * HARVEY_KNIP_SANDBOX=unavailable treats the host as having none; it can only take the sandbox away, which without
- * --trusted-checkout means the client's configuration is not run. A reason reaches the client, so it names no path.
- */
-export function detectKnipSandbox(options: { platform?: NodeJS.Platform; override?: string; execPath?: string } = {}): KnipSandbox {
-  const platform = options.platform ?? process.platform;
-  const override = "override" in options ? options.override : process.env.HARVEY_KNIP_SANDBOX;
-  const execPath = options.execPath ?? process.execPath;
-  if (override === "unavailable") return { kind: "none", reason: "the operator turned the sandbox off for this run" };
-  if (platform !== "darwin") return { kind: "none", reason: `this host (${platform}) has no sandbox Harvey can apply` };
-  const nodeFiles = nodeImageFiles(execPath);
-  const profile = seatbeltProfile({ readTrees: [], readFiles: nodeFiles, writeTrees: [], writeFiles: [] });
-  const probe = spawnSync(SANDBOX_EXEC, ["-p", profile, execPath, "-e", "0"], { stdio: "ignore", env: { OPENSSL_CONF }, timeout: 20_000 });
-  if (probe.error) return { kind: "none", reason: `sandbox-exec did not start (${(probe.error as NodeJS.ErrnoException).code ?? "error"})` };
-  if (probe.status !== 0) return { kind: "none", reason: `the Node runtime did not start inside the sandbox (exit ${probe.status ?? probe.signal})` };
-  return { kind: "seatbelt", nodeFiles };
-}
-
 /**
  * The whole environment a knip child gets: PATH (the running Node's folder first, so knip's unsandboxed shim starts the
  * same Node, then the system folders), HOME and TMPDIR inside the run's own folder, and the locale.
@@ -89,115 +57,22 @@ export function knipChildEnv(home: string, tmp: string, source: NodeJS.ProcessEn
   return env;
 }
 
-/** A Seatbelt string literal. A profile has no spelling for a control character, so a path holding one is refused. */
-function sbString(path: string): string {
-  if ([...path].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) throw new Error("a path holds a control character, so no sandbox profile can name it");
-  return `"${path.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
-}
-
-interface SeatbeltAccess {
-  /** Folders whose whole contents may be read. */
-  readTrees: string[];
-  /** Single files that may be read. */
-  readFiles: string[];
-  /** Folders whose contents may be written. */
-  writeTrees: string[];
-  /** Single files that may be written. */
-  writeFiles: string[];
-}
-
-// The operating system folders Node reads, by name (373-S1-1): not /usr/local, which holds an Intel Homebrew or the
-// official installer's prefix with its npmrc, and not the whole of /dev, which holds the operator's terminals.
-const SYSTEM_READ_TREES = ["/usr/lib", "/usr/share", "/usr/bin", "/bin", "/System", "/Library/Apple", "/private/etc", "/private/var/db/timezone", "/dev/fd"];
-const DEVICE_FILES = ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"];
-
-/**
- * A deny-by-default Seatbelt profile: no network, no mach lookup, and only the named reads and writes. It does not stop
- * reading another same-user process's command line or a file's metadata (GitLab #2371).
- */
-export function seatbeltProfile(access: SeatbeltAccess): string {
-  const list = (kind: "subpath" | "literal", paths: string[]): string => [...new Set(paths)].map((path) => `(${kind} ${sbString(path)})`).join(" ");
-  return [
-    "(version 1)",
-    "(deny default)",
-    "(allow process-fork)",
-    "(allow process-exec)",
-    "(allow signal (target same-sandbox))",
-    "(allow sysctl-read)",
-    "(allow file-read-metadata)",
-    `(allow file-read* (literal "/") ${list("subpath", [...SYSTEM_READ_TREES, ...access.readTrees])} ${list("literal", [...DEVICE_FILES, ...access.readFiles])})`,
-    `(allow file-write* (literal "/dev/null") ${list("subpath", access.writeTrees)} ${list("literal", access.writeFiles)})`,
-    "(allow file-ioctl (literal \"/dev/null\"))",
-    "",
-  ].join("\n");
-}
-
-function realOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-const ANCESTOR_FILES = ["package.json", "tsconfig.json", "jsconfig.json", ".gitignore", ".git/info/exclude"];
-
 function contains(parent: string, child: string): boolean {
   return parent === child || child.startsWith(parent === "/" ? "/" : `${parent}/`);
 }
 
 /**
- * What the client side of a knip run may read: the audit boundary itself (the target, or the graph root knip runs from
- * when that root owns the target), never a repository found by searching for `.git` (373-S1-1, 373-R1-3); and above it,
- * each ancestor's node_modules and the few files Node and knip read on the way up. A boundary that is the filesystem
- * root, the operator's home folder or above it would open everything under it, so it is refused.
+ * The one folder the client side of a knip run may read: the audit boundary itself (the target, or the graph root knip
+ * runs from when that root owns the target), never a repository found by searching for `.git` (373-S1-1, 373-R1-3), and
+ * nothing above it (GitLab #2383; until then each ancestor's node_modules, package.json, tsconfig.json, jsconfig.json
+ * and .gitignore were open). A boundary that is the filesystem root, the operator's home folder or above it would open
+ * everything under it, so it is refused.
  */
-export function clientReadAccess(boundary: string, home: string): { readTrees: string[]; readFiles: string[] } {
+export function clientReadRoot(boundary: string, home: string): string {
   const root = realOrSelf(boundary);
   if (contains(root, realOrSelf(home))) throw new Error("the audit target is the home folder or holds it, so no sandbox profile can be built for it");
-  const readTrees = [root];
-  const readFiles: string[] = [];
-  for (let ancestor = dirname(root); ; ancestor = dirname(ancestor)) {
-    readTrees.push(join(ancestor, "node_modules"));
-    readFiles.push(...ANCESTOR_FILES.map((name) => join(ancestor, name)));
-    if (dirname(ancestor) === ancestor) break;
-  }
-  return { readTrees, readFiles };
+  return root;
 }
-
-/** A package folder Node would resolve `name` to from `from`: each ancestor's node_modules, skipping node_modules itself. */
-function resolvePackageDir(from: string, name: string): string | undefined {
-  for (let dir = from; ; dir = dirname(dir)) {
-    if (basename(dir) !== "node_modules") {
-      const candidate = join(dir, "node_modules", name);
-      if (existsSync(join(candidate, "package.json"))) return realOrSelf(candidate);
-    }
-    if (dirname(dir) === dir) return undefined;
-  }
-}
-
-/** The real folders of `start` and every package it depends on, peer and optional ones included, recursively. */
-function packageClosure(start: string): string[] {
-  const seen = new Set<string>();
-  const queue = [realOrSelf(start)];
-  while (queue.length > 0) {
-    const dir = queue.pop()!;
-    if (seen.has(dir)) continue;
-    seen.add(dir);
-    let manifest: Record<string, Record<string, string> | undefined>;
-    try {
-      manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as typeof manifest;
-    } catch {
-      continue;
-    }
-    for (const name of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies })) {
-      const found = resolvePackageDir(dir, name);
-      if (found) queue.push(found);
-    }
-  }
-  return [...seen].sort();
-}
-
 /** `file` and the Harvey source files it imports by a relative path, recursively. */
 function relativeImportClosure(file: string): string[] {
   const seen = new Set<string>();
@@ -222,9 +97,12 @@ function relativeImportClosure(file: string): string[] {
  * Harvey's whole node_modules, whose .cache holds other projects' transpiled configurations), the settings module an
  * executable configuration's wrapper imports with its own relative imports, and Harvey's package.json and tsconfig.json.
  */
-export function harveyReadAccess(harveyRoot: string, settingsModule: string): { readTrees: string[]; readFiles: string[] } {
+export function harveyReadAccess(harveyRoot: string, settingsModule: string): { readTrees: string[]; readFiles: string[]; metadataTrees: string[] } {
   return {
-    readTrees: packageClosure(join(harveyRoot, "node_modules", "knip")),
+    // pnpm links each package of the closure to the next through Harvey's node_modules; the links are followed, and
+    // only the closure's own folders are read.
+    metadataTrees: [realOrSelf(join(harveyRoot, "node_modules"))],
+    readTrees: packageClosure(join(harveyRoot, "node_modules", "knip")).dirs,
     readFiles: [...relativeImportClosure(settingsModule), realOrSelf(join(harveyRoot, "package.json")), realOrSelf(join(harveyRoot, "tsconfig.json"))],
   };
 }
@@ -232,11 +110,6 @@ export function harveyReadAccess(harveyRoot: string, settingsModule: string): { 
 /** knip's entry script, started by Node directly inside the sandbox (its shell shim would need /bin/sh, sed and PATH). */
 export function knipEntryScript(harveyRoot: string): string {
   return join(realOrSelf(join(harveyRoot, "node_modules", "knip")), "bin", "knip.js");
-}
-
-/** The argv that runs `command` under the profile at `profilePath`. */
-export function seatbeltCommand(profilePath: string, command: string, args: readonly string[]): { file: string; args: string[] } {
-  return { file: SANDBOX_EXEC, args: ["-f", profilePath, command, ...args] };
 }
 
 const VERDICT_LIMIT = 64 * 1024;
@@ -506,7 +379,7 @@ export function outwardReferenceSentence({ references, unread, unchecked }: Outw
     sentences.push(`This look was partial: ${unchecked} import(s) of a path written from the root (\`/...\`) were not checked, because Harvey's limit for this check was reached, so they may lead outside the audited folder.`);
   }
   if (unread === 0 && unchecked === 0 && references.length === 0) {
-    sentences.push("No tsconfig.json, jsconfig.json or relative import in this project names a file outside the audited folder; packages it imports by name are read from node_modules folders, which can be in the folders above it.");
+    sentences.push("No tsconfig.json, jsconfig.json or relative import in this project names a file outside the audited folder; packages it imports by name are read from node_modules folders: where the audit machine has a sandbox for the dead-code engine (macOS) only those inside the client checkout, otherwise also those in the folders above it.");
   }
   return sentences.join(" ");
 }
@@ -627,11 +500,12 @@ export function knipFailureKind(output: string, sandboxed: boolean): KnipFailure
 
 /**
  * Harvey's own sentence for a failed knip child, by kind, with the action that answers it. Nothing of the child's output
- * is quoted: the client's configuration code can write anything there (373-S1-2, GitLab #2371).
+ * is quoted: the client's configuration code can write anything there (373-S1-2, GitLab #2371). `sandboxed`: the run
+ * read nothing above the checkout (GitLab #2383), and Node reports a package it may not look at as one it did not find.
  */
-export function knipFailureSentence(kind: KnipFailureKind, exit: string): string {
+export function knipFailureSentence(kind: KnipFailureKind, exit: string, sandboxed = false): string {
   const why = {
-    "not-installed": "a configuration file imports a package that is not installed, so the dead-code engine could not load it; install the project's dependencies (npm, pnpm or yarn install) and re-run for plugin-resolved findings",
+    "not-installed": `a configuration file imports a package that is not installed, so the dead-code engine could not load it; install the project's dependencies (npm, pnpm or yarn install) and re-run for plugin-resolved findings${sandboxed ? "; inside the sandbox a package installed or linked in a folder above the audited checkout is not found either, so when the project's packages live at the repository root, audit from that root, which run-audit passes for each app it audits" : ""}`,
     "sandbox-denied": "inside the sandbox a configuration file tried to read outside the audited checkout, write a file or reach the network, which the sandbox does not allow; when it imports a shared package from elsewhere in the repository, audit from the repository root, which run-audit passes for each app it audits",
     "config-load": "a configuration file failed to load (it threw an error while the dead-code engine read it); check that the project's configuration files load once its dependencies are installed",
     other: `the dead-code engine stopped with an error${exit} while loading or analysing the project`,

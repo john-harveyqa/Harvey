@@ -5,7 +5,10 @@
 // The harness runs commands itself; a subagent *claiming* green is worth nothing.
 
 import { spawn } from "node:child_process";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { clientChildEnv } from "../client-child-env.js";
+import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun } from "../client-sandbox.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
 import { environmentCredentialValues, redactSecretsTail } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
@@ -16,7 +19,37 @@ export interface CommandRun {
   exitCode: number;
   durationMs: number;
   outputTail: string; // last ~50 lines, secrets-scrubbed
-  skipped?: "needs-ci" | "pre-existing-failure-on-baseline";
+  // "not-verified-in-sandbox" (GitLab #2383, 410-R1-3): Harvey's sandbox stood between the command and a verdict. It
+  // was not started (`notRun`), or it failed on the baseline while sandboxed, where a denial by the sandbox and a
+  // failure of the client's own are not told apart. Unlike the other two kinds it withholds green (computeGreen).
+  skipped?: "needs-ci" | "pre-existing-failure-on-baseline" | "not-verified-in-sandbox";
+  /** The command ran inside the client-code sandbox. */
+  sandboxed?: true;
+  /** Harvey did not start the command, and why. */
+  notRun?: string;
+}
+
+/**
+ * The disposable checkout Harvey made that a client command runs in, and the node_modules folder Harvey linked into it:
+ * its real path as resolved once, when Harvey checked it and made the link. It is never resolved again (410-S1-1 race):
+ * the operator's folder can become a link to anywhere while a run is in progress.
+ */
+export interface RunCopy {
+  root: string;
+  linkedPackages?: string;
+}
+
+/** Why `runCopy`'s node_modules may not be opened to the client's command, or undefined when it may (410-S1-1). */
+function foreignPackagesLink(runCopy: RunCopy): string | undefined {
+  const link = join(runCopy.root, "node_modules");
+  let linked = false;
+  try {
+    linked = lstatSync(link).isSymbolicLink();
+  } catch {
+    return undefined;
+  }
+  if (!linked || (runCopy.linkedPackages !== undefined && realOrSelf(link) === runCopy.linkedPackages)) return undefined;
+  return "the checkout's node_modules does not lead to the folder Harvey checked and linked (the client committed a link of its own, or the installed folder changed during the run), which could lead the client's command anywhere on this machine, so the command was not run";
 }
 
 export interface DetectorRun {
@@ -127,7 +160,14 @@ export const observedClientCommandConcurrency = (): number => peakClientCommands
 // the scarce resource the §4 maxClientChecks semaphore bounds. A spawnSync here blocks the event
 // loop for its whole duration, so two workers holding that semaphore could never actually overlap
 // and the cap was enforced over a workload that was serial anyway.
-export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS): Promise<CommandRun> {
+// GitLab #2383: the command runs under the client-code sandbox where the host has one (src/client-sandbox.ts). It reads
+// `cwd`, or the whole of `runCopy.root` when the caller names the disposable checkout Harvey made that holds `cwd`,
+// and the one node_modules folder Harvey itself linked into that checkout (410-S1-1: never where a link the client
+// committed leads); it writes only to its run folder and to the run copy. It has no network (410-S1-2): the loopback
+// interface would reach every service this machine already runs, so a suite that starts its own server is verified
+// only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1 for the run. A command Harvey does not start (the
+// sandbox did not start on macOS, 410-S1-3, or a folder is not one it may open) comes back with `notRun`.
+export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: RunCopy): Promise<CommandRun> {
   if (process.platform === "win32") {
     throw new SecretInArgvError("client verification: Windows command transport is unavailable; refusing to expose the program in shell argv (#1778).");
   }
@@ -140,6 +180,22 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   const shell = process.platform === "android" ? "/system/bin/sh" : "/bin/sh";
   const shellArgs = ["-c", 'eval "$HARVEY_CLIENT_VERIFY_COMMAND"'];
   assertNoSecretInArgv("client verification", [shell, ...shellArgs], [command]);
+  const sandbox = clientSandbox();
+  noteUnsandboxed(sandbox, "client verification");
+  const notRun = (reason: string): Promise<CommandRun> => Promise.resolve({ command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${reason}`, notRun: reason });
+  const foreign = sandbox.kind === "seatbelt" && runCopy ? foreignPackagesLink(runCopy) : undefined;
+  if (foreign) return notRun(foreign);
+  const linkedPackages = runCopy?.linkedPackages !== undefined ? [runCopy.linkedPackages] : [];
+  let sandboxed: ReturnType<typeof sandboxedClientRun>;
+  try {
+    sandboxed = sandboxedClientRun(sandbox, {
+      checkout: runCopy?.root ?? cwd, checkoutIsRunCopy: runCopy !== undefined, network: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK === "1" ? "loopback" : "none",
+      readTrees: linkedPackages, treeBounds: linkedPackages,
+    }, shell, shellArgs);
+  } catch (error) {
+    if (error instanceof ClientSandboxRefusal) return notRun(error.message);
+    throw error;
+  }
   const start = Date.now();
   liveClientCommands++;
   peakClientCommands = Math.max(peakClientCommands, liveClientCommands);
@@ -149,7 +205,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
     // group while retaining its stdout/stderr fds, and `close` then waits until that descendant
     // exits. The timer below stops waiting, closes Harvey's pipe readers, and settles the evidence
     // row itself, settling the evidence at the timer boundary (#1797).
-    const child = spawn(shell, shellArgs, { cwd, env: clientChildEnv(process.env, { HARVEY_CLIENT_VERIFY_COMMAND: command }) });
+    const child = spawn(sandboxed.file, sandboxed.args, { cwd, env: clientChildEnv(process.env, { ...sandboxed.env, HARVEY_CLIENT_VERIFY_COMMAND: command }) });
     let captured = "";
     let timedOut = false;
     let settled = false;
@@ -182,6 +238,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       settled = true;
       liveClientCommands--;
       clearTimeout(timer);
+      sandboxed.cleanup();
       // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
       // still read as one; cut first, its body lines printed. GitLab #2188: scrubbing all of a 32 MiB capture took
       // seconds, so the window read starts where no credential can be split. GitLab #2250: Harvey's own timeout line holds
@@ -190,7 +247,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       const outputTail = timedOut
         ? `${scrubbedTail(captured, 49)}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
         : scrubbedTail(captured, 50);
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail });
+      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail, ...(sandboxed.sandboxed ? { sandboxed: true as const } : {}) });
     };
     child.on("error", (err) => {
       capture(err.message);
@@ -220,5 +277,8 @@ export function detectorHalfClean(detectorAfter: DetectorRun): boolean {
 export function computeGreen(ev: Pick<VerificationEvidence, "detectorAfter" | "clientChecks">): boolean {
   if (!detectorHalfClean(ev.detectorAfter)) return false;
   if (ev.clientChecks.length === 0) return false;
+  // 410-R1-3: a check Harvey's sandbox stopped, or may have stopped, verified nothing. Counting it as a passing skip
+  // reported a fix that broke the client's suite as green.
+  if (ev.clientChecks.some((c) => c.skipped === "not-verified-in-sandbox")) return false;
   return ev.clientChecks.every((c) => c.skipped !== undefined || c.exitCode === 0);
 }

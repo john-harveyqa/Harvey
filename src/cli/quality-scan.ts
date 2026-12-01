@@ -48,7 +48,8 @@ import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJs
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "../scan/knip-sandbox.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
+import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
@@ -272,7 +273,7 @@ function knipFailureReason(err: unknown): string {
   if (child.stderr === undefined && child.status === undefined) return gapReason(err);
   const exit = typeof child.status === "number" ? ` (exit ${child.status})` : typeof child.signal === "string" ? ` (${child.signal})` : "";
   // 373-R2-2: the output only chooses among Harvey's own sentences; none of it is quoted.
-  return knipFailureSentence(knipFailureKind(String(child.stderr ?? ""), knipSandbox.kind === "seatbelt"), exit);
+  return knipFailureSentence(knipFailureKind(String(child.stderr ?? ""), knipSandbox.kind === "seatbelt"), exit, knipSandbox.kind === "seatbelt");
 }
 
 /** The knip child's own output, for the operator's log only. */
@@ -599,15 +600,18 @@ function execKnip(
   };
   let command = { file: knipBin, args };
   if (knipSandbox.kind === "seatbelt") {
-    // 373-S1-1, 373-R1-3: reads are anchored at the boundary (the audit target, or the graph root that owns it).
-    const client = clientReadAccess(readRootFor(boundary), homedir());
+    // 373-S1-1, 373-R1-3: reads are anchored at the boundary (the audit target, or the graph root that owns it), and stop
+    // there (GitLab #2383): nothing above it, and not its .git contents or its node_modules state files (GitLab #2412).
+    const client = clientReadRoot(readRootFor(boundary), homedir());
     const harvey = harveyReadAccess(repoRoot, KNIP_SETTINGS_MODULE);
     const profilePath = join(configDir, "knip.sb");
     writeFileSync(profilePath, seatbeltProfile({
-      readTrees: [...client.readTrees, ...harvey.readTrees, configDir],
-      readFiles: [...client.readFiles, ...harvey.readFiles, ...knipSandbox.nodeFiles],
+      readTrees: [client, ...harvey.readTrees, configDir],
+      readFiles: [...harvey.readFiles, ...knipSandbox.nodeFiles],
       writeTrees: [childHome, childTmp],
       writeFiles: verdictPath ? [verdictPath] : [],
+      metadataTrees: harvey.metadataTrees,
+      withoutLocalState: [client],
     }));
     command = seatbeltCommand(profilePath, process.execPath, [knipEntryScript(repoRoot), ...args]);
   }
@@ -1306,7 +1310,7 @@ const findings: Finding[] = [
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),
   // A run that examined no product source is not assessed (M5-00), so there is no result to qualify.
-  ...(knipReport && !zeroSourceDisposition ? [knipReachFinding(knipRanClientConfiguration, outwardReferenceSentence(outwardReferences))] : []),
+  ...(knipReport && !zeroSourceDisposition ? [knipReachFinding(knipRanClientConfiguration, outwardReferenceSentence(outwardReferences), knipSandbox.kind === "seatbelt" && checkoutRoot === undefined && !existsSync(join(targetDir, ".git")))] : []),
 ];
 // #505: a gap disclosure coexists with real findings from the scopes that DID complete — unlike
 // the old whole-repo-or-nothing shape, a monorepo run can be a genuine partial (2 of 3 workspaces

@@ -582,11 +582,18 @@ export function knipSettingsFinding(names: readonly string[]): Finding | undefin
  * configuration and imports wherever they point, so it can read files outside the target, and one it reads there can
  * change the result. MEASURED 2026-11-30 on a made-up target whose src/rel.ts imports a file beside the target that
  * imports the target's src/lib.ts: run without a sandbox (and in the reduced tier, which has none on Linux) knip read
- * that file and did not report src/lib.ts as unused; inside the macOS sandbox the read was refused and it did. A file
+ * that file and did not report src/lib.ts as unused; inside the macOS sandbox the read was refused and it did (since
+ * GitLab #2383 the sandbox opens nothing above the checkout: no node_modules folder or manifest there either). A file
  * beside the target that does not parse changed nothing. `references` is outwardReferenceSentence's sentence about
  * this project. Every M5 run that produced a result carries this row.
  */
-export function knipReachFinding(configurationRan: boolean, references: string): Finding {
+export function knipReachFinding(configurationRan: boolean, references: string, ignoreRulesAboveNotApplied = false): Finding {
+  // 410-R1-2: the sandbox reads no .gitignore above the audited folder (GitLab #2351's read-nothing arm names those
+  // files), so knip no longer applies the repository's ignore rules to a sub-folder audited on its own. Said as M4 says
+  // it (GitLab #2395, operator ruling 2026-11-30): nothing above the folder is looked at to say so.
+  const ignored = ignoreRulesAboveNotApplied
+    ? " The dead-code engine ran sandboxed with the audited folder as its whole view, so it applied only the audited folder's own ignore rules. Ignore rules above the audited folder, if any exist, were not applied, so build output, generated files or vendored code inside the folder may be reported as unused files; audit from the repository root, which run-audit passes for each app it audits, to apply them."
+    : "";
   const ran = configurationRan
     ? "The dead-code engine (knip) ran with its plugins on, so it ran this project's own configuration code: its knip configuration, if it has one, and the configuration files the plugins load, such as vite.config.* and vitest.config.*."
     : "The dead-code engine (knip) ran with its plugins off, so it ran none of this project's configuration code.";
@@ -599,7 +606,7 @@ export function knipReachFinding(configurationRan: boolean, references: string):
     taxonomy: "M5 — Slop / dead code",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${ran} Like the TypeScript compiler, it follows the project's TypeScript configuration and imports wherever they point: tsconfig.json or jsconfig.json \`extends\`, \`compilerOptions.paths\` and \`references\`, and imports that resolve outside the audited folder, can make it read files outside the audited folder. Where the audit machine has a sandbox for it (macOS), reads outside the client checkout are refused except node_modules folders and the package.json, tsconfig.json, jsconfig.json and .gitignore files in the folders above it; where it has none, the project's configuration code is not run unless the operator vouched for the checkout, but these references are still followed. ${references}`,
+    evidence: `${ran} Like the TypeScript compiler, it follows the project's TypeScript configuration and imports wherever they point: tsconfig.json or jsconfig.json \`extends\`, \`compilerOptions.paths\` and \`references\`, and imports that resolve outside the audited folder, can make it read files outside the audited folder. Where the audit machine has a sandbox for it (macOS), every read outside the client checkout is refused, so a setting or import that names a file there finds nothing and packages installed in a folder above the checkout are not found; where it has none, the project's configuration code is not run unless the operator vouched for the checkout, but these references are still followed.${ignored} ${references}`,
     impact:
       "A file read outside the audited folder can change the M5 dead-code findings in this report: a file there that imports one of this project's files makes it count as used, so it is not reported as unused. The findings describe the audited folder together with what knip read outside it.",
     fix: "To measure the audited folder on its own, point the settings and imports named above inside it, or audit the folder that holds both as the target, then re-run `pnpm quality-scan`. No change is needed when the files outside belong to the same repository.",

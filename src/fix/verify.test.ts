@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { clientSandbox } from "../client-sandbox.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
-import { buildVerificationEvidence, extractCiRunSteps, runBaseline } from "./verify-harness.js";
+import { buildVerificationEvidence, extractCiRunSteps, runBaseline, withBaselineWorktree } from "./verify-harness.js";
 import { environmentCredentialValues, redactSecrets, redactSecretsTail } from "../secret-redact.js";
 import { computeGreen, detectorHalfClean, discoverVerifyCommands, observedClientCommandConcurrency, runCommand, type CommandRun, type DetectorRun } from "./verify.js";
 
@@ -15,6 +17,11 @@ import { computeGreen, detectorHalfClean, discoverVerifyCommands, observedClient
 const scrubSecrets = (text: string): string => redactSecrets(text, environmentCredentialValues(process.env));
 
 // Observe the real child's resolved shell argv, not merely the argument handed to Node's wrapper.
+// 410-S1-3: one test hands runCommand a sandbox that did not start; every other call gets the real answer.
+vi.mock("../client-sandbox.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../client-sandbox.js")>();
+  return { ...actual, clientSandbox: vi.fn(actual.clientSandbox) };
+});
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
@@ -216,6 +223,316 @@ describe("scrubSecrets", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// GitLab #2383 (operator decision 2026-12-01: sandbox like knip): the client's verify commands run under the client-code
+// sandbox. The planted command tries each thing the profile takes away and prints what happened; the same command with
+// the sandbox turned off reaches all of them, so every denial is the profile's.
+describe("runCommand runs the client's command in the client-code sandbox (GitLab #2383)", () => {
+  const sandboxed = clientSandbox().kind === "seatbelt";
+  let server: Server | undefined;
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; });
+  });
+
+  async function probe(): Promise<{ run: (runCopy: boolean) => Promise<Record<string, string>>; base: string; cleanup: () => void }> {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-2383-")));
+    const copy = join(base, "copy");
+    mkdirSync(join(copy, "packages", "app"), { recursive: true });
+    writeFileSync(join(base, "operator.txt"), "made-up-operator-file-2383\n");
+    const net = createServer((socket) => { socket.on("error", () => {}); socket.end("made-up-service-2383"); });
+    await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
+    server = net;
+    const port = (net.address() as { port: number }).port;
+    writeFileSync(join(copy, "packages", "app", "probe.cjs"), `const fs = require("node:fs"); const net = require("node:net"); const os = require("node:os"); const path = require("node:path");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const out = {
+  readOutside: attempt(() => fs.readFileSync(${JSON.stringify(join(base, "operator.txt"))})),
+  statOutside: attempt(() => fs.statSync(${JSON.stringify(join(base, "operator.txt"))})),
+  listHome: attempt(() => fs.readdirSync(${JSON.stringify(homedir())})),
+  writeOutside: attempt(() => fs.writeFileSync(${JSON.stringify(join(base, "written-outside.txt"))}, "x")),
+  writeWorkspace: attempt(() => fs.writeFileSync("written-in-workspace.txt", "x")),
+  writeCopyRoot: attempt(() => fs.writeFileSync(${JSON.stringify(join(copy, "written-in-copy.txt"))}, "x")),
+  writeTmp: attempt(() => fs.writeFileSync(path.join(os.tmpdir(), "t.txt"), "x")),
+  homeIsRunFolder: String(os.homedir() !== ${JSON.stringify(homedir())}),
+};
+const outward = net.connect(9, "192.0.2.1"); outward.setTimeout(1500);
+outward.on("connect", () => { out.otherHost = "ok"; outward.destroy(); local(); });
+outward.on("timeout", () => { out.otherHost = "ETIMEDOUT"; outward.destroy(); local(); });
+outward.on("error", (e) => { out.otherHost = e.code; local(); });
+let asked = false;
+function local() {
+  if (asked) return; asked = true;
+  const s = net.connect(${port}, "127.0.0.1");
+  s.on("data", () => { out.loopback = "ok"; s.destroy(); dns(); });
+  s.on("error", (e) => { out.loopback = e.code; dns(); });
+}
+function dns() {
+  const s = net.connect(53, "127.0.0.1");
+  s.on("connect", () => { out.dns53 = "ok"; s.destroy(); own(); });
+  s.on("error", (e) => { out.dns53 = e.code; own(); });
+}
+function own() {
+  const mine = net.createServer((socket) => socket.end("mine"));
+  mine.on("error", (e) => { out.ownServer = e.code; console.log("ZQPROBE " + JSON.stringify(out)); });
+  mine.listen(0, "127.0.0.1", () => {
+    const s = net.connect(mine.address().port, "127.0.0.1");
+    s.on("data", () => { out.ownServer = "ok"; s.destroy(); mine.close(); console.log("ZQPROBE " + JSON.stringify(out)); });
+    s.on("error", (e) => { out.ownServer = e.code; mine.close(); console.log("ZQPROBE " + JSON.stringify(out)); });
+  });
+}
+`);
+    const run = async (runCopy: boolean): Promise<Record<string, string>> => {
+      for (const file of [join(base, "written-outside.txt"), join(copy, "written-in-copy.txt"), join(copy, "packages", "app", "written-in-workspace.txt")]) rmSync(file, { force: true });
+      const result = await runCommand(`${node} probe.cjs`, join(copy, "packages", "app"), 30_000, runCopy ? { root: copy } : undefined);
+      const line = result.outputTail.split("\n").find((text) => text.startsWith("ZQPROBE "));
+      if (!line) throw new Error(`the probe printed nothing: ${result.outputTail}`);
+      return JSON.parse(line.slice("ZQPROBE ".length)) as Record<string, string>;
+    };
+    return { run, base, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+  }
+
+  // 410-S1-2: `loopback` is the test's own listener, standing in for a service the operator already runs (a local
+  // database); `dns53` is a DNS forwarder's port; `ownServer` is a server the command starts and connects to itself.
+  it.runIf(sandboxed)("reads only its checkout, writes only its run folder and the run copy, and has no network, not even a service already listening on this machine", async () => {
+    const { run, base, cleanup } = await probe();
+    try {
+      const closed = { readOutside: "EPERM", statOutside: "EPERM", listHome: "EPERM", writeOutside: "EPERM", writeWorkspace: "ok", writeCopyRoot: "ok", writeTmp: "ok", homeIsRunFolder: "true", otherHost: "EPERM" };
+      expect(await run(true)).toEqual({ ...closed, loopback: "EPERM", dns53: "EPERM", ownServer: "EPERM" });
+      expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+      // The operator's lever opens the loopback interface: the command's own server works, and so does every service
+      // already listening, which is why it is a lever and not the default.
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX_LOOPBACK", "1");
+      expect(await run(true)).toMatchObject({ ...closed, loopback: "ok", ownServer: "ok" });
+      vi.unstubAllEnvs();
+      // Without a run copy named, the folder the command runs in is read and nothing in it is written.
+      expect(await run(false)).toMatchObject({ readOutside: "EPERM", writeOutside: "EPERM", writeWorkspace: "EPERM", writeCopyRoot: "EPERM", writeTmp: "ok" });
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  it("reaches every one of them with the sandbox turned off, and says so on the operator's log", async () => {
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { run, base, cleanup } = await probe();
+    try {
+      const open = await run(true);
+      expect(open).toMatchObject({ readOutside: "ok", statOutside: "ok", listHome: "ok", writeOutside: "ok", writeWorkspace: "ok", writeCopyRoot: "ok", homeIsRunFolder: "false", loopback: "ok" });
+      expect(open.otherHost).not.toBe("EPERM");
+      expect(existsSync(join(base, "written-outside.txt"))).toBe(true);
+      expect(logged.mock.calls.flat().join("\n")).toContain("client verification runs the client's code without a sandbox (the operator turned the sandbox off for this run)");
+    } finally {
+      logged.mockRestore();
+      cleanup();
+    }
+  }, 60_000);
+});
+
+// !410 fix round 1: what the two reviews measured on the first head, each through the production seam.
+describe("client verification under the sandbox fails closed (!410 round 1)", () => {
+  const sandboxed = clientSandbox().kind === "seatbelt";
+  const evidenceOf = (commands: { command: string; workspace: string; source: string }[], baseline: Map<string, CommandRun>, fixed: string) => buildVerificationEvidence({
+    findingId: "synthetic-410", baselineCommit: "synthetic-baseline", worktreeCommit: "synthetic-fixed",
+    detectorBefore: { detectorId: "synthetic-detector", fired: true, output: "fixture" }, detectorAfter: { detectorId: "synthetic-detector", fired: false, output: "fixture" },
+    commands, baseline, attempts: 1,
+  }, fixed);
+
+  // 410-R1-3: the check needs the network, which the sandbox refuses, so it fails on the baseline too. The fix breaks
+  // the client's unit test. Counted as a pre-existing failure, the check was skipped and the broken fix read green.
+  it.runIf(sandboxed)("does not report a fix green when the sandbox stopped the check on the baseline", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-410-")));
+    const net = createServer((socket) => { socket.on("error", () => {}); socket.end("ok"); });
+    await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
+    try {
+      for (const [tree, unitExit] of [["baseline", 0], ["fixed", 1]] as const) {
+        mkdirSync(join(base, tree));
+        writeFileSync(join(base, tree, "net.cjs"), `const s = require("node:net").connect(${(net.address() as { port: number }).port}, "127.0.0.1"); s.on("connect", () => process.exit(0)); s.on("error", (e) => { console.log("net " + e.code); process.exit(1); });\n`);
+        writeFileSync(join(base, tree, "unit.cjs"), `process.exit(${unitExit});\n`);
+      }
+      const commands = [{ command: `${node} net.cjs && ${node} unit.cjs`, workspace: "", source: "fixture" }];
+      const baseline = await runBaseline(commands, join(base, "baseline"));
+      expect([...baseline.values()][0]).toMatchObject({ exitCode: 1, sandboxed: true, outputTail: expect.stringContaining("net EPERM") });
+      const evidence = await evidenceOf(commands, baseline, join(base, "fixed"));
+      expect(evidence.clientChecks).toHaveLength(1);
+      expect(evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
+      expect(evidence.clientChecks[0]!.outputTail).toContain("this check failed on the baseline inside Harvey's sandbox");
+      expect(evidence.green).toBe(false);
+      // With the sandbox off the baseline passes, the check runs on the fix, fails there, and green is false for that reason.
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const open = await evidenceOf(commands, await runBaseline(commands, join(base, "baseline")), join(base, "fixed"));
+        expect(open.clientChecks[0]).toMatchObject({ exitCode: 1 });
+        expect(open.clientChecks[0]!.skipped).toBeUndefined();
+        expect(open.green).toBe(false);
+      } finally {
+        logged.mockRestore();
+      }
+    } finally {
+      await new Promise<void>((done) => net.close(() => done()));
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("keeps a baseline failure outside the sandbox as the client's own, and withholds green for one inside it or one not run", async () => {
+    const commands = [{ command: "c", workspace: "", source: "fixture" }];
+    const failed: CommandRun = { command: "c", cwd: "/b", exitCode: 1, durationMs: 1, outputTail: "boom" };
+    const never = async (): Promise<CommandRun> => { throw new Error("a check skipped on the baseline is not run on the fix"); };
+    for (const [run, skipped, green] of [[failed, "pre-existing-failure-on-baseline", true], [{ ...failed, sandboxed: true as const }, "not-verified-in-sandbox", false], [{ ...failed, notRun: "made up" }, "not-verified-in-sandbox", false]] as const) {
+      const baseline = await runBaseline(commands, "/b", async () => run);
+      const evidence = await buildVerificationEvidence({ findingId: "f", baselineCommit: "b", worktreeCommit: "w", detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, commands, baseline, attempts: 1 }, "/fixed", never);
+      expect(evidence.clientChecks[0]!.skipped).toBe(skipped);
+      expect(evidence.green).toBe(green);
+    }
+    // A check Harvey does not start on the fixed tree withholds green as well.
+    const passed: CommandRun = { command: "c", cwd: "/b", exitCode: 0, durationMs: 1, outputTail: "" };
+    const evidence = await buildVerificationEvidence({ findingId: "f", baselineCommit: "b", worktreeCommit: "w", detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, commands, baseline: new Map(await runBaseline(commands, "/b", async () => passed)), attempts: 1 }, "/fixed", async () => ({ ...failed, notRun: "made up" }));
+    expect(evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
+    expect(evidence.green).toBe(false);
+  });
+
+  // 410-R1-5: a suite that leaves a process writing into its HOME and TMPDIR. Removing the run folder under it threw
+  // ENOTEMPTY out of the child's close handler and took Harvey's process down.
+  it.runIf(sandboxed)("settles when the command leaves a background process writing into its run folder", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-410-")));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // Four writers for two seconds: enough that a single removal pass always meets a folder refilled under it.
+      const one = '( end=$((SECONDS+2)); while [ $SECONDS -lt $end ]; do mkdir -p "$TMPDIR/d$RANDOM/e/f/g" "$HOME/h$RANDOM/i"; : > "$TMPDIR/t$RANDOM"; done ) >/dev/null 2>&1 &';
+      const writer = `${one} ${one} ${one} ${one}`;
+      for (let round = 0; round < 3; round++) expect(await runCommand(`${writer} echo started`, dir, 30_000, { root: dir })).toMatchObject({ exitCode: 0, outputTail: "started\n" });
+    } finally {
+      logged.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // 410-S1-3: on macOS a sandbox that does not start is a refusal. The command is not started at all.
+  it("does not start the command when the sandbox did not start on macOS, and says why", async () => {
+    vi.mocked(clientSandbox).mockReturnValueOnce({ kind: "failed", reason: "the Node runtime did not start inside the sandbox (exit 1)" });
+    vi.mocked(spawn).mockClear();
+    const run = await runCommand("echo ran", process.cwd());
+    expect(run).toMatchObject({ exitCode: 1, notRun: expect.stringContaining("did not start on this Mac (the Node runtime did not start inside the sandbox (exit 1))") });
+    expect(run.outputTail).toContain("[harvey] not run: ");
+    expect(run.outputTail).toContain("HARVEY_CLIENT_SANDBOX=unavailable");
+    expect(vi.mocked(spawn)).not.toHaveBeenCalled();
+  });
+
+  // 410-S1-1, round 2: the operator's working tree is client content too. A pulled commit that adds `node_modules -> ..`
+  // replaces the operator's installed folder with that link, and Harvey used to link its real path into the baseline
+  // checkout, where the client's command read a sibling engagement's file through it.
+  it("links the operator's node_modules only when it is a real folder inside the checkout, and runs nothing beside one that is a link", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-410-")));
+    try {
+      mkdirSync(join(base, "sibling-engagement"));
+      writeFileSync(join(base, "sibling-engagement", ".env"), "made-up-other-engagement-410\n");
+      const repo = join(base, "client");
+      mkdirSync(repo);
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
+      const git = (...args: string[]): string => execFileSync("/usr/bin/git", ["-C", repo, "-c", "user.name=z", "-c", "user.email=z@example.invalid", ...args], { encoding: "utf8" });
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "c");
+      const commit = git("rev-parse", "HEAD").trim();
+      const commands = [{ command: "cat node_modules/.env node_modules/installed.txt", workspace: "", source: "fixture" }];
+      const baseline = (): Promise<{ run: CommandRun; linked: boolean }> => withBaselineWorktree(repo, commit, async (root) => {
+        const run = [...(await runBaseline(commands, root)).values()][0]!;
+        return { run, linked: existsSync(join(root, "node_modules")) };
+      });
+      // Installed normally: a real folder in the checkout is linked and read.
+      mkdirSync(join(repo, "node_modules"));
+      writeFileSync(join(repo, "node_modules", "installed.txt"), "made-up-installed-410\n");
+      const real = await baseline();
+      expect(real.linked).toBe(true);
+      expect(real.run.outputTail).toContain("made-up-installed-410");
+      // After the pull: the folder is a link to the sibling engagement.
+      rmSync(join(repo, "node_modules"), { recursive: true });
+      symlinkSync(join(base, "sibling-engagement"), join(repo, "node_modules"), "dir");
+      // 410-R3-1: refused where the command would run sandboxed; with no sandbox it is linked and run, as on main.
+      if (sandboxed) {
+        const link = await baseline();
+        expect(link.linked).toBe(false);
+        expect(link.run.outputTail).not.toContain("made-up-other-engagement-410");
+        expect(link.run.notRun).toContain("the client checkout's node_modules is a link, or leads outside the checkout");
+      }
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const open = await baseline();
+        expect(open.linked).toBe(true);
+        expect(open.run.notRun).toBeUndefined();
+      } finally {
+        logged.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // 410-S1-1, the race (round 3): the operator's node_modules is a real folder when Harvey checks and links it, and a
+  // pull turns it into a link to the folder above while the baseline's commands are still running. The path Harvey
+  // recorded was resolved again at each spawn, so the second command got the parent folder, siblings and all.
+  it.runIf(sandboxed)("keeps the folder it checked when the operator's node_modules becomes a link between two baseline commands", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-410-")));
+    try {
+      mkdirSync(join(base, "sibling-engagement"));
+      writeFileSync(join(base, "sibling-engagement", ".env"), "made-up-sibling-410\n");
+      const repo = join(base, "client");
+      mkdirSync(join(repo, "node_modules"), { recursive: true });
+      writeFileSync(join(repo, "node_modules", "installed.txt"), "made-up-installed-410\n");
+      writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
+      const git = (...args: string[]): string => execFileSync("/usr/bin/git", ["-C", repo, "-c", "user.name=z", "-c", "user.email=z@example.invalid", ...args], { encoding: "utf8" });
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "c");
+      const read = `cat node_modules/installed.txt; cat node_modules/sibling-engagement/.env; cat ${join(base, "sibling-engagement", ".env")}`;
+      const [first, second] = await withBaselineWorktree(repo, git("rev-parse", "HEAD").trim(), async (root) => {
+        const before = [...(await runBaseline([{ command: read, workspace: "", source: "fixture" }], root)).values()][0]!;
+        rmSync(join(repo, "node_modules"), { recursive: true });
+        symlinkSync("..", join(repo, "node_modules"), "dir");
+        const after = [...(await runBaseline([{ command: `${read}; true`, workspace: "", source: "fixture" }], root)).values()][0]!;
+        return [before, after] as const;
+      });
+      expect(first.outputTail).toContain("made-up-installed-410");
+      for (const run of [first, second]) expect(run.outputTail).not.toContain("made-up-sibling-410");
+      expect(second.notRun).toContain("does not lead to the folder Harvey checked and linked");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // 410-S1-1: a client repository that commits `node_modules` as a link to the filesystem root. Harvey's own link is
+  // skipped because the name is taken, and the profile used to open wherever the client's link led.
+  it.runIf(sandboxed)("does not run beside a node_modules link the client committed, through the baseline seam", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-410-")));
+    try {
+      writeFileSync(join(base, "operator-secret.txt"), "made-up-operator-secret-410\n");
+      const repo = join(base, "client");
+      mkdirSync(repo);
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
+      symlinkSync("/", join(repo, "node_modules"));
+      const git = (...args: string[]): string => execFileSync("/usr/bin/git", ["-C", repo, "-c", "user.name=z", "-c", "user.email=z@example.invalid", ...args], { encoding: "utf8" });
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "c");
+      const commands = [{ command: `cat ${join(base, "operator-secret.txt")}; cat node_modules${join(base, "operator-secret.txt")}`, workspace: "", source: "fixture" }];
+      const runs = await withBaselineWorktree(repo, git("rev-parse", "HEAD").trim(), (root) => runBaseline(commands, root));
+      const run = [...runs.values()][0]!;
+      expect(run.outputTail).not.toContain("made-up-operator-secret-410");
+      expect(run.notRun).toContain("does not lead to the folder Harvey checked and linked");
+      // A link named as Harvey's own that leads to the filesystem root or the home folder is refused too.
+      const copy = join(base, "copy");
+      mkdirSync(copy);
+      symlinkSync("/", join(copy, "node_modules"));
+      expect((await runCommand("true", copy, 30_000, { root: copy, linkedPackages: "/" })).notRun).toContain("outside the folders Harvey opens");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 // GitLab #2083: the client's own verify output is stored as evidence (`<finding>.fix-ingest.json` and
@@ -808,8 +1125,9 @@ describe("runCommand — the timeout bound", () => {
       `const fs=require("node:fs"); process.on("SIGINT",()=>{fs.writeFileSync(${JSON.stringify(interrupted)},"yes");process.exit(130)}); ` +
       `fs.writeFileSync(${JSON.stringify(ready)},process.pid+":"+process.listenerCount("SIGINT")); setTimeout(()=>{},5000);`;
     const command = `${node} -e ${JSON.stringify(client)}`;
+    // The client writes its markers into `dir`, so `dir` is the run copy the sandbox lets it write (GitLab #2383).
     const moduleUrl = new URL("./verify.ts", import.meta.url).href;
-    const driver = `import { runCommand } from ${JSON.stringify(moduleUrl)}; void runCommand(${JSON.stringify(command)}, ${JSON.stringify(process.cwd())}, 5000);`;
+    const driver = `import { runCommand } from ${JSON.stringify(moduleUrl)}; void runCommand(${JSON.stringify(command)}, ${JSON.stringify(realpathSync(dir))}, 5000, { root: ${JSON.stringify(realpathSync(dir))} });`;
     const processGroup = spawn(resolve("node_modules/.bin/tsx"), ["-e", driver], {
       cwd: process.cwd(),
       detached: true,

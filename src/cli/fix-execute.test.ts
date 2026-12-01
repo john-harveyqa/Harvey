@@ -14,6 +14,7 @@
 // Spawned asynchronously so the file never blocks a vitest worker (#1120/#1133).
 
 import { describe, expect, it } from "vitest";
+import { clientSandbox } from "../client-sandbox.js";
 import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -254,8 +255,11 @@ describe("fix-execute CLI — the scheduler is the execution driver, and it repo
       expect(baseline.cacheHits).toBe(1);
       const executions = artifact.executions as unknown as { findingId: string; evidence?: { clientChecks: { skipped?: string }[] } }[];
       expect(executions).toHaveLength(2);
+      // GitLab #2383 (410-R1-3): where the baseline ran inside Harvey's sandbox its failure is held back from the verdict
+      // under its own skip kind; either way every fix that shares the command carries the one baseline run.
+      const kind = clientSandbox().kind === "seatbelt" ? "not-verified-in-sandbox" : "pre-existing-failure-on-baseline";
       for (const e of executions) {
-        expect(e.evidence!.clientChecks.map((ch) => ch.skipped)).toEqual(["pre-existing-failure-on-baseline"]);
+        expect(e.evidence!.clientChecks.map((ch) => ch.skipped)).toEqual([kind]);
       }
     } finally {
       disposeCorpus(c);

@@ -12,10 +12,11 @@
 // (skipped, green survives), and nothing was discoverable at all (rejected — never a vacuous pass).
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clientSandbox } from "../client-sandbox.js";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
 import { attachAll } from "./attach.js";
@@ -231,11 +232,67 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     const c = corpus(clientRepo(src, "red"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
-    const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
-    const check = ingest.evidence.clientChecks[0]!;
-    expect(check.skipped).toBe("pre-existing-failure-on-baseline");
-    expect(check.outputTail).toContain("client suite was already failing"); // visible, not swallowed
-    expect(ingest.green).toBe(true);
+    // GitLab #2383 (410-R1-3): inside Harvey's sandbox a baseline failure is not known to be the client's own (the
+    // sandbox refuses the network and every file outside the checkout), so there the check is held back from the verdict and
+    // the fix is not green. The contract below holds wherever the checks run with no sandbox: a host without one, or the
+    // operator's HARVEY_CLIENT_SANDBOX=unavailable.
+    if (clientSandbox().kind === "seatbelt") {
+      const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      expect(sandboxed.evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
+      expect(sandboxed.evidence.clientChecks[0]!.outputTail).toContain("client suite was already failing");
+      expect(sandboxed.green).toBe(false);
+      // 410-R2-1: the reason names what happened, not a missing verify script the project has.
+      expect(sandboxed.rejectReason).toContain("1 client check(s) were not-verified-in-sandbox");
+      expect(sandboxed.rejectReason).toContain("failed on the baseline inside Harvey's sandbox");
+      expect(sandboxed.rejectReason).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
+      expect(sandboxed.rejectReason).toContain("HARVEY_CLIENT_SANDBOX=unavailable");
+      expect(sandboxed.rejectReason).not.toContain("no client verify command");
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    }
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      const check = ingest.evidence.clientChecks[0]!;
+      expect(check.skipped).toBe("pre-existing-failure-on-baseline");
+      expect(check.outputTail).toContain("client suite was already failing"); // visible, not swallowed
+      expect(ingest.green).toBe(true);
+    } finally {
+      logged.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // 410-R3-1: an operator checkout whose node_modules is a link (a store inside the checkout here; a shared install
+  // linked into a worktree is the same shape). On main it verifies green. Refusing the link is containment only where the
+  // commands run sandboxed, so with no sandbox it is linked and run as on main; under the sandbox it is refused, and the
+  // reason names the one lever that changes that, not the loopback lever, which does not.
+  it("verifies a checkout whose node_modules is a link as main does with no sandbox, and refuses it under the sandbox with the lever that applies", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus({ ...clientRepo(src, "ok"), ".gitignore": "node_modules\n.store\n", "client-test.js": "require('./node_modules/installed.js');\n" });
+    mkdirSync(join(c.dir, ".store", "nm"), { recursive: true });
+    writeFileSync(join(c.dir, ".store", "nm", "installed.js"), "module.exports = 1;\n");
+    symlinkSync(join(c.dir, ".store", "nm"), join(c.dir, "node_modules"), "dir");
+    const diff = capturePatch(c, M5_FILE, dropParam(src));
+    const input = { finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM };
+    if (clientSandbox().kind === "seatbelt") {
+      const refused = await ingestFixDiff(input);
+      expect(refused.green).toBe(false);
+      expect(refused.evidence.clientChecks[0]!.notRun).toContain("the client checkout's node_modules is a link, or leads outside the checkout");
+      expect(refused.rejectReason).toContain("not run: the client checkout's node_modules is a link");
+      expect(refused.rejectReason).toContain("HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox");
+      expect(refused.rejectReason).not.toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK");
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    }
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const open = await ingestFixDiff(input);
+      expect(open.evidence.clientChecks).toMatchObject([{ exitCode: 0 }]);
+      expect(open.evidence.clientChecks[0]!.skipped).toBeUndefined();
+      expect(open.green).toBe(true);
+    } finally {
+      logged.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   // #1529. The baseline is a property of (targetDir, baselineCommit, workspace, command) — identical

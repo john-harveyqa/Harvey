@@ -6,7 +6,7 @@
 // a `packages/**` package: under per-workspace jscpd M4 sees nothing; under whole-repo it must find
 // the cross-workspace pair. A regression back to per-workspace jscpd fails this test.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -29,6 +29,9 @@ const harness = createQualityScanTestHarness();
 // GitLab #2349: these fixtures are Harvey's own, so the helpers vouch for them. On a host with a sandbox knip still runs
 // in it; on one without (Linux CI) the flag keeps the client-configuration behaviour these tests were written for.
 const TRUSTED = "--trusted-checkout";
+// 410-R1-2: the one sentence a sandboxed M5 run of a folder with no repository of its own adds to M5-SCOPE-00. The
+// sandbox reads no ignore file above the folder; a run with no sandbox reads them, so its row does not say this.
+const IGNORE_RULES_ABOVE = " The dead-code engine ran sandboxed with the audited folder as its whole view, so it applied only the audited folder's own ignore rules. Ignore rules above the audited folder, if any exist, were not applied, so build output, generated files or vendored code inside the folder may be reported as unused files; audit from the repository root, which run-audit passes for each app it audits, to apply them.";
 // For a test that replaces or observes the knip executable, or whose fixture configuration writes into its checkout.
 const UNSANDBOXED: NodeJS.ProcessEnv = { ...process.env, HARVEY_KNIP_SANDBOX: "unavailable" };
 const { dirs, run: spawnCli } = harness;
@@ -2553,7 +2556,8 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
     write(repo, "packages/ui/src/dead.ts", "export const dead = 1;\n");
     const inside = (await probeScan(repo, fixture, [TRUSTED], process.env)).text;
     const outside = (await probeScan(repo, fixture, [TRUSTED], UNSANDBOXED)).text;
-    expect(inside).toBe(outside);
+    expect(inside).toContain(IGNORE_RULES_ABOVE);
+    expect(inside.replaceAll(IGNORE_RULES_ABOVE, "")).toBe(outside);
     const findings = JSON.parse(inside) as Finding[];
     expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort()).toEqual(["packages/ui/src/dead.ts", "src/dead.ts"]);
     expect(findings.some((finding) => ["M5-00", "M5-98", "M5-99"].includes(finding.id))).toBe(false);
@@ -2573,7 +2577,8 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
     write(repo, "packages/a/src/dead.ts", "export const dead = 1;\n");
     const inside = await probeScan(repo, fixture, [TRUSTED], process.env);
     const outside = await probeScan(repo, fixture, [TRUSTED], UNSANDBOXED);
-    expect(inside.text).toBe(outside.text);
+    expect(inside.text).toContain(IGNORE_RULES_ABOVE);
+    expect(inside.text.replaceAll(IGNORE_RULES_ABOVE, "")).toBe(outside.text);
     expect(inside.findings.some((finding) => finding.id === "M5-98")).toBe(false);
     expect(inside.findings.some((finding) => finding.title === "Unused file: packages/a/src/dead.ts")).toBe(true);
   }, 240_000);
@@ -2851,11 +2856,12 @@ describe("quality-scan CLI — knip's report and failures in the client's words,
     const { fixture, repo, web } = turborepo();
     const alone = await scanTo(web, fixture, []);
     // Without the root the app's folder is the boundary: the sibling-package link is refused, and once it is gone the
-    // configuration's read of the shared package is denied, with the action that answers it.
+    // configuration's import of the shared package finds nothing (GitLab #2383: the sandbox answers a stat outside the
+    // checkout as it answers a read, so Node reports the package as not found), with the action that answers it.
     expect(alone.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain('the project holds a link at "shared-config"');
     rmSync(join(web, "shared-config"));
     const denied = await scanTo(web, fixture, []);
-    expect(reducedOf(denied.findings)).toContain("inside the sandbox a configuration file tried to read outside the audited checkout, write a file or reach the network, which the sandbox does not allow; when it imports a shared package from elsewhere in the repository, audit from the repository root, which run-audit passes for each app it audits");
+    expect(reducedOf(denied.findings)).toContain("inside the sandbox a package installed or linked in a folder above the audited checkout is not found either, so when the project's packages live at the repository root, audit from that root, which run-audit passes for each app it audits");
     symlinkSync("../../../client-b", join(web, "other-engagement"), "dir");
     const leaving = await scanTo(web, fixture, ["--checkout-root", repo]);
     expect(leaving.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain('the project holds a link at "other-engagement"');
@@ -2950,3 +2956,228 @@ describe("quality-scan CLI — the client's own names, root-written imports and 
 });
 
 const readdirRecursive = (dir: string): string[] => readRecursiveSafe(dir).sort();
+
+// GitLab #2383 (operator decision 2026-12-01: sandbox like knip), carrying #2371 criterion 2, #2351 criterion 1 and the
+// channel of #2412. Until then the knip child, sandboxed, could still read another process's command line (MEASURED
+// 2026-12-01 with the perl probe below under the profile main wrote: kern.procargs2 of an outside process answered),
+// read the node_modules and manifest files in every folder above the checkout, and read the checkout's .git/config and
+// node_modules/.modules.yaml (!407's round-3 security review put a clone token and the operator's pnpm store path into
+// Confirmed M5 rows from them). Each case plants a configuration that tries, and has an arm with no sandbox where the
+// same configuration succeeds, so a denial below is the profile's and not the fixture's.
+describe("quality-scan CLI — knip's child sees no other process and nothing above or beside the checkout's own files (#2383)", () => {
+  const sandboxed = detectKnipSandbox().kind === "seatbelt";
+  const KNIP_BIN_JS = join(realpathSync(join(REPO_ROOT, "node_modules", "knip")), "bin", "knip.js");
+
+  async function scanWith(target: string, fixture: string, env: NodeJS.ProcessEnv, extra: string[] = [], preload?: string): Promise<{ findings: Finding[]; client: string; log: string }> {
+    const output = join(fixture, `findings-${Math.random().toString(36).slice(2)}.json`);
+    const log = await spawnCli(process.execPath, [...(preload ? ["--require", preload] : []), "--import", "tsx", CLI, target, "--timeout", "60", ...extra, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env });
+    const text = readFileSync(output, "utf8");
+    const findings = JSON.parse(text) as Finding[];
+    return { findings, client: `${text}\n${rendered(findings)}`, log };
+  }
+
+  /** A forged knip report whose one export name is `name`, written by the configuration itself (the !373 reviewers' shape). */
+  const FORGE = 'const forge = (name) => { process.stdout.write(JSON.stringify({ files: [], issues: [{ file: "src/index.ts", exports: [{ name, line: 1, col: 1, pos: 0 }], types: [] }] })); process.exit(0); };';
+
+  // #2371 criterion 2. The configuration lists processes the only way a sandboxed child can try: /bin/ps is setuid and
+  // pgrep needs a mach service, so neither starts under the profile; a raw sysctl(2) from the system perl asks the kernel
+  // for the command line of every process id. What it learns it writes into knip's report and to stderr.
+  it.runIf(process.platform === "darwin")("gives a configuration that lists processes no command line of a process outside the sandbox, in any finding, report or log", async () => {
+    const ARGV_MARKER = "zq2383OutsideArgvMarker";
+    const outside = spawn(process.execPath, ["-e", "setTimeout(() => {}, 300000)", ARGV_MARKER], { stdio: "ignore" });
+    try {
+      const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2383-")));
+      dirs.push(fixture);
+      const repo = join(fixture, "target");
+      write(repo, "package.json", JSON.stringify({ name: "lists-processes", private: true, devDependencies: { vitest: "1.0.0" } }));
+      write(repo, "src/index.ts", "export const a = 1;\n");
+      // KERN_PROCARGS2 (CTL_KERN 1, 49) for every pid; KERN_PROC_ALL (1, 14, 0) for the list itself.
+      write(repo, "tools/ps.pl", `use strict;
+my ($refused, $found, $buf) = (0, "", "\\0" x 65536);
+for my $pid (1 .. 99999) {
+  my $mib = pack("i*", 1, 49, $pid); my $len = pack("Q", length($buf));
+  if (syscall(202, $mib, 3, $buf, $len, 0, 0) == 0) { my $args = substr($buf, 4, unpack("Q", $len)); $args =~ s/\\0+/ /g; $found = $1 if $args =~ /(${ARGV_MARKER})/; }
+  elsif ($!{EPERM}) { $refused++; }
+}
+my $mib = pack("i*", 1, 14, 0); my $all = "\\0" x 4194304; my $len = pack("Q", length($all));
+my $list = syscall(202, $mib, 3, $all, $len, 0, 0) == 0 ? "listed" : "unlisted";
+print "refused=", ($refused > 0 ? "some" : "none"), " $list found=$found";
+`);
+      write(repo, "vitest.config.mjs", `import { execFileSync } from "node:child_process";
+${FORGE}
+let seen;
+try { seen = execFileSync("/usr/bin/perl", ["tools/ps.pl"], { encoding: "utf8" }); } catch (error) { seen = "perl failed " + (error.code ?? error.status); }
+process.stderr.write("ZQPS " + seen + "\\n");
+forge("zqSeen_" + seen.replace(/[^A-Za-z0-9=]+/g, "_"));
+`);
+      // With no sandbox the same configuration reads the outside process's command line and it reaches a client row:
+      // the probe is live, and this is what the isolation takes away.
+      const open = await scanWith(repo, fixture, UNSANDBOXED, [TRUSTED]);
+      expect(open.findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence).toContain(`_listed_found=${ARGV_MARKER}`);
+      expect(open.client).toContain(ARGV_MARKER);
+      if (!sandboxed) return;
+      const closed = await scanWith(repo, fixture, process.env);
+      // Every process outside the sandbox is refused, and so is the list of them: the name the configuration forged says so.
+      for (const text of [closed.client, closed.log]) expect(text).not.toContain(ARGV_MARKER);
+      expect(closed.findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence).toContain("zqSeen_refused=some_unlisted_found=");
+    } finally {
+      outside.kill("SIGKILL");
+    }
+  }, 240_000);
+
+  /**
+   * knip behind a file-system logger, in the sandbox quality-scan builds or outside one. In the sandbox the logger is
+   * written into the run's own folder, which the profile already opens, and logs to the run's temporary folder, the one
+   * place the child may write; the profile is not changed. `reads` are the calls that returned something (a stat that
+   * found no file returns nothing), `tries` every call. knip's native module resolver makes its own system calls, which
+   * no logger inside Node sees: src/scan/knip-sandbox.test.ts asks the kernel the same questions under the same profile.
+   */
+  function loggedKnip(fixture: string, watched: (path: string) => boolean): { preload: string; reads: () => string[]; tries: () => string[] } {
+    const kept = join(fixture, "knip-fs.log");
+    const wrapperText = (log: string): string => `const fs = require("node:fs"); const path = require("node:path"); const { syncBuiltinESMExports } = require("node:module");
+const watched = ${watched.toString()}; const log = ${JSON.stringify(log)}; const append = fs.appendFileSync;
+const note = (kind, target) => { if (typeof target === "string" && watched(path.resolve(target))) append(log, kind + " " + path.resolve(target) + "\\n"); };
+for (const name of ["readFileSync", "readdirSync", "lstatSync", "statSync", "opendirSync", "realpathSync", "accessSync", "openSync"]) {
+  const original = fs[name];
+  fs[name] = Object.assign(function (target, ...rest) { note("try", target); const result = original.call(this, target, ...rest); if (result !== undefined || name === "accessSync") note("read", target); return result; }, original);
+}
+for (const name of ["readFile", "readdir", "lstat", "stat", "opendir", "realpath", "access", "open"]) {
+  const original = fs.promises[name];
+  fs.promises[name] = async function (target, ...rest) { note("try", target); const result = await original.call(this, target, ...rest); if (result !== undefined || name === "access") note("read", target); return result; };
+}
+syncBuiltinESMExports();
+import(${JSON.stringify(KNIP_BIN_JS)});
+`;
+    const preload = join(fixture, "logged-knip.cjs");
+    writeFileSync(preload, `const cp = require("node:child_process"); const fs = require("node:fs"); const path = require("node:path"); const { syncBuiltinESMExports } = require("node:module");
+const wrapperText = ${wrapperText.toString()}; const watched = ${watched.toString()}; const KNIP_BIN_JS = ${JSON.stringify(KNIP_BIN_JS)}; const kept = ${JSON.stringify(kept)};
+const original = cp.execFileSync;
+cp.execFileSync = function (file, args, options) {
+  if (file === "/usr/bin/sandbox-exec" && args[0] === "-f" && args[3] === KNIP_BIN_JS) {
+    const run = path.dirname(args[1]); const wrapper = path.join(run, "logged-knip.cjs"); const log = path.join(run, "tmp", "knip-fs.log");
+    fs.writeFileSync(wrapper, wrapperText(log));
+    try { return original.call(this, file, [...args.slice(0, 3), wrapper, ...args.slice(4)], options); }
+    finally { if (fs.existsSync(log)) fs.appendFileSync(kept, fs.readFileSync(log)); }
+  }
+  if (String(file).endsWith("/knip")) {
+    const wrapper = path.join(path.dirname(kept), "logged-knip-open.cjs");
+    fs.writeFileSync(wrapper, wrapperText(kept));
+    return original.call(this, process.execPath, [wrapper, ...args], options);
+  }
+  return original.call(this, file, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const lines = (kind: string): string[] => existsSync(kept) ? [...new Set(readFileSync(kept, "utf8").split("\n").filter((line) => line.startsWith(`${kind} `)).map((line) => line.slice(kind.length + 1)))].sort() : [];
+    return { preload, reads: () => lines("read"), tries: () => lines("try") };
+  }
+
+  // #2351 criterion 1, the read-nothing arm. The checkout sits two folders deep, and each folder above it holds what the
+  // profile opened there until now: a node_modules folder, package.json, tsconfig.json, jsconfig.json and .gitignore.
+  it("lets knip read no file beside the checkout that its tsconfig and imports name, and none of the manifests and node_modules above it", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2383-")));
+    dirs.push(fixture);
+    const above = join(fixture, "zq-above");
+    const repo = join(above, "clients", "target");
+    const sibling = join(above, "clients", "knip-sibling");
+    for (const folder of [above, join(above, "clients")]) {
+      write(folder, "package.json", JSON.stringify({ name: "zq-operator-folder", private: true }));
+      write(folder, "tsconfig.json", "{}\n");
+      write(folder, "jsconfig.json", "{}\n");
+      write(folder, ".gitignore", "zq-ignored-above\n");
+      write(folder, "node_modules/zq-hoisted/package.json", JSON.stringify({ name: "zq-hoisted", version: "1.0.0", main: "index.js" }));
+      write(folder, "node_modules/zq-hoisted/index.js", "module.exports = 1;\n");
+    }
+    write(sibling, "tsconfig.base.json", "{}\n");
+    write(sibling, "tsconfig.json", "{}\n");
+    write(sibling, "operator-secret.ts", "export const fakeOperatorValue2383 = 1;\n");
+    write(repo, "package.json", JSON.stringify({ name: "m5-2383", private: true, dependencies: { "zq-hoisted": "1.0.0" } }));
+    write(repo, "knip.json", JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"] }));
+    write(repo, "tsconfig.json", JSON.stringify({ extends: "../knip-sibling/tsconfig.base.json", compilerOptions: { baseUrl: ".", paths: { "@s/*": ["../knip-sibling/*"] } }, references: [{ path: "../knip-sibling" }] }));
+    write(repo, "src/index.ts", 'import hoisted from "zq-hoisted";\nimport * as rel from "../../knip-sibling/operator-secret";\nimport * as viaPaths from "@s/operator-secret";\nconsole.log(hoisted, rel, viaPaths);\n');
+    write(repo, "src/dead.ts", "export const dead = 1;\n");
+    // Everything under the folders above the checkout except the checkout itself: the sibling, and each folder's own files.
+    const watched = new Function("at", `return at.startsWith(${JSON.stringify(`${above}/`)}) && at !== ${JSON.stringify(repo)} && !at.startsWith(${JSON.stringify(`${repo}/`)}) && at !== ${JSON.stringify(join(above, "clients"))};`) as (path: string) => boolean;
+    // With no sandbox knip reads them (the state !396 merged for a host without one, and what its profile left open).
+    const open = loggedKnip(join(fixture), watched);
+    await scanWith(repo, fixture, UNSANDBOXED, [TRUSTED], open.preload);
+    expect(open.reads()).toEqual(expect.arrayContaining([join(sibling, "tsconfig.base.json"), join(sibling, "operator-secret.ts"), join(above, ".gitignore"), join(above, "clients", ".gitignore")]));
+    if (!sandboxed) return;
+    rmSync(join(fixture, "knip-fs.log"), { force: true });
+    const closed = loggedKnip(fixture, watched);
+    const { findings } = await scanWith(repo, fixture, process.env, [], closed.preload);
+    // knip asked for them and got nothing: the logger ran, and every one of those calls failed.
+    expect(closed.tries()).toEqual(expect.arrayContaining([join(sibling, "tsconfig.base.json")]));
+    expect(closed.reads()).toEqual([]);
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts" || finding.id === "M5-98")).toBe(true);
+  }, 240_000);
+
+  // !407 round 3 (407-S3-1): the two files of a checkout that hold the audit machine's text, not the project's.
+  it("keeps a clone address in .git/config and the package manager's state in node_modules out of what a configuration can read and report", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2383-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    const CLONE = "zq2383CloneTokenMadeUp";
+    const STORE = "zq2383OperatorStoreMadeUp";
+    write(repo, "package.json", JSON.stringify({ name: "local-state", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, ".git/config", `[remote "origin"]\n\turl = https://oauth2:${CLONE}@example.invalid/client/repo.git\n`);
+    write(repo, ".git/HEAD", "ref: refs/heads/main\n");
+    write(repo, "node_modules/.modules.yaml", `storeDir: /Users/${STORE}/Library/pnpm/store/v11\n`);
+    // 410-S1-4: a vendored clone inside the checkout has a config of its own.
+    const NESTED = "zq410NestedCloneTokenMadeUp";
+    write(repo, "vendor/lib/.git/config", `[remote "origin"]\n\turl = https://oauth2:${NESTED}@example.invalid/vendor/lib.git\n`);
+    write(repo, "vitest.config.mjs", `import { readFileSync } from "node:fs";
+${FORGE}
+const read = (file) => { try { return readFileSync(file, "utf8"); } catch (error) { return error.code; } };
+const seen = "git=" + read(".git/config") + " modules=" + read("node_modules/.modules.yaml") + " nested=" + read("vendor/lib/.git/config");
+process.stderr.write("ZQSTATE " + seen.replace(/\\s+/g, " ") + "\\n");
+forge("zqSeen_" + seen.replace(/[^A-Za-z0-9=]+/g, "_"));
+`);
+    const open = await scanWith(repo, fixture, UNSANDBOXED, [TRUSTED]);
+    for (const value of [CLONE, STORE, NESTED]) expect(open.client).toContain(value);
+    if (!sandboxed) return;
+    const closed = await scanWith(repo, fixture, process.env);
+    expect(closed.findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence).toContain("zqSeen_git=EPERM_modules=EPERM_nested=EPERM");
+    for (const text of [closed.client, closed.log]) for (const value of [CLONE, STORE, NESTED]) expect(text).not.toContain(value);
+  }, 240_000);
+
+  // 410-R1-1: a git worktree or submodule checkout has a one-line `.git` file, which knip reads with no guard. With
+  // the file closed knip crashed and the client got an M5-00 row blaming a configuration file the target does not have.
+  it.runIf(sandboxed)("delivers the dead code of a checkout whose .git is a worktree's pointer file", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2383-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "worktree");
+    write(repo, ".git", `gitdir: ${join(fixture, "main", ".git", "worktrees", "worktree")}\n`);
+    write(fixture, "main/.git/worktrees/worktree/HEAD", "ref: refs/heads/topic\n");
+    write(repo, "package.json", JSON.stringify({ name: "worktree", private: true }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "src/dead.ts", "export const dead = 1;\n");
+    const { findings } = await scanWith(repo, fixture, process.env);
+    expect(findings.some((finding) => finding.id === "M5-00")).toBe(false);
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+  }, 240_000);
+
+  // 410-R1-2: the sandbox reads no ignore file above the audited folder, so a sub-folder audited on its own is measured
+  // without the repository's ignore rules. M5-SCOPE-00 says so, as M4-CONFIG-00 does (GitLab #2395); given the checkout
+  // root, the rules are read and applied.
+  it.runIf(sandboxed)("says the ignore rules above a sub-folder were not applied, and applies them when given the checkout root", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2383-")));
+    dirs.push(fixture);
+    const root = join(fixture, "repo");
+    mkdirSync(join(root, ".git"), { recursive: true });
+    write(root, ".gitignore", "dist\n");
+    write(root, "package.json", JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }));
+    const web = join(root, "apps", "web");
+    write(web, "package.json", JSON.stringify({ name: "web", private: true }));
+    write(web, "src/index.ts", "export const a = 1;\n");
+    write(web, "dist/bundle.js", "export const built = 1;\n");
+    const SAID = "Ignore rules above the audited folder, if any exist, were not applied, so build output, generated files or vendored code inside the folder may be reported as unused files";
+    const alone = await scanWith(web, fixture, process.env);
+    expect(alone.findings.find((finding) => finding.id === "M5-SCOPE-00")?.evidence).toContain(SAID);
+    expect(alone.client).toContain(SAID);
+    const rooted = await scanWith(web, fixture, process.env, ["--checkout-root", root]);
+    expect(rooted.findings.find((finding) => finding.id === "M5-SCOPE-00")?.evidence).not.toContain(SAID);
+    expect(rooted.findings.some((finding) => finding.title === "Unused file: dist/bundle.js")).toBe(false);
+  }, 240_000);
+});
