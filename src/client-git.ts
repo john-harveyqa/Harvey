@@ -395,8 +395,8 @@ export function cloneClientRepository(source: string, destination: string, optio
  * core.worktree of its configuration is in play; the caller removes `destination`.
  *
  * It refuses a commit whose tree is not all in the client's repository (GitLab #2420): a partial clone holds only the
- * files it has fetched, the clone reaches no remote for the rest, and `git checkout` then prints "unable to read sha1
- * file" for each missing file and still exits 0, leaving a work tree without them (MEASURED 2026-12-01, git 2.54.0).
+ * files it has fetched, the clone reaches no remote for the rest, and `git checkout` then prints an error for each
+ * missing file and still exits 0, leaving a work tree without them (MEASURED 2026-12-01, git 2.54.0).
  */
 export async function checkoutClientCommit(source: string, destination: string, commit: string): Promise<void> {
   cloneClientRepository(source, destination, { shared: true, checkout: false });
