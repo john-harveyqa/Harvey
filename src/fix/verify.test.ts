@@ -420,6 +420,45 @@ describe("client verification under the sandbox fails closed (!410 round 1)", ()
     expect(vi.mocked(spawn)).not.toHaveBeenCalled();
   });
 
+  // 410-S1-1, round 2: the operator's working tree is client content too. A pulled commit that adds `node_modules -> ..`
+  // replaces the operator's installed folder with that link, and Harvey used to link its real path into the baseline
+  // checkout, where the client's command read a sibling engagement's file through it.
+  it("links the operator's node_modules only when it is a real folder inside the checkout, and runs nothing beside one that is a link", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-410-")));
+    try {
+      mkdirSync(join(base, "sibling-engagement"));
+      writeFileSync(join(base, "sibling-engagement", ".env"), "made-up-other-engagement-410\n");
+      const repo = join(base, "client");
+      mkdirSync(repo);
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
+      const git = (...args: string[]): string => execFileSync("/usr/bin/git", ["-C", repo, "-c", "user.name=z", "-c", "user.email=z@example.invalid", ...args], { encoding: "utf8" });
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "c");
+      const commit = git("rev-parse", "HEAD").trim();
+      const commands = [{ command: "cat node_modules/.env node_modules/installed.txt", workspace: "", source: "fixture" }];
+      const baseline = (): Promise<{ run: CommandRun; linked: boolean }> => withBaselineWorktree(repo, commit, async (root) => {
+        const run = [...(await runBaseline(commands, root)).values()][0]!;
+        return { run, linked: existsSync(join(root, "node_modules")) };
+      });
+      // Installed normally: a real folder in the checkout is linked and read.
+      mkdirSync(join(repo, "node_modules"));
+      writeFileSync(join(repo, "node_modules", "installed.txt"), "made-up-installed-410\n");
+      const real = await baseline();
+      expect(real.linked).toBe(true);
+      expect(real.run.outputTail).toContain("made-up-installed-410");
+      // After the pull: the folder is a link to the sibling engagement.
+      rmSync(join(repo, "node_modules"), { recursive: true });
+      symlinkSync(join(base, "sibling-engagement"), join(repo, "node_modules"), "dir");
+      const link = await baseline();
+      expect(link.linked).toBe(false);
+      expect(link.run.outputTail).not.toContain("made-up-other-engagement-410");
+      expect(link.run.notRun).toContain("the client checkout's node_modules is a link, or leads outside the checkout");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   // 410-S1-1: a client repository that commits `node_modules` as a link to the filesystem root. Harvey's own link is
   // skipped because the name is taken, and the profile used to open wherever the client's link led.
   it.runIf(sandboxed)("does not run beside a node_modules link the client committed, through the baseline seam", async () => {

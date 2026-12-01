@@ -278,6 +278,9 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
   };
   const green = computeGreen(evidence);
   const failedChecks = evidence.clientChecks.filter((c) => c.skipped === undefined && c.exitCode !== 0);
+  // 410-R2-1: a fix held back by the sandbox was told "no client verify command could be discovered", which is false
+  // and sends the operator to add a script the project already has.
+  const unverified = evidence.clientChecks.filter((c) => c.skipped === "not-verified-in-sandbox");
 
   const rejectReason = green
     ? undefined
@@ -289,6 +292,8 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
           ? `detector ${input.finding.taxonomy} still fires after the fix — the diff applies but does not resolve the finding`
           : failedChecks.length > 0
             ? `the detector is clean but the client's own checks FAIL after the fix: ${failedChecks.map((c) => `${c.command} (exit ${c.exitCode})`).join(", ")}`
+            : unverified.length > 0
+              ? `the detector is clean but ${unverified.length} client check(s) were not-verified-in-sandbox, so the client half has no verdict: ${unverified.map((c) => `${c.command} (${c.notRun !== undefined ? `not run: ${c.notRun}` : "failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout"})`).join("; ")}. HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server; HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox`
             : `no client verify command could be discovered under ${input.targetDir} — the §2.1 client half cannot be evidenced, so this fix is not verifiable green (add a verify/check/ci/test script, or a pull_request-triggered workflow, to the target)`;
 
   return {

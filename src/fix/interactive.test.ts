@@ -241,6 +241,11 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
       expect(sandboxed.evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
       expect(sandboxed.evidence.clientChecks[0]!.outputTail).toContain("client suite was already failing");
       expect(sandboxed.green).toBe(false);
+      // 410-R2-1: the reason names what happened, not a missing verify script the project has.
+      expect(sandboxed.rejectReason).toContain("1 client check(s) were not-verified-in-sandbox");
+      expect(sandboxed.rejectReason).toContain("failed on the baseline inside Harvey's sandbox");
+      expect(sandboxed.rejectReason).toContain("HARVEY_CLIENT_SANDBOX=unavailable");
+      expect(sandboxed.rejectReason).not.toContain("no client verify command");
       vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
     }
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});

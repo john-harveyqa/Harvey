@@ -254,7 +254,7 @@ function local() {
     } finally {
       outside.kill("SIGKILL");
     }
-  }, 120_000);
+  });
 
   it("deletes the run folder, with whatever the child wrote there, on cleanup", () => {
     const checkout = fresh("harvey-client-sandbox-run-");
@@ -289,7 +289,7 @@ exports.encode = async ({ secret }) => {
     } finally {
       logged.mockRestore();
     }
-  }, 60_000);
+  });
 
   // 410-R1-4: pnpm's shape when the dependency is declared at the workspace root: a link in the root's node_modules, the
   // package in the store beside it, and the app two folders down. 410-S1-1: the client's next-auth names a dependency
@@ -316,5 +316,5 @@ exports.encode = async ({ secret }) => { let seen; try { seen = fs.readFileSync(
     } finally {
       logged.mockRestore();
     }
-  }, 60_000);
+  });
 });

@@ -5,7 +5,7 @@
 // VerificationEvidence whose `green` is DECIDED by computeGreen — no caller asserts it. Paired with the
 // detector re-run (§2.3, src/fix/detector-rerun.ts): green needs both halves.
 
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { checkoutClientCommit } from "../client-git.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
@@ -35,7 +35,15 @@ type Runner = (command: string, cwd: string, runCopy: string) => Promise<Command
 // 410-S1-1: the node_modules links Harvey made, by the checkout it made them in. A node_modules link in a checkout that
 // is not here came with the client's commit, and runCommand refuses to run beside it.
 const linkedByHarvey = new Map<string, string>();
-const sandboxedRunner: Runner = (command, cwd, runCopy) => runCommand(command, cwd, undefined, { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) });
+// 410-S1-1 (round 2): checkouts Harvey made and linked nothing into, because the operator's node_modules is itself a
+// link or leads out of the operator's checkout. The operator's working tree is client content too: a pulled commit can
+// replace the installed folder with a link to anywhere. The client's commands are not run beside that.
+const notLinked = new Map<string, string>();
+const sandboxedRunner: Runner = (command, cwd, runCopy) => {
+  const refused = notLinked.get(resolve(runCopy));
+  if (refused !== undefined) return Promise.resolve({ command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${refused}`, notRun: refused });
+  return runCommand(command, cwd, undefined, { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) });
+};
 
 const SANDBOX_BASELINE_NOTE = "[harvey] this check failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout. Harvey does not tell a failure the sandbox caused from one the client's code already had, so the check was not run on the fix and the fix is not reported verified. HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server; HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox.";
 
@@ -246,9 +254,16 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
   const src = join(fromDir, "node_modules");
   const dest = join(toDir, "node_modules");
   if (!existsSync(src) || existsSync(dest)) return;
+  const installed = lstatSync(src);
+  const real = realpathSync(src);
+  const checkout = realpathSync(fromDir);
+  if (!installed.isDirectory() || !real.startsWith(`${checkout}/`)) {
+    notLinked.set(resolve(toDir), "the client checkout's node_modules is a link, or leads outside the checkout, so Harvey did not open it to the client's commands and did not run them; install the project's dependencies into a real node_modules folder in the checkout");
+    return;
+  }
   try {
     symlinkSync(src, dest, "dir");
-    linkedByHarvey.set(resolve(toDir), realpathSync(src));
+    linkedByHarvey.set(resolve(toDir), real);
   } catch {
     // A read-only or cross-device destination just means the checks run without it; the baseline
     // comparison still keeps the resulting failures off the fix's record.
