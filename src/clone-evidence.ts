@@ -112,6 +112,11 @@ interface CloneQuote {
   partial?: number;
   /** The statements were read from the two files the clone names, not from the copied text alone. */
   inFiles?: true;
+  /**
+   * Offset in `text` of the first placeholder of a quote whose every string, number and comment is hidden because the
+   * path of one of the clone's two files names a credential (GitLab #2430); absent when neither path does.
+   */
+  path?: number;
 }
 
 // Token kinds.
@@ -600,15 +605,15 @@ const JS_DIRECTIVE = new Set(["use client", "use server", "use strict", "use cac
 const CONTINUES = new Set(["else", "catch", "finally", "while", "from", "as", "satisfies", "instanceof", "in", "of", "is", "by", "where", "get", "set", "until"]);
 const PYTHON_HEADER = new Set(["def", "class", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "async", "match", "case"]);
 
-interface Walk { failed?: Withheld; unmatched: number[]; /** The first `}` with no opener in the copy, or -1. */ strayBrace: number; jsx: boolean; literals: number[]; parent: number[]; named: number[]; headless: boolean[]; alias: number[]; /** For a whole file: each literal token's statement, -1 for any other token. */ segOf?: Int32Array }
+interface Walk { failed?: Withheld; unmatched: number[]; /** The first `}` with no opener in the copy, or -1. */ strayBrace: number; jsx: boolean; literals: number[]; parent: number[]; named: number[]; headless: boolean[]; alias: number[]; /** For a whole file: each literal token's statement, -1 for any other token. */ segOf?: Int32Array; /** For a whole file with markup: 1 for each JSX tree that names a credential anywhere inside it. */ treeNamed?: Uint8Array }
 
 /**
  * GitLab #2400, the tokens of a whole file. Nothing is above its first token, so no statement is taken to be opened
  * partway, and every bracket has to pair up by its end. `ends`, when the file's own parser supplied it, marks each token
  * that follows the end of a statement or of a class or interface member: statements then end there and at `;`, and no
- * line end is taken for one.
+ * line end is taken for one. `trees`, from the same parser, says which JSX tree each token is in (JSX_TREES below).
  */
-interface WholeFile { ends?: Uint8Array }
+interface WholeFile { ends?: Uint8Array; trees?: { of: Int32Array; count: number } }
 
 /**
  * One pass over the tokens: groups them into statements and records each literal with its statement. `virtual` holds the
@@ -623,6 +628,20 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   const segOf = whole ? new Int32Array(count).fill(-1) : undefined;
   if (segOf) out.segOf = segOf;
   const ends = whole?.ends;
+  const treeOf = whole?.trees?.of;
+  const treeNamed = whole?.trees ? new Uint8Array(whole.trees.count) : undefined;
+  if (treeNamed) out.treeNamed = treeNamed;
+  // The statements a name inside the JSX tree now open names: those a string that named a credential would name where
+  // the tree starts.
+  let treeHolder = -1, treeUp = -1;
+  /** A credential name at token `t`: when `t` is in a JSX tree, the whole tree names it. */
+  const nameTree = (t: number): void => {
+    const tree = treeOf === undefined ? -1 : treeOf[t]!;
+    if (tree < 0 || treeNamed![tree] === 1) return;
+    treeNamed![tree] = 1;
+    named[treeHolder]!++;
+    if (treeUp >= 0) named[treeUp]!++;
+  };
   // The next token at or after each index that is neither a comment nor a line end.
   const nextSig = new Int32Array(count + 1).fill(-1);
   for (let t = count - 1; t >= 0; t--) nextSig[t] = k[t] === COMMENT || k[t] === NL ? nextSig[t + 1]! : t;
@@ -760,6 +779,12 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       if (punct === ";") { sig(t, 5); endSeg(false); continue; }
       endSeg(false);
     }
+    if (treeOf !== undefined && treeOf[t]! >= 0 && (t === 0 || treeOf[t - 1] !== treeOf[t])) {
+      // A JSX tree starts at this token. It stands in its statement as one value: `up` and the entry rule are the
+      // two ways a string here would name a statement besides its own (see STR below).
+      treeHolder = seg(t);
+      treeUp = ctx.up >= 0 ? ctx.up : top.t === BLOCK && ctx.keyed && (ctx.sep === ":" || ctx.object) && ctx.parent >= 0 ? ctx.parent : -1;
+    }
     if (top.t === TAG) {
       const fits = kind === WORD || kind === STR || kind === NL || kind === COMMENT || punct === "." || punct === "-" || punct === ":" || punct === "=" || punct === "/" || punct === "{" || punct === ">";
       if (!fits) {
@@ -855,7 +880,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       // `value; // the api key`: a comment on the line of the statement before it describes that statement. Any other
       // comment leads the statement after it.
       const id = ctx.cur < 0 && ctx.sameLine && ctx.prev >= 0 ? ctx.prev : seg(t);
-      if (credentialName(text(t))) named[id]!++;
+      if (credentialName(text(t))) { named[id]!++; nameTree(t); }
       literals.push(s[t]!, e[t]!, id);
       if (segOf) segOf[t] = id;
       continue;
@@ -869,6 +894,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       if (isName(word) || (pair && isName(`${text(previousWord)} ${word}`))) {
         named[ctx.cur]!++;
         if (ctx.up >= 0) named[ctx.up]!++;
+        nameTree(t);
       }
       previousWord = t;
       continue;
@@ -878,6 +904,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       if (kind === STR && top.t === TAG && text(t).includes("\\")) { out.failed = "markup-quote"; return out; }
       sig(t, 1);
       if (kind === STR && credentialName(text(t))) {
+        nameTree(t);
         named[ctx.cur]!++;
         if (ctx.up >= 0) named[ctx.up]!++;
         // `{ name: "API_KEY", value: "…" }`: a string that names a credential as the VALUE of an object's entry labels
@@ -991,20 +1018,21 @@ const WITHHELD_BY_FORMAT: Readonly<Record<string, Withheld>> = {
 /**
  * What a clone finding may quote of a clone's text when only the copied text is known: undefined when `format` is not a
  * code format this module reads, a withheld quote for a format on WITHHELD_BY_FORMAT, and otherwise what the rule
- * answers (readCodeClone).
+ * answers (readCodeClone). `byPath`: a file the clone is in has a path that names a credential (quoteClones).
  */
-export function quoteCodeClone(fragment: string, format: string | undefined): CloneQuote | undefined {
+export function quoteCodeClone(fragment: string, format: string | undefined, byPath = false): CloneQuote | undefined {
   if (format === undefined || !Object.hasOwn(FORMATS, format)) return undefined;
   const byFormat = Object.hasOwn(WITHHELD_BY_FORMAT, format) ? WITHHELD_BY_FORMAT[format] : undefined;
-  return byFormat ? { withheld: byFormat, named: -1, headless: -1 } : readCodeClone(fragment, format);
+  return byFormat ? { withheld: byFormat, named: -1, headless: -1 } : readCodeClone(fragment, format, undefined, byPath);
 }
 
 /**
  * The rule itself: the quotable text of a code clone in any format with a lexer here, the JavaScript family included
  * (see WITHHELD_BY_FORMAT for why a finding no longer asks for those). `meter.steps` counts the work done, so a test can
- * show it grows in step with the input.
+ * show it grows in step with the input. With `byPath` every string, number and comment is hidden, whatever its
+ * statement names, and a quote that is withheld stays withheld.
  */
-export function readCodeClone(fragment: string, format: string | undefined, meter: { steps: number } = { steps: 0 }): CloneQuote | undefined {
+export function readCodeClone(fragment: string, format: string | undefined, meter: { steps: number } = { steps: 0 }, byPath = false): CloneQuote | undefined {
   if (format === undefined || !Object.hasOwn(FORMATS, format)) return undefined;
   const { lang, jsx } = FORMATS[format]!;
   const markup = jsx === true;
@@ -1048,20 +1076,21 @@ export function readCodeClone(fragment: string, format: string | undefined, mete
   const { literals } = walked;
   const reason = reasonsOf(walked, meter);
   const parts: string[] = [];
-  let from = 0, length = 0, firstNamed = -1, firstHeadless = -1;
+  let from = 0, length = 0, firstNamed = -1, firstHeadless = -1, firstByPath = -1;
   for (let l = 0; l < literals.length; l += 3) {
     meter.steps++;
     const start = literals[l]!, end = literals[l + 1]!;
-    const because = reason(literals[l + 2]!);
+    const because = byPath ? 4 : reason(literals[l + 2]!);
     if (because === 0 || start < from) continue;
     parts.push(fragment.slice(from, start), REDACTED);
     length += start - from;
-    if (because & 1) { if (firstNamed < 0) firstNamed = length; } else if (firstHeadless < 0) firstHeadless = length;
+    if (because & 4) { if (firstByPath < 0) firstByPath = length; }
+    else if (because & 1) { if (firstNamed < 0) firstNamed = length; } else if (firstHeadless < 0) firstHeadless = length;
     length += REDACTED.length;
     from = end;
   }
   parts.push(fragment.slice(from));
-  return { text: parts.join(""), named: firstNamed, headless: firstHeadless };
+  return { text: parts.join(""), named: firstNamed, headless: firstHeadless, ...(firstByPath >= 0 ? { path: firstByPath } : {}) };
 }
 
 // ---- GitLab #2400: the two files a clone names ----------------------------------------------------------------------
@@ -1127,6 +1156,14 @@ const SCRIPT_LITERAL: ReadonlyMap<ts.SyntaxKind, number> = new Map([
   [ts.SyntaxKind.TemplateMiddle, STR], [ts.SyntaxKind.TemplateTail, STR], [ts.SyntaxKind.RegularExpressionLiteral, STR],
   [ts.SyntaxKind.NumericLiteral, NUM], [ts.SyntaxKind.BigIntLiteral, NUM],
 ]);
+// 404-R1-1 and 404-S1-1, markup read from the files. To a reader an element tree is one thing: `<Input type={"password"}
+// defaultValue="…" />`, `<dt>{labels.apiKey}</dt><dd>…</dd>` and `{t("apiKey")}: …` each put a credential's name beside
+// its value. The statement walk reads a tree's `{}` containers as blocks of their own, and a name in a block names
+// nothing outside it, so both reviews MEASURED the value printing beside the name through real jscpd. So a tree is
+// judged whole: a credential name ANYWHERE inside the outermost element or fragment (a tag or attribute name, an
+// attribute string, markup text, a comment, or code at any depth inside an attribute, spread or child container) hides
+// every string, number and comment in that tree, and names the statement that holds the tree as a string there would.
+const JSX_TREES: ReadonlySet<ts.SyntaxKind> = new Set([ts.SyntaxKind.JsxElement, ts.SyntaxKind.JsxSelfClosingElement, ts.SyntaxKind.JsxFragment]);
 const isLineBreak = (c: number): boolean => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
 const isSpace = (c: number): boolean => c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(String.fromCharCode(c)));
 const isScriptWord = (c: number): boolean =>
@@ -1140,7 +1177,7 @@ const isScriptWord = (c: number): boolean =>
  * does not fit that (a syntax error, nesting the parser overflows on, a quote mark outside every literal, a comment
  * that runs into a literal) gives no tokens at all.
  */
-function scriptTokens(src: string, extension: string, meter: { steps: number }): { tokens: Tokens; ends: Uint8Array } | Withheld {
+function scriptTokens(src: string, extension: string, meter: { steps: number }): { tokens: Tokens; ends: Uint8Array; trees: { of: Int32Array; count: number } } | Withheld {
   let file: ts.SourceFile;
   try {
     file = ts.createSourceFile(`copy.${extension}`, src, ts.ScriptTarget.Latest, false, SCRIPT_KIND[extension]!);
@@ -1153,6 +1190,7 @@ function scriptTokens(src: string, extension: string, meter: { steps: number }):
   if (!Array.isArray(errors) || errors.length > 0) return "file-syntax";
 
   const spans: Array<[from: number, to: number, kind: number]> = [];
+  const markup: Array<[from: number, to: number]> = [];
   const stops: number[] = [];
   // Its own stack: a long `a + b + …` is a tree as deep as it is long (GitLab #2020).
   const stack: ts.Node[] = [file];
@@ -1167,6 +1205,7 @@ function scriptTokens(src: string, extension: string, meter: { steps: number }):
       while (to > from && isSpace(src.charCodeAt(to - 1))) to--;
       if (to > from) spans.push([from, to, STR]);
     }
+    else if (JSX_TREES.has(node.kind)) markup.push([node.getStart(file), node.end]);
     const list: ts.NodeArray<ts.Node> | undefined =
       ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node) || ts.isCaseOrDefaultClause(node) ? node.statements
         : ts.isClassLike(node) || ts.isInterfaceDeclaration(node) || ts.isTypeLiteralNode(node) ? node.members : undefined;
@@ -1247,11 +1286,25 @@ function scriptTokens(src: string, extension: string, meter: { steps: number }):
     while (t < k.length && s[t]! < stop) t++;
     ends[t] = 1;
   }
-  return { tokens: { k, s, e, p, ind }, ends };
+  // Each token's tree: the outermost element or fragment it is inside, so one tree holds every element, attribute
+  // container, spread and child container written within it, however deep.
+  markup.sort((a, b) => a[0] - b[0]);
+  const of = new Int32Array(k.length).fill(-1);
+  let count = 0, open = -1;
+  t = 0;
+  for (const [from, to] of markup) {
+    meter.steps++;
+    if (from < open) continue;
+    open = to;
+    while (t < k.length && s[t]! < from) t++;
+    for (; t < k.length && s[t]! < to; t++) of[t] = count;
+    count++;
+  }
+  return { tokens: { k, s, e, p, ind }, ends, trees: { of, count } };
 }
 
 /** One file read from its start to its end. */
-interface FileReading { src: string; tokens: Tokens; segOf: Int32Array; why: (id: number) => number; lineStarts: number[] }
+interface FileReading { src: string; tokens: Tokens; segOf: Int32Array; why: (id: number) => number; lineStarts: number[]; /** Whether a token is in a JSX tree that names a credential. */ inNamedTree: (t: number) => boolean }
 
 function readWholeFile(src: string, format: string, extension: string, meter: { steps: number }): FileReading | Withheld {
   if (src.length > CLONE_FILE_LIMIT) return "file-too-large";
@@ -1264,7 +1317,7 @@ function readWholeFile(src: string, format: string, extension: string, meter: { 
     const read = scriptTokens(text, extension, meter);
     if (typeof read === "string") return read;
     tokens = read.tokens;
-    whole = { ends: read.ends };
+    whole = { ends: read.ends, trees: read.trees };
   } else {
     const read = lex(text, lang, false, meter);
     if (typeof read === "string") return "file-unread";
@@ -1274,7 +1327,13 @@ function readWholeFile(src: string, format: string, extension: string, meter: { 
   if (walked.failed) return "file-unpaired";
   const lineStarts = [0];
   for (let at = src.indexOf("\n"); at >= 0; at = src.indexOf("\n", at + 1)) lineStarts.push(at + 1);
-  return { src, tokens, segOf: walked.segOf!, why: reasonsOf(walked, meter), lineStarts };
+  // A named tree's literals are marked by the tree's own span, as well as through the statement that holds the tree.
+  // MEASURED 2026-11-30 on 1,922 real files that can hold markup: this mark hid nothing the holder's name had not
+  // hidden already. It is kept so the rule holds over the span the parser gives, whatever the walk made of the tokens
+  // inside it.
+  const treeOf = whole.trees?.of, treeNamed = walked.treeNamed;
+  const inNamedTree =(t: number): boolean => treeOf !== undefined && treeNamed !== undefined && treeOf[t]! >= 0 && treeNamed[treeOf[t]!] === 1;
+  return { src, tokens, segOf: walked.segOf!, why: reasonsOf(walked, meter), lineStarts, inNamedTree };
 }
 
 /** The offset of a line and column as jscpd counts them, or -1 when the file has no such place. */
@@ -1332,14 +1391,17 @@ function copyTokens(file: FileReading, from: number, to: number, limit: number, 
     if (k[t] === NL) continue;
     const start = Math.max(s[t]!, from), end = Math.min(e[t]!, to);
     const statement = file.segOf[t]!;
-    const flags = statement < 0 ? 0 : (file.why(statement) & 1 ? LITERAL_NAMED : 0) | (start > s[t]! || end < e[t]! ? LITERAL_PARTIAL : 0);
+    const flags = statement < 0 ? 0 : (file.why(statement) & 1 || file.inNamedTree(t) ? LITERAL_NAMED : 0) | (start > s[t]! || end < e[t]! ? LITERAL_PARTIAL : 0);
     out.push(k[t]! | flags, hashOf(file.src.slice(start, end).toLowerCase()), start - from, end - from);
   }
   return Int32Array.from(out);
 }
 
-/** The quote of a clone whose two files were read: `first` is the quoted copy's tokens, `second` the other copy's from its start. */
-function quoteInFiles(fragment: string, first: Int32Array, second: Int32Array, script: boolean, meter: { steps: number }): CloneQuote {
+/**
+ * The quote of a clone whose two files were read: `first` is the quoted copy's tokens, `second` the other copy's from
+ * its start. With `byPath` every string, number and comment is hidden, whatever its statement names.
+ */
+function quoteInFiles(fragment: string, first: Int32Array, second: Int32Array, script: boolean, byPath: boolean, meter: { steps: number }): CloneQuote {
   const withheld = (why: Withheld): CloneQuote => ({ withheld: why, named: -1, headless: -1 });
   // A hand-written lexer reads a string that carries code (an f-string, a raw string with `${}`) as one token, so a copy
   // that starts or ends inside one has no reading of the code in it, and a file read out of step shows up as exactly
@@ -1365,20 +1427,26 @@ function quoteInFiles(fragment: string, first: Int32Array, second: Int32Array, s
   // not read here as jscpd read them.
   if (agreed === 0) return withheld("copies-unmatched");
   const parts: string[] = [];
-  let from = 0, length = 0, firstNamed = -1, firstPartial = -1;
+  let from = 0, length = 0, firstNamed = -1, firstPartial = -1, firstByPath = -1;
   for (let t = 0; t < first.length; t += 4) {
     meter.steps++;
     const flags = first[t]! & (LITERAL_NAMED | LITERAL_PARTIAL);
-    if (flags === 0) continue;
+    const kind = first[t]! & KIND;
+    const literal = kind === STR || kind === NUM || kind === COMMENT;
+    if (byPath ? !literal : flags === 0) continue;
     const start = first[t + 2]!, end = first[t + 3]!;
     parts.push(fragment.slice(from, start), REDACTED);
     length += start - from;
-    if (flags & LITERAL_PARTIAL) { if (firstPartial < 0) firstPartial = length; } else if (firstNamed < 0) firstNamed = length;
+    if (byPath) { if (firstByPath < 0) firstByPath = length; }
+    else if (flags & LITERAL_PARTIAL) { if (firstPartial < 0) firstPartial = length; } else if (firstNamed < 0) firstNamed = length;
     length += REDACTED.length;
     from = end;
   }
   parts.push(fragment.slice(from));
-  return { text: parts.join(""), named: firstNamed, headless: -1, inFiles: true, ...(firstPartial >= 0 ? { partial: firstPartial } : {}) };
+  return {
+    text: parts.join(""), named: firstNamed, headless: -1, inFiles: true,
+    ...(firstPartial >= 0 ? { partial: firstPartial } : {}), ...(firstByPath >= 0 ? { path: firstByPath } : {}),
+  };
 }
 
 /** What the quote needs of jscpd's record of one clone. */
@@ -1390,9 +1458,18 @@ interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRe
  * from its start to its end, withholds the quote. Without `source`, or when a file is not readable or does not hold
  * the copy where the report says, the copied text is judged alone (quoteCodeClone). Each file is read once, however
  * many clones name it.
+ *
+ * GitLab #2430 (operator ruling 2026-12-01, "Hide by path"): a clone in a file whose PATH names a credential
+ * (`config/secrets.ts`, `auth/keys.js`, `lib/api-keys.py`) has every string, number and comment of its quote hidden,
+ * in every format and whether or not its files were read. Such a file holds values by design, under names that say
+ * nothing (`stripe`, `primary`), which no statement rule sees. The path is read with the same vocabulary as a name in
+ * the code (credentialName), over the whole path the report gives, so a folder counts as its file name does. Either
+ * file's path is enough: the quoted text is the first file's, and the second copy holds the same values. The words and
+ * structure of the quote stay, and so do the finding, its files and its line ranges.
  */
 export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }): Array<CloneQuote | undefined> {
-  const quotes = clones.map((clone) => quoteCodeClone(clone.fragment, clone.format));
+  const byPath = clones.map((clone) => credentialName(clone.firstFile.name) || credentialName(clone.secondFile.name));
+  const quotes = clones.map((clone, index) => quoteCodeClone(clone.fragment, clone.format, byPath[index]));
   if (source === undefined) return quotes;
   const uses = new Map<string, Array<{ clone: number; second: boolean }>>();
   const planned: number[] = [];
@@ -1436,7 +1513,7 @@ export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource
     // that is not there leave the copied text to be judged alone.
     if (typeof first === "string") quotes[index] = { withheld: first, named: -1, headless: -1 };
     else if (typeof second === "string") quotes[index] = { withheld: second, named: -1, headless: -1 };
-    else if (first !== undefined && second !== undefined) quotes[index] = quoteInFiles(clones[index]!.fragment, first, second, FORMATS[clones[index]!.format]!.lang === "js", meter);
+    else if (first !== undefined && second !== undefined) quotes[index] = quoteInFiles(clones[index]!.fragment, first, second, FORMATS[clones[index]!.format]!.lang === "js", byPath[index]!, meter);
   }
   return quotes;
 }
@@ -1448,7 +1525,8 @@ export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource
 // (`passphrase:`, a short `password:`, `<password>v</password>`, `<add key="ClientSecret" value="…"/>`, an inline map,
 // a keyless list item). The finding names the two files and line ranges instead. Accepted residual (the operator's
 // ruling): a secret inside an ordinary code string, in a statement that names no credential, is hidden only by
-// redactSecrets.
+// redactSecrets. GitLab #2430 (ruling 2026-12-01) takes one case out of that residual: a clone in a file whose path
+// names a credential has every string, number and comment hidden (quoteClones).
 // jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
 // data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
@@ -1485,7 +1563,9 @@ function notQuotedEvidence(dup: ClonedCopy, withheld: Withheld | undefined): str
 
 // What this pass hid in the quote, said only for the kinds it hid there (383-R2-1: a placeholder with no explanation
 // reads as "a secret was here"). It describes this pass and makes no claim about a placeholder redactSecrets wrote.
-function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean): string {
+function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean): string {
+  // A quote hidden by path has every string, number and comment hidden, so that one reason covers each placeholder.
+  if (path) return `(Hidden as ${REDACTED} in this quote: each string, number and comment, because the path of a file this clone is in names a credential.)`;
   const hidden = [
     ...(named ? [`each string, number and comment in a statement that names a credential${inFiles ? " (statements are read whole from the two files, so the name can be outside the quoted lines or in the other copy)" : ""}`] : []),
     ...(headless ? ["each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text"] : []),
@@ -1508,8 +1588,12 @@ export function cloneEvidence(dup: ClonedCopy, quote: CloneQuote | undefined, pr
   }
   // Redacted whole and before the cut, so a value the cut would shorten is still recognised.
   const redacted = redactSecrets(quote.text);
-  const preview = (redacted.length > previewLength ? `${redacted.slice(0, previewLength)}…` : redacted).replace(/\n/g, " / ");
+  // A placeholder the cut lands in is kept whole. MEASURED 2026-11-30 on main 87cc2849a: a preview ended `pwd = [RED…`
+  // with no note, and with every literal of a quote hidden (GitLab #2430) most previews end in one.
+  const last = redacted.lastIndexOf(REDACTED, previewLength - 1);
+  const cut = last >= 0 && last + REDACTED.length > previewLength ? last + REDACTED.length : previewLength;
+  const preview = (redacted.length > cut ? `${redacted.slice(0, cut)}…` : redacted).replace(/\n/g, " / ");
   const shown = (at: number): boolean => at >= 0 && at < previewLength && preview.includes(REDACTED);
-  const named = shown(quote.named), headless = shown(quote.headless), partial = shown(quote.partial ?? -1);
-  return named || headless || partial ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true)}` : preview;
+  const named = shown(quote.named), headless = shown(quote.headless), partial = shown(quote.partial ?? -1), path = shown(quote.path ?? -1);
+  return named || headless || partial || path ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path)}` : preview;
 }

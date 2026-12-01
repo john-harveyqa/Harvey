@@ -1894,7 +1894,7 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
   // GitLab #2400: the copied text alone does not show the name that owns a value. MEASURED on main 91d4a6aa7 through
   // jscpdToFindings: a clone that starts inside the body of a credential-named Python function printed the value it
   // returns, and a TypeScript clone was not quoted at all. The CLI now reads each clone's two files inside the target.
-  it("hides a value whose owning name is above the copy, in either file, and keeps the preview (#2400)", async () => {
+  it("hides a value whose owning name is above the copy, in a markup container or in its file's path, and keeps the preview (#2400, #2430)", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2400-"));
     dirs.push(repo);
     write(repo, "package.json", JSON.stringify({ name: "m4-2400", private: true }));
@@ -1911,6 +1911,16 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
     const plain = (name: string, stage: string): string => python(name, stage).replace("MKABOVEPY", "MKPLAINPY").replaceAll("py_", "plain_");
     write(repo, "three/a/store.py", `${plain("get_label", "stage_a")}\n`);
     write(repo, "three/b/store.py", `${plain("get_title", "stage_b")}\n`);
+    // 404-R1-1 and 404-S1-1: the credential's name inside a `{}` container of a markup tree, in one file only, and the
+    // value in another attribute of the same element. MEASURED at ee473a208: the value printed beside the name.
+    const field = (name: string, side: string): string => [`export const field${side} = (`, "  <Form>", `    <input name={${name}} id="${side}" defaultValue="MKCONTAINER" />`,
+      ...Array.from({ length: 60 }, (_, i) => `    <p>{field${i}} neighbour_${i} text</p>`), "  </Form>", ");"].join("\n");
+    write(repo, "four/a/Input.tsx", `${field("FIELD_PASSWORD", "a")}\n`);
+    write(repo, "four/b/Input.tsx", `${field("FIELD_REGION", "b")}\n`);
+    // GitLab #2430: two files whose path names a credential. `stripe` names nothing, and its value is hidden all the same.
+    const byPath = ['export const stripe = "MKBYPATHTS";', ...rows.map((i) => `export const sec${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    write(repo, "five/config/secrets.ts", `${byPath}\n`);
+    write(repo, "five/lib/secrets.ts", `${byPath}\n`);
     const findings = await runCli(repo, ["--timeout", "60"]);
     const clone = (folder: string) => findings.find((f) => f.title.startsWith("Duplicated code") && f.location.startsWith(`${folder}/`));
     const note = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential (statements are read whole from the two files, so the name can be outside the quoted lines or in the other copy).)";
@@ -1919,10 +1929,17 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
     expect(clone("two")?.evidence).toMatch(/^\) \/ {5}return \[REDACTED\] \/ {2}\/ py_0 = compute\(0, "neighbour_0"\)/);
     expect(clone("two")?.evidence.endsWith(note)).toBe(true);
     expect(clone("three")?.evidence).toMatch(/^\) \/ {5}return "MKPLAINPY" \/ {2}\/ plain_0 = compute\(0, "neighbour_0"\)/);
+    expect(clone("four")?.evidence).toMatch(/defaultValue=\[REDACTED\] \/> \/ {5}<p>\{field0\} \[REDACTED\]<\/p>/);
+    expect(clone("four")?.evidence).toContain("in a statement that names a credential (statements are read whole from the two files");
+    // The clone and its place still report; its strings and numbers do not.
+    expect(clone("five")?.location).toMatch(/^five\/(?:config|lib)\/secrets\.ts:1-41 ↔ five\/(?:config|lib)\/secrets\.ts:1-41$/);
+    expect(clone("five")?.evidence).toMatch(/^export const stripe = \[REDACTED\]; \/ export const sec0 = compute\(\[REDACTED\], \[REDACTED\]\);/);
+    expect(clone("five")?.evidence.endsWith("(Hidden as [REDACTED] in this quote: each string, number and comment, because the path of a file this clone is in names a credential.)")).toBe(true);
     const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
     for (const document of documents) {
-      for (const value of ["MKABOVETS", "MKABOVEPY"]) expect(document).not.toContain(value);
+      for (const value of ["MKABOVETS", "MKABOVEPY", "MKCONTAINER", "MKBYPATHTS"]) expect(document).not.toContain(value);
       expect(document).toContain("statements are read whole from the two files");
+      expect(document).toContain("because the path of a file this clone is in names a credential");
     }
   }, 120_000);
 });
