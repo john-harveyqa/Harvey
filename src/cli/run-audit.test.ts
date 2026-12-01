@@ -962,19 +962,21 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
   // GitLab #1848: a module child inherits the environment, so it can print an engagement cookie or a value the operator
   // declared through --readiness-authorizations into a coverage reason. A stand-in `pnpm` first on PATH makes every
   // module child fail and print both; the ledger run-audit writes carries neither. Made-up values.
+  // GitLab #2411 (402-R1-1): the stand-in also prints HARVEY_REDACTION_NAMES, which run-audit sets to the declared
+  // variables' names so a Harvey child holds their values; the parent's stale value shows that run-audit wrote it.
   it("keeps an engagement cookie and a declared readiness value out of the coverage ledger (GitLab #1848)", async () => {
     const dir = tinyTarget("credentials");
     const bin = join(base, "credentials-bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "pnpm"), '#!/bin/sh\nprintf "login %s refused; session %s rejected\\n" "$APP_LOGIN_VALUE" "$HARVEY_APP_COOKIE_A" >&2\nexit 1\n');
+    writeFileSync(join(bin, "pnpm"), '#!/bin/sh\nprintf "login %s refused; session %s rejected; names %s\\n" "$APP_LOGIN_VALUE" "$HARVEY_APP_COOKIE_A" "$HARVEY_REDACTION_NAMES" >&2\nexit 1\n');
     chmodSync(join(bin, "pnpm"), 0o755);
     writeFileSync(join(base, "credentials-auth.json"), JSON.stringify({ approvedEnvNames: ["APP_LOGIN_VALUE"] }));
     const ledger = join(base, "credentials-coverage.json");
     const result = await runCapturing([dir, "--readiness-authorizations", join(base, "credentials-auth.json"), "--out", ledger], {
-      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, APP_LOGIN_VALUE: "Zq9declaredLoginValue", HARVEY_APP_COOKIE_A: "base64-Zq9plainCookieBodyTenantA",
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, APP_LOGIN_VALUE: "Zq9declaredLoginValue", HARVEY_APP_COOKIE_A: "base64-Zq9plainCookieBodyTenantA", HARVEY_REDACTION_NAMES: "ZQ9_STALE_PARENT",
     });
     const text = readFileSync(ledger, "utf8");
-    expect(text, result.out).toContain("login [REDACTED] refused; session [REDACTED] rejected");
+    expect(text, result.out).toContain("login [REDACTED] refused; session [REDACTED] rejected; names APP_LOGIN_VALUE");
     expect(text).not.toContain("Zq9declaredLoginValue");
     expect(text).not.toContain("Zq9plainCookieBody");
   }, CASE_TIMEOUT_MS);

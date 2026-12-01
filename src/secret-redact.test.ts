@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { describe, expect, it, vi } from "vitest";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -1855,5 +1855,25 @@ describe("redactSecrets hides the union of the pattern rules' matches and the he
     }
     const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
     expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 40,000, 160,000 and 400,000 characters`).toBeLessThan(1.5);
+  });
+});
+
+// GitLab #2411 (402-R1-1): run-audit names the declared variables to its children in HARVEY_REDACTION_NAMES, and a
+// child holds their values. Made-up names and values.
+describe("declareCredentialNamesToChildren (GitLab #2411)", () => {
+  it("writes the names for every child, and a process holds the named values of 8 or more characters", () => {
+    vi.stubEnv("HARVEY_REDACTION_NAMES", "ZQ9_STALE_PARENT");
+    vi.stubEnv("ZQ9_DECLARED_A", "Zq9declaredValueA");
+    vi.stubEnv("ZQ9_DECLARED_B", "short");
+    try {
+      declareCredentialNamesToChildren(["ZQ9_DECLARED_A", "ZQ9_DECLARED_B"]);
+      expect(process.env.HARVEY_REDACTION_NAMES).toBe("ZQ9_DECLARED_A,ZQ9_DECLARED_B");
+      expect(heldCredentials()).toContain("Zq9declaredValueA");
+      expect(heldCredentials()).not.toContain("short");
+      declareCredentialNamesToChildren([]);
+      expect(process.env.HARVEY_REDACTION_NAMES).toBe("ZQ9_DECLARED_A,ZQ9_DECLARED_B");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
