@@ -1318,6 +1318,36 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
         for (const run of visibleRuns(safeNativeDiagnostic(text))) expect({ text, run, shownByPatternOnly: patternOnly.some((shown) => shown.includes(run)) }).toEqual({ text, run, shownByPatternOnly: true });
       }
     });
+
+    // GitLab #2411 (#2367.1 a-d): a held value that holds a part the pattern rules hide is hidden whole, whether the
+    // environment holds it under a secret name or run-audit declared it (HARVEY_REDACTION_NAMES names the variable to
+    // its children). Hidden after the rules, the part they hid broke the held value's match and the rest printed.
+    const SERVICE_ACCOUNT = JSON.stringify({
+      type: "service_account", project_id: "zq9-fixture", private_key_id: "Zq9KeyId0123456789abcdef",
+      private_key: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCZq9fixturebody\n-----END PRIVATE KEY-----\n",
+      client_email: "zq9-runner@zq9-fixture.iam.gserviceaccount.com", client_id: "104729871234567890123",
+    });
+    const COMPOSITES: Record<string, { value: string; parts: string[] }> = {
+      "a token holding an AWS key": { value: "Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP", parts: ["Zk4nBy6cQx7v", "AKIAABCDEFGHIJKLMNOP"] },
+      "a service-account JSON with a PEM key": { value: SERVICE_ACCOUNT, parts: ["Zq9KeyId0123456789abcdef", "zq9-runner@zq9-fixture", "104729871234567890123", "zq9-fixture", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCZq9fixturebody"] },
+      "an id=...;secret=... blob": { value: "id=zq9client;secret=Qx7vLm2pRt9w", parts: ["zq9client", "Qx7vLm2pRt9w"] },
+    };
+    it.each(Object.entries(COMPOSITES).flatMap(([name, row]) => [[`${name}, held by a secret-named variable`, row, { HARVEY_FIXTURE_SECRET: row.value }], [`${name}, declared to run-audit`, row, { ZQ9_FIXTURE_DECLARED: row.value, HARVEY_REDACTION_NAMES: "ZQ9_FIXTURE_DECLARED" }]] as const))("hides %s whole", (_name, { value, parts }, env) => {
+      const text = `expected ${value} to be undefined`;
+      for (const [name, held] of Object.entries(env)) vi.stubEnv(name, held);
+      for (const shown of [detectDryRunFailure(failing(text)).detail!, safeNativeDiagnostic(text)]) {
+        expect(shown).toContain("expected [REDACTED] to be undefined");
+        for (const part of parts) expect(shown).not.toContain(part);
+      }
+    });
+
+    // The declared variable's name is what makes its value held: without HARVEY_REDACTION_NAMES the child does not hold it.
+    it("holds a declared variable's value only when run-audit named it", () => {
+      vi.stubEnv("ZQ9_FIXTURE_DECLARED", "Zq9shapelessDeclared");
+      expect(safeNativeDiagnostic("got Zq9shapelessDeclared")).toBe("got Zq9shapelessDeclared");
+      vi.stubEnv("HARVEY_REDACTION_NAMES", "ZQ9_OTHER,ZQ9_FIXTURE_DECLARED");
+      expect(safeNativeDiagnostic("got Zq9shapelessDeclared")).toBe("got [REDACTED]");
+    });
   });
 
   it("emits an M8-03 finding naming the applied env and the failing test", () => {

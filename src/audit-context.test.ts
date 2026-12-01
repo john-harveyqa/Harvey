@@ -178,6 +178,17 @@ describe("fresh audit execution context", () => {
     expect(JSON.stringify(context)).not.toContain(value);
   });
 
+  // GitLab #2411: a held value that is a credential's anchor (DB_PASSWORD=password) no longer takes the anchor away
+  // from the pattern rules, so the made-up secret after it stays hidden.
+  it("hides the secret after a held anchor word in an observation", () => {
+    vi.stubEnv("DB_PASSWORD", "password");
+    const capture = beginFreshAuditContext(fixture());
+    capture.observeModule("M7", [{ kind: "not-assessed", reason: "child printed password=Pr0dS3cretVal and exited", provenance: "MEASURED", falsifier: "rerun" }]);
+    const context = capture.finish([]);
+    expect(context.provenance?.moduleObservations[0]?.reason).toBe("child printed [REDACTED]=[REDACTED] and exited");
+    expect(JSON.stringify(context)).not.toContain("Pr0dS3cretVal");
+  });
+
   it("assigns observed implementations without guessing which sibling workspace ran a producer", () => {
     const options = fixture();
     const producer = createProducerExecutionReceipt({ executionId: "observed", producerId: "static:M7", implementationId: "src/static.ts#scan", module: "M7", tier: "free", findingFamilyIds: [], findingIds: [], edges: [{ kind: "semantic-call", from: "scan", to: "M7" }] });

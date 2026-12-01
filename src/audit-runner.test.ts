@@ -25,7 +25,7 @@ import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
+import { detectDryRunFailure, dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
 import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
@@ -1375,6 +1375,41 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     }
   });
 
+  // GitLab #2411 (#2367.1 b, d, e): a declared credential that holds a part the pattern rules hide (a made-up token
+  // with an AWS key inside). The mutation child holds it because run-audit names its variable (HARVEY_REDACTION_NAMES),
+  // and finds it on the text the client's test printed, so it is hidden whole in the child's detail; hidden after the
+  // rules, the key part was hidden first and `Zk4nBy6cQx7v` reached the M8-03 finding, the module note and report.html,
+  // where the probe's own redaction by value no longer matched. The child's detail is made by its own producer.
+  it("M8 hides a declared credential holding an AWS key whole, from the child's detail to report.html", async () => {
+    const declared = "Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP";
+    const dir = mkdtempSync(join(tmpdir(), "mutation-declared-union-"));
+    vi.stubEnv("ZQ9_FIXTURE_DECLARED", declared);
+    vi.stubEnv("HARVEY_REDACTION_NAMES", "ZQ9_FIXTURE_DECLARED");
+    try {
+      const detail = detectDryRunFailure(`One or more tests failed in the initial test run:\n\tcharges the card\n\t\texpected '${declared}' to be undefined\nThere were failed tests in the initial test run.\n`).detail!;
+      const artifact = { findings: [dryRunFailureFinding(detail, [])], moduleRecord: dryRunFailureModuleRecord(detail, []) };
+      setDeclaredCredentials([declared]);
+      const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const row = result.recorded.find(entry => entry.module === "M8");
+      expect(row).toMatchObject({ status: "partial", reason: expect.stringContaining("charges the card: expected '[REDACTED]' to be undefined") });
+      expect(result.findingsByModule.M8?.map(finding => finding.id)).toContain("M8-03");
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("charges the card: expected");
+      for (const text of [JSON.stringify(row), JSON.stringify(result.findingsByModule.M8), JSON.stringify(document), html]) {
+        expect(text).not.toContain("Zk4nBy6cQx7v");
+        expect(text).not.toContain("AKIAABCDEFGHIJKLMNOP");
+      }
+    } finally {
+      setDeclaredCredentials([]);
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // A command receipt is bound to its bytes by its digest, so the redaction leaves it as written: rewritten, it would
   // read as invalid and void the run. The reason derived from it is redacted after it is read.
   it("M8 keeps a command receipt holding a declared credential valid, and hides the credential in the reason it gives", async () => {
@@ -2088,6 +2123,17 @@ describe("M3 derives ran from a real vitals parse, never a no-op exit (#314)", (
   });
 });
 
+// GitLab #2411: a held value that is a credential's anchor, from a realistic variable; the secret after it is made up.
+// Hidden before the pattern rules read the text, the held value took the anchor away and the secret printed.
+const HELD_ANCHORS: [string, Record<string, string>, string, string][] = [
+  ["`password` from DB_PASSWORD", { DB_PASSWORD: "password" }, "login failed with password=Pr0dS3cretVal", "Pr0dS3cretVal"],
+  ["`password` from a DATABASE_URL", { DATABASE_URL: "postgres://user:password@localhost:5432/app_test" }, "login failed with { password: 'Pr0dS3cretVal' }", "Pr0dS3cretVal"],
+  ["a value starting `token=`", { HARVEY_FIXTURE_TOKEN: "token=Qx7vLm2p" }, "sent token=Qx7vLm2pRt9wZk4nBy6c upstream", "Rt9wZk4nBy6c"],
+  ["a value starting `Bearer `", { HARVEY_FIXTURE_AUTH: "Bearer Qx7vLm2p" }, "Authorization: Bearer Qx7vLm2pRt9wZk4nBy6c", "Rt9wZk4nBy6c"],
+  ["an AKIA key prefix", { HARVEY_FIXTURE_ACCESS_KEY: "AKIAABCD" }, "used key AKIAABCDEFGHIJKLMNOP", "EFGHIJKLMNOP"],
+  ["a JWT's first characters", { HARVEY_FIXTURE_SECRET: "eyJhbGci" }, "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLTIzNjcifQ.Qx7vLm2pRt9wZk4nBy6cTb1sUe3dVf5g", "Qx7vLm2pRt9wZk4nBy6c"],
+];
+
 // #416: the out-of-orchestrator passes (M1 semantic/live, M2 dynamic, M3 vitals, M6 verdict) leave
 // a dated <module>.pass.json; the probe derives `ran` ONLY from a fresh, target-matching one.
 describe("probes derive ran from a fresh pass artifact, never a flag (#416)", () => {
@@ -2415,6 +2461,21 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     } finally {
       if (previous === undefined) delete process.env.HARVEY_APP_COOKIE_A;
       else process.env.HARVEY_APP_COOKIE_A = previous;
+    }
+  });
+
+  // GitLab #2411: recordedReason redacts an older run's record with the held values; one that is a credential's anchor
+  // no longer takes the anchor away from the pattern rules.
+  it.each(HELD_ANCHORS)("recordedReason hides the secret after a held %s (GitLab #2411)", async (_name, held, text, secret) => {
+    for (const [name, value] of Object.entries(held)) vi.stubEnv(name, value);
+    try {
+      const reason = `M2 dynamic validation (Supabase path) produced no probe evidence on this target: pen-test failed: ${text}. Nothing was probed`;
+      const context = ctx({ artifactsDir: "/artifacts", now: NOW, readArtifact: (p: string) => (p.endsWith("M2.not-assessed.json") ? { module: "M2", target: "/target", generatedAt: iso(DAY), reason, provenance: "MEASURED", falsifier: "re-run" } : undefined) });
+      const m2 = await status(AUDIT_RUNNERS, context, "M2");
+      expect(m2?.reason).toContain("pen-test failed:");
+      expect(m2?.reason).not.toContain(secret);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -3304,6 +3365,43 @@ describe("every probe child failure is described by childFailure, not by quoting
     } finally {
       if (previous === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previous;
+    }
+  });
+
+  // GitLab #2411: trimOut redacts a failing child's output with the held values; one that is a credential's anchor no
+  // longer takes the anchor away from the pattern rules.
+  const advisorsFailing = (output: string): Partial<RunContext> => ({
+    env: { connected: true, dynamic: false, llm: false },
+    supabaseRefs: ["proj-main"],
+    exec: async (_command, argv) => (argv.includes("perf-scan") ? { ok: false, output } : cleanRun(argv)),
+  });
+  const advisorsReason = async (output: string): Promise<string> =>
+    (await runAudit(AUDIT_RUNNERS, ctx(advisorsFailing(output)))).recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "";
+  it.each(HELD_ANCHORS)("trimOut hides the secret after a held %s (GitLab #2411)", async (_name, held, text, secret) => {
+    for (const [name, value] of Object.entries(held)) vi.stubEnv(name, value);
+    try {
+      const reason = await advisorsReason(`${text}\n`);
+      expect(reason).toContain("advisors failed for proj-main");
+      expect(reason).not.toContain(secret);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // GitLab #2411 (#2367.1 b-d): a declared credential that holds a part the pattern rules hide is hidden whole in the
+  // excerpt; hidden after the rules, the part they hid broke its match and the rest printed. Made-up values.
+  it.each([
+    ["a token holding an AWS key", "Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP", ["Zk4nBy6cQx7v"]],
+    ["an id=...;secret=... blob", "id=zq9client;secret=Qx7vLm2pRt9w", ["zq9client", "Qx7vLm2pRt9w"]],
+    ["a service-account JSON with a PEM key", JSON.stringify({ type: "service_account", private_key_id: "Zq9KeyId0123456789abcdef", private_key: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCZq9body\n-----END PRIVATE KEY-----\n", client_email: "zq9-runner@zq9-fixture.iam.gserviceaccount.com", client_id: "104729871234567890123" }), ["Zq9KeyId0123456789abcdef", "zq9-runner@zq9-fixture", "104729871234567890123", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCZq9body"]],
+  ])("trimOut hides a declared %s whole (GitLab #2411)", async (_name, declared, parts) => {
+    setDeclaredCredentials([declared]);
+    try {
+      const reason = await advisorsReason(`login refused for ${declared} here\n`);
+      expect(reason).toContain("login refused for [REDACTED] here");
+      for (const part of parts) expect(reason).not.toContain(part);
+    } finally {
+      setDeclaredCredentials([]);
     }
   });
 

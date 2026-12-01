@@ -1229,8 +1229,9 @@ describe("mutation-scan keeps a held credential of no recognisable shape out of 
   };
   const PREFIX = "charges the card: expected '";
 
-  // `message` names each held variable as {NAME}; the stand-in replaces it with the variable's value.
-  async function m8Through(held: Record<string, string>, message: string): Promise<Record<string, string>> {
+  // `message` names each held variable as {NAME}; the stand-in replaces it with the variable's value. `harveyOnly` is set
+  // for the mutation CLI and not passed to the client's suite.
+  async function m8Through(held: Record<string, string>, message: string, harveyOnly: Record<string, string> = {}): Promise<Record<string, string>> {
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
     writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
     const binDir = join(repo, "node_modules", ".bin");
@@ -1245,7 +1246,7 @@ process.exit(1);
     const run = await new Promise<{ status: number; stderr: string }>((resolveRun, reject) => {
       const child = spawn(process.execPath, ["--import", "tsx", CLI, repo, "--out", outPath], {
         cwd: REPO_ROOT,
-        env: { ...process.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ...held, HARVEY_CLIENT_ENV_PASSTHROUGH: Object.keys(held).join(",") },
+        env: { ...process.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ...held, ...harveyOnly, HARVEY_CLIENT_ENV_PASSTHROUGH: Object.keys(held).join(",") },
       });
       let stderr = "";
       child.stdout.resume();
@@ -1313,6 +1314,25 @@ process.exit(1);
     const held = Object.fromEntries(values.map((value, i) => [`HARVEY_FIXTURE_${i}_SECRET`, value]));
     const names = Object.keys(held).map(name => `{${name}}`);
     expectHidden(await m8Through(held, `got ${(order === "in reverse" ? names.reverse() : names).join(" and ")}`), values);
+  });
+
+  // GitLab #2411 (#2367.1 b, d, e): a declared credential (run-audit names its variable in HARVEY_REDACTION_NAMES) that
+  // holds a part the pattern rules hide, a made-up token with an AWS key inside. Hidden after the rules, the key part was
+  // hidden first and `Zk4nBy6cQx7v` reached the M8-03 finding, the module note, the document and report.html.
+  it("a declared value holding an AWS key, hidden whole", async () => {
+    const value = "Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP";
+    const texts = await m8Through({ ZQ9_FIXTURE_DECLARED: value }, "expected '{ZQ9_FIXTURE_DECLARED}' to be undefined", { HARVEY_REDACTION_NAMES: "ZQ9_FIXTURE_DECLARED" });
+    expect(texts["module note"]).toContain("charges the card: expected '[REDACTED]' to be undefined");
+    expectHidden(texts, ["Zk4nBy6cQx7v", "AKIAABCDEFGHIJKLMNOP"]);
+  });
+
+  // GitLab #2411: a held value that is a credential's anchor (DB_PASSWORD=password). Hidden before the pattern rules read
+  // the text, it took the anchor away and the made-up secret after it reached the M8-03 finding and the report. The CLI's
+  // own stderr, its echo of Stryker's output, is still hidden by value only (GitLab #2408), so it is not read here.
+  it("the secret after a held anchor word", async () => {
+    const texts = await m8Through({ DB_PASSWORD: "password" }, "login failed with {DB_PASSWORD}=Pr0dS3cretVal");
+    expect(texts["module note"]).toContain("charges the card: login failed with [REDACTED]=[REDACTED]");
+    for (const [where, text] of Object.entries(texts)) if (where !== "stderr") expect({ where, leaked: text.includes("Pr0dS3cretVal") }).toEqual({ where, leaked: false });
   });
 });
 

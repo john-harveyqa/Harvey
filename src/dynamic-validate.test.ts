@@ -438,6 +438,16 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(suiteFailed.findings.map((f) => f.id)).toContain("M2-CLIENT-SUITE");
   });
 
+  // GitLab #2411: a stand-up value that is a credential's anchor (a database password of `password`) no longer takes
+  // the anchor away from the pattern rules, so the made-up secret after it stays hidden.
+  it("hides the secret after a held anchor word in a migration failure (GitLab #2411)", () => {
+    const credentialEnvironment = () => ({ DB_PASSWORD: "password" });
+    const migrateFailed = run({ runner: runner({ credentialEnvironment, standUpDb: () => ({ ok: false, migrationApplyFailed: true, output: "ERROR: login failed with password=Pr0dS3cretVal" }) }) });
+    const text = JSON.stringify(migrateFailed.findings);
+    expect(text).toContain("login failed with [REDACTED]=[REDACTED]");
+    expect(text).not.toContain("Pr0dS3cretVal");
+  });
+
   // #514: migrations that won't apply to a fresh stack are an M2 FINDING with evidence, not an
   // environment gap to swallow — so this path DOES emit an artifact carrying that finding.
   it("client migrations that fail to apply are recorded as an M2 finding, WITH an artifact", () => {

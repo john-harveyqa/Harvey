@@ -99,6 +99,14 @@ describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
     expect(describeBoundaryFailure(Object.assign(new Error("x"), { code: message }), "modules", [], {})).not.toContain(secret);
   });
 
+  // GitLab #2411: a readiness value that is a credential's anchor was hidden before the pattern rules read the message,
+  // and the made-up secret after it printed.
+  it("hides the secret after a readiness value that is a credential's anchor", () => {
+    const line = describeBoundaryFailure(new Error("login failed with password=Pr0dS3cretVal"), "modules", ["password"], {});
+    expect(line).toContain("login failed with [REDACTED]=[REDACTED]");
+    expect(line).not.toContain("Pr0dS3cretVal");
+  });
+
   it("redacts the value of a secret-bearing environment variable that appears bare in a message", () => {
     const line = describeBoundaryFailure(new Error("timeout dialing host=db user=u pass=Zx9-bare-env-value"), "modules", [], { SUPABASE_DB_URL_main: "Zx9-bare-env-value", HOME: "/Users/someone" });
     expect(line).not.toContain("Zx9-bare-env-value");

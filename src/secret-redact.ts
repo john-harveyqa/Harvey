@@ -500,6 +500,18 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
 // `alsoCover`, when given, marks more of `text` (the line redactor's carried values, GitLab #2252); its marks join the
 // union before any run becomes [REDACTED], as one list of secrets would.
 function redactCovered(text: string, configuredSecrets: readonly string[], alsoCover?: (text: string) => Uint8Array | undefined): string {
+  const covered = coveredBy(text, configuredSecrets, alsoCover);
+  if (!covered) return text;
+  let out = "";
+  for (let i = 0, j = 0; i < text.length; i = j) {
+    while (j < text.length && covered[j] === covered[i]) j++;
+    out += covered[i] ? "[REDACTED]" : text.slice(i, j);
+  }
+  return out;
+}
+
+// The characters of `text` redactCovered hides, or undefined when it hides none.
+function coveredBy(text: string, configuredSecrets: readonly string[], alsoCover?: (text: string) => Uint8Array | undefined): Uint8Array | undefined {
   let covered: Uint8Array | undefined;
   const scoped = new Map<string, Set<string>>();
   const plain: string[] = [];
@@ -518,13 +530,7 @@ function redactCovered(text: string, configuredSecrets: readonly string[], alsoC
     covered ??= new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) covered[i]! |= more[i]!;
   }
-  if (!covered) return text;
-  let out = "";
-  for (let i = 0, j = 0; i < text.length; i = j) {
-    while (j < text.length && covered[j] === covered[i]) j++;
-    out += covered[i] ? "[REDACTED]" : text.slice(i, j);
-  }
-  return out;
+  return covered;
 }
 
 // Marks every occurrence of `secret` in `text`, in time linear in both (Knuth-Morris-Pratt). Restarting indexOf one
@@ -888,10 +894,112 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
 // GitLab #2188 fix round 1 (342-R1-2, 342-S1-2): `carried` are values the after-pass would have collected from text the
 // caller does not pass (redactSecretsTail's text before its window). They join the same after-pass list, so they are
 // hidden wherever they occur and the cover decides on the union, as it would over the whole text.
+//
+// GitLab #2411: the held values (`configuredSecrets`) are found on the text as given and their characters join what the
+// pattern rules hide on that same text. Hidden first, as before, a held value that is a credential's anchor (`password`,
+// `Bearer `, an `AKIA` or JWT head) took the anchor away and the secret after it printed; hidden after the rules, a held
+// value that holds a part the rules hide (`<letters>AKIA<key>`, a service-account JSON with its PEM key) no longer
+// matched whole and its other parts printed. The output is the pattern-only output with every character it still shows
+// that a held value covers, or that the held-first output hid, hidden as well: it hides at least what each of the two
+// orders hid, and every held value whole.
 function redactCarrying(text: string, configuredSecrets: readonly string[], carried: readonly string[]): string {
-  const out = redactSecretsWith(text, configuredSecrets, true);
   const after = [...carried, ...afterPassValues(text)];
-  return after.length === 0 ? out : redactConfiguredSecrets(out, after);
+  const rules = (held: readonly string[]): string => {
+    const out = redactSecretsWith(text, held, true);
+    return after.length === 0 ? out : redactConfiguredSecrets(out, after);
+  };
+  const patterns = rules([]);
+  const held = coveredBy(text, configuredSecrets);
+  // No held value occurs, so the held-first output is the pattern-only one.
+  if (held === undefined || !held.includes(1)) return patterns;
+  return withAlsoHidden(patterns, text, held, rules(configuredSecrets));
+}
+
+// Where each run of `redacted`'s shown text (its pieces between `[REDACTED]` markers) lies in `text`, which every
+// redaction pass rewrites only by putting a marker in place of a stretch of it (an http query's `#` is written `?`, so
+// both are read as `?` here). A piece can lie in more than one place: `left` holds its earliest place and `right` its
+// latest, over every reading that places all the pieces in order, the first at the start and the last at the end.
+// Undefined when no reading exists, which no pass gives.
+interface PieceSpan {
+  pieces: string[];
+  left: number[];
+  right: number[];
+}
+function piecesIn(text: string, redacted: string): PieceSpan | undefined {
+  const plain = text.replaceAll("#", "?");
+  const pieces = redacted.split("[REDACTED]");
+  const read = pieces.map((piece) => piece.replaceAll("#", "?"));
+  const last = pieces.length - 1;
+  const left = new Array<number>(pieces.length).fill(0);
+  const right = new Array<number>(pieces.length).fill(0);
+  if (!plain.startsWith(read[0]!) || !plain.endsWith(read[last]!)) return undefined;
+  if (last === 0) return plain === read[0] ? { pieces, left, right } : undefined;
+  for (let i = 1; i < last; i++) {
+    left[i] = searchForward(plain, read[i]!, left[i - 1]! + read[i - 1]!.length);
+    if (left[i]! < 0) return undefined;
+  }
+  left[last] = right[last] = plain.length - read[last]!.length;
+  if (left[last]! < left[last - 1]! + read[last - 1]!.length) return undefined;
+  // Reversed by UTF-16 unit, so an index into the reversed text maps back exactly.
+  const reverse = (value: string): string => value.split("").reverse().join("");
+  const reversed = reverse(plain);
+  for (let i = last - 1; i >= 1; i--) {
+    // The latest start that ends at or before the next piece's latest start: the first match in the reversed text.
+    const fromEnd = searchForward(reversed, reverse(read[i]!), plain.length - right[i + 1]!);
+    if (fromEnd < 0) return undefined;
+    right[i] = plain.length - fromEnd - read[i]!.length;
+  }
+  return { pieces, left, right };
+}
+
+// The first place at or after `from` where `needle` starts in `haystack`, or -1, in time linear in the stretch read
+// (Knuth-Morris-Pratt): each search starts where the previous piece ended, so the whole text is read once.
+function searchForward(haystack: string, needle: string, from: number): number {
+  if (needle.length === 0) return from <= haystack.length ? from : -1;
+  const border = new Int32Array(needle.length);
+  for (let i = 1, k = 0; i < needle.length; i++) {
+    while (k > 0 && needle.charCodeAt(i) !== needle.charCodeAt(k)) k = border[k - 1]!;
+    if (needle.charCodeAt(i) === needle.charCodeAt(k)) k++;
+    border[i] = k;
+  }
+  for (let i = from, k = 0; i < haystack.length; i++) {
+    while (k > 0 && haystack.charCodeAt(i) !== needle.charCodeAt(k)) k = border[k - 1]!;
+    if (haystack.charCodeAt(i) === needle.charCodeAt(k)) k++;
+    if (k === needle.length) return i + 1 - k;
+  }
+  return -1;
+}
+
+// `patterns` with each shown character hidden that, in any place its piece can lie, stands on a character `held` covers
+// or the held-first output `heldFirst` may have hidden (any character no reading of its pieces places in every reading).
+// A run of hidden characters next to a marker joins that marker. Text whose pieces no reading places is hidden whole.
+function withAlsoHidden(patterns: string, text: string, held: Uint8Array, heldFirst: string): string {
+  const shown = piecesIn(text, patterns);
+  const heldFirstShown = piecesIn(text, heldFirst);
+  if (!shown || !heldFirstShown) return "[REDACTED]";
+  const kept = new Uint8Array(text.length);
+  heldFirstShown.pieces.forEach((piece, i) => kept.fill(1, heldFirstShown.right[i]!, heldFirstShown.left[i]! + piece.length));
+  const hiddenBefore = new Int32Array(text.length + 1);
+  for (let i = 0; i < text.length; i++) hiddenBefore[i + 1] = hiddenBefore[i]! + (held[i] || !kept[i] ? 1 : 0);
+  // The output as pieces of shown text and gaps; a gap counts the pattern-only markers in it and whether a character
+  // this pass hides joins it. A gap holding only markers keeps them as they were, one each; any other is one marker.
+  const parts: (string | { markers: number; joined: boolean })[] = [];
+  const gap = (): { markers: number; joined: boolean } => {
+    const tail = parts.at(-1);
+    if (typeof tail === "object") return tail;
+    const opened = { markers: 0, joined: false };
+    parts.push(opened);
+    return opened;
+  };
+  shown.pieces.forEach((piece, i) => {
+    if (i > 0) gap().markers++;
+    for (let k = 0; k < piece.length; k++) {
+      if (hiddenBefore[shown.right[i]! + k + 1]! - hiddenBefore[shown.left[i]! + k]! > 0) gap().joined = true;
+      else if (typeof parts.at(-1) === "string") parts[parts.length - 1] += piece[k]!;
+      else parts.push(piece[k]!);
+    }
+  });
+  return parts.map((part) => (typeof part === "string" ? part : part.joined ? "[REDACTED]" : "[REDACTED]".repeat(part.markers))).join("");
 }
 const afterPassValues = (text: string): string[] => [...privateKeyPieces(text), ...schemeCredentialValues(text)];
 
@@ -1239,20 +1347,36 @@ export function setDeclaredCredentials(values: readonly string[]): void {
   declaredCredentials.splice(0, declaredCredentials.length, ...values.filter((value) => value.length >= MIN_BARE_SECRET));
 }
 
-/** Every credential value this process holds: the declared ones and the environment's (GitLab #1848, #2367). */
+// GitLab #2411: a Harvey child (mutation-scan, quality-scan) pattern-redacts what the client's code printed before the
+// audit process reads it, and a declared credential hidden by value only after that loses any part the patterns hid
+// first (`<letters>AKIA<key>` printed its letters). So run-audit names the declared variables to its children here, by
+// name only (their values are in the environment every child inherits), and a child holds their values as its own.
+// The name holds no secret word, so environmentCredentialValues does not take the list itself for a credential.
+export function declareCredentialNamesToChildren(names: readonly string[]): void {
+  if (names.length > 0) process.env.HARVEY_REDACTION_NAMES = names.join(",");
+}
+function namedDeclaredCredentials(): string[] {
+  const names = process.env.HARVEY_REDACTION_NAMES;
+  if (!names) return [];
+  return names.split(",").flatMap((name) => {
+    const value = Object.hasOwn(process.env, name) ? process.env[name] : undefined;
+    return typeof value === "string" && value.length >= MIN_BARE_SECRET ? [value] : [];
+  });
+}
+
+/** Every credential value this process holds: the declared ones and the environment's (GitLab #1848, #2367, #2411). */
 export function heldCredentials(): string[] {
-  return [...declaredCredentials, ...environmentCredentialValues(process.env)];
+  return [...declaredCredentials, ...namedDeclaredCredentials(), ...environmentCredentialValues(process.env)];
 }
 
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into
 // persisted artifacts and the client-rendered report; client test output can carry credentials,
 // including a held one of no recognisable shape that only its value finds (GitLab #2367). The
 // whole text is redacted before the cut, so a value the cut would split is still found whole.
-// The pattern rules read the text as printed and the held values are hidden after them (review 393-S1-1): hidden first,
-// a held value that is a credential's anchor (`password`, `Bearer `, an `AKIA` prefix) took the anchor away and the
-// secret after it printed. In this order a held value only adds to what the patterns hide.
+// The held values join what the pattern rules hide on the same text (GitLab #2411, redactCarrying): a held value that
+// is a credential's anchor leaves the secret after it hidden, and one that holds a part the rules hide is hidden whole.
 export function safeNativeDiagnostic(value: string): string {
-  return redactConfiguredSecrets(redactSecrets(value), heldCredentials()).slice(0, 4_096);
+  return redactSecrets(value, heldCredentials()).slice(0, 4_096);
 }
 
 export function redactJsonStrings(value: unknown, configuredSecrets: readonly string[]): unknown {
