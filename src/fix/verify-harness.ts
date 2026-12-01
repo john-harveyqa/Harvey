@@ -30,7 +30,9 @@ export interface DiscoveredCommand {
   discoveryFailure?: string; // fail-closed evidence when an admitted workflow cannot be inspected
 }
 
-type Runner = (command: string, cwd: string) => Promise<CommandRun>;
+/** Runs one client command in `cwd`, inside the disposable checkout `runCopy` Harvey made (GitLab #2383). */
+type Runner = (command: string, cwd: string, runCopy: string) => Promise<CommandRun>;
+const sandboxedRunner: Runner = (command, cwd, runCopy) => runCommand(command, cwd, undefined, runCopy);
 
 function readScripts(dir: string): Record<string, string> | undefined {
   const p = join(dir, "package.json");
@@ -220,11 +222,11 @@ function extractRunCommands(yaml: string, file: string): DiscoveredCommand[] {
 // Serial WITHIN one baseline root on purpose: these commands share a single worktree (and its linked
 // node_modules), so overlapping them would have two builds writing the same caches. Cross-component
 // overlap is the scheduler's job (§4 maxClientChecks), not this loop's.
-export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: string, run: Runner = runCommand): Promise<Map<string, CommandRun>> {
+export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: string, run: Runner = sandboxedRunner): Promise<Map<string, CommandRun>> {
   const m = new Map<string, CommandRun>();
   for (const c of commands) {
     if (c.discoveryFailure) continue;
-    m.set(cmdKey(c), await run(c.command, join(baselineRoot, c.workspace)));
+    m.set(cmdKey(c), await run(c.command, join(baselineRoot, c.workspace), baselineRoot));
   }
   return m;
 }
@@ -280,7 +282,7 @@ interface EvidenceInputs {
 // the baseline is recorded once as skipped:"pre-existing-failure-on-baseline" and never re-attributed to
 // the fix; a needs-ci command is recorded skipped:"needs-ci" and not run locally. `green` is DECIDED by
 // computeGreen — every output is already secrets-scrubbed by runCommand.
-export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoot: string, run: Runner = runCommand): Promise<VerificationEvidence> {
+export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoot: string, run: Runner = sandboxedRunner): Promise<VerificationEvidence> {
   const clientChecks: CommandRun[] = [];
   for (const c of inputs.commands) {
     const cwd = join(fixedRoot, c.workspace);
@@ -304,7 +306,7 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
       clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
       continue;
     }
-    clientChecks.push(await run(c.command, cwd));
+    clientChecks.push(await run(c.command, cwd, fixedRoot));
   }
 
   const evidence: Omit<VerificationEvidence, "green"> = {

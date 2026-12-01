@@ -57,6 +57,7 @@
         "src/process-group-cpu.ts",
         "src/python-child.ts",
         "src/client-child-env.ts",
+        "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
     },
@@ -68,6 +69,7 @@
         "src/fix/",
         "src/cli/fix-",
         "src/client-child-env.ts",
+        "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
     },
@@ -142,6 +144,7 @@
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
         "src/scan/knip-sandbox.ts",
+        "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
     },
@@ -178,6 +181,7 @@
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
         "src/scan/knip-sandbox.ts",
+        "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
     },
@@ -278,6 +282,7 @@
         "src/scan/semgrep.ts",
         "src/python-child.ts",
         "src/client-child-env.ts",
+        "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
     },
@@ -311,7 +316,8 @@
         "src/sarif.ts",
         "src/fs-walk.ts",
         "src/source-inventory.ts",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-sandbox.ts"
       ]
     },
     {
@@ -338,6 +344,7 @@
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
         "src/scan/knip-sandbox.ts",
+        "src/client-sandbox.ts",
         "src/scan/duplication.ts",
         "src/source-inventory.ts",
         "src/sarif.ts"
@@ -357,7 +364,8 @@
         "src/lighthouse-chrome-candidates.ts",
         "src/lighthouse-chrome-candidates.test.ts",
         "src/fs-walk.ts",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-sandbox.ts"
       ]
     },
     {
@@ -396,7 +404,8 @@
       "paths": [
         "src/fix/",
         "src/cli/fix-",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-sandbox.ts"
       ]
     },
     {
@@ -423,7 +432,8 @@
         "src/scan/m8-corpus.ts",
         "src/secret-argv.ts",
         "src/cli/cpu-bound-child-test-support.ts",
-        "src/client-child-env.ts"
+        "src/client-child-env.ts",
+        "src/client-sandbox.ts"
       ]
     },
     {
@@ -523,6 +533,7 @@
         "src/line-rest.ts",
         "src/client-path-text.ts",
         "src/client-child-env.ts",
+        "src/client-sandbox.ts",
         "report-template/",
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
@@ -639,6 +650,7 @@
         "src/line-rest.ts",
         "src/client-path-text.ts",
         "src/client-child-env.ts",
+        "src/client-sandbox.ts",
         "report-template/",
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
@@ -696,6 +708,7 @@
         "src/cli/corpus-preflight-cpu-bound-test-support.ts",
         "src/cli/cpu-bound-child-test-support.ts",
         "src/client-child-env.ts",
+        "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
     }

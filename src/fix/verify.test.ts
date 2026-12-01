@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createServer, type Server } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { clientSandbox } from "../client-sandbox.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
 import { buildVerificationEvidence, extractCiRunSteps, runBaseline } from "./verify-harness.js";
@@ -216,6 +218,92 @@ describe("scrubSecrets", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// GitLab #2383 (operator decision 2026-12-01: sandbox like knip): the client's verify commands run under the client-code
+// sandbox. The planted command tries each thing the profile takes away and prints what happened; the same command with
+// the sandbox turned off reaches all of them, so every denial is the profile's.
+describe("runCommand runs the client's command in the client-code sandbox (GitLab #2383)", () => {
+  const sandboxed = clientSandbox().kind === "seatbelt";
+  let server: Server | undefined;
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; });
+  });
+
+  async function probe(): Promise<{ run: (runCopy: boolean) => Promise<Record<string, string>>; base: string; cleanup: () => void }> {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-2383-")));
+    const copy = join(base, "copy");
+    mkdirSync(join(copy, "packages", "app"), { recursive: true });
+    writeFileSync(join(base, "operator.txt"), "made-up-operator-file-2383\n");
+    const net = createServer((socket) => socket.end("made-up-service-2383"));
+    await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
+    server = net;
+    const port = (net.address() as { port: number }).port;
+    writeFileSync(join(copy, "packages", "app", "probe.cjs"), `const fs = require("node:fs"); const net = require("node:net"); const os = require("node:os"); const path = require("node:path");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const out = {
+  readOutside: attempt(() => fs.readFileSync(${JSON.stringify(join(base, "operator.txt"))})),
+  statOutside: attempt(() => fs.statSync(${JSON.stringify(join(base, "operator.txt"))})),
+  listHome: attempt(() => fs.readdirSync(${JSON.stringify(homedir())})),
+  writeOutside: attempt(() => fs.writeFileSync(${JSON.stringify(join(base, "written-outside.txt"))}, "x")),
+  writeWorkspace: attempt(() => fs.writeFileSync("written-in-workspace.txt", "x")),
+  writeCopyRoot: attempt(() => fs.writeFileSync(${JSON.stringify(join(copy, "written-in-copy.txt"))}, "x")),
+  writeTmp: attempt(() => fs.writeFileSync(path.join(os.tmpdir(), "t.txt"), "x")),
+  homeIsRunFolder: String(os.homedir() !== ${JSON.stringify(homedir())}),
+};
+const outward = net.connect(9, "192.0.2.1"); outward.setTimeout(1500);
+outward.on("connect", () => { out.otherHost = "ok"; outward.destroy(); local(); });
+outward.on("timeout", () => { out.otherHost = "ETIMEDOUT"; outward.destroy(); local(); });
+outward.on("error", (e) => { out.otherHost = e.code; local(); });
+let asked = false;
+function local() {
+  if (asked) return; asked = true;
+  const s = net.connect(${port}, "127.0.0.1");
+  s.on("data", () => { out.loopback = "ok"; s.destroy(); console.log("ZQPROBE " + JSON.stringify(out)); });
+  s.on("error", (e) => { out.loopback = e.code; console.log("ZQPROBE " + JSON.stringify(out)); });
+}
+`);
+    const run = async (runCopy: boolean): Promise<Record<string, string>> => {
+      for (const file of [join(base, "written-outside.txt"), join(copy, "written-in-copy.txt"), join(copy, "packages", "app", "written-in-workspace.txt")]) rmSync(file, { force: true });
+      const result = await runCommand(`${node} probe.cjs`, join(copy, "packages", "app"), 30_000, runCopy ? copy : undefined);
+      const line = result.outputTail.split("\n").find((text) => text.startsWith("ZQPROBE "));
+      if (!line) throw new Error(`the probe printed nothing: ${result.outputTail}`);
+      return JSON.parse(line.slice("ZQPROBE ".length)) as Record<string, string>;
+    };
+    return { run, base, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+  }
+
+  it.runIf(sandboxed)("reads only its checkout, writes only its run folder and the run copy, and reaches only the loopback interface", async () => {
+    const { run, base, cleanup } = await probe();
+    try {
+      expect(await run(true)).toEqual({
+        readOutside: "EPERM", statOutside: "EPERM", listHome: "EPERM", writeOutside: "EPERM", writeWorkspace: "ok", writeCopyRoot: "ok", writeTmp: "ok", homeIsRunFolder: "true",
+        otherHost: "EPERM", loopback: "ok",
+      });
+      expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+      // Without a run copy named, the folder the command runs in is read and nothing in it is written.
+      expect(await run(false)).toMatchObject({ readOutside: "EPERM", writeOutside: "EPERM", writeWorkspace: "EPERM", writeCopyRoot: "EPERM", writeTmp: "ok" });
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  it("reaches every one of them with the sandbox turned off, and says so on the operator's log", async () => {
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { run, base, cleanup } = await probe();
+    try {
+      const open = await run(true);
+      expect(open).toMatchObject({ readOutside: "ok", statOutside: "ok", listHome: "ok", writeOutside: "ok", writeWorkspace: "ok", writeCopyRoot: "ok", homeIsRunFolder: "false", loopback: "ok" });
+      expect(open.otherHost).not.toBe("EPERM");
+      expect(existsSync(join(base, "written-outside.txt"))).toBe(true);
+      expect(logged.mock.calls.flat().join("\n")).toContain("client verification runs the client's code without a sandbox (the operator turned the sandbox off for this run)");
+    } finally {
+      logged.mockRestore();
+      cleanup();
+    }
+  }, 60_000);
 });
 
 // GitLab #2083: the client's own verify output is stored as evidence (`<finding>.fix-ingest.json` and
@@ -808,8 +896,9 @@ describe("runCommand — the timeout bound", () => {
       `const fs=require("node:fs"); process.on("SIGINT",()=>{fs.writeFileSync(${JSON.stringify(interrupted)},"yes");process.exit(130)}); ` +
       `fs.writeFileSync(${JSON.stringify(ready)},process.pid+":"+process.listenerCount("SIGINT")); setTimeout(()=>{},5000);`;
     const command = `${node} -e ${JSON.stringify(client)}`;
+    // The client writes its markers into `dir`, so `dir` is the run copy the sandbox lets it write (GitLab #2383).
     const moduleUrl = new URL("./verify.ts", import.meta.url).href;
-    const driver = `import { runCommand } from ${JSON.stringify(moduleUrl)}; void runCommand(${JSON.stringify(command)}, ${JSON.stringify(process.cwd())}, 5000);`;
+    const driver = `import { runCommand } from ${JSON.stringify(moduleUrl)}; void runCommand(${JSON.stringify(command)}, ${JSON.stringify(realpathSync(dir))}, 5000, ${JSON.stringify(realpathSync(dir))});`;
     const processGroup = spawn(resolve("node_modules/.bin/tsx"), ["-e", driver], {
       cwd: process.cwd(),
       detached: true,

@@ -5,7 +5,10 @@
 // The harness runs commands itself; a subagent *claiming* green is worth nothing.
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { clientChildEnv } from "../client-child-env.js";
+import { clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun } from "../client-sandbox.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
 import { environmentCredentialValues, redactSecretsTail } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
@@ -127,7 +130,11 @@ export const observedClientCommandConcurrency = (): number => peakClientCommands
 // the scarce resource the §4 maxClientChecks semaphore bounds. A spawnSync here blocks the event
 // loop for its whole duration, so two workers holding that semaphore could never actually overlap
 // and the cap was enforced over a workload that was serial anyway.
-export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS): Promise<CommandRun> {
+// GitLab #2383: the command runs under the client-code sandbox where the host has one (src/client-sandbox.ts). It reads
+// `cwd`, or the whole of `runCopy` when the caller names the disposable checkout Harvey made that holds `cwd`, and the
+// installed packages a node_modules link in either leads to; it writes only to its run folder and to `runCopy`; and its
+// network is the loopback interface, which a suite that starts its own server needs.
+export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: string): Promise<CommandRun> {
   if (process.platform === "win32") {
     throw new SecretInArgvError("client verification: Windows command transport is unavailable; refusing to expose the program in shell argv (#1778).");
   }
@@ -140,6 +147,11 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   const shell = process.platform === "android" ? "/system/bin/sh" : "/bin/sh";
   const shellArgs = ["-c", 'eval "$HARVEY_CLIENT_VERIFY_COMMAND"'];
   assertNoSecretInArgv("client verification", [shell, ...shellArgs], [command]);
+  const sandbox = clientSandbox();
+  noteUnsandboxed(sandbox, "client verification");
+  const checkout = runCopy ?? cwd;
+  const linkedPackages = [...new Set([checkout, cwd].map((dir) => join(dir, "node_modules")).filter((dir) => existsSync(dir)).map(realOrSelf))];
+  const sandboxed = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: runCopy !== undefined, network: "loopback", readTrees: linkedPackages }, shell, shellArgs);
   const start = Date.now();
   liveClientCommands++;
   peakClientCommands = Math.max(peakClientCommands, liveClientCommands);
@@ -149,7 +161,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
     // group while retaining its stdout/stderr fds, and `close` then waits until that descendant
     // exits. The timer below stops waiting, closes Harvey's pipe readers, and settles the evidence
     // row itself, settling the evidence at the timer boundary (#1797).
-    const child = spawn(shell, shellArgs, { cwd, env: clientChildEnv(process.env, { HARVEY_CLIENT_VERIFY_COMMAND: command }) });
+    const child = spawn(sandboxed.file, sandboxed.args, { cwd, env: clientChildEnv(process.env, { ...sandboxed.env, HARVEY_CLIENT_VERIFY_COMMAND: command }) });
     let captured = "";
     let timedOut = false;
     let settled = false;
@@ -182,6 +194,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       settled = true;
       liveClientCommands--;
       clearTimeout(timer);
+      sandboxed.cleanup();
       // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
       // still read as one; cut first, its body lines printed. GitLab #2188: scrubbing all of a 32 MiB capture took
       // seconds, so the window read starts where no credential can be split. GitLab #2250: Harvey's own timeout line holds

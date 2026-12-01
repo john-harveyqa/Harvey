@@ -1,0 +1,242 @@
+// GitLab #2383 (operator decision 2026-12-01: sandbox like knip): the profile every client-code child runs under, and
+// the wrapper that builds a run from it. The enforcement cases start real children under the real profile with made-up
+// values, where Seatbelt exists; each has an arm with no sandbox where the same child reaches what the profile denied.
+// The knip child's own cases are in src/scan/knip-sandbox.test.ts and src/cli/quality-scan.test.ts; the fix tier's
+// verification seam is in src/fix/verify.test.ts.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clientChildEnv } from "./client-child-env.js";
+import { type ClientSandbox, clientSandbox, detectClientSandbox, noteUnsandboxed, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
+import { mintNextAuthSession } from "./pentest/next-auth-session.js";
+
+const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
+const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
+
+const dirs: string[] = [];
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+function fresh(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  dirs.push(dir);
+  return dir;
+}
+function write(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+describe("seatbeltProfile (GitLab #2349, #2383)", () => {
+  it("denies by default, allows no network or mach lookup, opens named devices and system folders only, and quotes a path whole", () => {
+    const profile = seatbeltProfile({ readTrees: ['/a "b\\c'], readFiles: [], writeTrees: ["/w"], writeFiles: ["/w/v.json"] });
+    expect(profile).toContain("(deny default)");
+    expect(profile).not.toMatch(/network|mach-lookup|allow default/);
+    expect(profile).toContain('(subpath "/a \\"b\\\\c")');
+    expect(profile).toContain('(subpath "/w") (literal "/w/v.json")');
+    // 373-S1-1: never the whole of /dev or /usr, and no file of /usr/local is read (its entries are only named).
+    const reads = profile.split("\n").find((line) => line.startsWith("(allow file-read* "))!;
+    expect(reads).not.toMatch(/\(subpath "\/dev"\)|\(subpath "\/usr"\)|\/usr\/local|\/opt\/homebrew/);
+    for (const device of ["/dev/null", "/dev/urandom", "/dev/random", "/dev/zero"]) expect(reads).toContain(`(literal "${device}")`);
+    expect(reads).toContain('(subpath "/dev/fd")');
+  });
+
+  it("closes the view of other processes, and file metadata outside the named folders and the folders on the way to them", () => {
+    const profile = seatbeltProfile({ readTrees: ["/clients/acme/app"], readFiles: [], writeTrees: [], writeFiles: [] });
+    expect(profile).toContain('(deny sysctl-read (sysctl-name-prefix "kern.proc"))');
+    expect(profile).toContain("(deny process-info*)\n(allow process-info* (target same-sandbox))");
+    expect(profile).not.toContain("(allow file-read-metadata)\n");
+    const metadata = profile.split("\n").find((line) => line.startsWith("(allow file-read-metadata "))!;
+    for (const onTheWay of ["/clients/acme", "/clients"]) expect(metadata).toContain(`(literal "${onTheWay}")`);
+    expect(metadata).toContain('(subpath "/clients/acme/app")');
+  });
+
+  it("opens the loopback interface only when asked, and never another host or a unix socket", () => {
+    const profile = seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: [], writeFiles: [], network: "loopback" });
+    expect(profile.split("\n").filter((line) => line.includes("network"))).toEqual([
+      '(allow network-bind (local ip "localhost:*"))', '(allow network-inbound (local ip "localhost:*"))', '(allow network-outbound (remote ip "localhost:*"))',
+    ]);
+  });
+
+  it("refuses a path holding a control character, and a checkout whose state it cannot name in a pattern", () => {
+    expect(() => seatbeltProfile({ readTrees: ["/a\nb"], readFiles: [], writeTrees: [], writeFiles: [] })).toThrow("control character");
+    expect(() => seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: [], writeFiles: [], withoutLocalState: ['/a"b'] })).toThrow("double quote");
+  });
+});
+
+describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
+  it("reports no sandbox off macOS, or when the operator turns it off, with the reason", () => {
+    expect(detectClientSandbox({ platform: "linux" })).toEqual({ kind: "none", reason: "this host (linux) has no sandbox Harvey can apply" });
+    expect(detectClientSandbox({ platform: "darwin", override: "unavailable" })).toEqual({ kind: "none", reason: "the operator turned the sandbox off for this run" });
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    expect(clientSandbox()).toEqual({ kind: "none", reason: "the operator turned the sandbox off for this run" });
+  });
+
+  it("hands the command back unchanged where there is no sandbox, and says once per child that it ran without one", () => {
+    expect(sandboxedClientRun(NONE, { checkout: "/clients/acme", checkoutIsRunCopy: false, network: "none" }, "npm", ["test"])).toMatchObject({ file: "npm", args: ["test"], env: {}, sandboxed: false });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      noteUnsandboxed(NONE, "a made-up child 2383");
+      noteUnsandboxed(NONE, "a made-up child 2383");
+      noteUnsandboxed({ kind: "seatbelt", nodeFiles: [] }, "a sandboxed child 2383");
+      expect(logged.mock.calls).toEqual([["⚠ a made-up child 2383 runs the client's code without a sandbox (made up for this test): it can read and write the operator's files and use the network (GitLab #2383, #2368)"]]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it.runIf(SEATBELT)("refuses a checkout that is the home folder or holds it", () => {
+    const sandbox = clientSandbox();
+    for (const checkout of [homedir(), dirname(homedir()), "/"]) {
+      expect(() => sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: false, network: "none" }, "npm", ["test"])).toThrow("home folder");
+    }
+  });
+});
+
+// One client-code child under the wrapper: a Node program in a made-up checkout that tries each thing the profile takes
+// away and prints what happened.
+describe.runIf(SEATBELT)("sandboxedClientRun, enforced (GitLab #2383)", () => {
+  let server: Server | undefined;
+  afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
+
+  const ARGV_MARKER = "zq2383UnitOutsideArgv";
+
+  async function fixture(): Promise<{ base: string; checkout: string; port: number }> {
+    const base = fresh("harvey-client-sandbox-");
+    const checkout = join(base, "engagements", "client-a");
+    write(join(base, "engagements", "client-b", "secret.txt"), "made-up-other-engagement-2383\n");
+    write(join(base, "engagements", "package.json"), "{}\n");
+    write(join(checkout, "own.txt"), "own\n");
+    write(join(checkout, ".git", "config"), "[core]\n");
+    write(join(checkout, "node_modules", ".modules.yaml"), "made-up\n");
+    const net = createServer((socket) => socket.end("made-up-service-2383"));
+    await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
+    server = net;
+    const port = (net.address() as { port: number }).port;
+    // KERN_PROCARGS2 (CTL_KERN 1, 49) for every process id, and KERN_PROC_ALL (1, 14, 0): what ps would ask.
+    write(join(checkout, "ps.pl"), `use strict;
+my ($refused, $found, $buf) = (0, "", "\\0" x 65536);
+for my $pid (1 .. 99999) {
+  my $mib = pack("i*", 1, 49, $pid); my $len = pack("Q", length($buf));
+  if (syscall(202, $mib, 3, $buf, $len, 0, 0) == 0) { my $args = substr($buf, 4, unpack("Q", $len)); $args =~ s/\\0+/ /g; $found = "yes" if $args =~ /${ARGV_MARKER}/; }
+  elsif ($!{EPERM}) { $refused++; }
+}
+my $mib = pack("i*", 1, 14, 0); my $all = "\\0" x 4194304; my $len = pack("Q", length($all));
+print(($refused > 0 ? "refused" : "none-refused"), " ", (syscall(202, $mib, 3, $all, $len, 0, 0) == 0 ? "listed" : "unlisted"), " found=$found");
+`);
+    write(join(checkout, "probe.cjs"), `const fs = require("node:fs"); const net = require("node:net"); const os = require("node:os"); const path = require("node:path"); const { execFileSync } = require("node:child_process");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const out = {
+  ownRead: attempt(() => fs.readFileSync("own.txt")),
+  otherEngagement: attempt(() => fs.readFileSync(${JSON.stringify(join(base, "engagements", "client-b", "secret.txt"))})),
+  otherEngagementStat: attempt(() => fs.statSync(${JSON.stringify(join(base, "engagements", "client-b", "secret.txt"))})),
+  manifestAbove: attempt(() => fs.readFileSync(${JSON.stringify(join(base, "engagements", "package.json"))})),
+  home: attempt(() => fs.readdirSync(${JSON.stringify(homedir())})),
+  // A suite's own tools read these two; only knip's profile closes them (withoutLocalState).
+  gitConfig: attempt(() => fs.readFileSync(".git/config")),
+  modulesState: attempt(() => fs.readFileSync("node_modules/.modules.yaml")),
+  writeCheckout: attempt(() => fs.writeFileSync("written.txt", "x")),
+  writeOutside: attempt(() => fs.writeFileSync(${JSON.stringify(join(base, "written-outside.txt"))}, "x")),
+  writeTmp: attempt(() => fs.writeFileSync(path.join(os.tmpdir(), "t.txt"), "x")),
+  writeHome: attempt(() => fs.writeFileSync(path.join(os.homedir(), "h.txt"), "x")),
+  npm: attempt(() => execFileSync("npm", ["--version"], { stdio: "ignore" })),
+  git: attempt(() => execFileSync("git", ["--version"], { stdio: "ignore" })),
+  token: process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN ? "VISIBLE" : "absent",
+};
+try { out.processes = execFileSync("/usr/bin/perl", ["ps.pl"], { encoding: "utf8" }); } catch (e) { out.processes = "perl " + (e.code ?? e.status); }
+const listener = net.createServer(); listener.on("error", (e) => { out.listen = e.code; connect(); }); listener.listen(0, "127.0.0.1", () => { out.listen = "ok"; listener.close(); connect(); });
+function connect() {
+  const outward = net.connect(9, "192.0.2.1"); outward.setTimeout(1500); let done = false;
+  const next = (answer) => { if (done) return; done = true; out.otherHost = answer; outward.destroy(); local(); };
+  outward.on("connect", () => next("ok")); outward.on("timeout", () => next("ETIMEDOUT")); outward.on("error", (e) => next(e.code));
+}
+function local() {
+  const s = net.connect(${port}, "127.0.0.1");
+  s.on("data", () => { out.loopback = "ok"; s.destroy(); process.stdout.write(JSON.stringify(out)); });
+  s.on("error", (e) => { out.loopback = e.code; process.stdout.write(JSON.stringify(out)); });
+}
+`);
+    return { base, checkout, port };
+  }
+
+  // Started without blocking: the loopback service the probe connects to is served by this process.
+  async function probe(sandbox: ClientSandbox, checkout: string, request: { checkoutIsRunCopy: boolean; network: "none" | "loopback" }): Promise<Record<string, string>> {
+    const run = sandboxedClientRun(sandbox, { checkout, ...request }, process.execPath, ["probe.cjs"]);
+    try {
+      const child = spawn(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-2383" }, run.env), stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
+      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+      const status = await new Promise<number | null>((done) => child.on("close", done));
+      if (status !== 0 || !stdout) throw new Error(`the probe failed (${status}): ${stderr}`);
+      return JSON.parse(stdout) as Record<string, string>;
+    } finally {
+      run.cleanup();
+    }
+  }
+
+  it("reads the checkout and the toolchain, writes only the run folder, has no network and sees no other process", async () => {
+    const { base, checkout } = await fixture();
+    const outside = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", ARGV_MARKER], { stdio: "ignore" });
+    try {
+      const sandbox = clientSandbox();
+      // /usr/bin/git is a stub for the developer tools, which the profile opens where they are installed.
+      const GIT = spawnSync("git", ["--version"]).status === 0 ? "ok" : "error";
+      const closed = { otherEngagement: "EPERM", otherEngagementStat: "EPERM", manifestAbove: "EPERM", home: "EPERM", writeOutside: "EPERM", processes: "refused unlisted found=", otherHost: "EPERM" };
+      expect(await probe(sandbox, checkout, { checkoutIsRunCopy: false, network: "none" })).toEqual({
+        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "EPERM", writeTmp: "ok", writeHome: "ok", npm: "ok", git: GIT, token: "absent", listen: "EPERM", loopback: "EPERM",
+      });
+      expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+      // A copy Harvey made for the run may be written, and a step that needs it gets the loopback interface, no more.
+      expect(await probe(sandbox, checkout, { checkoutIsRunCopy: true, network: "loopback" })).toEqual({
+        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "ok", writeTmp: "ok", writeHome: "ok", npm: "ok", git: GIT, token: "absent", listen: "ok", loopback: "ok",
+      });
+      // The same child with no sandbox reaches each of them: every denial above is the profile's.
+      const open = await probe(NONE, checkout, { checkoutIsRunCopy: false, network: "none" });
+      expect(open).toMatchObject({ otherEngagement: "ok", otherEngagementStat: "ok", manifestAbove: "ok", home: "ok", writeOutside: "ok", writeCheckout: "ok", listen: "ok", loopback: "ok", token: "absent" });
+      expect(open.processes).toBe("none-refused listed found=yes");
+      expect(open.otherHost).not.toBe("EPERM");
+    } finally {
+      outside.kill("SIGKILL");
+    }
+  }, 120_000);
+
+  it("deletes the run folder, with whatever the child wrote there, on cleanup", () => {
+    const checkout = fresh("harvey-client-sandbox-run-");
+    const run = sandboxedClientRun(clientSandbox(), { checkout, checkoutIsRunCopy: false, network: "none" }, "/bin/sh", ["-c", "echo x > \"$TMPDIR/left.txt\"; echo x > \"$HOME/left.txt\""]);
+    expect(spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv(process.env, run.env) }).status).toBe(0);
+    expect(readFileSync(join(run.env.TMPDIR!, "left.txt"), "utf8")).toBe("x\n");
+    const runFolder = dirname(run.env.TMPDIR!);
+    run.cleanup();
+    expect(existsSync(runFolder)).toBe(false);
+  });
+
+  // The next-auth mint's seam: the target's own next-auth module is the client's code. This stand-in reports what it
+  // could reach in the token it returns.
+  it("mints through the target's next-auth with no read outside the target, no write and no network", async () => {
+    const { base, checkout, port } = await fixture();
+    write(join(checkout, "node_modules", "next-auth", "package.json"), JSON.stringify({ name: "next-auth", version: "4.0.0" }));
+    write(join(checkout, "node_modules", "next-auth", "jwt.js"), `const fs = require("node:fs"); const net = require("node:net");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+exports.encode = async ({ secret }) => {
+  const read = attempt(() => fs.readFileSync(${JSON.stringify(join(base, "engagements", "client-b", "secret.txt"))}));
+  const wrote = attempt(() => fs.writeFileSync(${JSON.stringify(join(checkout, "minted.txt"))}, "x"));
+  const reached = await new Promise((done) => { const s = net.connect(${port}, "127.0.0.1"); s.on("connect", () => { s.destroy(); done("ok"); }); s.on("error", (e) => done(e.code)); });
+  return "secret=" + (secret ? "given" : "missing") + ".read=" + read + ".write=" + wrote + ".net=" + reached;
+};
+`);
+    const claims = { userId: "u-1", email: "a@b.c", name: "A" };
+    expect(mintNextAuthSession(checkout, process.env, claims, "not-a-real-nextauth-secret-2383").session?.token).toBe("secret=given.read=EPERM.write=EPERM.net=EPERM");
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(mintNextAuthSession(checkout, process.env, claims, "not-a-real-nextauth-secret-2383").session?.token).toBe("secret=given.read=ok.write=ok.net=ok");
+    } finally {
+      logged.mockRestore();
+    }
+  }, 60_000);
+});

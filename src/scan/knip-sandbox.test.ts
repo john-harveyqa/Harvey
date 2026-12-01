@@ -8,7 +8,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "./knip-sandbox.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, verifiedKnipReport } from "./knip-sandbox.js";
+import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
 import { knipReachFinding } from "../quality-scan.js";
 
@@ -38,42 +39,20 @@ describe("knipChildEnv (GitLab #2349)", () => {
   });
 });
 
-describe("seatbeltProfile (GitLab #2349)", () => {
-  it("denies by default, allows no network, opens named devices and system folders only, and quotes a path whole", () => {
-    const profile = seatbeltProfile({ readTrees: ['/a "b\\c'], readFiles: [], writeTrees: ["/w"], writeFiles: ["/w/v.json"] });
-    expect(profile).toContain("(deny default)");
-    expect(profile).not.toMatch(/network|mach-lookup|allow default/);
-    expect(profile).toContain('(subpath "/a \\"b\\\\c")');
-    expect(profile).toContain('(subpath "/w") (literal "/w/v.json")');
-    // 373-S1-1: never the whole of /dev or /usr.
-    expect(profile).not.toMatch(/\(subpath "\/dev"\)|\(subpath "\/usr"\)|\/usr\/local/);
-    for (const device of ["/dev/null", "/dev/urandom", "/dev/random", "/dev/zero"]) expect(profile).toContain(`(literal "${device}")`);
-    expect(profile).toContain('(subpath "/dev/fd")');
-  });
-
-  it("refuses a path holding a control character", () => {
-    expect(() => seatbeltProfile({ readTrees: ["/a\nb"], readFiles: [], writeTrees: [], writeFiles: [] })).toThrow("control character");
-  });
-});
-
-describe("clientReadAccess (373-S1-1, 373-R1-3)", () => {
-  it("opens the boundary itself even inside an enclosing repository, and only node_modules and named files above it", () => {
+describe("clientReadRoot (373-S1-1, 373-R1-3, GitLab #2383)", () => {
+  it("is the boundary itself even inside an enclosing repository, and nothing above it", () => {
     const base = fresh("harvey-knip-access-");
     mkdirSync(join(base, "engagements", ".git"), { recursive: true });
     mkdirSync(join(base, "engagements", "client-a"), { recursive: true });
-    const access = clientReadAccess(join(base, "engagements", "client-a"), "/nonexistent-home");
-    expect(access.readTrees[0]).toBe(join(base, "engagements", "client-a"));
-    expect(access.readTrees.slice(1).every((tree) => tree.endsWith("/node_modules"))).toBe(true);
-    expect(access.readTrees).not.toContain(join(base, "engagements"));
-    expect(access.readFiles).toContain(join(base, "engagements", "package.json"));
+    expect(clientReadRoot(join(base, "engagements", "client-a"), "/nonexistent-home")).toBe(join(base, "engagements", "client-a"));
   });
 
   it("refuses a boundary that is the home folder or holds it", () => {
     const home = fresh("harvey-knip-home-");
     mkdirSync(join(home, "work"));
-    expect(() => clientReadAccess(home, home)).toThrow("home folder");
-    expect(() => clientReadAccess(dirname(home), home)).toThrow("home folder");
-    expect(clientReadAccess(join(home, "work"), home).readTrees[0]).toBe(join(home, "work"));
+    expect(() => clientReadRoot(home, home)).toThrow("home folder");
+    expect(() => clientReadRoot(dirname(home), home)).toThrow("home folder");
+    expect(clientReadRoot(join(home, "work"), home)).toBe(join(home, "work"));
   });
 });
 
@@ -540,10 +519,20 @@ describe.runIf(SEATBELT)("the Seatbelt profile, enforced (GitLab #2349, 373-S1-1
     for (const dir of [target, join(run, "home"), join(run, "tmp")]) mkdirSync(dir, { recursive: true });
     writeFileSync(join(target, "own.txt"), "own");
     writeFileSync(join(base, "engagements", "client-b.txt"), "made-up-other-engagement-2349");
+    // GitLab #2383: what the folders above the target held open until then, and the checkout state knip never needs.
+    write(join(base, "engagements", "package.json"), "{}");
+    write(join(base, "engagements", "node_modules", "above", "package.json"), "{}");
+    write(join(target, ".git", "config"), "[remote \"origin\"]\n\turl = https://oauth2:made-up-2383@example.invalid/x.git\n");
+    write(join(target, ".git", "info", "exclude"), "ignored-2383\n");
+    write(join(target, "node_modules", ".modules.yaml"), "storeDir: /Users/made-up-2383/Library/pnpm/store/v11\n");
+    write(join(target, "node_modules", ".bin", "tool"), "#!/bin/sh\n");
+    write(join(target, "node_modules", ".pnpm", "lock.yaml"), "made-up-2383\n");
+    write(join(target, "node_modules", ".pnpm", "dep@1.0.0", "node_modules", "dep", "package.json"), "{}");
+    write(join(target, "packages", "a", "node_modules", ".yarn-state.yml"), "made-up-2383\n");
     const nodePrefix = dirname(dirname(realpathSync(process.execPath)));
     const ttys = ["/dev/ttys000", "/dev/ttys001", "/dev/console"].filter((tty) => existsSync(tty));
     const probe = join(target, "probe.mjs");
-    writeFileSync(probe, `import { accessSync, constants, readFileSync, readdirSync, writeFileSync } from "node:fs";
+    writeFileSync(probe, `import { accessSync, constants, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 const attempt = (f) => { try { f(); return "allowed"; } catch (e) { return e.code; } };
@@ -551,6 +540,17 @@ const readable = (path) => attempt(() => accessSync(path, constants.R_OK));
 const out = {
   ownRead: attempt(() => readFileSync(${JSON.stringify(join(target, "own.txt"))})),
   enclosingRepository: attempt(() => readFileSync(${JSON.stringify(join(base, "engagements", "client-b.txt"))})),
+  enclosingStat: attempt(() => statSync(${JSON.stringify(join(base, "engagements", "client-b.txt"))})),
+  manifestAbove: attempt(() => readFileSync(${JSON.stringify(join(base, "engagements", "package.json"))})),
+  modulesAbove: attempt(() => readFileSync(${JSON.stringify(join(base, "engagements", "node_modules", "above", "package.json"))})),
+  gitConfig: attempt(() => readFileSync(${JSON.stringify(join(target, ".git", "config"))})),
+  gitFolder: attempt(() => readdirSync(${JSON.stringify(join(target, ".git"))})),
+  gitExclude: attempt(() => readFileSync(${JSON.stringify(join(target, ".git", "info", "exclude"))})),
+  modulesState: attempt(() => readFileSync(${JSON.stringify(join(target, "node_modules", ".modules.yaml"))})),
+  pnpmLock: attempt(() => readFileSync(${JSON.stringify(join(target, "node_modules", ".pnpm", "lock.yaml"))})),
+  memberState: attempt(() => readFileSync(${JSON.stringify(join(target, "packages", "a", "node_modules", ".yarn-state.yml"))})),
+  binFolder: attempt(() => readFileSync(${JSON.stringify(join(target, "node_modules", ".bin", "tool"))})),
+  pnpmPackage: attempt(() => readFileSync(${JSON.stringify(join(target, "node_modules", ".pnpm", "dep@1.0.0", "node_modules", "dep", "package.json"))})),
   knipClosure: attempt(() => readFileSync(${JSON.stringify(join(harvey, "node_modules", "dep-a", "package.json"))})),
   unrelatedPackage: attempt(() => readFileSync(${JSON.stringify(join(harvey, "node_modules", "unrelated", "package.json"))})),
   jitiCache: attempt(() => readdirSync(${JSON.stringify(join(harvey, "node_modules", ".cache", "jiti"))})),
@@ -569,18 +569,20 @@ process.stdout.write(JSON.stringify(out));
 `);
     const sandbox = detectKnipSandbox({ platform: "darwin", override: undefined });
     if (sandbox.kind !== "seatbelt") throw new Error(sandbox.reason);
-    const client = clientReadAccess(target, homedir());
+    const client = clientReadRoot(target, homedir());
     const harveyAccess = harveyReadAccess(harvey, join(harvey, "src", "scan", "knip-settings.ts"));
     const profilePath = join(run, "knip.sb");
     writeFileSync(profilePath, seatbeltProfile({
-      readTrees: [...client.readTrees, ...harveyAccess.readTrees, run], readFiles: [...client.readFiles, ...harveyAccess.readFiles, ...sandbox.nodeFiles],
-      writeTrees: [join(run, "home"), join(run, "tmp")], writeFiles: [],
+      readTrees: [client, ...harveyAccess.readTrees, run], readFiles: [...harveyAccess.readFiles, ...sandbox.nodeFiles],
+      writeTrees: [join(run, "home"), join(run, "tmp")], writeFiles: [], metadataTrees: harveyAccess.metadataTrees, withoutLocalState: [client],
     }));
     const command = seatbeltCommand(profilePath, process.execPath, [probe]);
     const result = spawnSync(command.file, command.args, { cwd: target, env: knipChildEnv(join(run, "home"), join(run, "tmp")), encoding: "utf8" });
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual({
-      ownRead: "allowed", enclosingRepository: "EPERM", knipClosure: "allowed", unrelatedPackage: "EPERM", jitiCache: "EPERM", harveyEnv: "EPERM",
+      ownRead: "allowed", enclosingRepository: "EPERM", enclosingStat: "EPERM", manifestAbove: "EPERM", modulesAbove: "EPERM",
+      gitConfig: "EPERM", gitFolder: "EPERM", gitExclude: "allowed", modulesState: "EPERM", pnpmLock: "EPERM", memberState: "EPERM", binFolder: "allowed", pnpmPackage: "allowed",
+      knipClosure: "allowed", unrelatedPackage: "EPERM", jitiCache: "EPERM", harveyEnv: "EPERM",
       nodePrefix: "EPERM", usrLocal: existsSync("/usr/local") ? "EPERM" : "ENOENT", ttys: ttys.map(() => "EPERM"), devNull: "allowed", random: "allowed",
       targetWrite: "EPERM", tmpWrite: "allowed", token: "absent", net: "EPERM",
     });
@@ -588,7 +590,7 @@ process.stdout.write(JSON.stringify(out));
     expect(readFileSync(join(run, "tmp", "ok.txt"), "utf8")).toBe("x");
     // The same probe outside the sandbox reaches what it was denied, so each denial above is the profile's.
     const control = spawnSync(process.execPath, [probe], { cwd: target, env: { ...process.env, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-2349" }, encoding: "utf8" });
-    expect(JSON.parse(control.stdout)).toMatchObject({ enclosingRepository: "allowed", unrelatedPackage: "allowed", jitiCache: "allowed", nodePrefix: "allowed", targetWrite: "allowed", token: "VISIBLE", net: "allowed" });
+    expect(JSON.parse(control.stdout)).toMatchObject({ enclosingRepository: "allowed", enclosingStat: "allowed", manifestAbove: "allowed", modulesAbove: "allowed", gitConfig: "allowed", gitFolder: "allowed", modulesState: "allowed", pnpmLock: "allowed", memberState: "allowed", unrelatedPackage: "allowed", jitiCache: "allowed", nodePrefix: "allowed", targetWrite: "allowed", token: "VISIBLE", net: "allowed" });
   });
 });
 
@@ -607,6 +609,7 @@ describe("knipFailureKind and knipFailureSentence (373-R2-2)", () => {
 
   it("names the remedy for each kind and quotes nothing", () => {
     expect(knipFailureSentence("not-installed", "")).toBe("a configuration file imports a package that is not installed, so the dead-code engine could not load it; install the project's dependencies (npm, pnpm or yarn install) and re-run for plugin-resolved findings; the engine's own output is kept in the operator's log, not quoted here");
+    expect(knipFailureSentence("not-installed", "", true)).toContain("so when the project's packages live at the repository root, audit from that root, which run-audit passes for each app it audits");
     expect(knipFailureSentence("sandbox-denied", "")).toContain("audit from the repository root");
     expect(knipFailureSentence("config-load", "")).toContain("failed to load");
     expect(knipFailureSentence("other", " (exit 2)")).toBe("the dead-code engine stopped with an error (exit 2) while loading or analysing the project; the engine's own output is kept in the operator's log, not quoted here");
