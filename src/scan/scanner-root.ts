@@ -6,38 +6,66 @@
 //
 // Three rules, held for Semgrep in src/scan/semgrep.ts's two exec helpers:
 //   1. A path Semgrep is handed, resolved against the directory Semgrep starts in, may not sit inside a git repository
-//      other than Harvey's own, found the way git finds one: a `.git` entry, or a directory that is itself shaped as a
-//      git directory (HEAD, objects/ and refs/, a "bare" repository). Such a run is refused before it starts, and the
-//      refusal is the run's failure (SEM-00, or the fix gate's unverifiable row). The main scan roots Semgrep at
-//      resolveScanScope's copy, which drops `.git` entries; the fix gate at singleFileScanRoot's copy of the one file it
-//      replays.
+//      other than Harvey's own, found the way git's own test (is_git_directory) finds one: a `.git` entry, or a
+//      directory that is itself shaped as a git directory (HEAD, then objects and refs of any type, or a commondir file;
+//      a "bare" repository). Such a run is refused before it starts, and the refusal is the run's failure (SEM-00, or
+//      the fix gate's unverifiable row). The main scan roots Semgrep at resolveScanScope's copy, which drops `.git`
+//      entries; the fix gate at singleFileScanRoot's copy of the one file it replays.
 //   2. Every Semgrep child gets clientChildEnv's environment, never the parent's, so no HARVEY_* or engagement variable
 //      reaches Semgrep or a git it starts. TruffleHog gets the same (src/scan/secrets.ts).
 //   3. Every Semgrep child also gets, as command-line git configuration, safe.bareRepository=explicit and
 //      src/client-git.ts's OVERRIDES. A copy keeps every tracked file, so a client that commits HEAD, objects/, refs/
 //      and a `config` naming core.fsmonitor at its root makes the copy a bare-shaped repository (security review
 //      403-S1-1: 33 runs through quick-scan on git 2.54.0); git then refuses to use a repository it was not pointed at,
-//      and runs none of the commands the overrides name.
+//      and runs none of the commands the overrides name. A git older than 2.31 ignores that channel, so the git on PATH
+//      is held to src/client-git.ts's own check first (overrideChannelRefusal), and Semgrep is not started when it fails
+//      (security review 403-S2-1: on git 2.30.2 a copy with `objects` and `refs` committed as executable files ran the
+//      planted command 33 times through quick-scan).
 // src/scan/scanner-root.test.ts plants marker commands in a client checkout and fails when either rule is broken, and
 // reviews every first-party spawn of a scanner binary.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
-import { OVERRIDES } from "../client-git.js";
-import { isDirectorySafe, readBytesInside } from "../fs-walk.js";
+import { OVERRIDES, overrideChannelRefusal } from "../client-git.js";
+import { readBytesInside } from "../fs-walk.js";
+
+/**
+ * Whether `path` names anything, a dangling link included. A path through a file (ENOTDIR) names nothing; any other
+ * error (a folder the process may not search) counts as present, so the refusal errs toward refusing.
+ */
+function present(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch (error) {
+    return (error as { code?: unknown }).code !== "ENOTDIR";
+  }
+}
 
 /**
  * The directory git would discover a repository at from `path`, or undefined when there is none: at each level, a
  * `.git` entry (a directory, or a file naming one), then the level itself shaped as a git directory, which git accepts
- * as a bare repository unless safe.bareRepository forbids it.
+ * as a bare repository unless safe.bareRepository forbids it. git's own test asks only that HEAD exist and that objects
+ * and refs can be searched (an executable file passes), or that HEAD and a commondir file exist; this asks less of each,
+ * so it refuses everything git would accept.
  */
 function checkoutOf(path: string): string | undefined {
   for (let dir = path; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) return dir;
-    if (existsSync(join(dir, "HEAD")) && isDirectorySafe(join(dir, "objects")) && isDirectorySafe(join(dir, "refs"))) return dir;
+    if (present(join(dir, ".git"))) return dir;
+    if (present(join(dir, "HEAD")) && ((present(join(dir, "objects")) && present(join(dir, "refs"))) || present(join(dir, "commondir")))) return dir;
     if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/** The reason Semgrep is not started under the git on PATH (it ignores rule 3's settings); undefined when it honours them or no git is installed. */
+function scannerGitRefusal(): string | undefined {
+  try {
+    const refusal = overrideChannelRefusal();
+    return refusal === undefined ? undefined : `semgrep was not started: the git it would start ignores the settings that stop a repository's own configuration from running commands (GitLab #2422): ${refusal}`;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return undefined;
+    throw error;
   }
 }
 
@@ -64,18 +92,20 @@ const PATTERN_FLAGS = new Set(["--include", "--exclude", "--exclude-rule"]);
 
 /**
  * Why a scanner that runs git must not be started with `argv` in `cwd` (the directory it starts in, this process's
- * when absent), or undefined when it may: an operand that names an existing path, read against `cwd` as the scanner
- * reads it, inside a git repository other than Harvey's own. The reason names no path, because it reaches the client
- * deliverable.
+ * when absent), or undefined when it may: the git on PATH does not honour rule 3's settings, or an operand that names
+ * an existing path, read against `cwd` as the scanner reads it, sits inside a git repository other than Harvey's own.
+ * The reason names no path, because it reaches the client deliverable.
  */
 export function scannerPathRefusal(argv: readonly string[], cwd?: string): string | undefined {
+  const git = scannerGitRefusal();
+  if (git !== undefined) return git;
   const base = resolve(cwd ?? process.cwd());
   const operands = [...argv.filter((arg, index) => !PATTERN_FLAGS.has(argv[index - 1] ?? "")), ...(cwd === undefined ? [] : [cwd])];
   for (const arg of operands) {
     const operand = arg.startsWith("--") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
     if (operand === "" || operand.startsWith("-")) continue;
     const path = resolve(base, operand);
-    if (!existsSync(path)) continue;
+    if (!present(path)) continue;
     const checkout = checkoutOf(real(path));
     if (checkout !== undefined && checkout !== harveyOwnCheckout()) {
       return "semgrep was not started: a path it would read is inside a git repository, where semgrep runs git, and git runs commands that repository's own configuration names (GitLab #2422); Harvey runs semgrep only on a copy that holds no .git";

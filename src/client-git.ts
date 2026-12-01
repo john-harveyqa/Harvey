@@ -156,6 +156,15 @@ function operatorGit(): OperatorGit {
   return operator;
 }
 
+/**
+ * Why the git on PATH must not be trusted with OVERRIDES (it is older than 2.31, or did not read the override channel
+ * back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
+ * git is installed.
+ */
+export function overrideChannelRefusal(): string | undefined {
+  return operatorGit().refusal;
+}
+
 function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes: boolean): Record<string, string> {
   const env: Record<string, string> = {
     PATH: absolutePathEntries(process.env.PATH),

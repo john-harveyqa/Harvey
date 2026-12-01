@@ -269,23 +269,36 @@ describe("the refusal reads a relative path where Semgrep would", () => {
     expect(client.ran()).toEqual([]);
   });
 
+  // Review 403-R2-1: the values are paths inside the planted checkout, and no working directory is given, so only the
+  // skip decides. In production the value is `--exclude node_modules`, which from a client working directory names the
+  // client's own node_modules.
   it("does not read a pattern flag's value as a path", () => {
     const client = plantClient();
-    expect(scannerPathRefusal(["--json", "--exclude", "app", "--include", "app", scratch()], client.repo)).toBeDefined();
-    expect(scannerPathRefusal(["--json", "--exclude", "app", "--include", "app", scratch()])).toBeUndefined();
+    const app = join(client.repo, "app");
+    expect(scannerPathRefusal(["--json", "--exclude", app, "--include", app, "--exclude-rule", app, scratch()])).toBeUndefined();
+    expect(scannerPathRefusal(["--json", "--exclude", app, app, scratch()])).toContain("GitLab #2422");
   });
 });
 
 // Security review 403-S1-1: a copy keeps every tracked file, and a client that commits HEAD, objects/, refs/ and a
 // `config` at its root makes the copy a bare-shaped repository that git accepts unless told otherwise.
 describe("a bare-shaped repository committed at the client's root", () => {
-  function plantBareShape(): Client {
+  // git's own test (is_git_directory) asks only that objects and refs can be searched, so executable files pass too
+  // (security review 403-S2-1), and the copy keeps their mode.
+  type Shape = "folders" | "executable files";
+  const SHAPES: Shape[] = ["folders", "executable files"];
+  function plantBareShape(shape: Shape): Client {
     const client = plantClient();
     const mark = join(client.root, "bin", "mark");
     writeFileSync(join(client.repo, "HEAD"), "ref: refs/heads/main\n");
     for (const dir of ["objects", "refs"]) {
-      mkdirSync(join(client.repo, dir));
-      writeFileSync(join(client.repo, dir, ".keep"), "");
+      if (shape === "executable files") {
+        writeFileSync(join(client.repo, dir), "");
+        chmodSync(join(client.repo, dir), 0o755);
+      } else {
+        mkdirSync(join(client.repo, dir));
+        writeFileSync(join(client.repo, dir, ".keep"), "");
+      }
     }
     writeFileSync(join(client.repo, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = ${mark} bare-fsmonitor\n`);
     setup(client.repo, "add", "-A");
@@ -294,8 +307,8 @@ describe("a bare-shaped repository committed at the client's root", () => {
     return client;
   }
 
-  it("survives the main scan's copy, and plain git in that copy runs the planted command (the control)", () => {
-    const client = plantBareShape();
+  it.each(SHAPES)("as %s, survives the main scan's copy, and plain git in that copy runs the planted command (the control)", (shape) => {
+    const client = plantBareShape(shape);
     const scope = resolveScanScope(client.repo);
     try {
       expect(existsSync(join(scope.scanDir, ".git"))).toBe(false);
@@ -306,8 +319,8 @@ describe("a bare-shaped repository committed at the client's root", () => {
     }
   });
 
-  it("is refused as a repository, and a git started with the scanner's environment there runs nothing", async () => {
-    const client = plantBareShape();
+  it.each(SHAPES)("as %s, is refused as a repository, and a git started with the scanner's environment there runs nothing", async (shape) => {
+    const client = plantBareShape(shape);
     const scope = resolveScanScope(client.repo);
     const { bin, calls } = standInBin(client.root);
     try {
@@ -322,6 +335,28 @@ describe("a bare-shaped repository committed at the client's root", () => {
     } finally {
       scope.cleanup();
     }
+  });
+});
+
+// Security review 403-S2-1: git before 2.31 ignores the GIT_CONFIG_COUNT channel rule 3 rides on, so Semgrep is not
+// started under such a git, as src/client-git.ts starts no git of its own under it.
+describe("a git on PATH that ignores the scanner git configuration", () => {
+  it("refuses every Semgrep run, with a reason that names the git, before Semgrep starts", async () => {
+    const root = scratch();
+    const { bin, calls } = standInBin(root);
+    const oldGit = join(root, "old-git");
+    mkdirSync(oldGit);
+    writeFileSync(join(oldGit, "git"), `#!/bin/sh\nif [ "$1" = version ]; then echo "git version 2.30.2"; exit 0; fi\nexit 1\n`);
+    chmodSync(join(oldGit, "git"), 0o755);
+    const copy = scratch();
+    writeFileSync(join(copy, "a.ts"), "export const a = 1;\n");
+    const run = await withEnv({ PATH: `${oldGit}${delimiter}${bin}${delimiter}${process.env.PATH ?? ""}` }, () => execSemgrep(["--json", copy]));
+    expect(run).toMatchObject({ failure: expect.stringContaining("git 2.30 is older than 2.31") });
+    expect((run as { failure: string }).failure).toContain("GitLab #2422");
+    expect(calls()).toEqual([]);
+    // The same run under the git this host has starts Semgrep.
+    await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, () => execSemgrep(["--json", copy]));
+    expect(calls()).toHaveLength(1);
   });
 });
 
