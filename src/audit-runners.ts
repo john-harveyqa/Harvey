@@ -383,7 +383,7 @@ const OWN_NAME_SEARCH_LIMIT = 64 * 1024 * 1024;
 const CLIENT_FILE_LIMIT = 2 * 1024 * 1024;
 const citedPath = (location: string): string => location.replace(/:\d+(?::\d+)?$/, "");
 // The text of the target's file at `location` (target-relative), or undefined for a path outside the target, a file
-// over CLIENT_FILE_LIMIT, or one that cannot be read: a file that is not read holds nothing the row may keep.
+// over CLIENT_FILE_LIMIT, or one whose read fails: a file that is not read holds nothing the row may keep.
 function clientFileText(targetDir: string, location: string): string | undefined {
   const path = join(targetDir, location);
   const rel = relative(targetDir, path);
