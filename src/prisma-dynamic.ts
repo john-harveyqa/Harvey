@@ -295,6 +295,7 @@ function prismaOutcome(opts: {
       stack: "a Harvey-owned local Postgres container",
       sources: [layout.schemaPath, layout.migrationsDir].filter((s): s is string => Boolean(s)),
       revision: db.revision ?? null,
+      ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
       coverage,
       // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
       rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? [])],

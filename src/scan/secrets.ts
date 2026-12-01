@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
+import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
@@ -752,6 +753,20 @@ function runTruffleHogGitHistory(repoDir: string): { results: TruffleHogResult[]
   return runTruffleHogJson(["--no-update", "git", "--only-verified", "--json", `file://${repoDir}`]);
 }
 
+// GitLab #2421: TruffleHog's clone starts upload-pack inside the client's repository, which reads its configuration. On a
+// git whose upload-pack lazy-fetches (no CVE-2024-32465 fix), a partial clone's missing object is fetched through the
+// client's own remote, and a client `protocol.ext.allow` or `protocol.file.allow` with `remote.origin.uploadpack` runs
+// the program it names. MEASURED 2026-12-01 with git 2.30.2 built from source: both planted programs ran three times
+// each through `trufflehog git file://`. The pass is then not started; a missing git leaves the decision to TruffleHog.
+function historyLazyFetchRefusal(repoDir: string): string | undefined {
+  try {
+    return lazyFetchRefusal(repoDir);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 // Same disclosure contract as DEP-OSV-00/SEC-TH-GH-00: a visible not-assessed row, never a silent
 // skip. Covers all three TruffleHog passes (source/git-history/bundle) — if the binary itself is
 // missing, none of them can run, so one disclosure names the tool rather than three near-duplicate
@@ -848,7 +863,7 @@ export function gitleaksUnavailableFinding(reason: string): Finding {
 // so a cold engagement delivered as an archive/subdirectory had the git-history secret tier
 // silently unassessed — an unstated limitation that reads as a clean bill of health. Same
 // disclosure contract as DEP-OSV-00/M4-99/M5-00: a visible not-assessed row, never a silent skip.
-export function gitHistorySecretsUnavailableFinding(reason: string): Finding {
+export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliver the engagement as a full git checkout (not an archive/subdirectory export) and re-run the scan, or run `trufflehog git` directly against the client's repository."): Finding {
   return {
     id: "SEC-TH-GH-00",
     title: "Git-history secret scan (TruffleHog) did not run",
@@ -860,7 +875,7 @@ export function gitHistorySecretsUnavailableFinding(reason: string): Finding {
     status: "Open",
     evidence: `TruffleHog git-history pass did not run: ${reason}`,
     impact: "Git-history secret coverage for this engagement is incomplete for this pass — a disclosed coverage gap, not a finding of zero secrets committed to history.",
-    fix: "Deliver the engagement as a full git checkout (not an archive/subdirectory export) and re-run the scan, or run `trufflehog git` directly against the client's repository.",
+    fix,
     value: 1,
     ease: 3,
     safety: 5,
@@ -1012,9 +1027,14 @@ export function scanSecrets(
   } else if (historyRoot !== undefined && historyRoot.state !== "root") {
     findings.push(gitHistorySecretsUnavailableFinding("target directory is not a git repository root (an archive export or a subdirectory of a repo, not a full checkout)"));
   } else if (liveProviderVerification && !truffleHogFailure) {
-    const ghScan = runTruffleHogGitHistory(historyDir);
-    if (ghScan.failure) truffleHogFailure = ghScan.failure;
-    else findings.push(...parseTruffleHogFindings(ghScan.results, "git-history"));
+    const lazyFetch = historyLazyFetchRefusal(historyDir);
+    // Running `trufflehog git` by hand on the same git would run the client's program, so the row says what to change.
+    if (lazyFetch) findings.push(gitHistorySecretsUnavailableFinding(`${lazyFetch}; TruffleHog's clone was not started, so git history was not scanned`, "Re-run the scan on a machine whose git carries the CVE-2024-32465 fix (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later), or deliver a full clone rather than a partial one."));
+    else {
+      const ghScan = runTruffleHogGitHistory(historyDir);
+      if (ghScan.failure) truffleHogFailure = ghScan.failure;
+      else findings.push(...parseTruffleHogFindings(ghScan.results, "git-history"));
+    }
   }
 
   const glScan = runGitleaks(sourceDir);

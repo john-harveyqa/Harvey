@@ -1,24 +1,27 @@
 // GitLab #2348: the client git launcher, the call sites that run git in a client's checkout, and the discovery ratchet
 // that keeps every other git child out of one.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, extname, join, resolve } from "node:path";
+import { delimiter, dirname, extname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { checkoutClientCommit, cloneClientRepository, runClientGit, runClientGitAsync } from "./client-git.js";
+import { checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, runClientGit, runClientGitAsync } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
-import { createClient, deliverFix } from "./fix/transport.js";
+import { runGate } from "./fix/gate.js";
+import { createClient, deliverFix, openDraftPr, pushFixBranch } from "./fix/transport.js";
 import { withBaselineWorktree } from "./fix/verify-harness.js";
 import type { Finding } from "./findings.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { gitRefusalOf } from "./scan/git-probe.js";
 import { resolveScanScope } from "./scan/scan-scope.js";
 import type { VitalsReport } from "./hotspot-scan.js";
-import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
+import { buildScopeLedger } from "./pentest/scope-ledger.js";
+import { readTargetRevision } from "./pentest/live-standup.js";
+import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
 
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const LAUNCHER = "src/client-git.ts";
@@ -759,6 +762,382 @@ describe("Harvey's git call sites in a client checkout run nothing it names (Git
   });
 });
 
+// ---- The fix tier's live delivery (GitLab #2413) ---------------------------------------------------------------------
+// MEASURED before the change (git 2.54.0): `git push` from the client's checkout ran its pre-push hook and its
+// remote.origin.receivepack, and gh, started in the checkout, ran its core.fsmonitor through `git status` and saw the
+// parent's HARVEY_* variables. The remote here is a local bare repository reached through a stand-in for the operator's
+// ssh (from the operator's own configuration); the client's checkout names a marker for every command it could run.
+describe("the fix tier's live push and gh run nothing the client's checkout names (GitLab #2413)", () => {
+  const FIX_FINDING: Finding = { id: "F-2413", title: "t", severity: "Low", confidence: "Confirmed", category: "Maintainability", taxonomy: "M5 — Unused parameter", location: "src/a.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 1, safety: 1 };
+  interface PushClient { repo: string; remote: string; base: string; marker: string; operator: Record<string, string | undefined>; ran: () => string[] }
+  /** A plain push from the client's checkout, as main ran it before the change: the direction that shows a planted command is reachable. */
+  const plainPush = (client: PushClient): void => {
+    spawnSync("git", ["-C", client.repo, "push", "origin", "HEAD:refs/heads/plain"], { env: { ...SETUP_ENV(), ...client.operator } as NodeJS.ProcessEnv, stdio: "ignore" });
+  };
+
+  function pushClient(remoteUrl: (remote: string) => string, options: { insteadOf?: boolean; ssh?: boolean } = {}): PushClient {
+    const root = scratch();
+    const marker = join(root, "marker");
+    const bin = markerBin(root, marker);
+    const remote = join(root, "remote.git");
+    setup(root, "init", "-q", "--bare", remote);
+    const repo = join(root, "client");
+    mkdirSync(repo);
+    setup(repo, "init", "-q");
+    writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+    setup(repo, "add", "-A");
+    setup(repo, "commit", "-qm", "one");
+    const script = (name: string, body: string): string => {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(bin, name), 0o755);
+      return join(bin, name);
+    };
+    // The operator's ssh: runs the remote command locally, as sshd would, and says whether it saw a HARVEY_* variable.
+    const operatorSsh = script("operator-ssh", `for last; do :; done\necho "operator-ssh harvey=$(env | grep -c '^HARVEY_')" >> '${marker}'\nPATH="$(git --exec-path):$PATH" exec sh -c "$last"`);
+    const operatorCredential = script("operator-credential", `echo operator-credential >> '${marker}'\ncat > /dev/null\n[ "$1" = get ] && printf 'username=operator\\npassword=operator-secret\\n'\nexit 0`);
+    // Each client command records itself and then lets the push go on, so one plain run reaches as many as it can.
+    const clientSsh = script("client-ssh", `echo client-ssh >> '${marker}'\nexec '${operatorSsh}' "$@"`);
+    const receivePack = script("client-receivepack", `echo receivepack >> '${marker}'\nexec git receive-pack "$@"`);
+    const ext = script("client-ext", `echo ext >> '${marker}'\nexec git receive-pack '${remote}'`);
+    setup(repo, "config", "remote.origin.url", remoteUrl(remote));
+    for (const [key, value] of [
+      ["remote.origin.receivepack", receivePack],
+      ["credential.helper", `!${join(bin, "mark")} client-credential`],
+      ["core.fsmonitor", `${join(bin, "mark")} fsmonitor`],
+      ["hook.pp.event", "pre-push"],
+      ["hook.pp.command", `${join(bin, "mark")} hookcfg-pre-push`],
+      ...(options.ssh === false ? [] : [["core.sshCommand", clientSsh]]),
+      ...(options.insteadOf ? [["protocol.ext.allow", "always"], [`url.ext::${ext}.pushInsteadOf`, remoteUrl(remote)]] : []),
+    ] as const) setup(repo, "config", key, value);
+    hook(join(repo, ".git", "hooks"), "pre-push", marker);
+    const operatorConfig = join(root, "operator.gitconfig");
+    writeFileSync(operatorConfig, `[core]\n\tsshCommand = ${operatorSsh}\n[ssh]\n\tvariant = simple\n[credential]\n\thelper = !${operatorCredential}\n[http]\n\tsslVerify = false\n`);
+    writeFileSync(marker, "");
+    const operator = { HOME: root, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: operatorConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_SSH: undefined, GIT_SSH_COMMAND: undefined, GIT_SSH_VARIANT: undefined, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: undefined, SSH_ASKPASS: undefined, GH_REPO: undefined, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2413" };
+    return { repo, remote, base: setup(repo, "rev-parse", "HEAD").trim(), marker, operator, ran: () => readFileSync(marker, "utf8").split("\n").filter(Boolean) };
+  }
+  const sshUrl = (remote: string): string => `ssh://harvey.invalid${remote}`;
+
+  it("pushes the fix branch from Harvey's clone with the operator's ssh, and runs none of the client's hooks, transports or helpers", () => {
+    // Reachable without the change: the client's ssh, receive-pack and pre-push hook, or its push rewrite to ext::.
+    const reachable = pushClient(sshUrl);
+    plainPush(reachable);
+    expect(reachable.ran()).toEqual(expect.arrayContaining(["client-ssh", "receivepack", "hook-pre-push"]));
+    const rewritten = pushClient(sshUrl, { insteadOf: true });
+    plainPush(rewritten);
+    expect(rewritten.ran()).toEqual(expect.arrayContaining(["ext", "hook-pre-push"]));
+
+    const client = pushClient(sshUrl, { insteadOf: true });
+    const result = withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", client.base));
+    expect(result).toEqual({ pushed: true });
+    expect(setup(client.remote, "rev-parse", "refs/heads/harvey/fix/F-2413").trim()).toBe(client.base);
+    // Only the operator's own ssh ran, and it saw no HARVEY_* variable.
+    expect(client.ran()).toEqual(["operator-ssh harvey=0"]);
+    // Nothing was written into the client's repository: no local branch, no upstream, no remote-tracking ref.
+    expect(setup(client.repo, "for-each-ref", "--format=%(refname)").trim().split("\n")).toEqual(["refs/heads/main"]);
+    expect(spawnSync("git", ["-C", client.repo, "config", "--get-regexp", "^branch\\."], { env: SETUP_ENV(), encoding: "utf8" }).stdout).toBe("");
+  });
+
+  it("refuses a push URL that is not https or ssh before running anything, naming no URL", () => {
+    for (const url of [(remote: string) => remote, (remote: string) => `file://${remote}`, () => "ext::sh -c touch% /tmp/x", () => "http://127.0.0.1:1/acme/app.git", () => "-oProxyCommand=x:acme/app.git"]) {
+      const client = pushClient(url, { ssh: false });
+      const attempt = (): unknown => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", client.base));
+      expect(attempt).toThrow(/push URL is not an https or ssh URL/);
+      expect(client.ran()).toEqual([]);
+    }
+  });
+
+  // The credential helper runs only on an https push that the server challenges: a local server answers every request
+  // with 401, so git asks its helpers and the push fails, having shown whose helper it asked.
+  it("hands an https challenge to the operator's credential helper, never the client's", async () => {
+    const root = scratch();
+    const [key, cert, server] = [join(root, "key.pem"), join(root, "cert.pem"), join(root, "server.cjs")];
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=127.0.0.1", "-days", "1"], { stdio: "ignore" });
+    writeFileSync(server, `const fs = require("node:fs");\nrequire("node:https").createServer({ key: fs.readFileSync(process.argv[2]), cert: fs.readFileSync(process.argv[3]) }, (request, response) => { response.writeHead(401, { "WWW-Authenticate": 'Basic realm="harvey"' }); response.end(); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });\n`);
+    const child = spawn(process.execPath, [server, key, cert], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const port = await new Promise<string>((done, fail) => {
+        child.stdout.once("data", (chunk: Buffer) => done(chunk.toString().trim()));
+        child.once("exit", () => fail(new Error("the test https server exited")));
+      });
+      const httpsUrl = (): string => `https://127.0.0.1:${port}/acme/app.git`;
+      const reachable = pushClient(httpsUrl, { ssh: false });
+      plainPush(reachable);
+      expect(reachable.ran()).toContain("client-credential");
+
+      const client = pushClient(httpsUrl, { ssh: false });
+      expect(() => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", client.base))).toThrow();
+      expect(client.ran()).toContain("operator-credential");
+      expect(client.ran().filter((line) => line !== "operator-credential")).toEqual([]);
+    } finally {
+      child.kill();
+    }
+  });
+
+  it("starts gh outside the checkout, naming the repository with GH_REPO, with no HARVEY_* variable", () => {
+    const client = plantClient();
+    setup(client.repo, "remote", "add", "origin", "git@github.com:acme/app.git");
+    const bin = join(client.outside, "gh-bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "gh cwd=$(pwd) repo=$GH_REPO harvey=$(env | grep -c '^HARVEY_')" >> '${client.marker}'\ngit status --porcelain > /dev/null 2>&1\ncat > /dev/null\necho '{"url":"https://github.com/acme/app/pull/7","draft":true}'\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const path = `${bin}${delimiter}${process.env.PATH ?? ""}`;
+    // Reachable without the change: gh started in the checkout runs `git status` there, which runs its fsmonitor.
+    spawnSync(join(bin, "gh"), [], { cwd: client.repo, env: { ...SETUP_ENV(), PATH: path, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2413" }, input: "" });
+    expect(client.ran()).toContain("fsmonitor");
+    expect(client.ran()).toContain(`gh cwd=${client.repo} repo= harvey=1`);
+    writeFileSync(client.marker, "");
+
+    const opened = withEnv({ PATH: path, GH_REPO: undefined, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2413" }, () => openDraftPr(createClient({ targetDir: client.repo, dryRun: false }), { base: "main", head: "harvey/fix/F-2413", title: "t", body: "b" }));
+    expect(opened).toEqual({ opened: true, url: "https://github.com/acme/app/pull/7" });
+    expect(client.ran()).toEqual([`gh cwd=${parse(process.execPath).root} repo=github.com/acme/app harvey=0`]);
+  });
+
+  it("delivers a verified fix end to end through the default runner: push, then the draft pull request", () => {
+    const client = pushClient(sshUrl);
+    const bin = join(dirname(client.repo), "gh-bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "gh repo=$GH_REPO" >> '${client.marker}'\ncat > /dev/null\necho '{"url":"https://github.com/acme/app/pull/8","draft":true}'\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const delivered = withEnv({ ...client.operator, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, GH_REPO: "github.com/acme/app" }, () => deliverFix(createClient({ targetDir: client.repo, dryRun: false }), {
+      finding: FIX_FINDING,
+      plan: { findingId: "F-2413", severity: "Low", category: "Maintainability", mode: "auto", detectorId: "M5 — Unused parameter", approach: "a", blastRadius: { files: ["a.ts"], createdFiles: [], symbols: [], callers: [], behaviorPreserving: true, estimatedChangedLines: 1 }, verifyCommands: [], testPlan: "", tier: "cheap", risks: [] },
+      evidence: { findingId: "F-2413", worktreeCommit: "w", baselineCommit: client.base, detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, clientChecks: [], green: true, attempts: 1 },
+      operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"],
+    }));
+    expect(delivered.outcome).toBe("pr-opened");
+    expect(delivered.prUrl).toBe("https://github.com/acme/app/pull/8");
+    expect(client.ran()).toEqual(["operator-ssh harvey=0", "gh repo=github.com/acme/app"]);
+  });
+});
+
+// ---- A partial clone (GitLab #2420, #2421) ---------------------------------------------------------------------------
+describe("a partial-clone client checkout", () => {
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  /** A stand-in for a git that reports `version`; `lazy` lets its upload-pack lazy-fetch, as one without the CVE-2024-32465 fix does. */
+  const versionedGit = (root: string, version: string, lazy: boolean): string => {
+    const dir = join(root, `git-${version}-${lazy ? "lazy" : "fixed"}`);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "git"), `#!/bin/sh\nif [ "$1" = version ]; then echo "git version ${version}"; exit 0; fi\n${lazy ? "GIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH\n" : ""}exec '${realGit}' "$@"\n`);
+    chmodSync(join(dir, "git"), 0o755);
+    return dir;
+  };
+  /** A blob:none partial clone of a one-file origin, with a tag at an object it lacks (upload-pack peels it, and lazy-fetches). */
+  function partialClone(transport: "ext" | "file"): Client {
+    const root = scratch();
+    const marker = join(root, "marker");
+    const bin = markerBin(root, marker);
+    const origin = join(root, "origin");
+    mkdirSync(origin);
+    setup(origin, "init", "-q");
+    setup(origin, "config", "uploadpack.allowFilter", "true");
+    writeFileSync(join(origin, "a.ts"), "export const a = 1;\n");
+    setup(origin, "add", "-A");
+    setup(origin, "commit", "-qm", "one");
+    const repo = join(root, "client");
+    setup(root, "clone", "-q", "--filter=blob:none", `file://${origin}`, repo);
+    const tag = join(root, "tag.txt");
+    writeFileSync(tag, `object ${"1".repeat(40)}\ntype tag\ntag evil\ntagger t <t@example.invalid> 0 +0000\n\nevil\n`);
+    setup(repo, "update-ref", "refs/tags/evil", setup(repo, "hash-object", "-t", "tag", "--literally", "-w", tag).trim());
+    writeFileSync(join(bin, "ext"), `#!/bin/sh\necho ext >> '${marker}'\nexit 1\n`);
+    chmodSync(join(bin, "ext"), 0o755);
+    // A client's own setting for one protocol outranks Harvey's protocol.allow=never, which is only the default.
+    if (transport === "ext") {
+      setup(repo, "config", "protocol.ext.allow", "always");
+      setup(repo, "config", "remote.origin.url", `ext::${join(bin, "ext")}`);
+    } else {
+      setup(repo, "config", "protocol.file.allow", "always");
+      setup(repo, "config", "remote.origin.uploadpack", join(bin, "uploadpack"));
+    }
+    writeFileSync(marker, "");
+    return { repo, marker, bin, outside: root, ran: () => readFileSync(marker, "utf8").split("\n").filter(Boolean) };
+  }
+
+  // GitLab #2421. MEASURED 2026-12-01 on git 2.54.0 with this stand-in before the change: both transports ran through
+  // cloneClientRepository and checkoutClientCommit.
+  it("is not cloned with a git whose upload-pack would lazy-fetch, so neither of the client's own transports runs", async () => {
+    for (const transport of ["ext", "file"] as const) {
+      const live = partialClone(transport);
+      const lazyGit = versionedGit(live.outside, "2.39.3", true);
+      spawnSync("git", ["clone", "-q", "--no-checkout", "--", live.repo, join(live.outside, "plain")], { env: { ...SETUP_ENV(), PATH: `${lazyGit}${delimiter}${process.env.PATH ?? ""}` }, stdio: "ignore" });
+      expect(live.ran(), `${transport}: the client's transport runs without the refusal`).toContain(transport === "ext" ? "ext" : "uploadpack");
+
+      for (const mode of ["clone", "fix"] as const) {
+        const client = partialClone(transport);
+        const path = `${versionedGit(client.outside, "2.39.3", true)}${delimiter}${process.env.PATH ?? ""}`;
+        const started = withEnv({ PATH: path }, (): Promise<void> => {
+          try {
+            if (mode === "fix") return checkoutClientCommit(client.repo, join(client.outside, "clone"), "HEAD");
+            cloneClientRepository(client.repo, join(client.outside, "clone"));
+            return Promise.resolve();
+          } catch (error) {
+            return Promise.reject(error);
+          }
+        });
+        await expect(started, `${transport} ${mode}`).rejects.toThrow(/partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) predates the fix for CVE-2024-32465/);
+        expect(client.ran(), `${transport} ${mode}`).toEqual([]);
+        expect(existsSync(join(client.outside, "clone")), `${transport} ${mode}`).toBe(false);
+      }
+    }
+  });
+
+  // GitLab #2421 criterion 2: the refusal is disclosed, not thrown past the caller. Vitals reads the target as a directory
+  // and says why no revision was bound; the fix tier reports the fix as not assessed. Neither names a machine-local path.
+  it("is reported as not assessed with its reason: in the M3 export and availability row, and by the fix tier", async () => {
+    const client = partialClone("ext");
+    const path = `${versionedGit(client.outside, "2.39.3", true)}${delimiter}${process.env.PATH ?? ""}`;
+    const prepared = withEnv({ PATH: path }, () => prepareVitalsRun({ targetDir: client.repo, toolVersion: "0.2.0", cacheRoot: join(client.outside, "cache") }));
+    const report = { file_health: { "a.ts": 9 } };
+    let unbound: string | undefined;
+    let row: string;
+    try {
+      unbound = buildRawVitalsExport(JSON.stringify(report), prepared.binding, ["vitals"]).unboundReason;
+      row = vitalsAvailabilityFinding(vitalsAvailability(report as unknown as VitalsReport, prepared.binding)).evidence;
+    } finally {
+      prepared.cleanup();
+    }
+    const baseline = setup(client.repo, "rev-parse", "HEAD").trim();
+    // The whole asynchronous run sees the stand-in git: its clone starts after the first await.
+    const savedPath = process.env.PATH;
+    process.env.PATH = path;
+    let execution: Awaited<ReturnType<typeof executeFixDiff>>;
+    try {
+      execution = await executeFixDiff("F-2421", "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n", {
+        targetDir: client.repo,
+        baselineCommit: baseline,
+        allowlist: ["**"],
+        detectorAfter: () => ({ detectorId: "fixture", fired: false, output: "" }),
+      });
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    const refusal = /the client's repository is a partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) predates the fix for CVE-2024-32465/;
+    expect(unbound).toMatch(/^git refused to read the target, so no source revision was bound/);
+    expect(unbound).toMatch(refusal);
+    expect(row!).toMatch(refusal);
+    expect(execution.outcome).toBe("aborted");
+    expect(execution.abortReason).toMatch(/^not assessed: the baseline checkout did not complete/);
+    expect(execution.abortReason).toMatch(refusal);
+    for (const text of [unbound!, row!, execution.abortReason!]) expect(text).not.toContain(client.outside);
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("judges the lazy-fetch fix by each maintenance line's first fixed release", () => {
+    const client = partialClone("ext");
+    for (const [version, refused] of [["2.31.0", true], ["2.38.5", true], ["2.39.3", true], ["2.39.4", false], ["2.40.1", true], ["2.40.2", false], ["2.43.3", true], ["2.43.4", false], ["2.44.0", true], ["2.44.1", false], ["2.45.0", true], ["2.45.1", false], ["2.46.0", false], ["2.54.0", false]] as const) {
+      const path = `${versionedGit(client.outside, version, false)}${delimiter}${process.env.PATH ?? ""}`;
+      expect(withEnv({ PATH: path }, () => lazyFetchRefusal(client.repo)) !== undefined, version).toBe(refused);
+    }
+    // A repository with no promisor remote is cloned with any git the launcher accepts.
+    const plainRepo = plantClient();
+    expect(withEnv({ PATH: `${versionedGit(client.outside, "2.31.1", false)}${delimiter}${process.env.PATH ?? ""}` }, () => lazyFetchRefusal(plainRepo.repo))).toBeUndefined();
+  });
+
+  // GitLab #2420. MEASURED 2026-12-01 (git 2.54.0) before the change: checkoutClientCommit resolved with an empty work tree.
+  it("is not checked out at a commit whose files it never fetched, and the fix tier reports that as not assessed", async () => {
+    const root = scratch();
+    const origin = join(root, "origin");
+    mkdirSync(origin);
+    setup(origin, "init", "-q");
+    setup(origin, "config", "uploadpack.allowFilter", "true");
+    for (const name of ["a", "b"]) writeFileSync(join(origin, `${name}.ts`), `export const ${name} = 1;\n`);
+    setup(origin, "add", "-A");
+    setup(origin, "commit", "-qm", "one");
+    const partial = join(root, "partial");
+    setup(root, "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${origin}`, partial);
+    await expect(checkoutClientCommit(partial, join(root, "dest"), "HEAD")).rejects.toThrow(/^client-git: 2 object\(s\) of the commit's tree are not in the client's repository, which is a partial clone/);
+
+    const execution = await executeFixDiff("F-2420", "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n", {
+      targetDir: partial,
+      baselineCommit: setup(partial, "rev-parse", "HEAD").trim(),
+      allowlist: ["**"],
+      detectorAfter: () => ({ detectorId: "fixture", fired: false, output: "" }),
+    });
+    expect(execution.outcome).toBe("aborted");
+    expect(execution.abortReason).toMatch(/^not assessed: the baseline checkout did not complete, so the diff was never applied or verified \(2 object\(s\) of the commit's tree are not in the client's repository, which is a partial clone/);
+    expect(execution.abortReason).not.toContain(root);
+    expect(execution.detectorAfter).toBeUndefined();
+
+    // A partial clone that holds every file of the commit (it checked that commit out) is checked out whole.
+    const fetched = join(root, "fetched");
+    setup(root, "clone", "-q", "--filter=blob:none", `file://${origin}`, fetched);
+    await checkoutClientCommit(fetched, join(root, "whole"), "HEAD");
+    expect(readFileSync(join(root, "whole", "b.ts"), "utf8")).toBe("export const b = 1;\n");
+  });
+});
+
+// ---- A refusal is reported as a refusal (GitLab #2418) ---------------------------------------------------------------
+// MEASURED 2026-12-01 on main 3fe12fd82 (git 2.54.0): for both causes below, prepareVitalsRun bound no revision and the
+// M3 export said "the target is not a git checkout", the fix gate's commit read "unknown (target is not a git checkout)"
+// and the stand-up recorded no revision and no reason.
+describe("Vitals, the fix gate and the stand-up report a git refusal as one (GitLab #2418)", () => {
+  const REFUSALS = {
+    "core.worktree": { reason: /core\.worktree moves git's working tree outside the checkout/, arrange: (repo: string, root: string) => { mkdirSync(join(root, "sibling")); setup(repo, "config", "core.worktree", join(root, "sibling")); return {}; } },
+    "dubious ownership": { reason: /dubious ownership/, arrange: () => ({ GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }) },
+  } as const;
+  const twoFiles = (): { root: string; repo: string } => {
+    const root = scratch();
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    setup(repo, "init", "-q");
+    for (const name of ["a", "b"]) writeFileSync(join(repo, `${name}.ts`), `export const ${name} = 1;\n`);
+    setup(repo, "add", "-A");
+    setup(repo, "commit", "-qm", "one");
+    return { root, repo };
+  };
+  const REPORT = { file_health: { "a.ts": 9 } };
+
+  it.each(Object.entries(REFUSALS))("%s: the M3 export, the M3-AVAILABILITY-00 row, the gate's commit and the stand-up's scope name the refusal", async (_cause, { reason, arrange }) => {
+    const { root, repo } = twoFiles();
+    const env = arrange(repo, root);
+    const prepared = withEnv(env, () => prepareVitalsRun({ targetDir: repo, toolVersion: "0.2.0", cacheRoot: join(root, "cache") }));
+    let unbound: string | undefined;
+    let row: string;
+    try {
+      unbound = buildRawVitalsExport(JSON.stringify(REPORT), prepared.binding, ["vitals"]).unboundReason;
+      row = vitalsAvailabilityFinding(vitalsAvailability(REPORT as unknown as VitalsReport, prepared.binding)).evidence;
+    } finally {
+      prepared.cleanup();
+    }
+    expect(unbound).toMatch(/^git refused to read the target, so no source revision was bound and its files were read as a directory without git history: /);
+    expect(unbound).toMatch(reason);
+    expect(row).toMatch(/Source revision: git refused to read the target/);
+    expect(row).toMatch(reason);
+    const commit = (await withEnv(env, () => runGate([], repo, { sources: [] }))).commit;
+    expect(commit).toMatch(/^unknown \(git refused to read the target: /);
+    expect(commit).toMatch(reason);
+    const standUp = withEnv(env, () => readTargetRevision(repo));
+    expect(standUp.revision).toBeUndefined();
+    expect(standUp.revisionRefusal).toMatch(reason);
+    const scope = buildScopeLedger({ targetDir: "(target)", stack: "a stack", sources: [], revision: null, ...standUp, coverage: "full", rows: [] }).finding.evidence;
+    expect(scope).toMatch(/commit: {5}not recorded \(git refused to read the target: /);
+    for (const text of [unbound!, row!, commit, scope]) {
+      expect(text).not.toContain("not a git checkout");
+      expect(text).not.toContain(root);
+    }
+  });
+
+  it("still reads a directory that is no repository, or a host with no git, as not a git checkout", async () => {
+    const root = scratch();
+    const plainDir = join(root, "plain");
+    mkdirSync(plainDir);
+    writeFileSync(join(plainDir, "a.ts"), "export const a = 1;\n");
+    const noGit = join(root, "no-git-bin");
+    mkdirSync(noGit);
+    for (const env of [{}, { PATH: noGit }]) {
+      const prepared = withEnv(env, () => prepareVitalsRun({ targetDir: plainDir, toolVersion: "0.2.0", cacheRoot: join(root, "cache") }));
+      try {
+        expect(prepared.binding.gitRefusal).toBeUndefined();
+        expect(buildRawVitalsExport(JSON.stringify(REPORT), prepared.binding, ["vitals"]).unboundReason).toBe("the target is not a git checkout, so no source revision exists to bind to");
+      } finally {
+        prepared.cleanup();
+      }
+      expect((await withEnv(env, () => runGate([], plainDir, { sources: [] }))).commit).toBe("unknown (target is not a git checkout)");
+      expect(withEnv(env, () => readTargetRevision(plainDir))).toEqual({});
+    }
+  });
+});
+
 // ---- The discovery ratchet ------------------------------------------------------------------------------------------
 // Every first-party code file is read: TypeScript and JavaScript under every tracked root (tests and fixture folders
 // excluded: they build their own repositories on purpose), and as text, shell scripts, CI YAML and Python files. Not
@@ -826,7 +1205,7 @@ const REVIEWED_CODE: Review = {
   "src/environment-dependency-census-discovery.ts#git": { count: 1, reason: HARVEY_REPO },
   "src/fix/materialize-calibration.ts#git": { count: 1, reason: `${HARVEY_FIXTURE}: the standalone calibration repository` },
   "src/fix/transport.ts#gitCommonDir": { count: 1, reason: `${VIA_LAUNCHER} (rev-parse --git-common-dir)` },
-  "src/fix/transport.ts#pushFixBranch": { count: 2, reason: "the client's checkout, not yet isolated: the opt-in live delivery's `git branch` and push read the client's hook, remote, credential and ssh configuration with the operator's environment, GitLab #2413 (the default dry run runs neither)" },
+  "src/fix/transport.ts#pushFixBranch": { count: 1, reason: "the client's checkout, handed to this file's default runner, which pushes through src/client-git.ts pushClientCommit: from a clone Harvey makes, over https or ssh only, with the operator's credentials and none of the client's configuration (GitLab #2413)" },
   "src/guard-mutation-shards.ts#executeShard": { count: 3, reason: `${HARVEY_REPO}: a shared clone of Harvey's own checkout, hooksPath /dev/null` },
   "src/guard-mutation-shards.ts#runGuardMutationShards": { count: 2, reason: HARVEY_REPO },
   "src/heavy-test-plan.mjs#main": { count: 3, reason: HARVEY_REPO },

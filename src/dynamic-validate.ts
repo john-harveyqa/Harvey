@@ -404,6 +404,9 @@ export interface StandUpResult {
   // #875 — the target checkout's commit, so the scope disclosure names WHICH schema was replayed.
   // Absent ⇒ the disclosure says the revision was not captured, never that it does not matter.
   revision?: string;
+  // GitLab #2418: git's or the launcher's reason, when git refused to read the target rather than answering that it is
+  // not a repository. The scope statement names it instead of "not a git checkout".
+  revisionRefusal?: string;
   // #1743 — facts about the stand-up itself that the scope statement must state (e.g. an extension
   // Harvey enabled to mirror the hosted default), so a verdict is read against the stack as built.
   reconstructionNotes?: string[];
@@ -569,6 +572,7 @@ function probeOneProject(opts: {
     stack: "a Harvey-owned local Supabase stack (`supabase start`)",
     sources: [...plan.migrationDirs, ...plan.schemaFiles],
     revision: db.revision ?? null,
+    ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
     coverage,
     rows: [...reconcileIdentityRowsWithDoors(db.scopeRows ?? [], pt.findings), ...(pt.scopeRows ?? [])], // #1833: a door's own outcome overrides the seed-time "probed"
     standUpNotes: db.reconstructionNotes,
