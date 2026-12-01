@@ -12,8 +12,8 @@
 // valid but EMPTY envelope on stdout with a non-zero exit — which is the case the old predicate
 // accepted, because its only test was "is stdout non-empty".
 
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,12 +57,14 @@ function shim(script: string): string {
   return dir;
 }
 
-function run(shimDir: string): Promise<{ code: number | null; out: string }> {
+function run(shimDir: string, dir = corpus, cwd?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
+    const args = [CLI, "--dir", dir, "--osv-report", osvReport, "--lockfile-tree", lockTree];
+    // From another working directory, tsx is started by path: pnpm would look for this workspace from there.
     const child = spawn(
-      "pnpm",
-      ["exec", "tsx", CLI, "--dir", corpus, "--osv-report", osvReport, "--lockfile-tree", lockTree],
-      { env: { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` } },
+      cwd ? join(process.cwd(), "node_modules", ".bin", "tsx") : "pnpm",
+      cwd ? args : ["exec", "tsx", ...args],
+      { env: { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}`, ...extraEnv }, ...(cwd ? { cwd } : {}) },
     );
     let out = "";
     // setEncoding, never `out += <Buffer>.toString()` (#1759): string-concatenating a per-chunk
@@ -106,6 +108,43 @@ describe("the SecBench gate refuses to score a semgrep run that did not complete
       expect(out).toContain("SecBench.js recall");
       expect(out).toContain(`${SECBENCH_CLASSES.length} classes`);
       expect(code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+
+  // GitLab #2422 (defect review 403-R1-1): the documented invocation names the checkout relatively (`--dir SecBench.js`).
+  // Semgrep's own git ran in it, and the refusal let a relative path through while refusing the absolute one. The gate
+  // now scans a .git-less copy, whatever the spelling, and the checkout's configured command runs nowhere.
+  it("scans a copy of a benchmark checkout named by a relative path, running nothing its git configuration names", async () => {
+    const checkout = join(root, "SecBench.js");
+    cpSync(corpus, checkout, { recursive: true });
+    const marker = join(root, "secbench-marker");
+    writeFileSync(marker, "");
+    const env = { PATH: process.env.PATH, HOME: tmpdir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: checkout, env, stdio: "ignore" });
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "corpus");
+    git("config", "core.fsmonitor", `echo fsmonitor >> '${marker}'; false`);
+    const log = join(root, "secbench-semgrep.log");
+    // COMPLETED, plus what real Semgrep does with a folder target: git ls-files in the repository it sits in.
+    const dir = shim(`#!/bin/bash
+if [ "$1" = "--version" ]; then echo "1.164.0"; exit 0; fi
+for target in "$@"; do :; done
+echo "$@" >> '${log}'
+git -C "$target" ls-files > /dev/null 2>&1
+echo '{"version":"1.164.0","results":[],"errors":[],"paths":{"scanned":[],"skipped":[]}}'
+exit 0
+`);
+    try {
+      const { code, out } = await run(dir, "SecBench.js", root);
+      expect(out).not.toContain("SCAN DID NOT RUN");
+      expect(code, out).toBe(0);
+      const argv = readFileSync(log, "utf8");
+      for (const cls of SECBENCH_CLASSES) expect(argv).toContain(`/${cls}`);
+      expect(argv).not.toContain(checkout);
+      expect(readFileSync(marker, "utf8")).toBe("");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

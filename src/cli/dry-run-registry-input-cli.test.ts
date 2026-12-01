@@ -219,7 +219,9 @@ async function runCli(repo: string, targetDir: string, registryDir: string | und
   // IMPORTED marks where module loading and main's synchronous start end (#1395's attribution).
   writeFileSync(bootstrap, `import { pathToFileURL } from "node:url";\nawait new Promise((done) => process.stdout.write(${JSON.stringify(READY)}, done));\nprocess.argv[1] = ${JSON.stringify(cli)};\ntry { await import(pathToFileURL(process.argv[1]).href); process.stderr.write(${JSON.stringify(IMPORTED)}); } catch (error) { console.error(error); process.exitCode = 98; }\n`);
   const args = ["--import", "tsx", bootstrap, "--target", targetDir, ...(registryDir ? ["--semgrep-registry-dir", registryDir] : []), "--out", outDir];
-  const result = await runChild(args, canonicalRepo, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_TOOL_LOG: log, FAKE_CURL_MODE: curlMode, FAKE_CURL_BODY: "rules:\n  - id: endpoint-b\n    message: b\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n" }, { startupMs: 15_000, workMs: 8_000, cpuProgress: true });
+  // GitLab #2422: Semgrep and TruffleHog children get a built environment, so the stand-ins' own variables reach them
+  // through the operator's passthrough list, as any variable an operator wants a scanner to see does.
+  const result = await runChild(args, canonicalRepo, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_CLIENT_ENV_PASSTHROUGH: "FAKE_TOOL_LOG,FAKE_CURL_MODE,FAKE_CURL_BODY", FAKE_TOOL_LOG: log, FAKE_CURL_MODE: curlMode, FAKE_CURL_BODY: "rules:\n  - id: endpoint-b\n    message: b\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n" }, { startupMs: 15_000, workMs: 8_000, cpuProgress: true });
   if (result.readyAfterMs === null || result.timeoutPhase !== null || result.signal !== null || (result.code !== 0 && result.code !== 1)) {
     throw new Error(`dry-run CLI did not complete its shipping bootstrap: ${JSON.stringify(result)}`);
   }

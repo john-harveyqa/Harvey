@@ -36,6 +36,7 @@ import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { gitRefusalSummary, gitRepoRootStatus } from "./git-probe.js";
 import { relativizeScanScope } from "./scan-scope.js";
+import { scannerChildEnv } from "./scanner-root.js";
 import { downgradesAsNonShipping, frameworkNotEstablished, isNonShippingPath, shippingDespitePath, type RouteTreeFramework } from "./shipping-path.js";
 import { SourceBindings } from "./source-bindings.js";
 
@@ -729,8 +730,11 @@ function classifyTruffleHogRun(r: {
   }
 }
 
+// GitLab #2422: the git pass clones the client's repository, and the clone's upload-pack runs inside it, so TruffleHog
+// and every git it starts get a built environment with no HARVEY_* or engagement variable; the operator's proxy settings
+// are kept for its verification requests.
 function runTruffleHogJson(args: string[]): { results: TruffleHogResult[]; failure?: string } {
-  return classifyTruffleHogRun(spawnSync("trufflehog", args, { encoding: "utf8", maxBuffer: 1024 * 1024 * 64 }));
+  return classifyTruffleHogRun(spawnSync("trufflehog", args, { encoding: "utf8", env: scannerChildEnv({ network: true, git: false }), maxBuffer: 1024 * 1024 * 64 }));
 }
 
 function runTruffleHogFilesystem(dir: string): { results: TruffleHogResult[]; failure?: string } {

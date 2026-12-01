@@ -16,10 +16,11 @@
 
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import type { OsvScanResult } from "../scan/dependencies.js";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { recordMeasured } from "../ci-liveness.js";
 import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { execSemgrep } from "../scan/semgrep.js";
@@ -98,9 +99,17 @@ function semgrepOrDie(args: string[], what: string, maxBufferMb: number): Semgre
   }
 }
 
+// GitLab #2422: Semgrep refuses a path inside a git repository other than Harvey's own, and a SecBench.js checkout is
+// one. The classes are scanned from a copy that holds no .git, as the main scan scans resolveScanScope's copy; the copy
+// keeps <class>/<entry>/, so the hit keys read below are unchanged.
 function runSemgrepOverClasses(root: string): SemgrepJson {
   const customRules = new URL("../scan/rules/semgrep/", import.meta.url).pathname;
-  const classDirs = SECBENCH_CLASSES.map((c) => `${root}/${c}`).filter(existsSync);
+  const copy = mkdtempSync(join(tmpdir(), "harvey-secbench-"));
+  process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
+  const classDirs = SECBENCH_CLASSES.filter((c) => existsSync(join(root, c))).map((c) => {
+    cpSync(join(root, c), join(copy, c), { recursive: true, filter: (source) => basename(source) !== ".git" });
+    return join(copy, c);
+  });
   const args = [
     "--config", "p/typescript", "--config", "p/react", "--config", "p/nextjs",
     "--config", "p/owasp-top-ten", "--config", "p/secrets", "--config", "p/security-audit",
