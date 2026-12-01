@@ -1856,7 +1856,7 @@ describe("quality-scan CLI — the M4 measure does not depend on the operator's 
 // holding the made-up line below gave M4-01 quoting it, and it printed in the rendered report and the SARIF. Operator
 // ruling 2026-11-29 on !383: code clones keep a preview with credential-named literals blanked; other formats quote no text.
 describe("quality-scan CLI — clone evidence carries no credential from a cloned configuration file (#2330)", () => {
-  it("quotes no text from data, markup and TypeScript clones, and blanks credential-named literals in a Python clone", async () => {
+  it("quotes no text from data and markup clones, and blanks credential-named literals in a TypeScript and a Python clone", async () => {
     const MARKER = "FAKEMARKERpw0x7Q9z";
     const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2330-"));
     dirs.push(repo);
@@ -1875,18 +1875,54 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
     const code = ['export const signingKey = "MKCODEKEY";', ...rows.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
     write(repo, "src/a.ts", `${code}\n`);
     write(repo, "src/b.ts", `${code}\n`);
-    // Python: a code format a finding still quotes. TypeScript above is not one since ruling 5 on GitLab #2330.
-    const python = ['signing_key = "MKCODEPY"', ...rows.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
+    // Python: a code format a finding quotes from the copied text. TypeScript above is quoted only from its two files
+    // (ruling 5 on GitLab #2330, then GitLab #2400), which this CLI reads inside the target.
+    const python =['signing_key = "MKCODEPY"', ...rows.map((i) => `neighbour_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
     write(repo, "lib/a.py", `${python}\n`);
     write(repo, "lib/b.py", `${python}\n`);
     const findings = await runCli(repo, ["--timeout", "60"]);
     const clone = (prefix: string) => findings.find((f) => f.title.startsWith(`Duplicated code: ${prefix}`));
     for (const prefix of ["config/", "web/", "keyless/"]) expect(clone(prefix)?.evidence).toMatch(/^The cloned text is not quoted for this kind of file \(format: (yaml|markup|properties)\)\./);
-    expect(clone("src/")?.evidence).toMatch(/^The cloned text is not quoted \(format: typescript\): this is JavaScript-family source code, in which a `\/` starts either a division or a regular expression, and this report has no sure way to tell strings from code in it, so this finding identifies the clone by its two files and line ranges instead: the copies match over \d+ lines \(\d+ tokens\)\.$/);
+    expect(clone("src/")?.evidence).toMatch(/^export const signingKey = \[REDACTED\]; \/ export const neighbour0 = compute\(0, "neighbour_0"\);/);
     expect(clone("lib/")?.evidence).toMatch(/^signing_key = \[REDACTED\] \/ neighbour_0 = compute\(0, "neighbour_0"\)/);
     const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
     for (const document of documents) {
       for (const value of [MARKER, "MKPHRASE", "MKADD", "MKKEYLESS9", "MKCODEKEY", "MKCODEPY", "setting_7", "other.7", "neighbour30"]) expect(document).not.toContain(value);
+    }
+  }, 120_000);
+
+  // GitLab #2400: the copied text alone does not show the name that owns a value. MEASURED on main 91d4a6aa7 through
+  // jscpdToFindings: a clone that starts inside the body of a credential-named Python function printed the value it
+  // returns, and a TypeScript clone was not quoted at all. The CLI now reads each clone's two files inside the target.
+  it("hides a value whose owning name is above the copy, in either file, and keeps the preview (#2400)", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2400-"));
+    dirs.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "m4-2400", private: true }));
+    write(repo, "src/index.ts", "export function main(): number {\n  return 1;\n}\n");
+    const rows = Array.from({ length: 40 }, (_, i) => i);
+    const script = (name: string, stage: string): string => [`export function ${name}(): string {`, `  log(${stage});`, '  return "MKABOVETS";', "}", ...rows.map((i) => `export const fn${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    // The credential's name is in the first file of one pair and the second of the other, whichever jscpd reads first.
+    write(repo, "one/a/store.ts", `${script("getSigningKey", "stageA")}\n`);
+    write(repo, "one/b/store.ts", `${script("getLabel", "stageB")}\n`);
+    const python = (name: string, stage: string): string => [`def ${name}():`, `    log(${stage})`, '    return "MKABOVEPY"', "", ...rows.map((i) => `py_${i} = compute(${i}, "neighbour_${i}")`)].join("\n");
+    write(repo, "two/a/store.py", `${python("get_label", "stage_a")}\n`);
+    write(repo, "two/b/store.py", `${python("get_signing_key", "stage_b")}\n`);
+    // The same Python pair under ordinary names: nothing owns the value, and it is quoted as written.
+    const plain = (name: string, stage: string): string => python(name, stage).replace("MKABOVEPY", "MKPLAINPY").replaceAll("py_", "plain_");
+    write(repo, "three/a/store.py", `${plain("get_label", "stage_a")}\n`);
+    write(repo, "three/b/store.py", `${plain("get_title", "stage_b")}\n`);
+    const findings = await runCli(repo, ["--timeout", "60"]);
+    const clone = (folder: string) => findings.find((f) => f.title.startsWith("Duplicated code") && f.location.startsWith(`${folder}/`));
+    const note = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential (statements are read whole from the two files, so the name can be outside the quoted lines or in the other copy).)";
+    expect(clone("one")?.evidence).toMatch(/^\); \/ {3}return \[REDACTED\]; \/ \} \/ export const fn0 = compute\(0, "neighbour_0"\);/);
+    expect(clone("one")?.evidence.endsWith(note)).toBe(true);
+    expect(clone("two")?.evidence).toMatch(/^\) \/ {5}return \[REDACTED\] \/ {2}\/ py_0 = compute\(0, "neighbour_0"\)/);
+    expect(clone("two")?.evidence.endsWith(note)).toBe(true);
+    expect(clone("three")?.evidence).toMatch(/^\) \/ {5}return "MKPLAINPY" \/ {2}\/ plain_0 = compute\(0, "neighbour_0"\)/);
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+    for (const document of documents) {
+      for (const value of ["MKABOVETS", "MKABOVEPY"]) expect(document).not.toContain(value);
+      expect(document).toContain("statements are read whole from the two files");
     }
   }, 120_000);
 });

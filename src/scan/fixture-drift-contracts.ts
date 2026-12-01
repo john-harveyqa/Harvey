@@ -43,7 +43,8 @@ function isStr(v: unknown): boolean {
 
 // jscpd 4.2.5 `--reporters json` → jscpdToFindings / duplicationSummary (src/quality-scan.ts).
 // Reads: statistics.total.{lines,duplicatedLines,percentage}; each duplicate's
-// format/lines/tokens/fragment and firstFile/secondFile {name,start,end}.
+// format/lines/tokens/fragment and firstFile/secondFile {name,start,end}, and, since GitLab #2400, each
+// side's startLoc.{line,column}: the clone quote (src/clone-evidence.ts) places each copy in its file by them.
 export function checkJscpdContract(report: JscpdReport): string[] {
   const v: string[] = [];
   const total = report.statistics?.total;
@@ -64,6 +65,8 @@ export function checkJscpdContract(report: JscpdReport): string[] {
       const f = d[side];
       if (!f || !isStr(f.name) || !isNum(f.start) || !isNum(f.end)) {
         v.push(`${where}.${side} is missing name(string)/start(number)/end(number) — the location string reads all three`);
+      } else if (!isNum(f.startLoc?.line) || !isNum(f.startLoc?.column)) {
+        v.push(`${where}.${side}.startLoc is missing line(number)/column(number) — the clone quote places each copy in its file by them, and without them judges the copied text alone (no JavaScript-family clone is then quoted)`);
       }
     }
   }

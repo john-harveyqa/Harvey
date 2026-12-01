@@ -3,7 +3,7 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
-import { cloneEvidence, quoteCodeClone } from "./clone-evidence.js";
+import { cloneEvidence, quoteClones, type CloneSource } from "./clone-evidence.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 
@@ -45,6 +45,9 @@ interface JscpdFileRef {
   name: string;
   start: number;
   end: number;
+  // GitLab #2400: where the copy starts, 1-based, the column in UTF-16 units. Optional because a report built by hand
+  // may leave it out; the clone quote then judges the copied text alone.
+  startLoc?: { line: number; column: number };
 }
 
 export interface JscpdDuplicate {
@@ -419,8 +422,13 @@ function selfFileCloneDisclosureFinding(selfClones: JscpdDuplicate[]): Finding {
 
 // jscpd's json reporter always writes duplicates in discovery order, not
 // worst-first, so re-sort by duplicated lines to surface the worst clusters.
-export function jscpdToFindings(report: JscpdReport): Finding[] {
+// GitLab #2400: `source` reads a file of the report by the name the report gives it. With it, each quoted clone is
+// judged on what its two files show around the copy (a credential name above it, markup, a string it starts inside);
+// without it, or for a file it does not return, on the copied text alone. This stays a pure transform: the caller does
+// the reading (cloneSourceIn in src/scan/duplication.ts).
+export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Finding[] {
   const worst = report.duplicates.filter(isSignificantClone).sort((a, b) => b.lines - a.lines);
+  const quotes = quoteClones(worst, source);
 
   const findings = worst.map((dup, i): Finding => {
     // #361: same signal M5 already uses for dead code — check BOTH sides, since either copy
@@ -435,7 +443,7 @@ export function jscpdToFindings(report: JscpdReport): Finding[] {
     // GitLab #2330: redacted whole and before the cut, so a value the cut would shorten is still recognised. MEASURED on
     // main 933480f09: a cloned `password: <value>` YAML line printed in quality-scan's findings, the rendered report and
     // the SARIF.
-    const evidence = cloneEvidence(dup, quoteCodeClone(dup.fragment, dup.format), FRAGMENT_PREVIEW_LEN);
+    const evidence = cloneEvidence(dup, quotes[i], FRAGMENT_PREVIEW_LEN);
     // #1095: same-file clones are scored on the same terms; only the wording differs, because
     // "extract into a shared module" is the wrong instruction for two copies inside one file and
     // because the in-file case needs its discovery problem said out loud.

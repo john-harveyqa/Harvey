@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
-import { readFileInside, RefusedTargetFileError } from "../fs-walk.js";
+import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
+import { readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
@@ -453,6 +454,25 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Reads the files a clone names, for the clone's quoted text (GitLab #2400): a regular file whose real path is inside
+ * `dir`, through readFileInside, and nothing else. A name that leaves `dir`, a link out of it, a FIFO, a file that has
+ * gone or that this process may not read gives undefined, and the clone's text is then judged on its own, as it was
+ * before files were read. A file over CLONE_FILE_LIMIT is reported as too large without being read.
+ */
+export function cloneSourceIn(dir: string): CloneSource {
+  return (name) => {
+    try {
+      const path = resolve(dir, name);
+      const size = statSafe(path)?.size;
+      if (size === undefined) return undefined;
+      return size > CLONE_FILE_LIMIT ? { tooLarge: true } : { text: readFileInside(dir, path) };
+    } catch {
+      return undefined;
+    }
+  };
 }
 
 /**

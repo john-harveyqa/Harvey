@@ -49,6 +49,15 @@ describe("checkJscpdContract", () => {
   it("fires when duplicates is empty (corpus produced no clones)", () => {
     expect(checkJscpdContract({ ...fixture, duplicates: [] }).join("\n")).toContain("duplicates is empty");
   });
+  // GitLab #2400: the clone quote places each copy in its file by where jscpd says it starts.
+  it("fires when a copy's start line and column are gone, on either side", () => {
+    for (const side of ["firstFile", "secondFile"] as const) {
+      const broken = { ...fixture, duplicates: fixture.duplicates.map((d) => ({ ...d, [side]: { name: d[side].name, start: d[side].start, end: d[side].end } })) };
+      expect(checkJscpdContract(broken).join("\n")).toContain(`.${side}.startLoc is missing line(number)/column(number)`);
+    }
+    const noColumn = { ...fixture, duplicates: fixture.duplicates.map((d) => ({ ...d, secondFile: { ...d.secondFile, startLoc: { line: 1 } as unknown as { line: number; column: number } } })) };
+    expect(checkJscpdContract(noColumn).join("\n")).toContain(".secondFile.startLoc is missing");
+  });
 });
 
 describe("checkKnipContract", () => {
