@@ -5,10 +5,10 @@
 // The harness runs commands itself; a subagent *claiming* green is worth nothing.
 
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { clientChildEnv } from "../client-child-env.js";
-import { clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun } from "../client-sandbox.js";
+import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun } from "../client-sandbox.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
 import { environmentCredentialValues, redactSecretsTail } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
@@ -19,7 +19,36 @@ export interface CommandRun {
   exitCode: number;
   durationMs: number;
   outputTail: string; // last ~50 lines, secrets-scrubbed
-  skipped?: "needs-ci" | "pre-existing-failure-on-baseline";
+  // "not-verified-in-sandbox" (GitLab #2383, 410-R1-3): Harvey's sandbox stood between the command and a verdict. It
+  // was not started (`notRun`), or it failed on the baseline while sandboxed, where a denial by the sandbox and a
+  // failure of the client's own are not told apart. Unlike the other two kinds it withholds green (computeGreen).
+  skipped?: "needs-ci" | "pre-existing-failure-on-baseline" | "not-verified-in-sandbox";
+  /** The command ran inside the client-code sandbox. */
+  sandboxed?: true;
+  /** Harvey did not start the command, and why. */
+  notRun?: string;
+}
+
+/** The disposable checkout Harvey made that a client command runs in, and the node_modules folder Harvey linked into it. */
+export interface RunCopy {
+  root: string;
+  linkedPackages?: string;
+}
+
+/** The operator's lever to give client verification the loopback interface (see seatbeltProfile for what that reaches). */
+const LOOPBACK_LEVER = "HARVEY_CLIENT_SANDBOX_LOOPBACK";
+
+/** Why `runCopy`'s node_modules may not be opened to the client's command, or undefined when it may (410-S1-1). */
+function foreignPackagesLink(runCopy: RunCopy): string | undefined {
+  const link = join(runCopy.root, "node_modules");
+  let linked = false;
+  try {
+    linked = lstatSync(link).isSymbolicLink();
+  } catch {
+    return undefined;
+  }
+  if (!linked || (runCopy.linkedPackages !== undefined && realOrSelf(link) === realOrSelf(runCopy.linkedPackages))) return undefined;
+  return "the checkout holds a node_modules link Harvey did not make, which could lead the client's command anywhere on this machine, so the command was not run";
 }
 
 export interface DetectorRun {
@@ -131,10 +160,13 @@ export const observedClientCommandConcurrency = (): number => peakClientCommands
 // loop for its whole duration, so two workers holding that semaphore could never actually overlap
 // and the cap was enforced over a workload that was serial anyway.
 // GitLab #2383: the command runs under the client-code sandbox where the host has one (src/client-sandbox.ts). It reads
-// `cwd`, or the whole of `runCopy` when the caller names the disposable checkout Harvey made that holds `cwd`, and the
-// installed packages a node_modules link in either leads to; it writes only to its run folder and to `runCopy`; and its
-// network is the loopback interface, which a suite that starts its own server needs.
-export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: string): Promise<CommandRun> {
+// `cwd`, or the whole of `runCopy.root` when the caller names the disposable checkout Harvey made that holds `cwd`,
+// and the one node_modules folder Harvey itself linked into that checkout (410-S1-1: never where a link the client
+// committed leads); it writes only to its run folder and to the run copy. It has no network (410-S1-2): the loopback
+// interface would reach every service this machine already runs, so a suite that starts its own server is verified
+// only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1 for the run. A command Harvey does not start (the
+// sandbox did not start on macOS, 410-S1-3, or a folder is not one it may open) comes back with `notRun`.
+export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: RunCopy): Promise<CommandRun> {
   if (process.platform === "win32") {
     throw new SecretInArgvError("client verification: Windows command transport is unavailable; refusing to expose the program in shell argv (#1778).");
   }
@@ -149,9 +181,20 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   assertNoSecretInArgv("client verification", [shell, ...shellArgs], [command]);
   const sandbox = clientSandbox();
   noteUnsandboxed(sandbox, "client verification");
-  const checkout = runCopy ?? cwd;
-  const linkedPackages = [...new Set([checkout, cwd].map((dir) => join(dir, "node_modules")).filter((dir) => existsSync(dir)).map(realOrSelf))];
-  const sandboxed = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: runCopy !== undefined, network: "loopback", readTrees: linkedPackages }, shell, shellArgs);
+  const notRun = (reason: string): Promise<CommandRun> => Promise.resolve({ command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${reason}`, notRun: reason });
+  const foreign = sandbox.kind === "seatbelt" && runCopy ? foreignPackagesLink(runCopy) : undefined;
+  if (foreign) return notRun(foreign);
+  const linkedPackages = runCopy?.linkedPackages !== undefined ? [realOrSelf(runCopy.linkedPackages)] : [];
+  let sandboxed: ReturnType<typeof sandboxedClientRun>;
+  try {
+    sandboxed = sandboxedClientRun(sandbox, {
+      checkout: runCopy?.root ?? cwd, checkoutIsRunCopy: runCopy !== undefined, network: process.env[LOOPBACK_LEVER] === "1" ? "loopback" : "none",
+      readTrees: linkedPackages, treeBounds: linkedPackages,
+    }, shell, shellArgs);
+  } catch (error) {
+    if (error instanceof ClientSandboxRefusal) return notRun(error.message);
+    throw error;
+  }
   const start = Date.now();
   liveClientCommands++;
   peakClientCommands = Math.max(peakClientCommands, liveClientCommands);
@@ -203,7 +246,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       const outputTail = timedOut
         ? `${scrubbedTail(captured, 49)}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
         : scrubbedTail(captured, 50);
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail });
+      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail, ...(sandboxed.sandboxed ? { sandboxed: true as const } : {}) });
     };
     child.on("error", (err) => {
       capture(err.message);
@@ -233,5 +276,8 @@ export function detectorHalfClean(detectorAfter: DetectorRun): boolean {
 export function computeGreen(ev: Pick<VerificationEvidence, "detectorAfter" | "clientChecks">): boolean {
   if (!detectorHalfClean(ev.detectorAfter)) return false;
   if (ev.clientChecks.length === 0) return false;
+  // 410-R1-3: a check Harvey's sandbox stopped, or may have stopped, verified nothing. Counting it as a passing skip
+  // reported a fix that broke the client's suite as green.
+  if (ev.clientChecks.some((c) => c.skipped === "not-verified-in-sandbox")) return false;
   return ev.clientChecks.every((c) => c.skipped !== undefined || c.exitCode === 0);
 }

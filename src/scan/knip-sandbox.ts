@@ -39,8 +39,10 @@ const PASSED_VARIABLES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
  * having none; it can only take the sandbox away, which without --trusted-checkout means the client's configuration is
  * not run.
  */
-export function detectKnipSandbox(options: { platform?: NodeJS.Platform; override?: string; execPath?: string } = {}): ClientSandbox {
-  return detectClientSandbox({ ...options, override: "override" in options ? options.override : process.env.HARVEY_KNIP_SANDBOX });
+export function detectKnipSandbox(options: { platform?: NodeJS.Platform; override?: string; execPath?: string } = {}): Exclude<ClientSandbox, { kind: "failed" }> {
+  const sandbox = detectClientSandbox({ ...options, override: "override" in options ? options.override : process.env.HARVEY_KNIP_SANDBOX });
+  // For knip a sandbox that did not start is a host without one: quality-scan then runs no client configuration.
+  return sandbox.kind === "failed" ? { kind: "none", reason: sandbox.reason } : sandbox;
 }
 /**
  * The whole environment a knip child gets: PATH (the running Node's folder first, so knip's unsandboxed shim starts the
@@ -100,7 +102,7 @@ export function harveyReadAccess(harveyRoot: string, settingsModule: string): { 
     // pnpm links each package of the closure to the next through Harvey's node_modules; the links are followed, and
     // only the closure's own folders are read.
     metadataTrees: [realOrSelf(join(harveyRoot, "node_modules"))],
-    readTrees: packageClosure(join(harveyRoot, "node_modules", "knip")),
+    readTrees: packageClosure(join(harveyRoot, "node_modules", "knip")).dirs,
     readFiles: [...relativeImportClosure(settingsModule), realOrSelf(join(harveyRoot, "package.json")), realOrSelf(join(harveyRoot, "tsconfig.json"))],
   };
 }

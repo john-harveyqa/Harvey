@@ -4,12 +4,14 @@
 //     package-manager cache corepack reads, Homebrew's program folders), named system folders and the run's own folder;
 //   - file writes limited to a folder Harvey creates for that one run and deletes after it, and to a checkout only when
 //     the caller says that checkout is a copy Harvey made for the run;
-//   - no network, or the loopback interface only for a child whose step needs it (a test suite that starts its own
-//     server), never another host and never a unix socket;
+//   - no network. A caller may open the loopback interface instead, and then the child reaches every service this
+//     machine already runs (see seatbeltProfile); no caller does so unless the operator asks;
 //   - no view of another process: its command line, its existence, or a signal to it.
 // src/scan/knip-sandbox.ts builds knip's profile from the same rules (GitLab #2349). Where the host has no sandbox
 // (Linux, GitLab #2368) the child runs as before, with the bounded environment of src/client-child-env.ts only, and the
-// caller says so. What a profile does not stop is written beside seatbeltProfile.
+// caller says so. On macOS a sandbox that does not start is a refusal, never a run without one (410-S1-3): only the
+// operator's HARVEY_CLIENT_SANDBOX=unavailable runs the client's code unsandboxed there. What a profile does not stop is
+// written beside seatbeltProfile.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -21,8 +23,15 @@ const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 // reads an empty configuration instead.
 export const OPENSSL_CONF = "/dev/null";
 
-/** Whether this host can sandbox a client-code child, measured, and why not when it has no sandbox. */
-export type ClientSandbox = { kind: "seatbelt"; nodeFiles: string[] } | { kind: "none"; reason: string };
+/**
+ * Whether this host can sandbox a client-code child, measured. `none`: the platform has no sandbox, or the operator
+ * turned it off. `failed`: this is macOS and the sandbox did not start, so nothing is known about what a child could
+ * reach; sandboxedClientRun refuses to start one (410-S1-3).
+ */
+export type ClientSandbox = { kind: "seatbelt"; nodeFiles: string[] } | { kind: "none"; reason: string } | { kind: "failed"; reason: string };
+
+/** Harvey did not start a client-code child: the sandbox did not start, or a folder it was asked to open is not one it may. */
+export class ClientSandboxRefusal extends Error {}
 
 export function realOrSelf(path: string): string {
   try {
@@ -59,8 +68,8 @@ export function detectClientSandbox(options: { platform?: NodeJS.Platform; overr
   const nodeFiles = nodeImageFiles(execPath);
   const profile = seatbeltProfile({ readTrees: [], readFiles: nodeFiles, writeTrees: [], writeFiles: [] });
   const probe = spawnSync(SANDBOX_EXEC, ["-p", profile, execPath, "-e", "0"], { stdio: "ignore", env: { OPENSSL_CONF }, timeout: 20_000 });
-  if (probe.error) return { kind: "none", reason: `sandbox-exec did not start (${(probe.error as NodeJS.ErrnoException).code ?? "error"})` };
-  if (probe.status !== 0) return { kind: "none", reason: `the Node runtime did not start inside the sandbox (exit ${probe.status ?? probe.signal})` };
+  if (probe.error) return { kind: "failed", reason: `sandbox-exec did not start (${(probe.error as NodeJS.ErrnoException).code ?? "error"})` };
+  if (probe.status !== 0) return { kind: "failed", reason: `the Node runtime did not start inside the sandbox (exit ${probe.status ?? probe.signal})` };
   return { kind: "seatbelt", nodeFiles };
 }
 
@@ -92,9 +101,12 @@ interface SeatbeltAccess {
    */
   metadataTrees?: string[];
   /**
-   * Checkouts whose machine-local state stays unread although the checkout is in `readTrees`: the contents of `.git`
-   * (its `info/exclude` apart, which is the project's ignore list) and the state files a package manager writes
-   * directly into a `node_modules` folder. For a child whose output becomes client-visible text (knip, GitLab #2412).
+   * Checkouts whose machine-local state stays unread although the checkout is in `readTrees`: everything inside a
+   * `.git` folder at any depth (410-S1-4: a vendored or nested clone has a config and logs too), its `info/exclude`
+   * apart, which is the project's ignore list; and the state files a package manager writes directly into a
+   * `node_modules` folder. A `.git` that is a file (a worktree's or submodule's one-line pointer, which knip reads
+   * unguarded, 410-R1-1) and the names directly inside a `.git` folder stay readable. For a child whose output becomes
+   * client-visible text (knip, GitLab #2412).
    */
   withoutLocalState?: string[];
   /** `loopback`: bind, accept and connect on the loopback interface. Default: no network at all. */
@@ -125,6 +137,12 @@ function ancestors(path: string): string[] {
  * A deny-by-default Seatbelt profile: only the named reads and writes, no network unless `network` opens loopback, no
  * mach lookup, and no information about a process outside the sandbox.
  *
+ * What `loopback` opens (410-S1-2, MEASURED 2026-12-01 by the security review of !410): Seatbelt names a network
+ * address only as `*` or `localhost` ("host must be * or localhost in network address" for 127.0.0.1), and
+ * `localhost` matched this machine's own LAN address and a bind on 0.0.0.0. So a child with loopback reaches every
+ * service already listening on this machine: a local database with password-less login, another tool's local port, a DNS
+ * forwarder on port 53 that resolves public names. It is an operator's choice per run, never a default.
+ *
  * Process isolation (GitLab #2383, carried from #2371). MEASURED 2026-12-01 on macOS 27 with a raw sysctl(2) call from
  * /usr/bin/perl inside the profile: with `(allow sysctl-read)` alone, kern.procargs2, kern.procargs, kern.proc.pid and
  * kern.proc.all of another process all answered; denying the kern.proc names alone stopped only kern.proc.all, and
@@ -148,8 +166,8 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
     // Every dot entry of a node_modules folder is closed, then the two that hold packages and programs are opened:
     // `.bin`, and pnpm's `.pnpm` with its package folders (their names hold an `@`) and its own node_modules.
     return [
-      `(deny file-read-data (subpath ${sbString(join(root, ".git"))}) (regex #"${modules}/\\.[^/]+(/.*)?$"))`,
-      `(allow file-read-data (literal ${sbString(join(root, ".git", "info", "exclude"))}) (regex #"${modules}/\\.bin(/.*)?$") (regex #"${modules}/\\.pnpm$") (regex #"${modules}/\\.pnpm/([^/]*@[^/]*|node_modules)(/.*)?$"))`,
+      `(deny file-read-data (regex #"^${at}/(.*/)?\\.git/.*$") (regex #"${modules}/\\.[^/]+(/.*)?$"))`,
+      `(allow file-read-data (regex #"^${at}/(.*/)?\\.git/info/exclude$") (regex #"${modules}/\\.bin(/.*)?$") (regex #"${modules}/\\.pnpm$") (regex #"${modules}/\\.pnpm/([^/]*@[^/]*|node_modules)(/.*)?$"))`,
     ];
   });
   const network = access.network === "loopback"
@@ -204,24 +222,32 @@ function toolchainReadTrees(parent: Readonly<Record<string, string | undefined>>
   ].filter((path) => existsSync(path)).map(realOrSelf);
 }
 
-/** A package folder Node would resolve `name` to from `from`: each ancestor's node_modules, skipping node_modules itself. */
-export function resolvePackageDir(from: string, name: string): string | undefined {
+/**
+ * The package folder Node would resolve `name` to from `from` (each ancestor's node_modules, skipping node_modules
+ * itself): its real path, and the node_modules folder it was found in, which holds the link to it when it is one.
+ */
+function resolvePackageDir(from: string, name: string): { real: string; foundIn: string } | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
     if (basename(dir) !== "node_modules") {
       const candidate = join(dir, "node_modules", name);
-      if (existsSync(join(candidate, "package.json"))) return realOrSelf(candidate);
+      if (existsSync(join(candidate, "package.json"))) return { real: realOrSelf(candidate), foundIn: realOrSelf(join(dir, "node_modules")) };
     }
     if (dirname(dir) === dir) return undefined;
   }
 }
 
-/** The real folders of `start` and every package it depends on, peer and optional ones included, recursively. */
-export function packageClosure(start: string): string[] {
+/**
+ * The real folders of `start` and every package it depends on, peer and optional ones included, recursively, and the
+ * node_modules folders those were found in. A package whose real folder `allowed` refuses is neither listed nor
+ * followed: the links are the client's to write, and one can lead anywhere (410-S1-1).
+ */
+export function packageClosure(start: string, allowed: (dir: string) => boolean = () => true): { dirs: string[]; foundIn: string[] } {
   const seen = new Set<string>();
+  const foundIn = new Set<string>();
   const queue = [realOrSelf(start)];
   while (queue.length > 0) {
     const dir = queue.pop()!;
-    if (seen.has(dir)) continue;
+    if (seen.has(dir) || !allowed(dir)) continue;
     seen.add(dir);
     let manifest: Record<string, Record<string, string> | undefined>;
     try {
@@ -231,17 +257,36 @@ export function packageClosure(start: string): string[] {
     }
     for (const name of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies })) {
       const found = resolvePackageDir(dir, name);
-      if (found) queue.push(found);
+      if (found && allowed(found.real)) {
+        queue.push(found.real);
+        foundIn.add(found.foundIn);
+      }
     }
   }
-  return [...seen].sort();
+  return { dirs: [...seen].sort(), foundIn: [...foundIn].sort() };
+}
+
+/**
+ * What a child must read to load the package `name` as Node resolves it from `target`: the package and its
+ * dependency closure, wherever a package manager put them (linked into a store, hoisted to a workspace root above the
+ * target), and the node_modules folders Node follows links through. Bounded (410-S1-1): only folders inside the target
+ * or inside a node_modules folder of the target or of a folder above it are opened, never where a link leads otherwise.
+ */
+export function packageReadAccess(target: string, name: string): { readTrees: string[]; metadataTrees: string[]; treeBounds: string[] } {
+  const root = realOrSelf(target);
+  const treeBounds = [root, ...ancestors(root).map((dir) => join(dir, "node_modules"))];
+  const inside = (dir: string): boolean => treeBounds.some((bound) => contains(bound, dir));
+  const found = resolvePackageDir(root, name);
+  if (!found || !inside(found.real)) return { readTrees: [], metadataTrees: [], treeBounds };
+  const closure = packageClosure(found.real, inside);
+  return { readTrees: closure.dirs, metadataTrees: [found.foundIn, ...closure.foundIn, ...closure.dirs.map(modulesFolderOf)].filter(inside), treeBounds };
 }
 
 /**
  * The node_modules folder that holds the package at `dir` (two levels up for a scoped name). A package manager that
  * links packages to one another (pnpm) puts the links to a package's dependencies there, beside it.
  */
-export function modulesFolderOf(dir: string): string {
+function modulesFolderOf(dir: string): string {
   const parent = dirname(dir);
   return basename(parent).startsWith("@") ? dirname(parent) : parent;
 }
@@ -260,6 +305,11 @@ interface ClientRunRequest {
   readTrees?: string[];
   /** Folders whose entries may be named and followed as links, their contents unread (SeatbeltAccess.metadataTrees). */
   metadataTrees?: string[];
+  /**
+   * The folders every entry of `readTrees` and `metadataTrees` must lie inside (410-S1-1). Those entries are read from
+   * the client's own files, so one outside these, and one that is the home folder or holds it, is refused.
+   */
+  treeBounds?: string[];
   /** The operator's environment, for the toolchain folders it names. */
   parent?: Readonly<Record<string, string | undefined>>;
 }
@@ -282,29 +332,57 @@ interface ClientRun {
  */
 export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunRequest, file: string, args: readonly string[]): ClientRun {
   if (sandbox.kind === "none") return { file, args: [...args], env: {}, sandboxed: false, cleanup: () => {} };
+  if (sandbox.kind === "failed") {
+    throw new ClientSandboxRefusal(`the sandbox for the client's code did not start on this Mac (${sandbox.reason}), so the client's code was not run; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox`);
+  }
   const checkout = realOrSelf(request.checkout);
-  if (contains(checkout, realOrSelf(homedir()))) throw new Error("the checkout is the home folder or holds it, so no sandbox profile can be built for it");
+  const home = realOrSelf(homedir());
+  if (contains(checkout, home)) throw new ClientSandboxRefusal("the checkout is the home folder or holds it, so no sandbox profile can be built for it");
+  const extraReads = (request.readTrees ?? []).map(realOrSelf);
+  const extraMetadata = (request.metadataTrees ?? []).map(realOrSelf);
+  const bounds = (request.treeBounds ?? []).map(realOrSelf);
+  for (const tree of [...extraReads, ...extraMetadata]) {
+    if (contains(tree, home) || !bounds.some((bound) => contains(bound, tree))) {
+      throw new ClientSandboxRefusal("a folder the client's files lead to is outside the folders Harvey opens to the client's code, so the client's code was not run");
+    }
+  }
   const parent = request.parent ?? process.env;
   const runDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-client-run-")));
-  const cleanup = (): void => rmSync(runDir, { recursive: true, force: true });
+  // 410-R1-5: a process the child left behind can still be writing here. The folder is the operator's temporary space
+  // and holds nothing Harvey reads back, so a removal that keeps failing is logged, never thrown into the caller.
+  const cleanup = (): void => {
+    try {
+      rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (error) {
+      console.error(`⚠ a client-code run's folder was not removed yet (${(error as NodeJS.ErrnoException).code ?? "error"}): a process it started is still writing there`);
+      // One later try, which does not keep Harvey's process alive: such a writer usually ends with its suite.
+      setTimeout(() => {
+        try {
+          rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch {
+          // Left in the operator's temporary folder; the line above named it.
+        }
+      }, 10_000).unref();
+    }
+  };
   try {
-    const home = join(runDir, "home");
+    const runHome = join(runDir, "home");
     const tmp = join(runDir, "tmp");
-    mkdirSync(home);
+    mkdirSync(runHome);
     mkdirSync(tmp);
     const toolchain = toolchainReadTrees(parent);
     const profilePath = join(runDir, "client.sb");
     writeFileSync(profilePath, seatbeltProfile({
-      readTrees: [checkout, runDir, ...toolchain, ...(request.readTrees ?? []).map(realOrSelf)],
+      readTrees: [checkout, runDir, ...toolchain, ...extraReads],
       readFiles: [...sandbox.nodeFiles, DEVELOPER_LINK],
-      writeTrees: [home, tmp, ...(request.checkoutIsRunCopy ? [checkout] : [])],
+      writeTrees: [runHome, tmp, ...(request.checkoutIsRunCopy ? [checkout] : [])],
       writeFiles: [],
-      metadataTrees: (request.metadataTrees ?? []).map(realOrSelf),
+      metadataTrees: extraMetadata,
       network: request.network,
     }));
     const corepack = toolchain.find((path) => path.endsWith(join("node", "corepack")));
     const command = seatbeltCommand(profilePath, file, args);
-    return { ...command, env: { HOME: home, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}) }, sandboxed: true, cleanup };
+    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}) }, sandboxed: true, cleanup };
   } catch (error) {
     cleanup();
     throw error;

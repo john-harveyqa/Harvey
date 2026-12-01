@@ -5,11 +5,11 @@
 // VerificationEvidence whose `green` is DECIDED by computeGreen — no caller asserts it. Paired with the
 // detector re-run (§2.3, src/fix/detector-rerun.ts): green needs both halves.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { checkoutClientCommit } from "../client-git.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import {
   computeGreen,
@@ -32,7 +32,12 @@ export interface DiscoveredCommand {
 
 /** Runs one client command in `cwd`, inside the disposable checkout `runCopy` Harvey made (GitLab #2383). */
 type Runner = (command: string, cwd: string, runCopy: string) => Promise<CommandRun>;
-const sandboxedRunner: Runner = (command, cwd, runCopy) => runCommand(command, cwd, undefined, runCopy);
+// 410-S1-1: the node_modules links Harvey made, by the checkout it made them in. A node_modules link in a checkout that
+// is not here came with the client's commit, and runCommand refuses to run beside it.
+const linkedByHarvey = new Map<string, string>();
+const sandboxedRunner: Runner = (command, cwd, runCopy) => runCommand(command, cwd, undefined, { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) });
+
+const SANDBOX_BASELINE_NOTE = "[harvey] this check failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout. Harvey does not tell a failure the sandbox caused from one the client's code already had, so the check was not run on the fix and the fix is not reported verified. HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server; HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox.";
 
 function readScripts(dir: string): Record<string, string> | undefined {
   const p = join(dir, "package.json");
@@ -243,6 +248,7 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
   if (!existsSync(src) || existsSync(dest)) return;
   try {
     symlinkSync(src, dest, "dir");
+    linkedByHarvey.set(resolve(toDir), realpathSync(src));
   } catch {
     // A read-only or cross-device destination just means the checks run without it; the baseline
     // comparison still keeps the resulting failures off the fix's record.
@@ -303,10 +309,14 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
     }
     const baselineRun = inputs.baseline.get(cmdKey(c));
     if (baselineRun && baselineRun.exitCode !== 0) {
-      clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
+      // 410-R1-3: only a baseline failure outside the sandbox is known to be the client's own.
+      if (baselineRun.notRun !== undefined) clientChecks.push({ ...baselineRun, cwd, skipped: "not-verified-in-sandbox" });
+      else if (baselineRun.sandboxed) clientChecks.push({ ...baselineRun, cwd, skipped: "not-verified-in-sandbox", outputTail: `${baselineRun.outputTail}\n${SANDBOX_BASELINE_NOTE}` });
+      else clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
       continue;
     }
-    clientChecks.push(await run(c.command, cwd, fixedRoot));
+    const fixedRun = await run(c.command, cwd, fixedRoot);
+    clientChecks.push(fixedRun.notRun !== undefined ? { ...fixedRun, skipped: "not-verified-in-sandbox" } : fixedRun);
   }
 
   const evidence: Omit<VerificationEvidence, "green"> = {

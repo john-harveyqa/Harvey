@@ -524,6 +524,11 @@ describe.runIf(SEATBELT)("the Seatbelt profile, enforced (GitLab #2349, 373-S1-1
     write(join(base, "engagements", "node_modules", "above", "package.json"), "{}");
     write(join(target, ".git", "config"), "[remote \"origin\"]\n\turl = https://oauth2:made-up-2383@example.invalid/x.git\n");
     write(join(target, ".git", "info", "exclude"), "ignored-2383\n");
+    // !410 round 1: a nested clone's .git is as machine-local as the root's (410-S1-4), and a .git that is a file, a
+    // worktree's or submodule's pointer, is read by knip unguarded (410-R1-1).
+    write(join(target, "vendor", "lib", ".git", "config"), "[remote \"origin\"]\n\turl = https://oauth2:made-up-nested-410@example.invalid/x.git\n");
+    write(join(target, "vendor", "lib", ".git", "info", "exclude"), "ignored-410\n");
+    write(join(target, "packages", "b", ".git"), "gitdir: ../../.git/modules/b\n");
     write(join(target, "node_modules", ".modules.yaml"), "storeDir: /Users/made-up-2383/Library/pnpm/store/v11\n");
     write(join(target, "node_modules", ".bin", "tool"), "#!/bin/sh\n");
     write(join(target, "node_modules", ".pnpm", "lock.yaml"), "made-up-2383\n");
@@ -546,6 +551,10 @@ const out = {
   gitConfig: attempt(() => readFileSync(${JSON.stringify(join(target, ".git", "config"))})),
   gitFolder: attempt(() => readdirSync(${JSON.stringify(join(target, ".git"))})),
   gitExclude: attempt(() => readFileSync(${JSON.stringify(join(target, ".git", "info", "exclude"))})),
+  gitConfigOtherCase: attempt(() => readFileSync(${JSON.stringify(join(target, ".GIT", "config"))})),
+  nestedGitConfig: attempt(() => readFileSync(${JSON.stringify(join(target, "vendor", "lib", ".git", "config"))})),
+  nestedGitExclude: attempt(() => readFileSync(${JSON.stringify(join(target, "vendor", "lib", ".git", "info", "exclude"))})),
+  gitPointerFile: attempt(() => readFileSync(${JSON.stringify(join(target, "packages", "b", ".git"))})),
   modulesState: attempt(() => readFileSync(${JSON.stringify(join(target, "node_modules", ".modules.yaml"))})),
   pnpmLock: attempt(() => readFileSync(${JSON.stringify(join(target, "node_modules", ".pnpm", "lock.yaml"))})),
   memberState: attempt(() => readFileSync(${JSON.stringify(join(target, "packages", "a", "node_modules", ".yarn-state.yml"))})),
@@ -581,7 +590,7 @@ process.stdout.write(JSON.stringify(out));
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual({
       ownRead: "allowed", enclosingRepository: "EPERM", enclosingStat: "EPERM", manifestAbove: "EPERM", modulesAbove: "EPERM",
-      gitConfig: "EPERM", gitFolder: "EPERM", gitExclude: "allowed", modulesState: "EPERM", pnpmLock: "EPERM", memberState: "EPERM", binFolder: "allowed", pnpmPackage: "allowed",
+      gitConfig: "EPERM", gitFolder: "allowed", gitExclude: "allowed", gitConfigOtherCase: "EPERM", nestedGitConfig: "EPERM", nestedGitExclude: "allowed", gitPointerFile: "allowed", modulesState: "EPERM", pnpmLock: "EPERM", memberState: "EPERM", binFolder: "allowed", pnpmPackage: "allowed",
       knipClosure: "allowed", unrelatedPackage: "EPERM", jitiCache: "EPERM", harveyEnv: "EPERM",
       nodePrefix: "EPERM", usrLocal: existsSync("/usr/local") ? "EPERM" : "ENOENT", ttys: ttys.map(() => "EPERM"), devNull: "allowed", random: "allowed",
       targetWrite: "EPERM", tmpWrite: "allowed", token: "absent", net: "EPERM",
@@ -590,7 +599,7 @@ process.stdout.write(JSON.stringify(out));
     expect(readFileSync(join(run, "tmp", "ok.txt"), "utf8")).toBe("x");
     // The same probe outside the sandbox reaches what it was denied, so each denial above is the profile's.
     const control = spawnSync(process.execPath, [probe], { cwd: target, env: { ...process.env, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-2349" }, encoding: "utf8" });
-    expect(JSON.parse(control.stdout)).toMatchObject({ enclosingRepository: "allowed", enclosingStat: "allowed", manifestAbove: "allowed", modulesAbove: "allowed", gitConfig: "allowed", gitFolder: "allowed", modulesState: "allowed", pnpmLock: "allowed", memberState: "allowed", unrelatedPackage: "allowed", jitiCache: "allowed", nodePrefix: "allowed", targetWrite: "allowed", token: "VISIBLE", net: "allowed" });
+    expect(JSON.parse(control.stdout)).toMatchObject({ enclosingRepository: "allowed", enclosingStat: "allowed", manifestAbove: "allowed", modulesAbove: "allowed", gitConfig: "allowed", gitFolder: "allowed", nestedGitConfig: "allowed", modulesState: "allowed", pnpmLock: "allowed", memberState: "allowed", unrelatedPackage: "allowed", jitiCache: "allowed", nodePrefix: "allowed", targetWrite: "allowed", token: "VISIBLE", net: "allowed" });
   });
 });
 

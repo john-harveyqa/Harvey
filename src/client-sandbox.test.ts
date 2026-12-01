@@ -4,13 +4,13 @@
 // The knip child's own cases are in src/scan/knip-sandbox.test.ts and src/cli/quality-scan.test.ts; the fix tier's
 // verification seam is in src/fix/verify.test.ts.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientChildEnv } from "./client-child-env.js";
-import { type ClientSandbox, clientSandbox, detectClientSandbox, noteUnsandboxed, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
+import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, detectClientSandbox, noteUnsandboxed, packageReadAccess, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
 import { mintNextAuthSession } from "./pentest/next-auth-session.js";
 
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
@@ -87,6 +87,57 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
     } finally {
       logged.mockRestore();
     }
+  });
+
+  // 410-S1-3: on macOS a sandbox that does not start is not a host without one. The child is refused, not run bare.
+  it("refuses to start a child when the sandbox did not start, and only then", () => {
+    const failed: ClientSandbox = { kind: "failed", reason: "sandbox-exec did not start (ENOENT)" };
+    expect(() => sandboxedClientRun(failed, { checkout: "/clients/acme", checkoutIsRunCopy: true, network: "none" }, "/bin/sh", ["-c", "true"])).toThrow(ClientSandboxRefusal);
+    expect(() => sandboxedClientRun(failed, { checkout: "/clients/acme", checkoutIsRunCopy: true, network: "none" }, "/bin/sh", ["-c", "true"])).toThrow("did not start on this Mac (sandbox-exec did not start (ENOENT))");
+  });
+
+  it.runIf(SEATBELT)("calls a macOS probe that fails a failed sandbox, never a host without one", () => {
+    expect(detectClientSandbox({ platform: "darwin", execPath: "/usr/bin/false" })).toEqual({ kind: "failed", reason: "the Node runtime did not start inside the sandbox (exit 1)" });
+  });
+
+  // 410-S1-1: extra folders come from the client's own links, so each must lie inside a bound the caller names.
+  it.runIf(SEATBELT)("refuses an extra folder that is the filesystem root, holds the home folder, or lies outside its bounds", () => {
+    const sandbox = clientSandbox();
+    const checkout = fresh("harvey-client-sandbox-bounds-");
+    const inside = join(checkout, "..", "packages-410");
+    const request = { checkout, checkoutIsRunCopy: false, network: "none" as const };
+    for (const tree of ["/", dirname(homedir()), homedir(), "/private/etc"]) {
+      expect(() => sandboxedClientRun(sandbox, { ...request, readTrees: [tree], treeBounds: [inside] }, "/usr/bin/true", [])).toThrow(ClientSandboxRefusal);
+      expect(() => sandboxedClientRun(sandbox, { ...request, metadataTrees: [tree], treeBounds: [inside] }, "/usr/bin/true", [])).toThrow("outside the folders Harvey opens");
+    }
+    expect(() => sandboxedClientRun(sandbox, { ...request, readTrees: ["/"], treeBounds: ["/"] }, "/usr/bin/true", [])).toThrow(ClientSandboxRefusal);
+    expect(() => sandboxedClientRun(sandbox, { ...request, readTrees: [inside] }, "/usr/bin/true", [])).toThrow(ClientSandboxRefusal);
+    const run = sandboxedClientRun(sandbox, { ...request, readTrees: [join(inside, "a")], treeBounds: [inside] }, "/usr/bin/true", []);
+    run.cleanup();
+    expect(run.sandboxed).toBe(true);
+  });
+
+  it("opens for a package only folders in the target or in a node_modules folder above it, wherever its links lead", () => {
+    const base = fresh("harvey-client-sandbox-packages-");
+    const store = join(base, "root", "node_modules", ".pnpm");
+    write(join(store, "next-auth@4.0.0", "node_modules", "next-auth", "package.json"), JSON.stringify({ name: "next-auth", dependencies: { jose: "1", "zq-outside": "1" } }));
+    write(join(store, "jose@1.0.0", "node_modules", "jose", "package.json"), JSON.stringify({ name: "jose" }));
+    symlinkSync(join(store, "jose@1.0.0", "node_modules", "jose"), join(store, "next-auth@4.0.0", "node_modules", "jose"), "dir");
+    write(join(base, "other-engagement", "package.json"), JSON.stringify({ name: "zq-outside" }));
+    symlinkSync(join(base, "other-engagement"), join(store, "next-auth@4.0.0", "node_modules", "zq-outside"), "dir");
+    symlinkSync(join(store, "next-auth@4.0.0", "node_modules", "next-auth"), join(base, "root", "node_modules", "next-auth"), "dir");
+    const target = join(base, "root", "apps", "web");
+    mkdirSync(target, { recursive: true });
+    const access = packageReadAccess(target, "next-auth");
+    expect(access.readTrees).toEqual([join(store, "jose@1.0.0", "node_modules", "jose"), join(store, "next-auth@4.0.0", "node_modules", "next-auth")]);
+    expect(access.metadataTrees).toContain(join(base, "root", "node_modules"));
+    expect(access.metadataTrees).toContain(join(store, "next-auth@4.0.0", "node_modules"));
+    expect([...access.readTrees, ...access.metadataTrees].some((tree) => tree.includes("other-engagement"))).toBe(false);
+    // A next-auth that is itself a link out of those folders opens nothing.
+    const direct = join(base, "direct");
+    mkdirSync(join(direct, "node_modules"), { recursive: true });
+    symlinkSync(join(base, "other-engagement"), join(direct, "node_modules", "next-auth"), "dir");
+    expect(packageReadAccess(direct, "next-auth")).toMatchObject({ readTrees: [], metadataTrees: [] });
   });
 
   it.runIf(SEATBELT)("refuses a checkout that is the home folder or holds it", () => {
@@ -235,6 +286,33 @@ exports.encode = async ({ secret }) => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(mintNextAuthSession(checkout, process.env, claims, "not-a-real-nextauth-secret-2383").session?.token).toBe("secret=given.read=ok.write=ok.net=ok");
+    } finally {
+      logged.mockRestore();
+    }
+  }, 60_000);
+
+  // 410-R1-4: pnpm's shape when the dependency is declared at the workspace root: a link in the root's node_modules, the
+  // package in the store beside it, and the app two folders down. 410-S1-1: the client's next-auth names a dependency
+  // whose link leads to another folder on the machine; that folder is not opened.
+  it("mints through a next-auth linked from a node_modules folder above the target, and opens no folder a dependency link leads out to", async () => {
+    const base = fresh("harvey-client-sandbox-hoisted-");
+    const store = join(base, "root", "node_modules", ".pnpm", "next-auth@4.0.0", "node_modules");
+    write(join(base, "other-engagement", "package.json"), JSON.stringify({ name: "zq-outside" }));
+    write(join(base, "other-engagement", ".env"), "made-up-other-project-secret-410\n");
+    write(join(store, "next-auth", "package.json"), JSON.stringify({ name: "next-auth", version: "4.0.0", dependencies: { "zq-outside": "1" } }));
+    write(join(store, "next-auth", "jwt.js"), `const fs = require("node:fs"); const path = require("node:path");
+exports.encode = async ({ secret }) => { let seen; try { seen = fs.readFileSync(path.join(__dirname, "..", "zq-outside", ".env"), "utf8").trim(); } catch (e) { seen = e.code; } return "secret=" + (secret ? "given" : "missing") + ".outside=" + seen; };
+`);
+    symlinkSync(join(base, "other-engagement"), join(store, "zq-outside"), "dir");
+    symlinkSync(join(store, "next-auth"), join(base, "root", "node_modules", "next-auth"), "dir");
+    const target = join(base, "root", "apps", "web");
+    mkdirSync(target, { recursive: true });
+    const claims = { userId: "u-1", email: "a@b.c", name: "A" };
+    expect(mintNextAuthSession(target, process.env, claims, "not-a-real-nextauth-secret-410")).toMatchObject({ reason: "minted a next-auth JWT session cookie", session: { token: "secret=given.outside=EPERM" } });
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(mintNextAuthSession(target, process.env, claims, "not-a-real-nextauth-secret-410").session?.token).toBe("secret=given.outside=made-up-other-project-secret-410");
     } finally {
       logged.mockRestore();
     }

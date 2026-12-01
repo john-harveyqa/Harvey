@@ -29,6 +29,9 @@ const harness = createQualityScanTestHarness();
 // GitLab #2349: these fixtures are Harvey's own, so the helpers vouch for them. On a host with a sandbox knip still runs
 // in it; on one without (Linux CI) the flag keeps the client-configuration behaviour these tests were written for.
 const TRUSTED = "--trusted-checkout";
+// 410-R1-2: the one sentence a sandboxed M5 run of a folder with no repository of its own adds to M5-SCOPE-00. The
+// sandbox reads no ignore file above the folder; a run with no sandbox reads them, so its row does not say this.
+const IGNORE_RULES_ABOVE = " The dead-code engine ran sandboxed with the audited folder as its whole view, so it applied only the audited folder's own ignore rules. Ignore rules above the audited folder, if any exist, were not applied, so build output, generated files or vendored code inside the folder may be reported as unused files; audit from the repository root, which run-audit passes for each app it audits, to apply them.";
 // For a test that replaces or observes the knip executable, or whose fixture configuration writes into its checkout.
 const UNSANDBOXED: NodeJS.ProcessEnv = { ...process.env, HARVEY_KNIP_SANDBOX: "unavailable" };
 const { dirs, run: spawnCli } = harness;
@@ -2553,7 +2556,8 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
     write(repo, "packages/ui/src/dead.ts", "export const dead = 1;\n");
     const inside = (await probeScan(repo, fixture, [TRUSTED], process.env)).text;
     const outside = (await probeScan(repo, fixture, [TRUSTED], UNSANDBOXED)).text;
-    expect(inside).toBe(outside);
+    expect(inside).toContain(IGNORE_RULES_ABOVE);
+    expect(inside.replaceAll(IGNORE_RULES_ABOVE, "")).toBe(outside);
     const findings = JSON.parse(inside) as Finding[];
     expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort()).toEqual(["packages/ui/src/dead.ts", "src/dead.ts"]);
     expect(findings.some((finding) => ["M5-00", "M5-98", "M5-99"].includes(finding.id))).toBe(false);
@@ -2573,7 +2577,8 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
     write(repo, "packages/a/src/dead.ts", "export const dead = 1;\n");
     const inside = await probeScan(repo, fixture, [TRUSTED], process.env);
     const outside = await probeScan(repo, fixture, [TRUSTED], UNSANDBOXED);
-    expect(inside.text).toBe(outside.text);
+    expect(inside.text).toContain(IGNORE_RULES_ABOVE);
+    expect(inside.text.replaceAll(IGNORE_RULES_ABOVE, "")).toBe(outside.text);
     expect(inside.findings.some((finding) => finding.id === "M5-98")).toBe(false);
     expect(inside.findings.some((finding) => finding.title === "Unused file: packages/a/src/dead.ts")).toBe(true);
   }, 240_000);
@@ -3119,18 +3124,60 @@ syncBuiltinESMExports();
     write(repo, ".git/config", `[remote "origin"]\n\turl = https://oauth2:${CLONE}@example.invalid/client/repo.git\n`);
     write(repo, ".git/HEAD", "ref: refs/heads/main\n");
     write(repo, "node_modules/.modules.yaml", `storeDir: /Users/${STORE}/Library/pnpm/store/v11\n`);
+    // 410-S1-4: a vendored clone inside the checkout has a config of its own.
+    const NESTED = "zq410NestedCloneTokenMadeUp";
+    write(repo, "vendor/lib/.git/config", `[remote "origin"]\n\turl = https://oauth2:${NESTED}@example.invalid/vendor/lib.git\n`);
     write(repo, "vitest.config.mjs", `import { readFileSync } from "node:fs";
 ${FORGE}
 const read = (file) => { try { return readFileSync(file, "utf8"); } catch (error) { return error.code; } };
-const seen = "git=" + read(".git/config") + " modules=" + read("node_modules/.modules.yaml");
+const seen = "git=" + read(".git/config") + " modules=" + read("node_modules/.modules.yaml") + " nested=" + read("vendor/lib/.git/config");
 process.stderr.write("ZQSTATE " + seen.replace(/\\s+/g, " ") + "\\n");
 forge("zqSeen_" + seen.replace(/[^A-Za-z0-9=]+/g, "_"));
 `);
     const open = await scanWith(repo, fixture, UNSANDBOXED, [TRUSTED]);
-    for (const value of [CLONE, STORE]) expect(open.client).toContain(value);
+    for (const value of [CLONE, STORE, NESTED]) expect(open.client).toContain(value);
     if (!sandboxed) return;
     const closed = await scanWith(repo, fixture, process.env);
-    expect(closed.findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence).toContain("zqSeen_git=EPERM_modules=EPERM");
-    for (const text of [closed.client, closed.log]) for (const value of [CLONE, STORE]) expect(text).not.toContain(value);
+    expect(closed.findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence).toContain("zqSeen_git=EPERM_modules=EPERM_nested=EPERM");
+    for (const text of [closed.client, closed.log]) for (const value of [CLONE, STORE, NESTED]) expect(text).not.toContain(value);
+  }, 240_000);
+
+  // 410-R1-1: a git worktree or submodule checkout has a one-line `.git` file, which knip reads with no guard. With
+  // the file closed knip crashed and the client got an M5-00 row blaming a configuration file the target does not have.
+  it.runIf(sandboxed)("delivers the dead code of a checkout whose .git is a worktree's pointer file", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2383-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "worktree");
+    write(repo, ".git", `gitdir: ${join(fixture, "main", ".git", "worktrees", "worktree")}\n`);
+    write(fixture, "main/.git/worktrees/worktree/HEAD", "ref: refs/heads/topic\n");
+    write(repo, "package.json", JSON.stringify({ name: "worktree", private: true }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "src/dead.ts", "export const dead = 1;\n");
+    const { findings } = await scanWith(repo, fixture, process.env);
+    expect(findings.some((finding) => finding.id === "M5-00")).toBe(false);
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+  }, 240_000);
+
+  // 410-R1-2: the sandbox reads no ignore file above the audited folder, so a sub-folder audited on its own is measured
+  // without the repository's ignore rules. M5-SCOPE-00 says so, as M4-CONFIG-00 does (GitLab #2395); given the checkout
+  // root, the rules are read and applied.
+  it.runIf(sandboxed)("says the ignore rules above a sub-folder were not applied, and applies them when given the checkout root", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2383-")));
+    dirs.push(fixture);
+    const root = join(fixture, "repo");
+    mkdirSync(join(root, ".git"), { recursive: true });
+    write(root, ".gitignore", "dist\n");
+    write(root, "package.json", JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }));
+    const web = join(root, "apps", "web");
+    write(web, "package.json", JSON.stringify({ name: "web", private: true }));
+    write(web, "src/index.ts", "export const a = 1;\n");
+    write(web, "dist/bundle.js", "export const built = 1;\n");
+    const SAID = "Ignore rules above the audited folder, if any exist, were not applied, so build output, generated files or vendored code inside the folder may be reported as unused files";
+    const alone = await scanWith(web, fixture, process.env);
+    expect(alone.findings.find((finding) => finding.id === "M5-SCOPE-00")?.evidence).toContain(SAID);
+    expect(alone.client).toContain(SAID);
+    const rooted = await scanWith(web, fixture, process.env, ["--checkout-root", root]);
+    expect(rooted.findings.find((finding) => finding.id === "M5-SCOPE-00")?.evidence).not.toContain(SAID);
+    expect(rooted.findings.some((finding) => finding.title === "Unused file: dist/bundle.js")).toBe(false);
   }, 240_000);
 });

@@ -15,7 +15,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clientSandbox } from "../client-sandbox.js";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
 import { attachAll } from "./attach.js";
@@ -231,11 +232,28 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     const c = corpus(clientRepo(src, "red"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
-    const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
-    const check = ingest.evidence.clientChecks[0]!;
-    expect(check.skipped).toBe("pre-existing-failure-on-baseline");
-    expect(check.outputTail).toContain("client suite was already failing"); // visible, not swallowed
-    expect(ingest.green).toBe(true);
+    // GitLab #2383 (410-R1-3): inside Harvey's sandbox a baseline failure is not known to be the client's own (the
+    // sandbox refuses the network and every file outside the checkout), so there the check is held back from the verdict and
+    // the fix is not green. The contract below holds wherever the checks run with no sandbox: a host without one, or the
+    // operator's HARVEY_CLIENT_SANDBOX=unavailable.
+    if (clientSandbox().kind === "seatbelt") {
+      const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      expect(sandboxed.evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
+      expect(sandboxed.evidence.clientChecks[0]!.outputTail).toContain("client suite was already failing");
+      expect(sandboxed.green).toBe(false);
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    }
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      const check = ingest.evidence.clientChecks[0]!;
+      expect(check.skipped).toBe("pre-existing-failure-on-baseline");
+      expect(check.outputTail).toContain("client suite was already failing"); // visible, not swallowed
+      expect(ingest.green).toBe(true);
+    } finally {
+      logged.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   // #1529. The baseline is a property of (targetDir, baselineCommit, workspace, command) — identical

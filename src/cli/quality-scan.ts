@@ -1310,7 +1310,7 @@ const findings: Finding[] = [
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),
   // A run that examined no product source is not assessed (M5-00), so there is no result to qualify.
-  ...(knipReport && !zeroSourceDisposition ? [knipReachFinding(knipRanClientConfiguration, outwardReferenceSentence(outwardReferences))] : []),
+  ...(knipReport && !zeroSourceDisposition ? [knipReachFinding(knipRanClientConfiguration, outwardReferenceSentence(outwardReferences), knipSandbox.kind === "seatbelt" && checkoutRoot === undefined && !existsSync(join(targetDir, ".git")))] : []),
 ];
 // #505: a gap disclosure coexists with real findings from the scopes that DID complete — unlike
 // the old whole-repo-or-nothing shape, a monorepo run can be a genuine partial (2 of 3 workspaces
