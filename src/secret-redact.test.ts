@@ -1759,3 +1759,101 @@ describe("environmentCredentialValues holds each cookie of a held Cookie header 
     expect(environmentCredentialValues({ HARVEY_APP_COOKIE_B: "a=b; longcookie=Zq9value1234" })).not.toContain("b");
   });
 });
+
+// GitLab #2411: the held values are found on the text as given and join what the pattern rules hide there. Hidden first,
+// a held value that is a credential's anchor took the anchor away and the secret after it printed; hidden after the
+// rules, a held value holding a part the rules hide no longer matched whole. Every value is made up.
+describe("redactSecrets hides the union of the pattern rules' matches and the held values' (GitLab #2411)", () => {
+  const SERVICE_ACCOUNT = JSON.stringify({
+    type: "service_account", project_id: "zq9-fixture", private_key_id: "Zq9KeyId0123456789abcdef",
+    private_key: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCZq9fixturebody\n-----END PRIVATE KEY-----\n",
+    client_email: "zq9-runner@zq9-fixture.iam.gserviceaccount.com", client_id: "104729871234567890123",
+  });
+  const ROWS: { text: string; held: string[] }[] = [
+    { text: "login failed with password=Pr0dS3cretVal", held: environmentCredentialValues({ DB_PASSWORD: "password" }) },
+    { text: "login failed with { password: 'Pr0dS3cretVal' }", held: environmentCredentialValues({ DATABASE_URL: "postgres://user:password@localhost:5432/app_test" }) },
+    { text: "sent token=Qx7vLm2pRt9wZk4nBy6c upstream", held: ["token=Qx7vLm2p"] },
+    { text: "Authorization: Bearer Qx7vLm2pRt9wZk4nBy6c", held: ["Bearer Qx7vLm2p"] },
+    { text: "used key AKIAABCDEFGHIJKLMNOP", held: ["AKIAABCD"] },
+    { text: "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLTIzNjcifQ.Qx7vLm2pRt9wZk4nBy6cTb1sUe3dVf5g", held: ["eyJhbGci"] },
+    { text: "expected 'Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP' to be undefined", held: ["Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP"] },
+    { text: `expected ${SERVICE_ACCOUNT} to equal {}`, held: [SERVICE_ACCOUNT] },
+    { text: "connect id=zq9client;secret=Qx7vLm2pRt9w refused", held: ["id=zq9client;secret=Qx7vLm2pRt9w"] },
+    { text: "see http://h.example/p#frag?x=1 then Zq9heldValue and token Qx7vLm2pRt9w#tail", held: ["Zq9heldValue", "frag?x=1"] },
+    { text: "[REDACTED] already, then Zq9heldValue[REDACTED]Zq9heldValue and password: ab cd ef ghXYZ", held: ["Zq9heldValue", "ab cd ef gh"] },
+    { text: "Zq9heldValue Zq9heldValue Zq9heldValue", held: ["Zq9heldValue"] },
+    { text: "a plain line with nothing held in it", held: ["Zq9heldValue"] },
+  ];
+  const shownRuns = (redacted: string): string[] => redacted.split("[REDACTED]").filter(Boolean);
+  // A held value's characters are shown if a run of three of them is shown that the text holds nowhere outside the held
+  // values: any other shown three-character run is the text's own.
+  const heldShown = (text: string, held: readonly string[], redacted: string): string[] => {
+    const outside = held.reduce((rest, value) => rest.split(value).join("\u0000"), text);
+    return held.flatMap((value) => Array.from({ length: Math.max(0, value.length - 2) }, (_, i) => value.slice(i, i + 3)))
+      .filter((gram) => !outside.includes(gram) && shownRuns(redacted).some((run) => run.includes(gram)));
+  };
+  // Every row checked alone and in one run with every other row's held values too, in both orders, so a value cached
+  // between calls (the last automaton built) or a held value of another row does not decide a row.
+  const runs = (held: (row: (typeof ROWS)[number]) => string[]): [string, string[]][] => [
+    ...ROWS.map((row): [string, string[]] => [row.text, held(row)]),
+    ...[...ROWS].reverse().map((row): [string, string[]] => [row.text, [...held(row)].reverse()]),
+  ];
+  const everyHeld = ROWS.flatMap((row) => row.held);
+  for (const [mode, held] of [["its own held values", (row: (typeof ROWS)[number]) => row.held], ["every row's held values at once", () => everyHeld]] as const) {
+    it(`keeps hidden every character pattern-only redaction hides, and every held value whole: ${mode}`, () => {
+      for (const [text, values] of runs(held)) {
+        const patternOnly = shownRuns(redactSecrets(text));
+        const redacted = redactSecrets(text, values);
+        for (const run of shownRuns(redacted)) expect({ text, run, shownByPatternOnly: patternOnly.some((shown) => shown.includes(run)) }).toEqual({ text, run, shownByPatternOnly: true });
+        expect({ text, shown: heldShown(text, values, redacted) }).toEqual({ text, shown: [] });
+      }
+    });
+  }
+
+  // The held-first output (main's order) hid the rest of a value glued to a held value; this keeps it hidden.
+  it("hides at least what hiding the held values first hid", () => {
+    expect(redactSecrets("password: ab cd ef ghXYZ tail", ["ab cd ef gh"])).toBe("password: [REDACTED] tail");
+  });
+
+  it.each([
+    ["the anchor word", "login failed with password=Pr0dS3cretVal", environmentCredentialValues({ DB_PASSWORD: "password" }), "Pr0dS3cretVal", "login failed with [REDACTED]=[REDACTED]"],
+    ["a Bearer prefix", "Authorization: Bearer Qx7vLm2pRt9wZk4nBy6c", ["Bearer Qx7vLm2p"], "Rt9wZk4nBy6c", "Authorization: [REDACTED]"],
+    ["a held value holding an AWS key", "expected 'Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP' to be undefined", ["Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP"], "Zk4nBy6cQx7v", "expected '[REDACTED]' to be undefined"],
+  ])("renders %s as one marker per hidden stretch", (_name, text, held, secret, expected) => {
+    expect(redactSecrets(text, held)).toBe(expected);
+    expect(redactSecrets(text, held)).not.toContain(secret);
+  });
+
+  // Output with no held value in the text is the pattern-only output, byte for byte, adjacent markers included.
+  it("leaves the pattern-only output as it was when no held value occurs", () => {
+    const text = "keys AKIAABCDEFGHIJKLMNOPAKIAQRSTUVWXYZ234567 and http://h.example/p#frag";
+    expect(redactSecrets(text, ["Zq9notInTheText"])).toBe(redactSecrets(text));
+    expect(redactSecrets(text)).toContain("[REDACTED][REDACTED]");
+  });
+
+  const fill = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  // The held values are placed among many pattern matches, so every piece the pattern-only output shows is placed in the
+  // text, once forward and once backward; a size that already takes a second ends the row.
+  it.each([
+    ["held anchors among credential assignments", (n: number) => () => redactSecrets(fill("password=Pr0dS3cretVal Zq9heldValue ", n), ["password", "Zq9heldValue"])],
+    ["held values glued to AWS keys", (n: number) => () => redactSecrets(fill("Zq9heldValueAKIAABCDEFGHIJKLMNOP ", n), ["Zq9heldValue"])],
+    ["a held value over a run of one character between keys", (n: number) => () => redactSecrets(fill("aaaaaaaaaaaaAKIAABCDEFGHIJKLMNOP", n), ["aaaaaaaa"])],
+  ])("grows linearly with held values joined to the pattern matches: %s", (_label, make) => {
+    const sizes = [40_000, 160_000, 400_000];
+    const times: number[] = [];
+    for (const n of sizes) {
+      const run = make(n);
+      let fastest = Infinity;
+      for (let passes = 0, took = 0; passes < 3 && took < 2_000; passes++) {
+        const started = performance.now();
+        run();
+        took = performance.now() - started;
+        fastest = Math.min(fastest, took);
+      }
+      expect(fastest, `${n} characters took ${fastest.toFixed(0)} ms`).toBeLessThan(4_000);
+      times.push(Math.max(fastest, 0.05));
+    }
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 40,000, 160,000 and 400,000 characters`).toBeLessThan(1.5);
+  });
+});

@@ -44,7 +44,8 @@ import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
 import { environmentCredentialValues, heldCredentials, redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
-// excerpts here; run-audit and its tests set them through this module, as before.
+// excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
+// children (GitLab #2411).
 export { setDeclaredCredentials } from "./secret-redact.js";
 
 const impl = (
@@ -370,7 +371,9 @@ type ExcerptContext = Pick<RunContext, "targetDir">;
 
 // Every string of a child's artifact with the held values hidden, except its command receipts: a receipt is bound to
 // its bytes by its own digest (assertCommandExecutionReceipt), so a rewritten one reads as invalid and voids the run.
-// A receipt holds argv, paths and digests, never the client's output.
+// A command receipt holds argv, paths and digests. A stub-check run's `receipt` (StubRunReceipt) also holds `stderrTail`,
+// the end of the client's test output, which the child wrote through safeNativeDiagnostic with the declared credentials
+// held (GitLab #2411), and which is not hidden again here.
 const RECEIPT_KEYS = new Set(["executionReceipt", "receipt", "receipts"]);
 function heldValuesHidden(value: unknown, held: readonly string[]): unknown {
   if (typeof value === "string") return redactConfiguredSecrets(value, held);
@@ -1725,9 +1728,10 @@ const m8: ModuleRunner = {
         : { kind: "not-assessed", reason: `mutation tier blocked and the test-intent tier could not scan either — ${why}${staticGap ? ` (${staticGap})` : ""}`, provenance: "MEASURED", falsifier: `${staticCmd} && ${command}` };
     const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...installArg, ...(outPath ? ["--out", outPath] : [])]);
     if (!ok) return done(mutationBlocked(`${command} ${childFailure(ctx, output, receipt)}`));
-    // GitLab #2367: mutation-scan redacts the client's test output by the values its own process holds, and the
-    // credentials declared to run-audit are held only in this one, so the whole artifact is redacted here by them too,
-    // once, before anything reads it (the verdict, the findings and the test-quality table; review 393-S1-2).
+    // GitLab #2367: mutation-scan redacts the client's test output by the values its own process holds, which since
+    // GitLab #2411 include the credentials declared to run-audit (declareCredentialNamesToChildren), found on the text the
+    // client printed. The whole artifact is redacted here by them again, once, before anything reads it (the verdict,
+    // the findings and the test-quality table; review 393-S1-2), for a child started without those names.
     const held = heldCredentials();
     const artifact = heldValuesHidden(readArtifact(ctx, outPath), held) as Record<string, unknown> | undefined;
     const childVerdict = mutationVerdict(artifact ?? output);

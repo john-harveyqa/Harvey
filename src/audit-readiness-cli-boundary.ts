@@ -43,9 +43,11 @@ function redactCliText(text: string, values: readonly string[]): string {
 }
 
 // The boundary does not know which secret-named variables run-audit read, so any such value present in the
-// process is redacted wherever it appears in an exception message.
+// process is redacted wherever it appears in an exception message. The readiness values are not hidden before
+// redactSecrets reads the text: it hides them with the pattern rules' matches on the same text (GitLab #2411), and
+// hidden first, one that is a credential's anchor (`password`, `Bearer `) let the secret after it print.
 function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
-  return redactAdjacentHexTokens(redactSecrets(redactCliText(text, redactionValues), [...redactionValues, ...environmentCredentialValues(environment)]));
+  return redactAdjacentHexTokens(redactSecrets(text, [...redactionValues, ...environmentCredentialValues(environment)]));
 }
 
 // A field that ends inside a connection string's userinfo (`postgres://admin:pw`) is the first half of one.

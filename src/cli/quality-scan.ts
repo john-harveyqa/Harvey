@@ -49,7 +49,7 @@ import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, seatbeltCommand, seatbeltProfile, verifiedKnipReport } from "../scan/knip-sandbox.js";
-import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
+import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
@@ -225,13 +225,13 @@ function isTimeout(err: unknown): boolean {
 // GitLab #2371 (operator ruling 2026-11-29: redact and disclose): the client's configuration code runs inside knip and
 // can read other programs' command lines on this machine, so anything knip prints may hold a credential this process
 // holds. Every text knip can put in a client row or the operator's log is redacted, by pattern and by every credential
-// value this process holds (heldCredentials, GitLab #2367), before it is cut. The pattern rules read the text as printed
-// and the held values are hidden after them, as safeNativeDiagnostic does (review 393-S1-1): hidden first, a held value
-// that is a credential's anchor (`password`, `Bearer `) took the anchor away and the secret after it printed. Only a
-// bounded window of a long text is redacted (redactedExcerpt, 396-R1-1), and the project's own names in knip's report
-// are left as written (verifiedKnipReport, 396-R1-2).
+// value this process holds (heldCredentials, GitLab #2367), before it is cut. The held values join what the pattern
+// rules hide on the text as printed (redactSecrets, GitLab #2411): a held value that is a credential's anchor
+// (`password`, `Bearer `) leaves the secret after it hidden, and one that holds a part the rules hide is hidden whole.
+// Only a bounded window of a long text is redacted (redactedExcerpt, 396-R1-1), and the project's own names in knip's
+// report are left as written (verifiedKnipReport, 396-R1-2).
 const held = heldCredentials();
-const redactHeld = (text: string): string => redactConfiguredSecrets(redactSecrets(text), held);
+const redactHeld = (text: string): string => redactSecrets(text, held);
 const excerpt = (text: string, keep: number): string => redactedExcerpt(text, keep, redactHeld, held);
 
 // A cited file larger than this is not read to check report names against, so its names are redacted (396-R1-2).

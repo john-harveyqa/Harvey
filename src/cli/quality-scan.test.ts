@@ -2584,7 +2584,8 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
 
   // Review 393-S1-1 (GitLab #2367): a held value that is a common word is a pattern rule's anchor. The environment holds
   // DB_PASSWORD=password; hiding held values before the pattern rules turned `password=<secret>` into
-  // `[REDACTED]=<secret>`, which no rule matches, and the secret printed. The pattern rules run first.
+  // `[REDACTED]=<secret>`, which no rule matches, and the secret printed. The held values now join what the pattern rules
+  // hide on the same text (GitLab #2411).
   it("keeps a secret after a held common word hidden, from every client row and the operator's log, sandboxed and not", async () => {
     const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2371-")));
     dirs.push(fixture);
@@ -2597,6 +2598,27 @@ throw new Error("P2349 t=" + t + " w=" + w + " r=" + r + " n=" + n);
       const { findings, log } = await probeScan(repo, fixture, [...extra], { ...env, DB_PASSWORD: "password" });
       expect(log).toContain("ZQANCHOR");
       for (const text of [`${JSON.stringify(findings)}\n${rendered(findings)}`, log]) expect(text).not.toContain("zq9AnchorSecret77");
+    }
+  }, 240_000);
+
+  // GitLab #2411: a held value that holds a part the pattern rules hide (a made-up token with an AWS key inside) is hidden
+  // whole, held under a secret name or declared to run-audit (HARVEY_REDACTION_NAMES names its variable). Hidden after the
+  // rules, the key part was hidden first and the token's other part printed.
+  it.each([
+    ["held under a secret name", { HARVEY_FIXTURE_SECRET: "Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP" }],
+    ["declared to run-audit", { ZQ9_FIXTURE_DECLARED: "Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP", HARVEY_REDACTION_NAMES: "ZQ9_FIXTURE_DECLARED" }],
+  ])("hides a token holding an AWS key whole when it is %s, from every client row and the operator's log", async (_how, held) => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2411-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "embedded", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    write(repo, "vitest.config.mjs", 'throw new Error("ZQEMBED Zk4nBy6cQx7vAKIAABCDEFGHIJKLMNOP");\n');
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      if (env === process.env && !sandboxed) continue;
+      const { findings, log } = await probeScan(repo, fixture, [...extra], { ...env, ...held });
+      expect(log).toContain("ZQEMBED [REDACTED]");
+      for (const text of [`${JSON.stringify(findings)}\n${rendered(findings)}`, log]) expect(text).not.toContain("Zk4nBy6cQx7v");
     }
   }, 240_000);
 

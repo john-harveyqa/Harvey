@@ -293,6 +293,13 @@ describe("runCommand evidence holds no credential the shared redactor hides (Git
     expect(run.outputTail).toBe("cookie [REDACTED]\nauth failed for [REDACTED]\n");
   });
 
+  // GitLab #2411: a held value that is a credential's anchor no longer takes the anchor away from the pattern rules.
+  it("keeps the secret after a held anchor word out of the outputTail", async () => {
+    vi.stubEnv("DB_PASSWORD", "password");
+    const run = await emit("login failed with password=Pr0dS3cretVal\n");
+    expect(run.outputTail).toBe("login failed with [REDACTED]=[REDACTED]\n");
+  });
+
   // Review 317-R1-4 (round 1): the output was cut to 50 lines before it was scrubbed, so a key block whose BEGIN line
   // fell above the cut showed its body lines. Made-up body.
   it("hides a private-key block whose BEGIN line falls above the 50-line cut (review 317-R1-4)", async () => {
