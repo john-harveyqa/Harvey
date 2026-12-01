@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -1874,6 +1874,75 @@ describe("declareCredentialNamesToChildren (GitLab #2411)", () => {
       expect(process.env.HARVEY_REDACTION_NAMES).toBe("ZQ9_DECLARED_A,ZQ9_DECLARED_B");
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+});
+
+// GitLab #2416: the local Supabase default makes the word `postgres` a held value, and every row naming the client's own
+// `src/lib/postgres.ts` or `postgresClient` read `[REDACTED]`. An ordinary held value stays inside a name the caller
+// vouches for; every other held value, and an ordinary one in a place nobody vouches for, is hidden as before.
+describe("redactConfiguredSecretsKeepingNames (GitLab #2416)", () => {
+  const LOCAL_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+  const held = environmentCredentialValues({ SUPABASE_DB_URL: LOCAL_URL });
+  const vouch = (...names: string[]) => (name: string) => names.includes(name);
+
+  it("holds `postgres` for the local Supabase URL, so the case below is the reported one", () => {
+    expect(held).toContain("postgres");
+    expect(redactConfiguredSecrets("Surviving mutant in src/lib/postgres.ts:12 (postgresClient)", held)).toBe("Surviving mutant in src/lib/[REDACTED].ts:12 ([REDACTED]Client)");
+  });
+
+  it("keeps a path and a name the caller vouches for, and hides them when it does not", () => {
+    const text = "Surviving mutant in src/lib/postgres.ts:12 (postgresClient)";
+    expect(redactConfiguredSecretsKeepingNames(text, held, vouch("src/lib/postgres.ts", "postgresClient"))).toBe(text);
+    expect(redactConfiguredSecretsKeepingNames(text, held, vouch())).toBe("Surviving mutant in src/lib/[REDACTED].ts:12 ([REDACTED]Client)");
+    expect(redactConfiguredSecretsKeepingNames(text, held, vouch("src/lib/postgres.ts"))).toBe("Surviving mutant in src/lib/postgres.ts:12 ([REDACTED]Client)");
+  });
+
+  it("decides each name on its own: one occurrence vouched, another not", () => {
+    expect(redactConfiguredSecretsKeepingNames("postgresClient and postgresWorker", held, vouch("postgresClient"))).toBe("postgresClient and [REDACTED]Worker");
+    expect(redactConfiguredSecretsKeepingNames("postgresWorker and postgresClient", held, vouch("postgresClient"))).toBe("[REDACTED]Worker and postgresClient");
+  });
+
+  it("hands the vouching function the whole name without a sentence's trailing dot", () => {
+    const asked: string[] = [];
+    redactConfiguredSecretsKeepingNames("see postgres. Then (postgres-pool) and `src/db/postgres.ts`", held, (name) => { asked.push(name); return true; });
+    expect(asked).toEqual(["postgres", "postgres-pool", "src/db/postgres.ts"]);
+  });
+
+  // The rule for "ordinary": lowercase words (a single `_` or `-` between them), 32 characters or fewer. Anything else is
+  // hidden wherever it occurs, even where the caller would vouch for the name.
+  it.each([
+    ["a word", "postgres", true],
+    ["words joined by - and _", "super_secret-word", true],
+    ["32 lowercase letters", "a".repeat(32), true],
+    ["33 lowercase letters", "a".repeat(33), false],
+    ["a capital", "Postgres", false],
+    ["a digit", "postgres15", false],
+    ["a dot", "postgres.db", false],
+    ["a doubled separator", "post--gres", false],
+    ["a leading separator", "-postgres", false],
+    ["a colon pair", "postgres:postgres", false],
+    ["a generated key", "Zq9generated2416Key", false],
+    ["hex", "9f86d081884c7d659a2feaa0c55ad015", false],
+  ])("treats %s as ordinary: %s -> %s", (_name, value, ordinary) => {
+    const asked = vi.fn(() => true);
+    const out = redactConfiguredSecretsKeepingNames(`name ${value} end`, [value], asked);
+    expect(out).toBe(ordinary ? `name ${value} end` : "name [REDACTED] end");
+    expect(asked).toHaveBeenCalledTimes(ordinary ? 1 : 0);
+  });
+
+  it("hides a credential label's value, a name over the limit and a held URL whole, whatever the caller vouches for", () => {
+    const always = () => true;
+    expect(redactConfiguredSecretsKeepingNames("password: postgres", held, always)).toBe("password: [REDACTED]");
+    expect(redactConfiguredSecretsKeepingNames("export SECRET=postgres", held, always)).toBe("export SECRET=[REDACTED]");
+    expect(redactConfiguredSecretsKeepingNames(`name ${"x".repeat(600)}postgres`, held, always)).toBe(`name ${"x".repeat(600)}[REDACTED]`);
+    expect(redactConfiguredSecretsKeepingNames(`url=${LOCAL_URL} and src/postgres.ts`, held, always)).toBe("url=[REDACTED] and src/postgres.ts");
+  });
+
+  it("equals redactConfiguredSecrets when no held value is ordinary", () => {
+    const keys = ["Zq9generated2416Key", "https://user:Zq9pass2416@host.example/db"];
+    for (const text of ["x Zq9generated2416Key y", "dial https://user:Zq9pass2416@host.example/db now", "nothing held here"]) {
+      expect(redactConfiguredSecretsKeepingNames(text, keys, () => true)).toBe(redactConfiguredSecrets(text, keys));
     }
   });
 });

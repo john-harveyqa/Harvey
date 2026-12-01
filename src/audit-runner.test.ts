@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
@@ -1433,6 +1433,96 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
       setDeclaredCredentials([]);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // GitLab #2416: run-audit reads SUPABASE_DB_URL for the connected tier, and the local default
+  // (`postgresql://postgres:postgres@...`) makes the word `postgres` a held value. The artifact's rows named the client's
+  // own `src/lib/postgres.ts` and `postgresClient`, and read `src/lib/[REDACTED].ts` and `[REDACTED]Client`. The word stays
+  // in a path of the target and in a name the cited file holds; a name the file does not hold, a made-up key the child
+  // echoed from the environment and a held URL are hidden. Made-up values.
+  describe("M8 keeps the project's own names when a held credential is an ordinary word in them (GitLab #2416)", () => {
+    const LOCAL_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+    const KEY = "Zq9serviceRoleEchoed2416";
+    const artifactFor = (rows: Record<string, unknown>[]) => ({
+      findings: rows,
+      summary: {
+        overall: { mutationScore: 50, killed: 1, totalMutants: 2 },
+        coveredScope: ["src/lib/postgres.ts"],
+        survivingMutants: [{ file: "src/lib/postgres.ts", line: 12, mutatorName: "ConditionalExpression", hotspot: false }],
+      },
+      reportRows: [{ module: "src/lib/postgres.ts", mutationScore: 50, survivingCount: 1, hotspotSurvivingCount: 0 }],
+      scope: { verified: true, scoped: false, note: "whole repo" },
+    });
+    const run = async (rows: Record<string, unknown>[], files: Record<string, string>) => {
+      const target = mkdtempSync(join(tmpdir(), "m8-own-names-"));
+      vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
+      vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", KEY);
+      try {
+        for (const [path, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(target, path)), { recursive: true });
+          writeFileSync(join(target, path), text);
+        }
+        const artifact = artifactFor(rows);
+        const context = ctx({ targetDir: target, captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+        return await runAudit(AUDIT_RUNNERS, context);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(target, { recursive: true, force: true });
+      }
+    };
+    const row = (over: Record<string, unknown>) => ({ id: "M8-02-01", status: "Open", category: "Test quality", title: "Denial/boundary path untested: src/lib/postgres.ts", location: "src/lib/postgres.ts", evidence: "x", taxonomy: "M8 — Denial/boundary path untested", ...over });
+
+    it("keeps a path of the target and a name its file holds, in the findings and the test-quality table", async () => {
+      const result = await run(
+        [row({ evidence: "3/4 surviving mutant(s) in postgresClient (ConditionalExpression: 3); see src/lib/postgres.ts:12." })],
+        { "src/lib/postgres.ts": "export function postgresClient() { return 1; }\n" },
+      );
+      expect(result.findingsByModule.M8?.find(f => f.id === "M8-02-01")).toMatchObject({
+        title: "Denial/boundary path untested: src/lib/postgres.ts",
+        location: "src/lib/postgres.ts",
+        evidence: "3/4 surviving mutant(s) in postgresClient (ConditionalExpression: 3); see src/lib/postgres.ts:12.",
+      });
+      expect(result.testQuality?.rows).toMatchObject([{ module: "src/lib/postgres.ts" }]);
+      expect(result.testQuality?.coveredScope).toEqual(["src/lib/postgres.ts"]);
+      expect(result.testQuality?.survivors).toMatchObject([{ file: "src/lib/postgres.ts" }]);
+    });
+
+    it("hides the word where the project holds no such name, and a value the child echoed from the environment", async () => {
+      const result = await run(
+        [
+          row({ evidence: `in postgresClient and postgresWorker; echoed ${KEY} and ${LOCAL_URL}; password: postgres` }),
+          row({ id: "M8-02-02", title: "Denial/boundary path untested: src/other.ts", location: "src/other.ts", evidence: "in postgresClient" }),
+          row({ id: "M8-02-03", title: "No test coverage at all: postgres", location: undefined, evidence: "module postgres, a name no file cites" }),
+        ],
+        { "src/lib/postgres.ts": "export function postgresClient() { return 1; }\n" },
+      );
+      const rows = result.findingsByModule.M8 ?? [];
+      expect(rows.find(f => f.id === "M8-02-01")?.evidence).toBe("in postgresClient and [REDACTED]Worker; echoed [REDACTED] and [REDACTED]; password: [REDACTED]");
+      expect(rows.find(f => f.id === "M8-02-02")).toMatchObject({ title: "Denial/boundary path untested: src/other.ts", evidence: "in [REDACTED]Client" });
+      expect(rows.find(f => f.id === "M8-02-03")).toMatchObject({ title: "No test coverage at all: [REDACTED]", evidence: "module [REDACTED], a name no file cites" });
+      expect(JSON.stringify(result)).not.toContain(KEY);
+      expect(JSON.stringify(result)).not.toContain(LOCAL_URL);
+    });
+
+    // What a file holds is remembered across the rows of one run, so rows citing different files share one run, in both orders.
+    it.each([["holder first", [0, 1]], ["non-holder first", [1, 0]]] as const)("decides each row by its own cited file when rows share a run: %s", async (_name, order) => {
+      const rows = [
+        row({ id: "M8-02-01", title: "a", location: "src/a.ts", evidence: "in postgresClient" }),
+        row({ id: "M8-02-02", title: "b", location: "src/b.ts", evidence: "in postgresClient" }),
+      ];
+      const result = await run(order.map(index => rows[index]!), { "src/a.ts": "export const postgresClient = 1;\n", "src/b.ts": "export const other = 1;\n" });
+      const found = result.findingsByModule.M8 ?? [];
+      expect(found.find(f => f.id === "M8-02-01")?.evidence).toBe("in postgresClient");
+      expect(found.find(f => f.id === "M8-02-02")?.evidence).toBe("in [REDACTED]Client");
+    });
+
+    it("a folder or file of the target named by an ordinary word is the project's own, and one in no file of it is not", async () => {
+      const result = await run(
+        [row({ title: "Vacuous test file: postgres/pool.test.ts and gone/postgres.test.ts", location: "postgres/pool.test.ts", evidence: "x" })],
+        { "postgres/pool.test.ts": "it('works', () => {});\n" },
+      );
+      expect(result.findingsByModule.M8?.find(f => f.id === "M8-02-01")?.title).toBe("Vacuous test file: postgres/pool.test.ts and gone/[REDACTED].test.ts");
+    });
   });
 
   // #523: --install (provisioning Stryker into the target, running its npm lifecycle scripts) is

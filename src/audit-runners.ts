@@ -41,7 +41,7 @@ import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { environmentCredentialValues, heldCredentials, redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, heldCredentials, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
@@ -374,33 +374,69 @@ type ExcerptContext = Pick<RunContext, "targetDir">;
 // A command receipt holds argv, paths and digests. A stub-check run's `receipt` (StubRunReceipt) also holds `stderrTail`,
 // the end of the client's test output, which the child wrote through safeNativeDiagnostic with the declared credentials
 // held (GitLab #2411), and which is not hidden again here.
+// GitLab #2416: a held value that is an ordinary word (`postgres`, from the local Supabase URL) stays where it is part
+// of the project's own name (redactConfiguredSecretsKeepingNames): a path that names a file or folder of the target, or a
+// name the file the row cites (`location`, `file`, `path`) holds. A value the project does not hold in that place, and
+// every held value that is not word-shaped, is hidden as before.
 const RECEIPT_KEYS = new Set(["executionReceipt", "receipt", "receipts"]);
-function heldValuesHidden(value: unknown, held: readonly string[]): unknown {
-  if (typeof value === "string") return redactConfiguredSecrets(value, held);
-  if (Array.isArray(value)) return value.map((entry) => heldValuesHidden(entry, held));
-  if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, RECEIPT_KEYS.has(key) ? entry : heldValuesHidden(entry, held)]));
+const OWN_NAME_SEARCH_LIMIT = 64 * 1024 * 1024;
+const CLIENT_FILE_LIMIT = 2 * 1024 * 1024;
+const citedPath = (location: string): string => location.replace(/:\d+(?::\d+)?$/, "");
+// The text of the target's file at `location` (target-relative), or undefined for a path outside the target, a file
+// over CLIENT_FILE_LIMIT, or one that cannot be read: a file that is not read holds nothing the row may keep.
+function clientFileText(targetDir: string, location: string): string | undefined {
+  const path = join(targetDir, location);
+  const rel = relative(targetDir, path);
+  if (location === "" || rel === "" || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+  try {
+    return (statSafe(path)?.size ?? Infinity) <= CLIENT_FILE_LIMIT ? readFileInside(targetDir, path) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function heldValueHider(held: readonly string[], targetDir: string): (value: unknown) => unknown {
+  const texts = new Map<string, string | undefined>();
+  let searched = 0;
+  const projectPath = (name: string): boolean => {
+    const rel = isAbsolute(name) ? relative(targetDir, name) : name.replace(/^(?:\.\/)+/, "");
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+    try {
+      return statSafe(join(targetDir, rel)) !== undefined;
+    } catch {
+      return false;
+    }
+  };
+  const holds = (cited: string | undefined) => (name: string): boolean => {
+    if (projectPath(name)) return true;
+    if (cited === undefined) return false;
+    if (!texts.has(cited)) texts.set(cited, clientFileText(targetDir, cited));
+    const text = texts.get(cited);
+    if (text === undefined) return false;
+    searched += text.length;
+    return searched <= OWN_NAME_SEARCH_LIMIT && text.includes(name);
+  };
+  const hide = (value: unknown, cited: string | undefined): unknown => {
+    if (typeof value === "string") return redactConfiguredSecretsKeepingNames(value, held, holds(cited));
+    if (Array.isArray(value)) return value.map((entry) => hide(entry, cited));
+    if (typeof value !== "object" || value === null) return value;
+    const object = value as Record<string, unknown>;
+    const here = [object.location, object.file, object.path].find((entry): entry is string => typeof entry === "string");
+    const inside = here === undefined ? cited : citedPath(here);
+    return Object.fromEntries(Object.entries(object).map(([key, entry]) => [key, RECEIPT_KEYS.has(key) ? entry : hide(entry, inside)]));
+  };
+  return (value) => hide(value, undefined);
 }
 // 396-R1-2: the credentials declared to this run that the environment does not hold, hidden in each row except where the
 // file the row is about holds them (or its path does): those are the client's own text, and a row naming `postgres` in
 // a file that holds it is no leak. A row with no file inside the target (a disclosure row) is redacted whole.
-const CLIENT_FILE_LIMIT = 2 * 1024 * 1024;
 function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Finding[] {
   const environment = new Set(environmentCredentialValues(process.env));
   const declared = heldCredentials().filter((value) => !environment.has(value));
   if (declared.length === 0) return rows;
   return rows.map((row) => {
-    const location = typeof row.location === "string" ? row.location.replace(/:\d+(?::\d+)?$/, "") : "";
-    let own = location;
-    const path = join(targetDir, location);
-    const rel = relative(targetDir, path);
-    if (location !== "" && rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)) {
-      try {
-        if ((statSafe(path)?.size ?? Infinity) <= CLIENT_FILE_LIMIT) own += `\n${readFileInside(targetDir, path)}`;
-      } catch {
-        // An unreadable file holds nothing the row may keep.
-      }
-    }
+    const location = typeof row.location === "string" ? citedPath(row.location) : "";
+    const text = clientFileText(targetDir, location);
+    const own = text === undefined ? location : `${location}\n${text}`;
     const hidden = declared.filter((value) => !own.includes(value));
     return hidden.length === 0 ? row : redactJsonStrings(row, hidden) as Finding;
   });
@@ -1733,9 +1769,10 @@ const m8: ModuleRunner = {
     // client printed. The whole artifact is redacted here by them again, once, before anything reads it (the verdict,
     // the findings and the test-quality table; review 393-S1-2), for a child started without those names.
     const held = heldCredentials();
-    const artifact = heldValuesHidden(readArtifact(ctx, outPath), held) as Record<string, unknown> | undefined;
+    const hide = heldValueHider(held, ctx.targetDir);
+    const artifact = hide(readArtifact(ctx, outPath)) as Record<string, unknown> | undefined;
     const childVerdict = mutationVerdict(artifact ?? output);
-    const verdict = childVerdict.kind === "partial" || childVerdict.kind === "no-suite" ? { ...childVerdict, note: redactConfiguredSecrets(childVerdict.note, held) } : childVerdict;
+    const verdict = childVerdict.kind === "partial" || childVerdict.kind === "no-suite" ? { ...childVerdict, note: hide(childVerdict.note) as string } : childVerdict;
     if (verdict.kind === "unknown") return done(mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(ctx, output)}`));
     // #1045: the per-module §3b measurement rides out on its own channel — findings carry the
     // survivor narratives, but the Module/Line-cov/Mutation-score/Surviving table lives only in
