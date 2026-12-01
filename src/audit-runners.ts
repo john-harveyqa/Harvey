@@ -8,7 +8,7 @@
 // and reports what happened.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { readFileInside, statSafe } from "./fs-walk.js";
@@ -394,14 +394,32 @@ function clientFileText(targetDir: string, location: string): string | undefined
     return undefined;
   }
 }
+// A file's text is read while OWN_NAME_SEARCH_LIMIT characters of files remain unread; a (file, name) pair is searched once
+// and answered from memory after, and each top-level field of the artifact has its own search budget, so the mutated code
+// Stryker reports in `summary` (which the client does not see) does not spend what the findings need (405-R1-1). A search
+// that would pass the budget, or a file past the read limit, answers "not held": the name is hidden.
 function heldValueHider(held: readonly string[], targetDir: string): (value: unknown) => unknown {
   const texts = new Map<string, string | undefined>();
+  const answers = new Map<string, boolean>();
+  let read = 0;
   let searched = 0;
+  const realRoot = (() => {
+    try {
+      return realpathSync(targetDir);
+    } catch {
+      return undefined;
+    }
+  })();
+  // A name is the project's own path when what it resolves to, links followed, is a file or folder inside the target
+  // (405-S1-1): `src/../../sunshine` and a link inside the target that points outside it are not.
   const projectPath = (name: string): boolean => {
-    const rel = isAbsolute(name) ? relative(targetDir, name) : name.replace(/^(?:\.\/)+/, "");
+    if (realRoot === undefined) return false;
+    const path = isAbsolute(name) ? name : join(targetDir, name);
+    const rel = relative(targetDir, path);
     if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
     try {
-      return statSafe(join(targetDir, rel)) !== undefined;
+      const real = relative(realRoot, realpathSync(path));
+      return real !== "" && !real.startsWith("..") && !isAbsolute(real);
     } catch {
       return false;
     }
@@ -409,22 +427,37 @@ function heldValueHider(held: readonly string[], targetDir: string): (value: unk
   const holds = (cited: string | undefined) => (name: string): boolean => {
     if (projectPath(name)) return true;
     if (cited === undefined) return false;
-    if (!texts.has(cited)) texts.set(cited, clientFileText(targetDir, cited));
+    const key = `${cited}\0${name}`;
+    const known = answers.get(key);
+    if (known !== undefined) return known;
+    if (!texts.has(cited)) {
+      const loaded = read < OWN_NAME_SEARCH_LIMIT ? clientFileText(targetDir, cited) : undefined;
+      texts.set(cited, loaded);
+      read += loaded?.length ?? 0;
+    }
     const text = texts.get(cited);
-    if (text === undefined) return false;
+    if (text === undefined || searched + text.length > OWN_NAME_SEARCH_LIMIT) return false;
     searched += text.length;
-    return searched <= OWN_NAME_SEARCH_LIMIT && text.includes(name);
+    const answer = text.includes(name);
+    answers.set(key, answer);
+    return answer;
   };
-  const hide = (value: unknown, cited: string | undefined): unknown => {
+  const hide = (value: unknown, cited: string | undefined, topLevel = false): unknown => {
     if (typeof value === "string") return redactConfiguredSecretsKeepingNames(value, held, holds(cited));
     if (Array.isArray(value)) return value.map((entry) => hide(entry, cited));
     if (typeof value !== "object" || value === null) return value;
     const object = value as Record<string, unknown>;
     const here = [object.location, object.file, object.path].find((entry): entry is string => typeof entry === "string");
     const inside = here === undefined ? cited : citedPath(here);
-    return Object.fromEntries(Object.entries(object).map(([key, entry]) => [key, RECEIPT_KEYS.has(key) ? entry : hide(entry, inside)]));
+    return Object.fromEntries(Object.entries(object).map(([key, entry]) => {
+      if (topLevel) searched = 0;
+      return [key, RECEIPT_KEYS.has(key) ? entry : hide(entry, inside)];
+    }));
   };
-  return (value) => hide(value, undefined);
+  return (value) => {
+    searched = 0;
+    return hide(value, undefined, true);
+  };
 }
 // 396-R1-2: the credentials declared to this run that the environment does not hold, hidden in each row except where the
 // file the row is about holds them (or its path does): those are the client's own text, and a row naming `postgres` in

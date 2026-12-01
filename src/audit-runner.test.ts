@@ -1443,31 +1443,45 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
   describe("M8 keeps the project's own names when a held credential is an ordinary word in them (GitLab #2416)", () => {
     const LOCAL_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
     const KEY = "Zq9serviceRoleEchoed2416";
-    const artifactFor = (rows: Record<string, unknown>[]) => ({
-      findings: rows,
+    // The keys are in the order mutation-scan writes them: `summary` (the mutated code of every survivor) before `findings`.
+    const artifactFor = (rows: Record<string, unknown>[], survivors: Record<string, unknown>[]) => ({
       summary: {
         overall: { mutationScore: 50, killed: 1, totalMutants: 2 },
         coveredScope: ["src/lib/postgres.ts"],
-        survivingMutants: [{ file: "src/lib/postgres.ts", line: 12, mutatorName: "ConditionalExpression", hotspot: false }],
+        survivingMutants: survivors,
       },
       reportRows: [{ module: "src/lib/postgres.ts", mutationScore: 50, survivingCount: 1, hotspotSurvivingCount: 0 }],
       scope: { verified: true, scoped: false, note: "whole repo" },
+      findings: rows,
     });
-    const run = async (rows: Record<string, unknown>[], files: Record<string, string>) => {
-      const target = mkdtempSync(join(tmpdir(), "m8-own-names-"));
+    const survivor = (over: Record<string, unknown> = {}) => ({ file: "src/lib/postgres.ts", line: 12, mutatorName: "ConditionalExpression", hotspot: false, ...over });
+    // The target is `<parent>/app`; `outside` are files beside it (path from the parent) and `links` are symlinks inside the
+    // target (path from the target) to a path from the parent.
+    const run = async (rows: Record<string, unknown>[], files: Record<string, string>, options: { survivors?: Record<string, unknown>[]; outside?: Record<string, string>; links?: Record<string, string> } = {}) => {
+      const parent = mkdtempSync(join(tmpdir(), "m8-own-names-"));
+      const target = join(parent, "app");
       vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
       vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", KEY);
       try {
+        mkdirSync(target);
         for (const [path, text] of Object.entries(files)) {
           mkdirSync(dirname(join(target, path)), { recursive: true });
           writeFileSync(join(target, path), text);
         }
-        const artifact = artifactFor(rows);
+        for (const [path, text] of Object.entries(options.outside ?? {})) {
+          mkdirSync(dirname(join(parent, path)), { recursive: true });
+          writeFileSync(join(parent, path), text);
+        }
+        for (const [path, to] of Object.entries(options.links ?? {})) {
+          mkdirSync(dirname(join(target, path)), { recursive: true });
+          symlinkSync(join(parent, to), join(target, path));
+        }
+        const artifact = artifactFor(rows, options.survivors ?? [survivor()]);
         const context = ctx({ targetDir: target, captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
         return await runAudit(AUDIT_RUNNERS, context);
       } finally {
         vi.unstubAllEnvs();
-        rmSync(target, { recursive: true, force: true });
+        rmSync(parent, { recursive: true, force: true });
       }
     };
     const row = (over: Record<string, unknown>) => ({ id: "M8-02-01", status: "Open", category: "Test quality", title: "Denial/boundary path untested: src/lib/postgres.ts", location: "src/lib/postgres.ts", evidence: "x", taxonomy: "M8 — Denial/boundary path untested", ...over });
@@ -1522,6 +1536,48 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
         { "postgres/pool.test.ts": "it('works', () => {});\n" },
       );
       expect(result.findingsByModule.M8?.find(f => f.id === "M8-02-01")?.title).toBe("Vacuous test file: postgres/pool.test.ts and gone/[REDACTED].test.ts");
+    });
+
+    // 405-S1-1: a path is the project's own only when what it resolves to, links followed, is inside the target. A name that
+    // climbs out of it to a sibling folder, and one through a link that leaves it, name nothing of the project's.
+    it("hides the word in a path that climbs out of the target or goes through a link that leaves it, and keeps one through a link that stays", async () => {
+      const result = await run(
+        [row({ title: "Vacuous test file: src/../../postgres/pool.test.ts and ext/postgres/pool.test.ts and alias/postgres.ts", evidence: "x" })],
+        { "src/lib/postgres.ts": "export const one = 1;\n" },
+        { outside: { "postgres/pool.test.ts": "it('x', () => {});\n", "elsewhere/postgres/pool.test.ts": "it('x', () => {});\n" }, links: { ext: "elsewhere", alias: "app/src/lib" } },
+      );
+      expect(result.findingsByModule.M8?.find(f => f.id === "M8-02-01")?.title)
+        .toBe("Vacuous test file: src/../../[REDACTED]/pool.test.ts and ext/[REDACTED]/pool.test.ts and alias/postgres.ts");
+    });
+
+    // 405-R1-1: Stryker's survivors (mutated code the client does not see) come before the findings in the artifact. A name is
+    // searched once per file whatever the number of survivors, and each field of the artifact has its own search budget.
+    const bigFile = (marks: string[] = []) => `export const postgresClient = 1;\n${marks.join("\n")}\n${"x".repeat(250_000)}\n`;
+    it("keeps a name the cited file holds after hundreds of survivors that repeat it", async () => {
+      const result = await run(
+        [row({ evidence: "in postgresClient" })],
+        { "src/lib/postgres.ts": bigFile() },
+        { survivors: Array.from({ length: 400 }, (_, i) => survivor({ line: i + 1, replacement: `postgresClient\`select ${i}\`` })) },
+      );
+      expect(result.findingsByModule.M8?.find(f => f.id === "M8-02-01")?.evidence).toBe("in postgresClient");
+    });
+
+    it("keeps a name the cited file holds after survivors whose distinct names spend their field's whole budget", async () => {
+      const result = await run(
+        [row({ evidence: "in postgresClient" })],
+        { "src/lib/postgres.ts": bigFile() },
+        { survivors: Array.from({ length: 400 }, (_, i) => survivor({ line: i + 1, replacement: `postgres-q${i}` })) },
+      );
+      expect(result.findingsByModule.M8?.find(f => f.id === "M8-02-01")?.evidence).toBe("in postgresClient");
+      expect(result.testQuality?.rows).toMatchObject([{ module: "src/lib/postgres.ts" }]);
+    });
+
+    it("hides the names a field's own budget has no room left to search, though the file holds them", async () => {
+      const names = Array.from({ length: 400 }, (_, i) => `postgres-q${i}`);
+      const result = await run([row({ evidence: names.join(" ") })], { "src/lib/postgres.ts": bigFile(names) });
+      const evidence = result.findingsByModule.M8?.find(f => f.id === "M8-02-01")?.evidence as string;
+      expect(evidence.startsWith("postgres-q0 postgres-q1 postgres-q2 ")).toBe(true);
+      expect(evidence.endsWith(" [REDACTED]-q399")).toBe(true);
     });
   });
 
