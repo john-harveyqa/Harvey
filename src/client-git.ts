@@ -44,7 +44,8 @@ const GIT = "git";
 // with an upload-pack that lazy-fetches (GIT_NO_LAZY_FETCH=0): both ran through cloneClientRepository and
 // checkoutClientCommit. An upload-pack with the CVE-2024-32465 fix does not lazy-fetch; with any other git, a source that
 // names a promisor remote is not cloned (lazyFetchRefusal).
-const UPLOAD_PACK = "git -c protocol.allow=never -c core.sshCommand=false -c core.fsmonitor=false upload-pack";
+// `--strict` (408-S1-1): upload-pack serves exactly the git directory cloneSourceGitDir named, with no search of its own.
+const UPLOAD_PACK = "git -c protocol.allow=never -c core.sshCommand=false -c core.fsmonitor=false upload-pack --strict";
 const MINIMUM_GIT: readonly [number, number] = [2, 31];
 /** The first release of each maintenance line whose upload-pack refuses to lazy-fetch (CVE-2024-32465, 2024-05-14); every line after 2.45 has it. */
 const LAZY_FETCH_FIXED: Readonly<Record<string, number>> = { "2.39": 4, "2.40": 2, "2.41": 1, "2.42": 2, "2.43": 4, "2.44": 1, "2.45": 1 };
@@ -193,15 +194,38 @@ function namesPromisor(source: string, operator: OperatorGit): boolean {
 }
 
 /**
+ * The git directory a clone of the client checkout `source` reads, resolved once so the lazy-fetch check and the clone
+ * judge the same repository (408-S1-1). `git clone <path>` searches `<path>/.git`, `<path>`, `<path>.git/.git` and
+ * `<path>.git` in turn, so a source that is no repository's top level could be served by a `<path>.git` sibling the client
+ * committed, while a check run with `-C <path>` reads the enclosing repository. Only a work tree's top level or a git
+ * directory itself is accepted; the clone is then given that git directory, and refused when it holds a `.git` of its
+ * own, which the same search would try first. The reasons name no path.
+ */
+function cloneSourceGitDir(source: string): string {
+  const root = resolve(source);
+  const [gitDir = "", insideGitDir] = runClientGit(root, ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"]).split("\n");
+  const topLevel = insideGitDir === "true" ? real(gitDir) === real(root) : runClientGit(root, ["rev-parse", "--show-cdup"]).trim() === "";
+  if (!topLevel || gitDir === "") throw new Error("client-git: the path to clone is not a repository's top level or git directory; Harvey clones only that, so that git's own search for a repository beside it (a `<path>.git` sibling) is never what is cloned");
+  if (existsSync(join(gitDir, ".git"))) throw new Error("client-git: the client's git directory holds a .git entry of its own, which a clone would read instead of the repository; Harvey does not clone it");
+  return gitDir;
+}
+
+function lazyFetchRefusalAt(gitDir: string, operator: OperatorGit): string | undefined {
+  if (lazyFetchFixed(operator.version) || !namesPromisor(gitDir, operator)) return undefined;
+  const version = operator.version ? operator.version.join(".") : "an unidentified version";
+  return `client-git: the client's repository is a partial clone (its configuration names a promisor remote), and this git (${version}) predates the fix for CVE-2024-32465 (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later): a clone's upload-pack would fetch a missing object through the client's own remote configuration and run the program it names, so Harvey does not clone it with this git`;
+}
+
+/**
  * Why `source` must not be cloned with the git on PATH, or undefined when it may: it names a promisor remote, and this
  * git's upload-pack would lazy-fetch a missing object through the client's own remote configuration (GitLab #2421). The
- * reason names no path. Throws ENOENT when no git is installed.
+ * reason names no path. Throws ENOENT when no git is installed, and a refusal when `source` is not a repository's top
+ * level (cloneSourceGitDir).
  */
 export function lazyFetchRefusal(source: string): string | undefined {
   const operator = operatorGit();
-  if (lazyFetchFixed(operator.version) || !namesPromisor(source, operator)) return undefined;
-  const version = operator.version ? operator.version.join(".") : "an unidentified version";
-  return `client-git: the client's repository is a partial clone (its configuration names a promisor remote), and this git (${version}) predates the fix for CVE-2024-32465 (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later): a clone's upload-pack would fetch a missing object through the client's own remote configuration and run the program it names, so Harvey does not clone it with this git`;
+  if (lazyFetchFixed(operator.version)) return undefined;
+  return lazyFetchRefusalAt(cloneSourceGitDir(source), operator);
 }
 
 /**
@@ -374,10 +398,11 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
  * the command's, and a clone copies no configuration, hook or include from its source. `shared` borrows the source's
  * object store (objects/info/alternates) instead of copying it; `checkout: false` leaves the work tree empty.
  */
-export function cloneClientRepository(source: string, destination: string, options: { shared?: boolean; checkout?: boolean } = {}): void {
+export function cloneClientRepository(source: string, destination: string, options: { shared?: boolean; checkout?: boolean } = {}): string {
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
-  const lazyFetch = lazyFetchRefusal(source);
+  const gitDir = cloneSourceGitDir(source);
+  const lazyFetch = lazyFetchRefusalAt(gitDir, operator);
   if (lazyFetch) throw new Error(lazyFetch);
   const env = gitEnv(operator, [], false);
   const index = Number(env.GIT_CONFIG_COUNT);
@@ -385,8 +410,9 @@ export function cloneClientRepository(source: string, destination: string, optio
   env[`GIT_CONFIG_VALUE_${index}`] = "always";
   env.GIT_CONFIG_COUNT = String(index + 1);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
-  execFileSync(GIT, ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", resolve(source), resolve(destination)], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(GIT, ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", gitDir, resolve(destination)], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   OWN_CLONES.push(real(resolve(destination)));
+  return gitDir;
 }
 
 /**
@@ -399,11 +425,11 @@ export function cloneClientRepository(source: string, destination: string, optio
  * missing file and still exits 0, leaving a work tree without them (MEASURED 2026-12-01, git 2.54.0).
  */
 export async function checkoutClientCommit(source: string, destination: string, commit: string): Promise<void> {
-  cloneClientRepository(source, destination, { shared: true, checkout: false });
+  const gitDir = cloneClientRepository(source, destination, { shared: true, checkout: false });
   const objects = await runClientGitAsync(destination, ["rev-list", "--objects", "--no-walk", "--missing=print", commit], { maxBuffer: 256 * 1024 * 1024 });
   const missing = objects.split("\n").filter((line) => line.startsWith("?")).length;
   if (missing > 0) {
-    const partial = namesPromisor(source, operatorGit());
+    const partial = namesPromisor(gitDir, operatorGit());
     throw new Error(`client-git: ${missing} object(s) of the commit's tree are not in the client's repository${partial ? ", which is a partial clone (its configuration names a promisor remote): Harvey fetches nothing from the client's remote, so the files it never fetched are absent" : ""}; Harvey checks out no incomplete tree to verify a fix against`);
   }
   await runClientGitAsync(destination, ["checkout", "--quiet", "--detach", commit]);
@@ -497,6 +523,12 @@ export function operatorGhEnv(repo: string): Record<string, string> {
   let ghRepo = process.env.GH_REPO;
   if (!ghRepo) {
     const { host, path } = originPushTarget(repo, operatorGit());
+    // 408-S1-2: `gh api` sends the request to its own host (GH_HOST, else github.com) whatever host GH_REPO names, so a
+    // push URL on any other host would have the draft pull request, finding text and all, posted with the operator's
+    // token to a same-named repository the client never named. GH_HOST is never set from the client's URL: gh would then
+    // send the operator's enterprise token to a host the client chose.
+    const ghHost = (process.env.GH_HOST || "github.com").toLowerCase();
+    if (host.toLowerCase() !== ghHost) throw new Error(`client-git: the checkout's remote "origin" push URL is not on the host gh sends its requests to (${process.env.GH_HOST ? "GH_HOST" : "github.com, as no GH_HOST is set"}), so the draft pull request would go to a repository of the same name there; Harvey does not start gh. Set GH_REPO (and GH_HOST for that host) to open it`);
     const name = /^\/?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(path);
     if (!name) throw new Error("client-git: the checkout's remote \"origin\" push URL does not name an <owner>/<repository> pair for gh; set GH_REPO to the repository the draft pull request belongs to");
     ghRepo = `${host}/${name[1]}/${name[2]}`;

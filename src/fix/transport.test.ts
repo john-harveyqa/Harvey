@@ -90,6 +90,11 @@ if (file === "git" && args[0] === "version") {
   process.stdout.write("git version 2.54.0\\n");
 } else if (file === "git" && args.includes("core.hooksPath")) {
   process.stdout.write("/dev/null\\n");
+} else if (file === "git" && args.includes("--absolute-git-dir")) {
+  // 408-S1-1: the clone resolves the client checkout's git directory first, and clones only a top level.
+  process.stdout.write(${JSON.stringify(targetCommon)} + "\\nfalse\\n");
+} else if (file === "git" && args.includes("--show-cdup")) {
+  process.stdout.write("\\n");
 } else if (file === "git" && args.includes("rev-parse")) {
   // GitLab #2348: src/client-git.ts names the repository with -C after its own global options.
   process.stdout.write(args[args.indexOf("-C") + 1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
@@ -301,6 +306,25 @@ describe("deliverFix", () => {
     expect(pushFixBranch(client, "harvey/fix/F-1", "base").pushed).toBe(true);
     const writes = calls.filter((c) => c.file === "git" && c.args[0] !== "rev-parse").map((c) => c.args);
     expect(writes).toEqual([["push", "origin", "base:refs/heads/harvey/fix/F-1"]]);
+  });
+});
+
+// 408-S1-2: when the launcher refuses to start gh (the push URL is not on the host gh talks to), the branch has been
+// pushed and the draft PR is withheld with the reason, never reported as opened.
+describe("deliverFix when gh is refused", () => {
+  it("reports the pushed branch and the withheld PR with the launcher's reason", () => {
+    const calls: { file: string; args: string[] }[] = [];
+    const run: CommandRunner = (file, args, cwd) => {
+      calls.push({ file, args });
+      if (file === "gh") throw new Error("client-git: the push URL is not on the host gh sends its requests to");
+      return args[0] === "rev-parse" ? (cwd === "/x" ? tmpdir() : cwd) : "";
+    };
+    const r = deliverFix(createClient({ targetDir: "/x", dryRun: false, run }), { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "s", tiersUsed: ["cheap"] });
+    expect(r.outcome).toBe("recommend-only");
+    expect(r.branch).toBe("harvey/fix/F-1");
+    expect(r.prUrl).toBeUndefined();
+    expect(r.downgradeOrAbortReason).toBe("the branch was pushed; draft PR withheld: the push URL is not on the host gh sends its requests to");
+    expect(calls.some((c) => c.file === "git" && c.args[0] === "push")).toBe(true);
   });
 });
 

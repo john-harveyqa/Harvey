@@ -763,6 +763,8 @@ function historyLazyFetchRefusal(repoDir: string): string | undefined {
     return lazyFetchRefusal(repoDir);
   } catch (error) {
     if ((error as { code?: unknown }).code === "ENOENT") return undefined;
+    // The launcher's refusal to clone (408-S1-1) names no path, and TruffleHog's clone is not started either.
+    if (error instanceof Error && error.message.startsWith("client-git: ")) return error.message;
     throw error;
   }
 }

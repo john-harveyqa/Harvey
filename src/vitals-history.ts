@@ -214,7 +214,14 @@ function gitRoot(target: string): { root?: string; refusal?: string } {
     return refusal === undefined ? {} : { refusal: gitRefusalSummary(refusal, target) };
   }
   if (root === "") return {};
-  const lazyFetch = lazyFetchRefusal(root);
+  let lazyFetch: string | undefined;
+  try {
+    lazyFetch = lazyFetchRefusal(root);
+  } catch (error) {
+    // The launcher's refusal to clone (408-S1-1: a git directory holding a .git of its own) is a refusal like any other.
+    if (!(error instanceof Error && error.message.startsWith("client-git: "))) throw error;
+    lazyFetch = error.message;
+  }
   return lazyFetch === undefined ? { root } : { refusal: gitRefusalSummary(lazyFetch, target) };
 }
 

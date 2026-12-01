@@ -1,14 +1,14 @@
 // GitLab #2348: the client git launcher, the call sites that run git in a client's checkout, and the discovery ratchet
 // that keeps every other git child out of one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, extname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, runClientGit, runClientGitAsync } from "./client-git.js";
+import { checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { runGate } from "./fix/gate.js";
@@ -893,6 +893,32 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(client.ran()).toEqual([`gh cwd=${parse(process.execPath).root} repo=github.com/acme/app harvey=0`]);
   });
 
+  // 408-S1-2: `gh api` talks to its own host (GH_HOST, else github.com) whatever host GH_REPO names. MEASURED by the
+  // security review at fef74bde9 (gh 2.92.0, through a logging proxy): GH_REPO=ghe.client.example/acme/app sent
+  // `POST https://api.github.com/repos/acme/app/pulls` with the operator's token. A stub gh stands in here: no request
+  // leaves the machine, and the assertion is that gh is never started.
+  it("withholds the draft pull request, without starting gh, when the push URL is not on the host gh talks to", () => {
+    for (const origin of ["https://ghe.client.example/acme/app.git", "git@gitlab.com:acme/app.git"]) {
+      const client = plantClient();
+      setup(client.repo, "config", "remote.origin.url", origin);
+      const bin = join(client.outside, "gh-bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "gh started repo=$GH_REPO host=$GH_HOST" >> '${client.marker}'\ncat > /dev/null\necho '{"url":"https://github.com/acme/app/pull/9","draft":true}'\n`);
+      chmodSync(join(bin, "gh"), 0o755);
+      const open = (env: Record<string, string | undefined>) => withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, GH_REPO: undefined, GH_HOST: undefined, ...env }, () => openDraftPr(createClient({ targetDir: client.repo, dryRun: false }), { base: "main", head: "harvey/fix/F-408", title: "confidential finding title", body: "confidential finding body" }));
+      const withheld = open({});
+      expect(withheld.opened, origin).toBe(false);
+      expect(withheld.reason, origin).toMatch(/^draft PR withheld: the checkout's remote "origin" push URL is not on the host gh sends its requests to \(github\.com, as no GH_HOST is set\)/);
+      expect(withheld.reason, origin).not.toContain(origin);
+      expect(client.ran(), origin).toEqual([]);
+      // The operator's own GH_HOST for that host is what lets gh open it; the client's URL never sets it.
+      if (origin.startsWith("https://ghe.")) {
+        expect(open({ GH_HOST: "ghe.client.example" }).opened).toBe(true);
+        expect(client.ran()).toEqual(["gh started repo=ghe.client.example/acme/app host=ghe.client.example"]);
+      }
+    }
+  });
+
   it("delivers a verified fix end to end through the default runner: push, then the draft pull request", () => {
     const client = pushClient(sshUrl);
     const bin = join(dirname(client.repo), "gh-bin");
@@ -1022,6 +1048,56 @@ describe("a partial-clone client checkout", () => {
     expect(client.ran()).toEqual([]);
   });
 
+  // 408-S1-1: `git clone <path>` also tries `<path>.git`, while a check run with -C <path> reads the repository above it.
+  // A monorepo subdirectory with no .git of its own and a committed partial clone `<subdirectory>.git` beside it passed
+  // the check, and that sibling was cloned. MEASURED by the security review at fef74bde9: the client's ext command ran
+  // through cloneClientRepository, checkoutClientCommit and pushClientCommit.
+  it("is not cloned through a `<target>.git` sibling of a target that is no repository's top level", async () => {
+    const build = (): Client & { target: string; lazyPath: string } => {
+      const client = partialClone("ext");
+      const monorepo = join(client.outside, "monorepo");
+      mkdirSync(join(monorepo, "pkg"), { recursive: true });
+      writeFileSync(join(monorepo, "pkg", "a.ts"), "export const a = 1;\n");
+      setup(monorepo, "init", "-q");
+      setup(monorepo, "add", "-A");
+      setup(monorepo, "commit", "-qm", "one");
+      setup(monorepo, "config", "remote.origin.url", "https://example.invalid/acme/app.git");
+      // The planted sibling: the partial clone, moved beside the subdirectory as `pkg.git`.
+      renameSync(join(client.repo, ".git"), join(monorepo, "pkg.git"));
+      setup(join(monorepo, "pkg.git"), "config", "core.bare", "true");
+      return { ...client, target: join(monorepo, "pkg"), lazyPath: `${versionedGit(client.outside, "2.39.3", true)}${delimiter}${process.env.PATH ?? ""}` };
+    };
+    const live = build();
+    spawnSync("git", ["clone", "-q", "--no-checkout", "--", live.target, join(live.outside, "plain")], { env: { ...SETUP_ENV(), PATH: live.lazyPath }, stdio: "ignore" });
+    expect(live.ran(), "git's own clone of the subdirectory serves the sibling, and its ext command runs").toContain("ext");
+
+    for (const mode of ["clone", "fix", "push"] as const) {
+      const client = build();
+      const destination = join(client.outside, "clone");
+      const savedPath = process.env.PATH;
+      process.env.PATH = client.lazyPath;
+      let outcome: unknown;
+      try {
+        if (mode === "clone") cloneClientRepository(client.target, destination, { shared: true, checkout: false });
+        else if (mode === "fix") await checkoutClientCommit(client.target, destination, "HEAD");
+        else pushClientCommit(client.target, "HEAD", "harvey/fix/F-408");
+        outcome = "completed";
+      } catch (error) {
+        outcome = error instanceof Error ? error.message : String(error);
+      } finally {
+        process.env.PATH = savedPath;
+      }
+      expect(client.ran(), mode).toEqual([]);
+      expect(outcome, mode).toMatch(/^client-git: the path to clone is not a repository's top level or git directory/);
+      expect(existsSync(destination), mode).toBe(false);
+    }
+
+    // A git directory that holds a .git of its own: the clone's search would read that one first.
+    const nested = partialClone("file");
+    mkdirSync(join(nested.repo, ".git", ".git"));
+    expect(() => cloneClientRepository(nested.repo, join(nested.outside, "clone"))).toThrow(/^client-git: the client's git directory holds a \.git entry of its own/);
+  });
+
   it("judges the lazy-fetch fix by each maintenance line's first fixed release", () => {
     const client = partialClone("ext");
     for (const [version, refused] of [["2.31.0", true], ["2.38.5", true], ["2.39.3", true], ["2.39.4", false], ["2.40.1", true], ["2.40.2", false], ["2.43.3", true], ["2.43.4", false], ["2.44.0", true], ["2.44.1", false], ["2.45.0", true], ["2.45.1", false], ["2.46.0", false], ["2.54.0", false]] as const) {
@@ -1114,6 +1190,33 @@ describe("Vitals, the fix gate and the stand-up report a git refusal as one (Git
     for (const text of [unbound!, row!, commit, scope]) {
       expect(text).not.toContain("not a git checkout");
       expect(text).not.toContain(root);
+    }
+  });
+
+  // 408-S1-3: git prints some paths unquoted, and outside the target: a linked worktree whose shared configuration is
+  // malformed fails with "bad config line N in file /…/main/.git/config". MEASURED by the security review at
+  // fef74bde9: that absolute path reached the stand-up's revisionRefusal and the M3 export's unboundReason.
+  it("names no machine-local path when the refusal names one outside the target (a linked worktree's shared config)", async () => {
+    const { root, repo } = twoFiles();
+    const linked = join(root, "linked");
+    setup(repo, "worktree", "add", "-q", linked);
+    writeFileSync(join(repo, ".git", "config"), `${readFileSync(join(repo, ".git", "config"), "utf8")}[core\n`);
+    const prepared = prepareVitalsRun({ targetDir: linked, toolVersion: "0.2.0", cacheRoot: join(root, "cache") });
+    let unbound: string | undefined;
+    let row: string;
+    try {
+      unbound = buildRawVitalsExport(JSON.stringify(REPORT), prepared.binding, ["vitals"]).unboundReason;
+      row = vitalsAvailabilityFinding(vitalsAvailability(REPORT as unknown as VitalsReport, prepared.binding)).evidence;
+    } finally {
+      prepared.cleanup();
+    }
+    const commit = (await runGate([], linked, { sources: [] })).commit;
+    const standUp = readTargetRevision(linked);
+    const scope = buildScopeLedger({ targetDir: "(target)", stack: "a stack", sources: [], revision: null, ...standUp, coverage: "full", rows: [] }).finding.evidence;
+    for (const [where, text] of [["unboundReason", unbound!], ["M3-AVAILABILITY-00", row!], ["gate commit", commit], ["scope statement", scope]] as const) {
+      expect(text, where).toMatch(/bad config line \d+ in file \(local path\)/);
+      expect(text, where).not.toContain(root);
+      expect(text, where).not.toMatch(/(?:^|[\s'"(=])\/[^\s]*\.git\/config/);
     }
   });
 

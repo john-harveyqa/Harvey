@@ -124,12 +124,19 @@ export function openDraftPr(client: GitGhClient, input: DraftPrInput): { url?: s
   assertNotHarveyItself(client);
   // The CLI's --title flag has no stdin form. The fixed draft-create API accepts the complete
   // title/body as JSON stdin without placing either value in argv or another process environment.
-  const reply = client.run(
-    "gh",
-    ["api", "--method", "POST", "repos/{owner}/{repo}/pulls", "--input", "-", "--jq", "{url: .html_url, draft: .draft}"],
-    client.targetDir,
-    JSON.stringify({ base: input.base, head: input.head, title: input.title, body: input.body, draft: true, maintainer_can_modify: true }),
-  );
+  let reply: string;
+  try {
+    reply = client.run(
+      "gh",
+      ["api", "--method", "POST", "repos/{owner}/{repo}/pulls", "--input", "-", "--jq", "{url: .html_url, draft: .draft}"],
+      client.targetDir,
+      JSON.stringify({ base: input.base, head: input.head, title: input.title, body: input.body, draft: true, maintainer_can_modify: true }),
+    );
+  } catch (error) {
+    // 408-S1-2: the launcher's refusal to start gh (it names no path or payload) withholds the PR with its reason.
+    if (error instanceof Error && error.message.startsWith("client-git: ")) return { opened: false, reason: `draft PR withheld: ${error.message.slice("client-git: ".length)}` };
+    throw error;
+  }
   try {
     const result: unknown = JSON.parse(reply);
     if (result !== null && typeof result === "object" && "draft" in result && result.draft === true && "url" in result && typeof result.url === "string") {
@@ -195,5 +202,9 @@ export function deliverFix(client: GitGhClient, input: DeliverInput): FixResult 
     return { ...base, branch: ref, downgradeOrAbortReason: `${push.reason} — draft PR withheld pending a live run` };
   }
   const pr = openDraftPr(client, { base: input.baseBranch, head: ref, title: prTitle(finding, input.summary), body });
+  if (!pr.opened) {
+    railEvents.push(pr.reason ?? "draft PR withheld");
+    return { ...base, branch: ref, downgradeOrAbortReason: `the branch was pushed; ${pr.reason ?? "draft PR withheld"}` };
+  }
   return { ...base, outcome: "pr-opened", branch: ref, prUrl: pr.url, railEvents };
 }
