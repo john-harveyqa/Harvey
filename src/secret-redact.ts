@@ -497,10 +497,59 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
   return redactCovered(text, configuredSecrets);
 }
 
+// GitLab #2416: the local Supabase default (`postgresql://postgres:postgres@...`) makes the word `postgres` a held
+// value, and hiding it wherever it occurs blanked the client's own `src/lib/postgres.ts` and `postgresClient`. A held
+// value is ORDINARY, and its occurrence may stay inside a name the project holds, only when it has the shape of a word:
+// lowercase letters, with a single `_` or `-` between words, 32 characters or fewer. A generated key has digits or
+// capitals (a random base-62 string of that length is almost never lowercase letters alone), and every vendor
+// token, URL, cookie and encoded form has a character this shape lacks, so none of them is ordinary and each is
+// hidden wherever it occurs. A word-shaped password the project also spells out is the one case this still keeps.
+const ORDINARY_HELD = /^[a-z]+(?:[_-][a-z]+)*$/;
+const ORDINARY_HELD_MAX = 32;
+// A name is a run of characters between these. `/` and `.` stay inside it, so `src/lib/postgres.ts` is one path.
+// Longer names are hidden unsearched.
+const NAME_BREAK = /[\s"'`()[\]{}<>,;:|=]/;
+const NAME_LIMIT = 512;
+
+/**
+ * `redactConfiguredSecrets`, except that an occurrence of an ordinary held value (see ORDINARY_HELD) stays as written
+ * inside a name `isOwnName` vouches for: a path that is the project's own, a name its file holds. The name is the run of
+ * characters around the occurrence, without a trailing `.` or `-`. It is still hidden when a credential label
+ * (`password: `, `secret=`) comes just before it, or when the name is longer than NAME_LIMIT. Every other held value is
+ * hidden wherever it occurs, as before.
+ */
+export function redactConfiguredSecretsKeepingNames(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
+  const ordinary: string[] = [];
+  const rest: string[] = [];
+  for (const secret of new Set(configuredSecrets)) (secret.length <= ORDINARY_HELD_MAX && ORDINARY_HELD.test(secret) ? ordinary : rest).push(secret);
+  const soft = ordinary.length > 0 ? coveredBy(text, ordinary) : undefined;
+  if (!soft) return redactCovered(text, rest);
+  let covered = coveredBy(text, rest);
+  for (let i = 0; i < text.length;) {
+    if (!soft[i]) { i++; continue; }
+    let start = i;
+    while (start > 0 && !NAME_BREAK.test(text[start - 1]!)) start--;
+    let end = i;
+    while (end < text.length && !NAME_BREAK.test(text[end]!)) end++;
+    const kept = end - start <= NAME_LIMIT
+      && unfinishedCredentialLabel(text.slice(Math.max(0, start - 64), start)) < 0
+      && isOwnName(text.slice(start, end).replace(/[.-]+$/, ""));
+    if (!kept) {
+      covered ??= new Uint8Array(text.length);
+      for (let k = start; k < end; k++) if (soft[k]) covered[k] = 1;
+    }
+    i = end;
+  }
+  return hideCovered(text, covered);
+}
+
 // `alsoCover`, when given, marks more of `text` (the line redactor's carried values, GitLab #2252); its marks join the
 // union before any run becomes [REDACTED], as one list of secrets would.
 function redactCovered(text: string, configuredSecrets: readonly string[], alsoCover?: (text: string) => Uint8Array | undefined): string {
-  const covered = coveredBy(text, configuredSecrets, alsoCover);
+  return hideCovered(text, coveredBy(text, configuredSecrets, alsoCover));
+}
+
+function hideCovered(text: string, covered: Uint8Array | undefined): string {
   if (!covered) return text;
   let out = "";
   for (let i = 0, j = 0; i < text.length; i = j) {

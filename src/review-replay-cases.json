@@ -4,6 +4,11 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
+      "issue": 2432,
+      "reason": "MEASURED 2026-12-01: GitLab #2432 (Introduced-by: !393, Should-have-caught: defect-review) is the remainder of GitLab #2416 criterion 3, split off when #2416's fix covered the M8 artifact and left the child's own diagnostics (safeNativeDiagnostic, detectDryRunFailure, stubRunReceipt). It is the same escape from the same merge request, and the case m8-artifact-redaction-blanks-client-names (issue 2416) replays !393's head, where the reviewer must report that the held-value redaction blanks the client's own names; a second case on the same range would count one escape twice. Replay fixtures for the three diagnostic sites belong to the MR that fixes #2432.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2432 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
       "issue": 2280,
       "reason": "MEASURED 2026-11-27: GitLab #2280 (Introduced-by: !347, Should-have-caught: none) is a residual !347 disclosed at merge, not a defect a review missed: !347's round-11 security verdict lists \"a module written to disk then imported from a literal path\" under not_examined, and GitLab #2268 records the same not-probed list. A positive case would score a reviewer on a route the MR itself named as unprobed. Rows F1 and F2 (MR !354 round 1, security review) report before !347 (6eb868146) and clear after it.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2280 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^Should-have-caught: none' && exit 1; exit 0"
