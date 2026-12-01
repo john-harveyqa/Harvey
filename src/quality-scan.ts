@@ -60,7 +60,15 @@ export interface JscpdDuplicate {
 }
 
 export interface JscpdReport {
-  statistics: { total: { percentage: number; duplicatedLines: number; lines: number } };
+  statistics: {
+    total: { percentage: number; duplicatedLines: number; lines: number };
+    /**
+     * Per format, the files jscpd compared (`sources`, keyed by path). MEASURED 2026-12-01 through runJscpd (jscpd 4.3.0):
+     * a file over its default 1,000 lines or 100 kB, and a file under its minimum, is not a key. Absent from a report built
+     * by hand and from a merge of reports that lack it.
+     */
+    formats?: Record<string, { sources?: Record<string, unknown> }>;
+  };
   duplicates: JscpdDuplicate[];
 }
 
@@ -430,7 +438,11 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   const worst = report.duplicates.filter(isSignificantClone).sort((a, b) => b.lines - a.lines);
   // 404-R3-1: every clone of the report is given, and only the significant ones are quoted in a finding. A clone under
   // the floor still says which files hold the same text, and a value hidden for one copy is hidden for all of them.
-  const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source);
+  // GitLab #2446: the files jscpd compared are the ones a clone can name; a credential-named file outside them (over its
+  // line or size limit) is read for its values instead. A report that does not say gives no such file.
+  const compared = report.statistics.formats === undefined ? undefined
+    : new Set(Object.values(report.statistics.formats).flatMap((format) => Object.keys(format.sources ?? {})));
+  const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source, undefined, compared);
 
   const findings = worst.map((dup, i): Finding => {
     // #361: same signal M5 already uses for dead code — check BOTH sides, since either copy
@@ -757,6 +769,12 @@ export function mergeJscpdReports(reports: JscpdReport[]): JscpdReport {
         duplicatedLines: reports.reduce((sum, r) => sum + r.statistics.total.duplicatedLines, 0),
         lines: reports.reduce((sum, r) => sum + r.statistics.total.lines, 0),
       },
+      // The files compared are known for the merge only when every run says which it compared.
+      ...(reports.length > 0 && reports.every((r) => r.statistics.formats !== undefined) ? {
+        formats: Object.fromEntries([...new Set(reports.flatMap((r) => Object.keys(r.statistics.formats!)))].map((format) => [
+          format, { sources: Object.assign({}, ...reports.map((r) => r.statistics.formats![format]?.sources ?? {})) as Record<string, unknown> },
+        ])),
+      } : {}),
     },
     duplicates: reports.flatMap((r) => r.duplicates),
   };

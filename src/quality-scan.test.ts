@@ -1179,6 +1179,57 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       }
       expectNoValue(runs);
     });
+
+    // GitLab #2446: jscpd leaves out a file over its default 1,000 lines or 100 kB before it compares anything, so a
+    // credential-named file that long is in no clone and the clone between two ordinary copies of its values printed
+    // them. MEASURED at origin/main 018f0846d through real jscpd: all four arrangements of each form below printed.
+    describe("a credential-named file that jscpd leaves out (#2446)", () => {
+      const BULK: Record<string, string> = {
+        "over 1,000 lines": `${Array.from({ length: 1200 }, (_, i) => `export const z${i} = ${i};`).join("\n")}\n`,
+        "over 100 kB": `export const big = "${"x".repeat(110_000)}";\n`,
+      };
+      const orderings: Array<[string, string, string]> = [["aa", "lib/a", "lib/b"], ["zz", "lib/a", "lib/b"], ["aa", "lib/b", "lib/a"], ["zz", "lib/b", "lib/a"]];
+      it.each(Object.keys(BULK).flatMap((form) => ["ts", "js"].flatMap((ext) => orderings.map(([dir, withPreamble, plain]) => [form, ext, dir, withPreamble, plain] as const))))(
+        "hides the values two ordinary copies share when the credential-named file is %s (.%s, %s/secrets, preamble in %s, plain in %s)", (form, ext, dir, withPreamble, plain) => {
+          const bulk = BULK[form]!;
+          const secrets = `${dir}/secrets.${ext}`;
+          const ordinary: Array<[string, string]> = [[`${withPreamble}.${ext}`, `// one\nexport const lead = 1;\n${keys}`], [`${plain}.${ext}`, `// two\n${keys}`]];
+          const { report, runs } = bothOrders([[secrets, `${keys}\n${bulk}`], ...ordinary]);
+          // The premise: jscpd reports no clone that names the secrets file, only the one between the two ordinary files.
+          expect(report.duplicates.some((dup) => names(dup).includes(secrets))).toBe(false);
+          expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER) && dup.lines >= 10)).toBe(true);
+          for (const findings of runs) {
+            const clones = clonesOf(findings);
+            expect(clones.length).toBe(report.duplicates.filter((dup) => dup.lines >= 10).length);
+            expect(clones.length).toBeGreaterThanOrEqual(1);
+            for (const clone of clones) expect(clone.evidence).toContain("a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy");
+          }
+          expectNoValue(runs);
+          // Without the secrets file the same two files give their clone quoted as written, so the hiding is the file's doing.
+          const alone = scannedAt(ordinary, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))));
+          expect(alone.some((finding) => finding.evidence.includes(`export const k0 = "${MARKER}0";`))).toBe(true);
+        });
+
+      // A file over Harvey's own read limit holds values nobody knows, so the quotes of its format lose their literals.
+      it("hides every literal of the clone when the credential-named file is too large to read", () => {
+        const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+        const { runs } = bothOrders([["zz/secrets.ts", `export const big = "${"x".repeat(1_000_100)}";\n`], ...ordinary]);
+        for (const findings of runs) expect(clonesOf(findings).length).toBe(1);
+        expectNoValue(runs);
+      });
+
+      // The other direction: a credential-named file that holds other values does not hide a clone it shares no literal with.
+      it("keeps the quote of a clone that shares no literal with the credential-named file", () => {
+        const other = Array.from({ length: 12 }, (_, i) => `export const m${i} = "OTHERVALUE${i}";`).join("\n");
+        const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+        const { runs } = bothOrders([["zz/secrets.ts", `${other}\nexport const big = "${"x".repeat(110_000)}";\n`], ...ordinary]);
+        for (const findings of runs) {
+          const clones = clonesOf(findings);
+          expect(clones.length).toBe(1);
+          expect(clones[0]!.evidence).toContain(`export const k0 = "${MARKER}0";`);
+        }
+      });
+    });
   });
 });
 

@@ -120,6 +120,8 @@ interface CloneQuote {
    */
   path?: number;
   pathShared?: true;
+  /** GitLab #2446: `path` holds because a credential-named file that jscpd did not compare holds a value of this copy, or could not be read. */
+  pathFile?: true;
 }
 
 // Token kinds.
@@ -1123,7 +1125,15 @@ export function readCodeClone(fragment: string, format: string | undefined, mete
 /** A file of the report as the caller read it: its text, `tooLarge` for one over the caller's limit, undefined when it is not readable inside the target. */
 export type CloneFile = { text: string } | { tooLarge: true } | undefined;
 /** Reads one file of jscpd's report by the name the report gives it. */
-export type CloneSource = (name: string) => CloneFile;
+export type CloneSource = {
+  (name: string): CloneFile;
+  /**
+   * GitLab #2446: the files of the target whose path names a credential, whether or not the report names them. jscpd
+   * leaves out a file over its `maxLines` or `maxSize` before it compares anything, so a credential-named file can
+   * hold the very values two ordinary files copy and still be in no clone. Each is read through the source itself.
+   */
+  credentialFiles?: () => readonly string[];
+};
 
 /**
  * The most of one file this module reads, in bytes for a caller that checks before it reads and in UTF-16 units here
@@ -1553,16 +1563,16 @@ interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRe
  * a 6-line block in `api-keys/stripe.ts` and at the top of two longer files gave a 7-line clone that named the keys
  * file and a 21-line clone between the other two, and with only the longer one given its values printed.
  */
-export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }): Array<CloneQuote | undefined> {
+export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }, compared?: ReadonlySet<string>): Array<CloneQuote | undefined> {
   const byPath = pathVerdicts(clones, meter);
   const quotes = clones.map((clone, index) => quoteCodeClone(clone.fragment, clone.format, byPath[index] !== 0));
-  if (source !== undefined) quoteFromFiles(clones, quotes, byPath, source, meter);
+  if (source !== undefined) quoteFromFiles(clones, quotes, byPath, source, meter, compared);
   quotes.forEach((quote, index) => { if (quote?.path !== undefined && byPath[index] === 2) quote.pathShared = true; });
   return quotes;
 }
 
 /** Replaces, in `quotes`, the quote of each clone whose two files `source` reads with what the files show. */
-function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }): void {
+function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }, compared: ReadonlySet<string> | undefined): void {
   const uses = new Map<string, Array<{ clone: number; second: boolean }>>();
   const planned: number[] = [];
   clones.forEach((clone, index) => {
@@ -1642,6 +1652,20 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       else quoted.push([index, first]);
     }
   }
+  const fromFile = literalsOfSkippedCredentialFiles(planned.map((index) => clones[index]!.format), compared, source, meter);
+  const byFile = new Uint8Array(clones.length);
+  for (const index of planned) {
+    const format = clones[index]!.format;
+    const known = fromFile.hashes.get(format), unread = fromFile.unread.has(format);
+    if (known === undefined && !unread) continue;
+    for (const copy of [firsts[index], seconds[index]]) {
+      if (typeof copy !== "object") continue;
+      for (let t = 0; t < copy.length; t += STRIDE) {
+        meter.steps++;
+        if (copy[t + 4]! >= 0 && (unread || known!.has(copy[t + 1]!))) { ids.pathed.push(copy[t + 4]!); byFile[index] = 1; }
+      }
+    }
+  }
   // Every pair has spoken: a literal is hidden when its own file hides it, or the file of any copy it was matched to.
   const hidden = new Uint8Array(ids.next);
   for (const id of ids.named) { meter.steps++; hidden[same.find(id)]! |= 1; }
@@ -1658,7 +1682,49 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       if (copy[t + 4]! >= 0 && (hidden[same.find(copy[t + 4]!)]! & 2) !== 0) byPath[index] = 2;
     }
     quotes[index] = quoteCopy(clones[index]!.fragment, copy, named, byPath[index] !== 0, meter);
+    if (byFile[index] === 1 && byPath[index] === 2) quotes[index]!.pathFile = true;
   }
+}
+
+/** The most credential-named files jscpd did not compare that are read for their values; a format with more is hidden whole. */
+const SKIPPED_CREDENTIAL_FILE_LIMIT = 100;
+
+/**
+ * GitLab #2446, the path rule for a credential-named file that jscpd did not compare (`compared` holds the files it
+ * did). jscpd leaves out a file over its `maxLines` or `maxSize` before it compares anything, so no clone names it, and
+ * the clones that carry its values are between two other files, where nothing above marks them. Each such file of a
+ * clone's format is read here from its start to its end and the hash of each string, number and comment in it is kept:
+ * a clone that copies one of them hides every literal, as it does for a file of its own whose path names a credential.
+ * A file that is not read (over the limit, gone, not read through as source) leaves its format `unread`, and every
+ * literal of every clone of that format is hidden, since what the file holds is not known. A text hash is the whole
+ * match, so a short value shared by chance hides a quote it need not: the quote loses text, never the finding.
+ * Credential-named files jscpd did compare are not read here: a UI component under `auth/` shares most of its strings
+ * with ordinary components, and hiding on those would blank most previews (MEASURED 2026-12-01 on the pins, see the MR).
+ */
+function literalsOfSkippedCredentialFiles(
+  formats: readonly string[], compared: ReadonlySet<string> | undefined, source: CloneSource, meter: { steps: number },
+): { hashes: Map<string, Set<number>>; unread: Set<string> } {
+  const out = { hashes: new Map<string, Set<number>>(), unread: new Set<string>() };
+  const wanted = new Set(formats);
+  if (wanted.size === 0 || source.credentialFiles === undefined || compared === undefined) return out;
+  const formatOf = new Map<string, string>();
+  for (const format of wanted) for (const extension of NATIVE_EXTENSIONS[format] ?? []) formatOf.set(extension, format);
+  let read = 0;
+  for (const name of source.credentialFiles()) {
+    const format = formatOf.get(extensionOf(name));
+    if (format === undefined || compared.has(name) || out.unread.has(format)) continue;
+    const got = read++ < SKIPPED_CREDENTIAL_FILE_LIMIT ? source(name) : undefined;
+    const file = got === undefined || "tooLarge" in got ? undefined : readWholeFile(got.text, format, extensionOf(name), meter);
+    if (file === undefined || typeof file === "string") { out.unread.add(format); continue; }
+    const hashes = out.hashes.get(format) ?? new Set<number>();
+    out.hashes.set(format, hashes);
+    const { k, s, e } = file.tokens;
+    for (let t = 0; t < k.length; t++) {
+      meter.steps++;
+      if (k[t] !== NL && file.segOf[t]! >= 0) hashes.add(hashOf(file.src.slice(s[t], e[t]).toLowerCase()));
+    }
+  }
+  return out;
 }
 
 // GitLab #2330, operator rulings 2026-11-29 on !383. A clone of code keeps a quoted preview with every credential-named
@@ -1669,7 +1735,12 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
 // a keyless list item). The finding names the two files and line ranges instead. Accepted residual (the operator's
 // ruling): a secret inside an ordinary code string, in a statement that names no credential, is hidden only by
 // redactSecrets. GitLab #2430 (ruling 2026-12-01) takes one case out of that residual: a clone in a file whose path
-// names a credential has every string, number and comment hidden (quoteClones).
+// names a credential has every string, number and comment hidden (quoteClones). GitLab #2446 takes a second: a
+// credential-named file that jscpd did not compare (over its 1,000 lines or 100 kB) hides a clone that copies one of
+// its literals. What stays in the residual: a credential copy under jscpd's 5-line minimum in a file jscpd did compare,
+// so that no clone names the file and the clone between two ordinary files that hold the same lines prints them; a
+// secret in a file whose path names nothing; a credential-named file under node_modules or .git, which the listing
+// leaves out; and a value written in pieces (`"ab" + "cd"`) in the skipped file and whole in the copy.
 // jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
 // data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
@@ -1706,10 +1777,10 @@ function notQuotedEvidence(dup: ClonedCopy, withheld: Withheld | undefined): str
 
 // What this pass hid in the quote, said only for the kinds it hid there (383-R2-1: a placeholder with no explanation
 // reads as "a secret was here"). It describes this pass and makes no claim about a placeholder redactSecrets wrote.
-function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean, pathShared: boolean): string {
+function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean, pathShared: boolean, pathFile: boolean): string {
   // A quote hidden by path has every string, number and comment hidden, so that one reason covers each placeholder.
   if (path) {
-    const because = pathShared ? "this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential" : "the path of a file this clone is in names a credential";
+    const because = pathFile ? "a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy, or could not be read to tell" : pathShared ? "this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential" : "the path of a file this clone is in names a credential";
     return `(Hidden as ${REDACTED} in this quote: each string, number and comment, because ${because}.)`;
   }
   const hidden = [
@@ -1741,5 +1812,5 @@ export function cloneEvidence(dup: ClonedCopy, quote: CloneQuote | undefined, pr
   const preview = (redacted.length > cut ? `${redacted.slice(0, cut)}…` : redacted).replace(/\n/g, " / ");
   const shown = (at: number): boolean => at >= 0 && at < previewLength && preview.includes(REDACTED);
   const named = shown(quote.named), headless = shown(quote.headless), partial = shown(quote.partial ?? -1), path = shown(quote.path ?? -1);
-  return named || headless || partial || path ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path, quote.pathShared === true)}` : preview;
+  return named || headless || partial || path ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path, quote.pathShared === true, quote.pathFile === true)}` : preview;
 }

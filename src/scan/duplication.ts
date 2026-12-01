@@ -13,7 +13,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
-import { readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { credentialName } from "../credential-name.js";
+import { readEntriesLstatSafe, readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
@@ -463,7 +464,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
  * before files were read. A file over CLONE_FILE_LIMIT is reported as too large without being read.
  */
 export function cloneSourceIn(dir: string): CloneSource {
-  return (name) => {
+  const source: CloneSource = (name) => {
     try {
       const path = resolve(dir, name);
       const size = statSafe(path)?.size;
@@ -473,6 +474,36 @@ export function cloneSourceIn(dir: string): CloneSource {
       return undefined;
     }
   };
+  // GitLab #2446: listed on first use, once. jscpd leaves out a credential-named file over its line or size limit, so no
+  // clone names it and the path rule has nothing to see; the listing is how its values are found anyway.
+  let listed: string[] | undefined;
+  source.credentialFiles = () => listed ??= credentialNamedFilesIn(dir);
+  return source;
+}
+
+/**
+ * The regular files under `dir` whose path (the whole path below `dir`, so a folder counts as its file name does) names a
+ * credential, without following a link and without entering `node_modules` or `.git`. A directory that fails to list is
+ * left out: what it holds is then in no clone's reach, and the rule's residual says so.
+ */
+function credentialNamedFilesIn(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (rel: string): void => {
+    let entries: ReturnType<typeof readEntriesLstatSafe>;
+    try {
+      entries = readEntriesLstatSafe(rel === "" ? dir : join(dir, rel));
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      if (entry.isDirectory) {
+        if (entry.name !== "node_modules" && entry.name !== ".git") walk(path);
+      } else if (entry.isFile && credentialName(path)) found.push(path);
+    }
+  };
+  walk("");
+  return found.sort();
 }
 
 /**
