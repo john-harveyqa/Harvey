@@ -411,14 +411,25 @@ function heldValueHider(held: readonly string[], targetDir: string): (value: unk
     }
   })();
   // A name is the project's own path when what it resolves to, links followed, is a file or folder inside the target
-  // (405-S1-1): `src/../../sunshine` and a link inside the target that points outside it are not.
+  // (405-S1-1): `src/../../sunshine` and a link inside the target that points outside it are not. Only the part below the
+  // target root, as written, is judged (405-S2-1): a `.` or `..` segment drops a word the name still prints, and a root
+  // part (the folders above the target) that holds a held word is not the project's own name, so both are hidden.
+  const below = (name: string): string | undefined => {
+    let rest = name.replace(/^(?:\.\/)+/, "");
+    if (isAbsolute(name)) {
+      const root = [targetDir, realRoot].find((candidate) => candidate !== undefined && name.startsWith(candidate.endsWith(sep) ? candidate : candidate + sep));
+      if (root === undefined) return undefined;
+      const prefix = root.endsWith(sep) ? root : root + sep;
+      if (held.some((value) => prefix.includes(value))) return undefined;
+      rest = name.slice(prefix.length);
+    }
+    return rest === "" || rest.split("/").some((segment) => segment === "." || segment === "..") ? undefined : rest;
+  };
   const projectPath = (name: string): boolean => {
-    if (realRoot === undefined) return false;
-    const path = isAbsolute(name) ? name : join(targetDir, name);
-    const rel = relative(targetDir, path);
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+    const rest = below(name);
+    if (realRoot === undefined || rest === undefined) return false;
     try {
-      const real = relative(realRoot, realpathSync(path));
+      const real = relative(realRoot, realpathSync(join(targetDir, rest)));
       return real !== "" && !real.startsWith("..") && !isAbsolute(real);
     } catch {
       return false;
