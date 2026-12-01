@@ -1077,6 +1077,86 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       expect(alone.length).toBe(1);
       expect(alone[0]!.evidence.startsWith(written)).toBe(true);
     });
+
+    // 404-R3-1 and 404-S3-1, the reviews' three layouts through real jscpd at fb56d9c5a. In each, one clone names a
+    // file that hides the values and another clone of the same text, between two ordinary files, printed them.
+    const names = (dup: JscpdDuplicate): string[] => [dup.firstFile.name, dup.secondFile.name];
+    const tail = Array.from({ length: 6 }, (_, i) => `export function f${i}() { return g(${i}, "t${i}"); }`).join("\n");
+    /** Every finding of the files, in jscpd's order and reversed, with the report. */
+    const bothOrders = (files: Array<[string, string]>) => scannedAt(files, (report, target) => ({
+      report, runs: [jscpdToFindings(report, cloneSourceIn(target)), jscpdToFindings({ ...report, duplicates: [...report.duplicates].reverse() }, cloneSourceIn(target))],
+    }));
+    const expectNoValue = (runs: Array<ReturnType<typeof jscpdToFindings>>): void => {
+      for (const findings of runs) {
+        for (const clone of clonesOf(findings)) expect(clone.evidence).not.toContain(MARKER);
+        for (const document of documentsOf(findings)) expect(document).not.toContain(MARKER);
+      }
+    };
+    // Two values a line: seven lines hold the 50 tokens jscpd asks of a clone and stay under the 10-line floor.
+    const dense = Array.from({ length: 7 }, (_, i) => `export const k${i} = "${MARKER}${i}"; export const j${i} = "${MARKER}j${i}";`).join("\n");
+    const lead = `export const region = "eu-west-1";\nexport const retries = 3;\nexport const label = "x";`;
+
+    it.each(["config/secrets.ts", "zz/secrets.ts"])("hides the clone between two ordinary files when the clone that names %s is under the significance floor", (secrets) => {
+      const ordinary: Array<[string, string]> = [["lib/a.ts", `// a\n${lead}\n${dense}\n${tail}`], ["lib/b.ts", `// b\n${lead}\n${dense}\n${tail}`]];
+      const { report, runs } = bothOrders([[secrets, `// keys\n${dense}`], ...ordinary]);
+      const linked = report.duplicates.filter((dup) => names(dup).includes(secrets));
+      expect(linked.length).toBeGreaterThanOrEqual(1);
+      // No clone that names the secrets file reaches the floor, so none of them has a finding of its own.
+      for (const dup of linked) expect(dup.lines).toBeLessThan(10);
+      const between = report.duplicates.find((dup) => !names(dup).includes(secrets) && dup.lines >= 10 && dup.fragment.includes(MARKER));
+      expect(between, "a significant clone between the two ordinary files").toBeDefined();
+      const location = `${between!.firstFile.name}:${between!.firstFile.start}-${between!.firstFile.end} ↔ ${between!.secondFile.name}:${between!.secondFile.start}-${between!.secondFile.end}`;
+      for (const findings of runs) {
+        const clone = clonesOf(findings).find((finding) => finding.location === location);
+        expect(clone, location).toBeDefined();
+        expect(clone!.evidence).toContain("export const k0 = [REDACTED]; export const j0 = [REDACTED];");
+        expect(clone!.evidence.endsWith(NOTE_PATH_SHARED)).toBe(true);
+      }
+      expectNoValue(runs);
+      // Without the secrets file the two ordinary files give their clone quoted as written.
+      const alone = scannedAt(ordinary, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))));
+      expect(alone.some((finding) => finding.evidence.includes(`export const k0 = "${MARKER}0";`))).toBe(true);
+    });
+
+    it("hides the clone between two ordinary files when the clone under a credential's name is under the significance floor", () => {
+      const entries = Array.from({ length: 7 }, (_, i) => `  k${i}: "${MARKER}${i}", j${i}: "${MARKER}j${i}",`).join("\n");
+      const settings = `export const settings = {\n  region: "eu", retries: 3, label: "x",\n${entries}\n};\n${tail}`;
+      const ordinary: Array<[string, string]> = [["lib/a.ts", settings], ["lib/b.ts", settings]];
+      const { report, runs } = bothOrders([["zz/s.ts", `export const apiKeys = {\n${entries}\n};`], ...ordinary]);
+      const linked = report.duplicates.filter((dup) => names(dup).includes("zz/s.ts"));
+      expect(linked.length).toBeGreaterThanOrEqual(1);
+      for (const dup of linked) expect(dup.lines).toBeLessThan(10);
+      expect(report.duplicates.some((dup) => !names(dup).includes("zz/s.ts") && dup.lines >= 10 && dup.fragment.includes(MARKER))).toBe(true);
+      for (const findings of runs) expect(clonesOf(findings).some((clone) => clone.evidence.includes("k0: [REDACTED], j0: [REDACTED],"))).toBe(true);
+      expectNoValue(runs);
+      const alone = scannedAt(ordinary, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))));
+      expect(alone.some((finding) => finding.evidence.includes(`k0: "${MARKER}0"`))).toBe(true);
+    });
+
+    // GitLab #2428: with the same lines under a lead on one line in one file and spread over 25 in the other, jscpd
+    // gave the spread copy an end taken from the secrets file, 25 lines short. Which file it reads first decides
+    // whether that happens, so every arrangement of the three is run.
+    const keys = Array.from({ length: 12 }, (_, i) => `export const k${i} = "${MARKER}${i}";`).join("\n");
+    const compact = `export const region = "eu-west-1"; export const retries = 3; export const label = "x"; export const more = [1, 2, 3, 4, 5, 6];`;
+    const spread = compact.split("; ").join(`;${"\n".repeat(8)}`);
+    it.each([
+      ["zz/secrets.ts", "lib/b.ts", "lib/a.ts"], ["zz/secrets.ts", "lib/a.ts", "lib/b.ts"], ["aa/secrets.ts", "lib/b.ts", "lib/a.ts"], ["aa/secrets.ts", "lib/a.ts", "lib/b.ts"],
+    ])("hides the clone between two ordinary files laid out with different line breaks (%s, spread in %s, compact in %s)", (secrets, spreadAt, compactAt) => {
+      const ordinary: Array<[string, string]> = [[spreadAt, `// k\n${spread}\n${keys}`], [compactAt, `// p\n${compact}\n${keys}`]];
+      const { report, runs } = bothOrders([[secrets, `// keys\n${keys}`], ...ordinary]);
+      expect(report.duplicates.some((dup) => names(dup).includes(secrets))).toBe(true);
+      const between = report.duplicates.filter((dup) => !names(dup).includes(secrets) && dup.fragment.includes(MARKER));
+      expect(between.length).toBeGreaterThanOrEqual(1);
+      for (const findings of runs) {
+        const clones = clonesOf(findings);
+        expect(clones.length).toBe(report.duplicates.filter((dup) => dup.lines >= 10).length);
+        // Every clone here holds the keys, so each is hidden by path, its own or the one it shares.
+        for (const clone of clones) expect(clone.evidence.endsWith(NOTE_PATH) || clone.evidence.endsWith(NOTE_PATH_SHARED)).toBe(true);
+      }
+      expectNoValue(runs);
+      const alone = scannedAt(ordinary, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))));
+      expect(alone.some((finding) => finding.evidence.includes(`export const k0 = "${MARKER}0";`))).toBe(true);
+    });
   });
 });
 

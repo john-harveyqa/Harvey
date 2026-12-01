@@ -1556,6 +1556,104 @@ describe("(m) several clones in one run, in every order (GitLab #2400)", () => {
     // The whole-body clone in a report of its own is quoted as written.
     expect(jscpdToFindings(reportOf([clones[1]!]), reading(files))[0]!.evidence).toBe(asWritten(bodyOne));
   });
+
+  // 404-R3-1: a clone under the 10-line floor gets no finding of its own, and it still says which files hold the same
+  // text. MEASURED by the review through real jscpd at fb56d9c5a: a 6-line block in `api-keys/stripe.ts` and at the top
+  // of two longer files gave a 7-line clone that named the keys file and a 21-line clone between the other two, and
+  // the longer one printed the values. Here the only clone with a finding reaches the secrets file through two clones
+  // under the floor, one of them between two places in one file.
+  const SIX_ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  it.each(SETS)("%s: a clone under the significance floor carries the path of its file to the clone that is quoted, in every order", (format, extension, wrap, [bodyOne]) => {
+    const files = new Map([
+      [`config/secrets.${extension}`, wrap("first", bodyOne)],
+      [`src/components/form.${extension}`, wrap("second", bodyOne) + wrap("third", bodyOne)],
+      [`lib/labels.${extension}`, wrap("fourth", bodyOne)],
+    ]);
+    const at = placed(files);
+    const [secrets, form, labels] = [...files.keys()] as [string, string, string];
+    const text = files.get(form)!;
+    const again = text.indexOf(bodyOne, text.indexOf(bodyOne) + 1);
+    const lower = { name: form, start: placeOf(text, again).line, end: placeOf(text, again + bodyOne.length).line, startLoc: placeOf(text, again) };
+    const clones: Duplicate[] = [
+      { format, lines: 7, tokens: 90, fragment: bodyOne, firstFile: at(secrets, bodyOne), secondFile: at(form, bodyOne) },
+      { format, lines: 7, tokens: 90, fragment: bodyOne, firstFile: at(form, bodyOne), secondFile: lower },
+      { format, lines: 12, tokens: 90, fragment: bodyOne, firstFile: at(labels, bodyOne), secondFile: lower },
+    ];
+    const quotedOf = (findings: ReturnType<typeof jscpdToFindings>) => findings.filter((finding) => finding.title.startsWith("Duplicated code"));
+    for (const withFiles of [true, false]) {
+      if (!withFiles && KEPT_FOR_2400.has(format)) continue;
+      const source = withFiles ? reading(files) : undefined;
+      for (const order of SIX_ORDERS) {
+        const findings = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), source);
+        // One finding, for the one clone at the floor; the two under it are counted in the rows that disclose them.
+        expect(quotedOf(findings).map((finding) => finding.evidence)).toEqual([`${asWritten(bodyOne).replace(`"${V}"`, "[REDACTED]")} ${NOTE_PATH_SHARED}`]);
+        expect(findings.map((finding) => finding.id).sort()).toEqual(["M4-00", "M4-01", "M4-SELF-00"]);
+        expect(JSON.stringify(findings)).not.toContain(V);
+      }
+      // Without the two clones under the floor nothing ties the quoted clone to the secrets file.
+      expect(jscpdToFindings(reportOf([clones[2]!]), source)[0]!.evidence).toBe(asWritten(bodyOne));
+    }
+  });
+
+  // 404-R3-1, the same for a name: the function that names a credential is around the copy in one file only, and the
+  // clone that names that file is under the floor.
+  it.each(SETS)("%s: a clone under the significance floor carries the name above its copy to the clone that is quoted, in both orders", (format, extension, wrap, [, bodyTwo], [key, label, , note]) => {
+    const files = new Map([
+      [`src/keys.${extension}`, wrap(key!, bodyTwo)],
+      [`lib/labels.${extension}`, wrap(label!, bodyTwo)],
+      [`lib/extra.${extension}`, wrap(note!, bodyTwo)],
+    ]);
+    const at = placed(files);
+    const [keys, labels, extra] = [...files.keys()] as [string, string, string];
+    const clones: Duplicate[] = [
+      { format, lines: 7, tokens: 90, fragment: bodyTwo, firstFile: at(keys, bodyTwo), secondFile: at(labels, bodyTwo) },
+      { format, lines: 12, tokens: 90, fragment: bodyTwo, firstFile: at(extra, bodyTwo), secondFile: at(labels, bodyTwo) },
+    ];
+    for (const order of [[0, 1], [1, 0]]) {
+      const findings = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), reading(files));
+      expect(findings.find((finding) => finding.id === "M4-01")!.evidence).toBe(`${asWritten(bodyTwo).replace('"second-value"', "[REDACTED]")} ${NOTE_IN_FILES}`);
+      expect(JSON.stringify(findings)).not.toContain("second-value");
+    }
+    expect(jscpdToFindings(reportOf([clones[1]!]), reading(files))[0]!.evidence).toBe(asWritten(bodyTwo));
+  });
+
+  // 404-S3-1: the lines a report gives for a second copy are not that copy's own (GitLab #2428), and counting the
+  // fragment's lines from its start falls short when the second copy has more line breaks than the first. MEASURED by
+  // the review through real jscpd at fb56d9c5a: `lib/a.ts:2-14 <-> lib/b.ts:2-13` for a copy that ends on line 38 of
+  // lib/b.ts, beside `lib/b.ts:27-38 <-> zz/secrets.ts:2-13`, and the first printed what the second hid. So the group
+  // is decided on the tokens the copies hold. The held text is under a call on one line in one file and over thirteen
+  // in the other, and the second copy's end is given as its first line.
+  const SPREAD: Array<[string, string, string, string, string, string]> = [
+    ["typescript", "ts", "prepare(one, two);\n", `prepare(\n${"\n".repeat(8)}  one,\n\n\n\n  two);\n`, `log(one);\nconst stripe = "${V}";\nreport(two);`, `note(three);\nconst label = "plain-value";\nreport(four);`],
+    ["python", "py", "prepare(one, two)\n", `prepare(\n${"\n".repeat(8)}    one,\n\n\n\n    two)\n`, `log(one)\nstripe = "${V}"\nreport(two)`, `note(three)\nlabel = "plain-value"\nreport(four)`],
+  ];
+  it.each(SPREAD)("%s: a path that names a credential hides a clone whose reported lines share none with the clone in that file, and no other, in every order", (format, extension, compactLead, spreadLead, held, other) => {
+    const files = new Map([
+      [`zz/secrets.${extension}`, `${held}\n`],
+      [`lib/compact.${extension}`, `${compactLead}${held}\n\n${other}\n`],
+      [`lib/spread.${extension}`, `${spreadLead}${held}\n\n${other}\n`],
+    ]);
+    const at = placed(files);
+    const [secrets, compact, spread] = [...files.keys()] as [string, string, string];
+    const whole = `${compactLead}${held}`;
+    const start = { line: 1, column: 1 };
+    const clones: Duplicate[] = [
+      { format, lines: 12, tokens: 90, fragment: held, firstFile: at(spread, held), secondFile: at(secrets, held) },
+      { format, lines: 12, tokens: 90, fragment: whole, firstFile: at(compact, whole), secondFile: { name: spread, start: 1, end: 1, startLoc: start } },
+      { format, lines: 12, tokens: 90, fragment: other, firstFile: at(compact, other), secondFile: at(spread, other) },
+    ];
+    // The copy's lines as the report and the fragment give them stop short of the lines the secrets clone names.
+    expect(1 + whole.split("\n").length).toBeLessThan(at(spread, held).start);
+    const hidden = (copy: string): string => asWritten(copy).replace(`"${V}"`, "[REDACTED]");
+    for (const order of SIX_ORDERS) {
+      const evidence = jscpdToFindings(reportOf(order.map((index) => clones[index]!)), reading(files)).map((finding) => finding.evidence);
+      expect(evidence[order.indexOf(0)]).toBe(`${hidden(held)} ${NOTE_PATH}`);
+      expect(evidence[order.indexOf(1)]).toBe(`${hidden(whole)} ${NOTE_PATH_SHARED}`);
+      // The same two files, other tokens: sharing a file is not sharing copied text.
+      expect(evidence[order.indexOf(2)]).toBe(asWritten(other));
+    }
+    expect(jscpdToFindings(reportOf([clones[1]!]), reading(files))[0]!.evidence).toBe(asWritten(whole));
+  });
 });
 
 describe("(n) reading the files grows in step with them (GitLab #2400)", () => {

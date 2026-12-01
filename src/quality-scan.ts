@@ -428,7 +428,9 @@ function selfFileCloneDisclosureFinding(selfClones: JscpdDuplicate[]): Finding {
 // the reading (cloneSourceIn in src/scan/duplication.ts).
 export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Finding[] {
   const worst = report.duplicates.filter(isSignificantClone).sort((a, b) => b.lines - a.lines);
-  const quotes = quoteClones(worst, source);
+  // 404-R3-1: every clone of the report is given, and only the significant ones are quoted in a finding. A clone under
+  // the floor still says which files hold the same text, and a value hidden for one copy is hidden for all of them.
+  const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source);
 
   const findings = worst.map((dup, i): Finding => {
     // #361: same signal M5 already uses for dead code — check BOTH sides, since either copy

@@ -1379,9 +1379,10 @@ const KIND = 15, LITERAL_PARTIAL = 32, STRIDE = 5;
 /**
  * The literal tokens that copies hold, numbered across the files of one run. A token of a file has one number in every
  * copy that holds it, so two clones that copy the same lines of a file speak of the same tokens. `named` lists the
- * tokens that their own file hides: a statement there, or one around it, names a credential.
+ * tokens that their own file hides: a statement there, or one around it, names a credential. `pathed` lists the tokens
+ * read from a file whose path names a credential (GitLab #2430).
  */
-interface TokenIds { next: number; named: number[] }
+interface TokenIds { next: number; named: number[]; pathed: number[] }
 
 /** Disjoint sets over the numbers below `size`: `unite` joins two numbers' sets, `find` names a number's set. */
 function disjointSets(size: number): { find: (id: number) => number; unite: (a: number, b: number) => void } {
@@ -1490,6 +1491,10 @@ function quoteCopy(fragment: string, copy: Int32Array, named: (id: number) => bo
  * the same file over lines that overlap copy some of the same text, a group is every clone joined that way, and one
  * credential-named path hides every literal of every clone in its group. A second copy's reported end is not its own
  * (see above), so each copy is taken to run at least as many lines as the fragment has.
+ *
+ * 404-S3-1: that is still a guess at the second copy's lines, and it falls short when the second copy has more line
+ * breaks than the first. So where the files are read the group is decided on their tokens (quoteFromFiles), and the
+ * lines here are what is left for a clone whose files are not read. The two only ever add to each other.
  */
 function pathVerdicts(clones: readonly QuotedClone[], meter: { steps: number }): Uint8Array {
   const own = clones.map((clone) => credentialName(clone.firstFile.name) || credentialName(clone.secondFile.name));
@@ -1540,8 +1545,13 @@ interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRe
  * the code (credentialName), over the whole path the report gives, so a folder counts as its file name does. Either
  * file's path is enough: the quoted text is the first file's, and the second copy holds the same values. So does every
  * other copy of that text, which the report gives as further clones: the verdict is one for the whole group of clones
- * that share copied lines (pathVerdicts). The words and structure of the quote stay, and so do the finding, its files
- * and its line ranges.
+ * that share copied lines (pathVerdicts) or, where the files are read, copied tokens (quoteFromFiles). The words and
+ * structure of the quote stay, and so do the finding, its files and its line ranges.
+ *
+ * 404-R3-1: a group is made of every clone given here, so the caller gives every clone the report holds, the ones it
+ * writes no finding for included, and uses the quotes of the ones it does. MEASURED by the review through real jscpd:
+ * a 6-line block in `api-keys/stripe.ts` and at the top of two longer files gave a 7-line clone that named the keys
+ * file and a 21-line clone between the other two, and with only the longer one given its values printed.
  */
 export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }): Array<CloneQuote | undefined> {
   const byPath = pathVerdicts(clones, meter);
@@ -1569,9 +1579,10 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
   });
   // Per clone: its copy's tokens, why its file was not read through, or undefined when the file or the copy is not there.
   const firsts: Array<Int32Array | Withheld | undefined> = [], seconds: Array<Int32Array | Withheld | undefined> = [];
-  const ids: TokenIds = { next: 0, named: [] };
+  const ids: TokenIds = { next: 0, named: [], pathed: [] };
   for (const [name, list] of uses) {
     const got = source(name);
+    const before = ids.next;
     // An extension belongs to one format, so every clone that names this file names it under the same one.
     const file = got === undefined ? undefined
       : "tooLarge" in got ? "file-too-large" : readWholeFile(got.text, clones[list[0]!.clone]!.format, extensionOf(name), meter);
@@ -1589,6 +1600,8 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       }
       (use.second ? seconds : firsts)[use.clone] = copy;
     }
+    // A token gets its number in the file that holds it, so every number given since `before` is this file's.
+    if (credentialName(name)) for (let id = before; id < ids.next; id++) { meter.steps++; ids.pathed.push(id); }
   }
   const withheld = (why: Withheld): CloneQuote => ({ withheld: why, named: -1, headless: -1 });
   const same = disjointSets(ids.next);
@@ -1606,18 +1619,32 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       // piece is hidden.
       let cut = false;
       if (FORMATS[clones[index]!.format]!.lang !== "js") for (let t = 0; t < first.length && !cut; t += STRIDE) cut = (first[t]! & LITERAL_PARTIAL) !== 0;
+      // Before either answer: a clone that gets no quote still says which literals of its two files are the same ones.
+      const agreed = sameLiterals(first, second, same.unite, meter);
       if (cut) quotes[index] = withheld("partial-literal");
       // jscpd matched at least its first frame of tokens from these two starts, so copies that share no token at all
       // were not read here as jscpd read them.
-      else if (sameLiterals(first, second, same.unite, meter) === 0) quotes[index] = withheld("copies-unmatched");
+      else if (agreed === 0) quotes[index] = withheld("copies-unmatched");
       else quoted.push([index, first]);
     }
   }
   // Every pair has spoken: a literal is hidden when its own file hides it, or the file of any copy it was matched to.
   const hidden = new Uint8Array(ids.next);
-  for (const id of ids.named) { meter.steps++; hidden[same.find(id)] = 1; }
-  const named = (id: number): boolean => hidden[same.find(id)] === 1;
-  for (const [index, copy] of quoted) quotes[index] = quoteCopy(clones[index]!.fragment, copy, named, byPath[index] !== 0, meter);
+  for (const id of ids.named) { meter.steps++; hidden[same.find(id)]! |= 1; }
+  // 404-S3-1, the path verdict on the tokens: a literal read from a file whose path names a credential is that file's
+  // value in every copy it was matched to, through however many pairs, wherever jscpd says a copy ends and however
+  // its lines are broken. MEASURED by the review through real jscpd: 12 lines in `zz/secrets.ts`, and in two files
+  // under a preamble on 1 line in one and over 25 in the other, gave `lib/a.ts:2-14 <-> lib/b.ts:2-13` for a copy
+  // that ends on line 38; no line of it met the clone that named the secrets file, and its values printed.
+  for (const id of ids.pathed) { meter.steps++; hidden[same.find(id)]! |= 2; }
+  const named = (id: number): boolean => (hidden[same.find(id)]! & 1) !== 0;
+  for (const [index, copy] of quoted) {
+    for (let t = 0; t < copy.length && byPath[index] === 0; t += STRIDE) {
+      meter.steps++;
+      if (copy[t + 4]! >= 0 && (hidden[same.find(copy[t + 4]!)]! & 2) !== 0) byPath[index] = 2;
+    }
+    quotes[index] = quoteCopy(clones[index]!.fragment, copy, named, byPath[index] !== 0, meter);
+  }
 }
 
 // GitLab #2330, operator rulings 2026-11-29 on !383. A clone of code keeps a quoted preview with every credential-named
