@@ -35,9 +35,6 @@ export interface RunCopy {
   linkedPackages?: string;
 }
 
-/** The operator's lever to give client verification the loopback interface (see seatbeltProfile for what that reaches). */
-const LOOPBACK_LEVER = "HARVEY_CLIENT_SANDBOX_LOOPBACK";
-
 /** Why `runCopy`'s node_modules may not be opened to the client's command, or undefined when it may (410-S1-1). */
 function foreignPackagesLink(runCopy: RunCopy): string | undefined {
   const link = join(runCopy.root, "node_modules");
@@ -188,7 +185,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   let sandboxed: ReturnType<typeof sandboxedClientRun>;
   try {
     sandboxed = sandboxedClientRun(sandbox, {
-      checkout: runCopy?.root ?? cwd, checkoutIsRunCopy: runCopy !== undefined, network: process.env[LOOPBACK_LEVER] === "1" ? "loopback" : "none",
+      checkout: runCopy?.root ?? cwd, checkoutIsRunCopy: runCopy !== undefined, network: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK === "1" ? "loopback" : "none",
       readTrees: linkedPackages, treeBounds: linkedPackages,
     }, shell, shellArgs);
   } catch (error) {
