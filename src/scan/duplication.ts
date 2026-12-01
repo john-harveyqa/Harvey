@@ -208,30 +208,42 @@ function jscpdGenerateTasks(): GenerateTasks | undefined {
   return typeof fastGlob?.generateTasks === "function" ? fastGlob.generateTasks as GenerateTasks : undefined;
 }
 
-/**
- * GitLab #2446: the credential-named files jscpd was asked to consider, before it drops one for its size or line limit:
- * the same file list its finder builds (getFilesToDetect in @jscpd/finder 4.3.0, read for this), from the same ignore
- * entries as they reach it (resolveIgnorePattern in jscpd's options, then the finder's own spellings), the same pattern
- * and link rule, through the same fast-glob. A file the target's rules, the client's ignore or Harvey's own globs left
- * out is not in it, so "considered and not compared" means over the limits (or under the minimum), not excluded on
- * purpose. Undefined when that fast-glob fails to load or throws: the caller then has no such list.
- */
-function credentialFilesJscpdConsidered(scanDir: string, configDir: string, pattern: unknown, noSymlinks: unknown, ignore: readonly string[]): string[] | undefined {
-  const fastGlob = jscpdFastGlob();
-  if (typeof fastGlob?.sync !== "function") return undefined;
-  const resolved = ignore.map((entry) => {
-    if (isAbsolute(entry) || entry.startsWith("**/")) return entry;
-    const absolute = resolve(configDir, entry);
-    const inside = relative(scanDir, absolute);
-    return inside.startsWith("..") ? absolute : inside;
-  });
-  const spellings = resolved.flatMap((entry) => isAbsolute(entry) || entry.startsWith("**/") ? [entry] : [...new Set([entry, join(".", entry), resolve(scanDir, ".", entry)])]);
+/** Folders of build output and installed dependencies, at any depth: a credential-named file in one is not read (GitLab #2446). */
+const UNREAD_FOLDERS = ["dist", "build", ".next", ".venv", "node_modules", ".git"] as const;
+
+/** @jscpd/tokenizer's format lookup and format list, from the copy jscpd's own @jscpd/finder loads. */
+function jscpdTokenizer(): { getFormatByFile?: unknown; getSupportedFormats?: unknown } | undefined {
   try {
+    const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
+    const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
+    return createRequire(finder)("@jscpd/tokenizer") as { getFormatByFile?: unknown; getSupportedFormats?: unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * GitLab #2446: the files of the target whose path names a credential and whose format jscpd reads, whether or not
+ * jscpd compared them: the ones an ignore rule left out (the target's .gitignore, the client's ignore or pattern,
+ * Harvey's globs) and the ones it dropped for its size or line limit are in it, and the ones in a build or dependency
+ * folder (UNREAD_FOLDERS) are not. The format step is jscpd's own (skipNotSupportedFormats in @jscpd/finder 4.3.0, read for
+ * this): @jscpd/tokenizer's getFormatByFile with the client's formatsExts and formatsNames, kept when the format is in
+ * the client's `format` (every supported format when it sets none), so a file the client's format setting left out is
+ * not one jscpd skipped. Listed through the same fast-glob jscpd uses, links followed unless the client's noSymlinks
+ * says not (the read itself stays inside the target, cloneSourceIn). Undefined when that fast-glob or the tokenizer
+ * fails to load or the listing throws: the caller then has no such list.
+ */
+function credentialFilesInTarget(scanDir: string, honoured: Record<string, unknown>): string[] | undefined {
+  const fastGlob = jscpdFastGlob(), tokenizer = jscpdTokenizer();
+  if (typeof fastGlob?.sync !== "function" || typeof tokenizer?.getFormatByFile !== "function" || typeof tokenizer.getSupportedFormats !== "function") return undefined;
+  try {
+    const formats = Array.isArray(honoured.format) ? honoured.format as string[] : (tokenizer.getSupportedFormats as () => string[])();
+    const formatOf = tokenizer.getFormatByFile as (name: string, exts: unknown, names: unknown) => string | undefined;
     const found = (fastGlob.sync as (patterns: string[], options: object) => string[])(
-      [`./${typeof pattern === "string" && pattern !== "" ? pattern : "**/*"}`],
-      { ignore: spellings, onlyFiles: true, dot: true, absolute: false, followSymbolicLinks: noSymlinks !== true, cwd: scanDir },
+      ["**/*"],
+      { ignore: UNREAD_FOLDERS.map((folder) => `**/${folder}/**`), onlyFiles: true, dot: true, absolute: false, followSymbolicLinks: honoured.noSymlinks !== true, cwd: scanDir },
     );
-    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialName(name)).sort();
+    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "")).sort();
   } catch {
     return undefined;
   }
@@ -486,9 +498,9 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       dup.firstFile.name = relative(scanDir, resolve(scanDir, dup.firstFile.name));
       dup.secondFile.name = relative(scanDir, resolve(scanDir, dup.secondFile.name));
     }
-    // GitLab #2446: asked of the same file list jscpd built, now that its run is over.
-    const credentialFilesConsidered = credentialFilesJscpdConsidered(scanDir, outDir, honoured.pattern, honoured.noSymlinks, ignoreEntries);
-    return { ...report, settingsNotApplied: notApplied, ...(credentialFilesConsidered !== undefined ? { credentialFilesConsidered } : {}) };
+    // GitLab #2446: the target's credential-named files, listed once jscpd's run is over.
+    const credentialFiles = credentialFilesInTarget(scanDir, honoured);
+    return { ...report, settingsNotApplied: notApplied, ...(credentialFiles !== undefined ? { credentialFilesInTarget: credentialFiles } : {}) };
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

@@ -71,10 +71,10 @@ export interface JscpdReport {
   };
   duplicates: JscpdDuplicate[];
   /**
-   * GitLab #2446: the files whose path names a credential that jscpd was asked to consider, before it drops one over its
-   * line or size limit (runJscpd). Absent from a report built by hand.
+   * GitLab #2446: the files of the target whose path names a credential and whose format jscpd reads, outside build and
+   * dependency folders, whether or not jscpd compared them (runJscpd). Absent from a report built by hand.
    */
-  credentialFilesConsidered?: readonly string[];
+  credentialFilesInTarget?: readonly string[];
 }
 
 interface KnipExportIssue {
@@ -443,13 +443,13 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   const worst = report.duplicates.filter(isSignificantClone).sort((a, b) => b.lines - a.lines);
   // 404-R3-1: every clone of the report is given, and only the significant ones are quoted in a finding. A clone under
   // the floor still says which files hold the same text, and a value hidden for one copy is hidden for all of them.
-  // GitLab #2446: a clone can name only a file jscpd compared; a credential-named file it was asked to consider and did not
-  // compare (over its line or size limit) is read for its values instead. A report that says neither gives no such file.
+  // GitLab #2446: a clone can name only a file jscpd compared; a credential-named file of the target that it did not compare
+  // (over its line or size limit, or left out by an ignore rule) is read for its values instead. A report that says neither gives no such file.
   const unprefixed = (name: string): string => name.replace(/^\.\//, "");
   const compared = report.statistics.formats === undefined ? undefined
     : new Set(Object.values(report.statistics.formats).flatMap((format) => Object.keys(format.sources ?? {}).map(unprefixed)));
-  const skipped = compared === undefined || report.credentialFilesConsidered === undefined ? undefined
-    : report.credentialFilesConsidered.filter((name) => !compared.has(name));
+  const skipped = compared === undefined || report.credentialFilesInTarget === undefined ? undefined
+    : report.credentialFilesInTarget.filter((name) => !compared.has(name));
   const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source, undefined, skipped);
 
   const findings = worst.map((dup, i): Finding => {
@@ -785,8 +785,8 @@ export function mergeJscpdReports(reports: JscpdReport[]): JscpdReport {
       } : {}),
     },
     duplicates: reports.flatMap((r) => r.duplicates),
-    ...(reports.length > 0 && reports.every((r) => r.credentialFilesConsidered !== undefined)
-      ? { credentialFilesConsidered: [...new Set(reports.flatMap((r) => r.credentialFilesConsidered!))] } : {}),
+    ...(reports.length > 0 && reports.every((r) => r.credentialFilesInTarget !== undefined)
+      ? { credentialFilesInTarget: [...new Set(reports.flatMap((r) => r.credentialFilesInTarget!))] } : {}),
   };
 }
 

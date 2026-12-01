@@ -1398,15 +1398,35 @@ function disjointSets(size: number): { find: (id: number) => number; unite: (a: 
 }
 
 /**
- * A literal's hash. A string is hashed by its value, without its quote marks or prefix, so the same text written with
- * double quotes, single quotes or backticks (a formatter's choice) is one value; anything else by its text.
+ * A literal's hash. A string is hashed by its decoded value: without its quote marks or prefix, and with its escapes
+ * read as the language reads them (`\n`, `\/`, `\u0041`, `\x41`), so the same text written with double quotes, single
+ * quotes or backticks, or with a different escape (a formatter's choice, or JSON's), is one value, and equal to what
+ * JSON.parse gives for a JSON string. A raw string (an `r` prefix) is not decoded. Anything else is hashed by its text.
  */
 function literalHash(kind: number, text: string): number {
   if (kind !== STR) return hashOf(text.toLowerCase());
-  const open = /^[A-Za-z]{0,3}("""|'''|"|'|`)/.exec(text);
+  const open = /^([A-Za-z]{0,3})("""|'''|"|'|`)/.exec(text);
   if (open === null) return hashOf(text.toLowerCase());
   const body = text.slice(open[0].length);
-  return hashOf((body.endsWith(open[1]!) ? body.slice(0, -open[1]!.length) : body).toLowerCase());
+  const inner = body.endsWith(open[2]!) ? body.slice(0, -open[2]!.length) : body;
+  return hashOf((/r/i.test(open[1]!) ? inner : decodeEscapes(inner)).toLowerCase());
+}
+
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", a: "\x07" };
+
+/** A string literal's body with its backslash escapes read as the C family, JavaScript, Python, Java and Go read them. */
+function decodeEscapes(body: string): string {
+  if (!body.includes("\\")) return body;
+  return body.replace(/\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-7]{1,3})|(\r\n|[\s\S]))/g, (match, braced: string | undefined, four: string | undefined, two: string | undefined, octal: string | undefined, other: string | undefined) => {
+    const code = braced ?? four ?? two;
+    if (code !== undefined) {
+      const value = Number.parseInt(code, 16);
+      return value <= 0x10ffff ? String.fromCodePoint(value) : match;
+    }
+    if (octal !== undefined) return String.fromCharCode(Number.parseInt(octal, 8));
+    const joined = other!;
+    return joined === "\n" || joined === "\r\n" ? "" : SIMPLE_ESCAPES[joined] ?? joined;
+  });
 }
 
 function hashOf(text: string): number {
@@ -1656,17 +1676,16 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       else quoted.push([index, first]);
     }
   }
-  const fromFile = literalsOfSkippedCredentialFiles(new Set(planned.map((index) => FORMATS[clones[index]!.format]!.lang)), skipped, source, meter);
+  const fromFile = literalsOfSkippedCredentialFiles(planned.length > 0, skipped, source, meter);
   const byFile = new Uint8Array(clones.length);
-  for (const index of planned) {
-    const lang = FORMATS[clones[index]!.format]!.lang;
-    const known = fromFile.hashes.get(lang), unread = fromFile.unread.has(lang);
-    if (known === undefined && !unread) continue;
-    for (const copy of [firsts[index], seconds[index]]) {
-      if (typeof copy !== "object") continue;
-      for (let t = 0; t < copy.length; t += STRIDE) {
-        meter.steps++;
-        if (copy[t + 4]! >= 0 && (unread || known!.has(copy[t + 1]!))) { ids.pathed.push(copy[t + 4]!); byFile[index] = 1; }
+  if (fromFile.hashes.size > 0 || fromFile.unread) {
+    for (const index of planned) {
+      for (const copy of [firsts[index], seconds[index]]) {
+        if (typeof copy !== "object") continue;
+        for (let t = 0; t < copy.length; t += STRIDE) {
+          meter.steps++;
+          if (copy[t + 4]! >= 0 && (fromFile.unread || fromFile.hashes.has(copy[t + 1]!))) { ids.pathed.push(copy[t + 4]!); byFile[index] = 1; }
+        }
       }
     }
   }
@@ -1690,7 +1709,7 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
   }
 }
 
-/** The most skipped credential-named files read for their values; a family with more is hidden whole. */
+/** The most skipped credential-named files read for their values; with more, every literal of every clone is hidden. */
 const SKIPPED_CREDENTIAL_FILE_LIMIT = 100;
 
 /** The jscpd format a file extension is filed under, for the formats this module lexes. */
@@ -1699,75 +1718,63 @@ const FORMAT_OF_EXTENSION: ReadonlyMap<string, string> = new Map(
 );
 
 /**
- * GitLab #2446, the path rule for a credential-named file that jscpd did not compare. jscpd leaves out a file over its
- * `maxLines` or `maxSize` before it compares anything, so no clone names it, and the clones that carry its values are
- * between two other files, where nothing above marks them. `skipped` is such a file's name (runJscpd lists the
- * credential-named files jscpd was asked to consider, so a file the ignore rules left out is not one). Each is read here
- * from its start to its end and the hash of each string (by its value, quote marks and prefix left off, so `"v"`, `'v'`
- * and a template agree), number and comment in it is kept, per lexer family (`lang`: the JavaScript family, the C family
- * and so on, as the copies in another jscpd format of the same family are lexed alike). A `.json` file's string and number
- * values go to every family wanted, since a value in JSON is copied into code of any language. A clone that copies one of
- * them hides every literal, as it does for a file of its own whose path names a credential. A file that is not read (over
- * the limit, gone, not read through as source, not valid JSON) leaves its families `unread` (every family, for JSON),
- * and every literal of every clone of those is hidden, since what the file holds is not known. A hash is the whole
- * match, so a short value shared by chance hides a quote it need not: the quote loses text, never the finding.
- * Credential-named files jscpd did compare are not read here: a UI component under `auth/` shares most of its strings
- * with ordinary components, and hiding on those would blank most previews (MEASURED 2026-12-01 on the pins, see the MR).
+ * GitLab #2446, the path rule for a credential-named file that jscpd did not compare. `skipped` is such a file's name:
+ * one jscpd left out for its size or line limit, one an ignore rule of the target or the client left out (a gitignored
+ * `config/secrets.json`), or one under its minimum. runJscpd lists the credential-named files of the target in a format
+ * jscpd reads, outside dist, build, .next, .venv, node_modules (any depth) and .git, and the report says which jscpd
+ * compared. No clone names a skipped file, so the clones that carry its values are between two other files, where
+ * nothing above marks them. Each is read here from its start to its end and the hash of each string (by its decoded
+ * value, see literalHash), number and comment in it is kept, in one set for every language: a value in one file is
+ * copied into code of any language (a `.ts` secret in a `.py` file, a JSON value in either). A `.json` file's string
+ * values are hashed decoded, as JSON.parse gives them, and its numbers by their source text (the reviver's
+ * `source`), so a number past 2^53 or with trailing zeros is the text the code copy has. A clone that copies one of
+ * them hides every literal, as it does for a file of its own whose path names a credential. A file that is not read
+ * (over the limit, gone, not read through as source, not valid JSON, or past the cap) is `unread`, and every literal of
+ * every clone is hidden, since what the file holds is not known. A hash is the whole match, so a short value shared by
+ * chance hides a quote it need not: the quote loses text, never the finding. Credential-named files jscpd did compare
+ * are not read here: a UI component under `auth/` shares most of its strings with ordinary components, and hiding on
+ * those would blank most previews (MEASURED 2026-12-01 on the pins, see the MR).
  */
 function literalsOfSkippedCredentialFiles(
-  wanted: ReadonlySet<Lang>, skipped: readonly string[] | undefined, source: CloneSource, meter: { steps: number },
-): { hashes: Map<Lang, Set<number>>; unread: Set<Lang> } {
-  const out = { hashes: new Map<Lang, Set<number>>(), unread: new Set<Lang>() };
-  if (wanted.size === 0 || skipped === undefined) return out;
-  const setOf = (lang: Lang): Set<number> => {
-    const set = out.hashes.get(lang) ?? new Set<number>();
-    out.hashes.set(lang, set);
-    return set;
-  };
+  any: boolean, skipped: readonly string[] | undefined, source: CloneSource, meter: { steps: number },
+): { hashes: Set<number>; unread: boolean } {
+  const out = { hashes: new Set<number>(), unread: false };
+  if (!any || skipped === undefined) return out;
   let read = 0;
   for (const name of skipped) {
     const extension = extensionOf(name), format = FORMAT_OF_EXTENSION.get(extension);
-    const targets = extension === "json" ? [...wanted] : format !== undefined && wanted.has(FORMATS[format]!.lang) ? [FORMATS[format]!.lang] : [];
-    if (targets.every((lang) => out.unread.has(lang))) continue;
-    const got = read++ < SKIPPED_CREDENTIAL_FILE_LIMIT ? source(name) : undefined;
-    if (got === undefined || "tooLarge" in got) { targets.forEach((lang) => out.unread.add(lang)); continue; }
+    if (extension !== "json" && format === undefined) continue;
+    if (read++ >= SKIPPED_CREDENTIAL_FILE_LIMIT) { out.unread = true; break; }
+    const got = source(name);
+    if (got === undefined || "tooLarge" in got) { out.unread = true; continue; }
     if (extension === "json") {
-      const values = jsonLiteralHashes(got.text, meter);
-      if (values === undefined) targets.forEach((lang) => out.unread.add(lang));
-      else for (const lang of targets) for (const value of values) setOf(lang).add(value);
+      if (!addJsonLiteralHashes(got.text, out.hashes, meter)) out.unread = true;
       continue;
     }
     const file = readWholeFile(got.text, format!, extension, meter);
-    if (typeof file === "string") { targets.forEach((lang) => out.unread.add(lang)); continue; }
-    const hashes = setOf(targets[0]!);
+    if (typeof file === "string") { out.unread = true; continue; }
     const { k, s, e } = file.tokens;
     for (let t = 0; t < k.length; t++) {
       meter.steps++;
-      if (k[t] !== NL && file.segOf[t]! >= 0) hashes.add(literalHash(k[t]!, file.src.slice(s[t], e[t])));
+      if (k[t] !== NL && file.segOf[t]! >= 0) out.hashes.add(literalHash(k[t]!, file.src.slice(s[t], e[t])));
     }
   }
   return out;
 }
 
-/** The hash of every string value and number in a JSON text (keys left out), or undefined when it does not parse. */
-function jsonLiteralHashes(text: string, meter: { steps: number }): Set<number> | undefined {
-  let parsed: unknown;
+/** Adds the hash of every string value (decoded) and number (source text) in a JSON text, keys left out; false when it does not parse. */
+function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: number }): boolean {
   try {
-    parsed = JSON.parse(text);
+    JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
+      meter.steps++;
+      if (typeof value === "string") into.add(hashOf(value.toLowerCase()));
+      else if (typeof value === "number" && context?.source !== undefined) into.add(hashOf(context.source.toLowerCase()));
+      return value;
+    });
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
-  const out = new Set<number>();
-  const pending: unknown[] = [parsed];
-  while (pending.length > 0) {
-    meter.steps++;
-    const value = pending.pop();
-    if (typeof value === "string") out.add(hashOf(value.toLowerCase()));
-    else if (typeof value === "number") out.add(hashOf(String(value)));
-    else if (Array.isArray(value)) pending.push(...value);
-    else if (typeof value === "object" && value !== null) pending.push(...Object.values(value));
-  }
-  return out;
 }
 
 // GitLab #2330, operator rulings 2026-11-29 on !383. A clone of code keeps a quoted preview with every credential-named
@@ -1779,14 +1786,19 @@ function jsonLiteralHashes(text: string, meter: { steps: number }): Set<number> 
 // ruling): a secret inside an ordinary code string, in a statement that names no credential, is hidden only by
 // redactSecrets. GitLab #2430 (ruling 2026-12-01) takes one case out of that residual: a clone in a file whose path
 // names a credential has every string, number and comment hidden (quoteClones). GitLab #2446 takes a second: a
-// credential-named file that jscpd did not compare (over its 1,000 lines or 100 kB) hides a clone that copies one of
-// its literals, whatever the quote marks and whichever of the module's lexers reads the copy. What stays in the
-// residual: a credential copy under jscpd's minimum (the client's minLines or minTokens, default 5 lines or 50 tokens)
-// in a file jscpd did compare, so that no clone names the file and the clone between two ordinary files that hold the
-// same lines prints them; a secret in a file whose path names nothing, among them an ordinary file that a credential-
-// named symbolic link points at; a skipped credential-named file in a format this
-// module does not lex (YAML, an .env file) copied into code; and a value written in pieces (`"ab" + "cd"`) in the
-// skipped file and whole in the copy.
+// credential-named file that jscpd did not compare (over its 1,000 lines or 100 kB, or left out by the target's
+// .gitignore or .git/info/exclude, the client's jscpd ignore or pattern, Harvey's own ignore globs or the inventory's
+// excluded directories) hides a clone that copies one of its literals, whatever the quote marks or escapes and whichever
+// language reads the copy. What stays in the residual: a credential-named file under dist, build, .next, .venv or
+// node_modules at any depth (and .git), which is not read because those folders hold build output and installed
+// dependencies, where a file named auth, token or password is ordinary code that shares most of its strings with the
+// clones around it (MEASURED on the defect review's fixtures: a gitignored dist/auth.js and a .venv of auth modules
+// blanked every ordinary preview in round 1); a credential copy under jscpd's minimum (the client's minLines or
+// minTokens, default 5 lines or 50 tokens) in a file jscpd did compare, so that no clone names the file and the clone
+// between two ordinary files that hold the same lines prints them; a secret in a file whose path names nothing,
+// among them an ordinary file that a credential-named symbolic link points at; a skipped credential-named file in a
+// format this module does not lex (YAML, an .env file, a .jsonc or .json5 file) copied into code; and a value written
+// in pieces (`"ab" + "cd"`) in the skipped file and whole in the copy, or a number written in another base.
 // jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
 // data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;

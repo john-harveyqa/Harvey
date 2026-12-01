@@ -1269,6 +1269,71 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(without.some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
         expect(evidenceOf([...ordinary, [excluded, excludedText]])).toEqual(without);
       });
+
+      // 409-R2-1: a file the client's own `format` setting left out was not skipped for its size, and must not blank the quote.
+      it("leaves the quote of the ordinary clone as written when the client's format setting leaves out a small credential-named .tsx", () => {
+        const ordinary: Array<[string, string]> = [[".jscpd.json", JSON.stringify({ format: ["typescript"] })], ["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+        const evidenceOf = (files: Array<[string, string]>): string[] =>
+          scannedAt(files, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))).map((finding) => finding.evidence));
+        const without = evidenceOf(ordinary);
+        expect(without.some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
+        expect(evidenceOf([...ordinary, ["ui/auth-form.tsx", `// form\n${keys}`]])).toEqual(without);
+      });
+
+      // 409-S2-2 (operator ruling 2026-12-01): a file an ignore rule left out is read too, except under build and dependency folders.
+      it.each<[string, Array<[string, string]>, string]>([
+        ["gitignored config/secrets.json", [[".gitignore", "config/"], ["config/secrets.json", jsonKeys]], "ts"],
+        ["gitignored config/secrets.ts", [[".gitignore", "config/"], ["config/secrets.ts", keys]], "ts"],
+        ["client-ignored config/secrets.ts", [[".jscpd.json", JSON.stringify({ ignore: ["config/**"] })], ["config/secrets.ts", keys]], "ts"],
+      ])("hides the values two tracked copies share when %s holds them", (_what, hidden, ext) => {
+        const ordinary: Array<[string, string]> = [[`lib/a.${ext}`, `// one\nexport const lead = 1;\n${keys}`], [`lib/b.${ext}`, `// two\n${keys}`]];
+        const { report, runs } = bothOrders([...hidden, ...ordinary]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER) && dup.lines >= 10)).toBe(true);
+        for (const findings of runs) expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+        expectNoValue(runs);
+      });
+      it("still leaves a build folder alone at any depth", () => {
+        const ordinary: Array<[string, string]> = [[".gitignore", "packages/*/build/"], ["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+        const evidenceOf = (files: Array<[string, string]>): string[] =>
+          scannedAt(files, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))).map((finding) => finding.evidence));
+        const without = evidenceOf(ordinary);
+        expect(evidenceOf([...ordinary, ["packages/web/build/auth.ts", `${keys}\n${LINES}`]])).toEqual(without);
+      });
+
+      // 409-S2-1: a value is matched by what it decodes to, and a number by its spelling.
+      const copiedWith = (line: string): string => `${Array.from({ length: 12 }, (_, i) => `export const m${i} = "${MARKER}m${i}";`).join("\n")}\n${line}`;
+      const padded = (entries: string): string => `{${entries}, "pad": "${"x".repeat(110_000)}"}`;
+      it.each<[string, string, string]>([
+        ["a PEM-style newline escape", `"pem": "-----BEGIN ${MARKER}p\\nabc\\n-----END"`, `export const pem = "-----BEGIN ${MARKER}p\\nabc\\n-----END";`],
+        ["an escaped slash", `"url": "https:\\/\\/user:${MARKER}u@host"`, `export const url = "https:\\/\\/user:${MARKER}u@host";`],
+        ["a \\u escape", `"v": "\\u0041${MARKER}v"`, `export const v = "\\u0041${MARKER}v";`],
+        ["a number past 2^53", `"n": 98765432109876543210`, `export const n = 98765432109876543210;`],
+        ["a number with a trailing zero", `"n": 4821.50`, `export const n = 4821.50;`],
+      ])("hides the values two ordinary .ts copies share when a skipped JSON file holds %s", (_what, jsonEntry, tsLine) => {
+        // The twelve other lines match nothing in the JSON, so only the line under test can hide the clone.
+        const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${copiedWith(tsLine)}`], ["lib/b.ts", `// two\n${copiedWith(tsLine)}`]];
+        const { report, runs } = bothOrders([["config/secrets.json", padded(jsonEntry)], ...ordinary]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER) && dup.lines >= 10)).toBe(true);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).not.toMatch(/98765432109876543210|4821\.50|-----BEGIN/);
+        }
+        expectNoValue(runs);
+      });
+
+      // 409-S1-1: the copy need not be in the skipped file's language.
+      it.each<[string, string, string, string, string]>([
+        ["a .ts file copied into .py files", "config/secrets.ts", `${keys}\n${LINES}`, "py", Array.from({ length: 20 }, (_, i) => `k${i} = "${MARKER}${i}"`).join("\n")],
+        ["a .py file copied into .ts files", "config/secrets.py", `${Array.from({ length: 20 }, (_, i) => `k${i} = "${MARKER}${i}"`).join("\n")}\n${Array.from({ length: 1200 }, (_, i) => `z${i} = ${i}`).join("\n")}`, "ts", keys],
+      ])("hides the values two ordinary copies share when %s", (_what, secrets, text, ext, copied) => {
+        const comment = ext === "py" ? "#" : "//";
+        const ordinary: Array<[string, string]> = [[`lib/a.${ext}`, `${comment} one\n${copied}`], [`lib/b.${ext}`, `${comment} two\n${copied}`]];
+        const { report, runs } = bothOrders([[secrets, text], ...ordinary]);
+        expect(report.duplicates.some((dup) => names(dup).includes(secrets))).toBe(false);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER))).toBe(true);
+        for (const findings of runs) expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+        expectNoValue(runs);
+      });
     });
   });
 });
