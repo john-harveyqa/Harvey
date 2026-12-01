@@ -734,7 +734,7 @@ function classifyTruffleHogRun(r: {
 // and every git it starts get a built environment with no HARVEY_* or engagement variable; the operator's proxy settings
 // are kept for its verification requests.
 function runTruffleHogJson(args: string[]): { results: TruffleHogResult[]; failure?: string } {
-  return classifyTruffleHogRun(spawnSync("trufflehog", args, { encoding: "utf8", env: scannerChildEnv({ network: true }), maxBuffer: 1024 * 1024 * 64 }));
+  return classifyTruffleHogRun(spawnSync("trufflehog", args, { encoding: "utf8", env: scannerChildEnv({ network: true, git: false }), maxBuffer: 1024 * 1024 * 64 }));
 }
 
 function runTruffleHogFilesystem(dir: string): { results: TruffleHogResult[]; failure?: string } {

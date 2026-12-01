@@ -41,7 +41,7 @@ const UPLOAD_PACK = "git -c protocol.allow=never -c core.sshCommand=false -c cor
 const MINIMUM_GIT: readonly [number, number] = [2, 31];
 
 /** Settings git ranks above every configuration file (the environment pairs lose only to `git -c`, which only Harvey passes). */
-const OVERRIDES: readonly (readonly [string, string])[] = [
+export const OVERRIDES: readonly (readonly [string, string])[] = [
   ["core.fsmonitor", "false"],
   // Not commands. A client-supplied index can carry an untracked cache that hides files from status; and a path is
   // printed as its own UTF-8 bytes, not quoted octal, so a line-based reader (the reduced tier's churn log) matches a

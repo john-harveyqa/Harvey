@@ -182,7 +182,7 @@ describe("registry replay receipt preserves each side's native semgrep result an
     fakeSemgrep.respond = (args) => {
       if (args[0] === "--version") return "1.164.0\n";
       const copy = args.at(-1)!;
-      const rel = args[args.indexOf("--include") + 1]!;
+      const rel = NAV;
       expect(Object.keys(sides)).not.toContain(copy);
       const root = Object.keys(sides).find((tree) => readFileSync(join(tree, rel), "utf8") === readFileSync(join(copy, rel), "utf8"))!;
       return sides[root]!(join(root, rel)).replaceAll(root, copy);

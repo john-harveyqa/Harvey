@@ -218,6 +218,15 @@ describe.skipIf(!SEMGREP_PRESENT)("rerunDetector — the semgrep resolver (#1012
     expect(after.fired).toBe(false);
   }, SEMGREP_TIMEOUT_MS);
 
+  // Defect review 403-R1-2 (GitLab #2422): the replay selected its file with --include, a pattern to Semgrep, so a
+  // Next.js dynamic segment matched nothing and every finding under one read as unverifiable.
+  it("re-runs a file under a dynamic route segment, and still fires", async () => {
+    const dynamic = "pages/api/[id]/redirect.js";
+    const run = await rerunDetector(redirectFinding({ location: `${dynamic}:18` }), scratch(dynamic, redirectSrc));
+    expect(run.notRun).toBeUndefined();
+    expect(run.fired).toBe(true);
+  }, SEMGREP_TIMEOUT_MS);
+
   // GitLab #2422: rooted at the client's checkout, Semgrep's own `git ls-files` ran the checkout's core.fsmonitor with
   // the parent's environment. The light suite proves the root with a stand-in (src/scan/scanner-root.test.ts); this is
   // the real binary, where the heavy job installs it.

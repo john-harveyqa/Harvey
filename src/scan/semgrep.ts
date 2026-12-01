@@ -1101,7 +1101,7 @@ export const observedSemgrepCommandConcurrency = (): number => peakAsyncSemgrepC
 // GitLab #2422: both helpers refuse a path inside a git checkout that is not Harvey's own, and build the child's
 // environment (src/scan/scanner-root.ts).
 export function execSemgrep(argv: string[], maxBufferMb = 128, cwd?: string): SemgrepExec {
-  const refusal = scannerPathRefusal([...argv, cwd]);
+  const refusal = scannerPathRefusal(argv, cwd);
   if (refusal !== undefined) return { failure: refusal, enoent: false };
   try {
     return { out: execFileSync("semgrep", argv, { encoding: "utf8", env: scannerChildEnv(), maxBuffer: 1024 * 1024 * maxBufferMb, ...(cwd ? { cwd } : {}) }) };
@@ -2970,7 +2970,9 @@ export function harveyRuleIds(): Set<string> {
 //
 // GitLab #2422: the scan is rooted at a copy of that one file (singleFileScanRoot), at the same relative path and with
 // the ignore files on its way, never at the client's checkout, where Semgrep's own git ran the checkout's configured
-// commands. The returned result names the target's paths again, as it did when the scan was rooted there.
+// commands. The returned result names the target's paths again, as it did when the scan was rooted there. The copy holds
+// only that file, so nothing narrows the run any more: --include is a pattern to Semgrep, and a Next.js dynamic segment
+// (`app/[id]/route.ts`) matched nothing, so every finding there was unverifiable (defect review 403-R1-2).
 export async function runSemgrepOnFile(absFile: string, root: string): Promise<{ result: SemgrepOutput; failure?: string }> {
   const rel = relative(root, absFile);
   const copy = singleFileScanRoot(absFile, root);
@@ -2979,7 +2981,7 @@ export async function runSemgrepOnFile(absFile: string, root: string): Promise<{
     // #1664: same completeness classification as runSemgrep — a non-zero exit or a signal means the
     // run did not complete (see execSemgrep's measurement), and its partial output must not feed the
     // pathError/paths.scanned checks below as if it were a finished scan.
-    const run = await execSemgrepAsync(["--config", CUSTOM_RULES, "--include", rel, "--exclude", "node_modules", "--json", "--quiet", copy.root]);
+    const run = await execSemgrepAsync(["--config", CUSTOM_RULES, "--exclude", "node_modules", "--json", "--quiet", copy.root]);
     if ("failure" in run) return { result: {}, failure: run.failure };
     const parsed = parseEnvelope(run.out);
     if (parsed.failure) return { result: {}, failure: parsed.failure };
@@ -3027,7 +3029,7 @@ export async function runRegistrySnapshotOnFile(absFile: string, root: string, c
   const copy = singleFileScanRoot(absFile, root);
   if ("failure" in copy) return failed({}, semgrepVersion, "file-not-scanned", copy.failure);
   try {
-    const run = await execSemgrepAsync([...configArgs, "--metrics=off", "--disable-version-check", "--include", rel, "--exclude", "node_modules", "--json", "--quiet", copy.root]);
+    const run = await execSemgrepAsync([...configArgs, "--metrics=off", "--disable-version-check", "--exclude", "node_modules", "--json", "--quiet", copy.root]);
     if ("failure" in run) return failed({}, semgrepVersion, "semgrep-run-incomplete", run.failure);
     const parsed = parseEnvelope(run.out);
     if (parsed.failure) return failed({}, semgrepVersion, "envelope-unparseable", parsed.failure);

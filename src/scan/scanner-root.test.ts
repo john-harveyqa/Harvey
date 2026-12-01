@@ -5,7 +5,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,7 +14,8 @@ import { runGate } from "../fix/gate.js";
 import { materializeSemgrepRegistryExecution } from "../semgrep-registry-input.js";
 import { scanSecrets } from "./secrets.js";
 import { execSemgrep, runSemgrep, runSemgrepOnFile, semgrepUnavailableFinding } from "./semgrep.js";
-import { scannerPathRefusal, singleFileScanRoot } from "./scanner-root.js";
+import { resolveScanScope } from "./scan-scope.js";
+import { scannerChildEnv, scannerPathRefusal, singleFileScanRoot } from "./scanner-root.js";
 
 const PROJECT_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const FAKE = "fake-credential-2422";
@@ -88,8 +89,8 @@ it("the planted client checkout runs its markers under plain git", async () => {
 // ---- Stand-ins that do what the real scanner does with git, and record what they were given ------------------------
 // Semgrep, handed a directory, runs `git ls-files` in the repository that directory sits in (MEASURED, semgrep 1.173.0:
 // that is the call that ran the planted fsmonitor). The stand-in does the same, then answers with an envelope that
-// says it scanned the --include file.
-function standInBin(root: string): { bin: string; calls: () => { tool: string; argv: string[]; harveyFake: string | null; rootHasGit: boolean | null }[] } {
+// says it scanned every file under the directory it was given.
+function standInBin(root: string): { bin: string; calls: () => { tool: string; argv: string[]; harveyFake: string | null; rootHasGit: boolean | null; gitConfig?: string[] }[] } {
   const bin = join(root, "stand-in-bin");
   const log = join(root, "stand-in.log");
   mkdirSync(bin);
@@ -101,9 +102,10 @@ const argv = process.argv.slice(2);
 if (argv.includes("--version")) { process.stdout.write("1.173.0\\n"); process.exit(0); }
 const target = argv[argv.length - 1];
 spawnSync("git", ["-C", target, "ls-files"], { stdio: "ignore" });
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ tool: "semgrep", argv, harveyFake: process.env.HARVEY_FAKE ?? null, rootHasGit: existsSync(join(target, ".git")) }) + "\\n");
-const include = argv[argv.indexOf("--include") + 1];
-process.stdout.write(JSON.stringify({ results: [], errors: [], paths: { scanned: include ? [join(target, include)] : [] } }));
+const gitConfig = Object.keys(process.env).filter((key) => key.startsWith("GIT_CONFIG_KEY_")).map((key) => process.env[key] + "=" + process.env[key.replace("KEY", "VALUE")]);
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ tool: "semgrep", argv, harveyFake: process.env.HARVEY_FAKE ?? null, rootHasGit: existsSync(join(target, ".git")), gitConfig }) + "\\n");
+const scanned = require("node:fs").readdirSync(target, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith(".")).map((entry) => join(entry.parentPath, entry.name));
+process.stdout.write(JSON.stringify({ results: [], errors: [], paths: { scanned } }));
 `);
   // TruffleHog's git pass clones the repository it is given; its filesystem pass reads files.
   writeFileSync(join(bin, "trufflehog"), `#!${process.execPath}
@@ -148,6 +150,10 @@ describe("the fix gate's Semgrep runs nothing a client checkout names (GitLab #2
     expect(semgrep[0]!.argv).not.toContain(client.repo);
     expect(semgrep[0]!.rootHasGit).toBe(false);
     expect(semgrep[0]!.harveyFake).toBeNull();
+    // Security review 403-S1-1: a git Semgrep starts refuses a repository it was not pointed at, and runs no configured command.
+    expect(semgrep[0]!.gitConfig).toEqual(expect.arrayContaining(["safe.bareRepository=explicit", "core.fsmonitor=false", "core.hooksPath=/dev/null"]));
+    // Defect review 403-R1-2: the copy holds the one file, so no --include pattern narrows (and can miss) it.
+    expect(semgrep[0]!.argv).not.toContain("--include");
     // The stand-in scanned the file and found nothing: the row is a verdict, not an unverifiable one.
     expect(report.results[0]).toMatchObject({ status: "resolved" });
     expect(client.ran()).toEqual([]);
@@ -182,6 +188,21 @@ describe("the fix gate's Semgrep runs nothing a client checkout names (GitLab #2
     const report = JSON.parse(readFileSync(out, "utf8")) as { results: { status: string; detail: string }[] };
     expect(report.results[0], report.results[0]?.detail).toMatchObject({ status: "persistent" });
     expect(client.ran()).toEqual([]);
+  });
+});
+
+// Defect review 403-R1-2: --include is a pattern to Semgrep, so `app/[id]/route.ts` matched nothing and was never re-run.
+describe("a Next.js dynamic segment in the replayed file's path", () => {
+  const SEMGREP = spawnSync("semgrep", ["--version"], { stdio: "ignore" }).status === 0;
+  it.skipIf(!SEMGREP)("is scanned, and the rule still fires there", async () => {
+    const root = scratch();
+    const file = join(root, "app", "[id]", "route.ts");
+    mkdirSync(join(root, "app", "[id]"), { recursive: true });
+    writeFileSync(file, ROUTE_TEXT);
+    const { result, failure } = await runSemgrepOnFile(file, root);
+    expect(failure).toBeUndefined();
+    expect(result.paths?.scanned).toEqual([file]);
+    expect((result.results ?? []).some((hit) => hit.check_id.endsWith("harvey-open-redirect"))).toBe(true);
   });
 });
 
@@ -221,7 +242,7 @@ describe("Semgrep's exec helpers refuse a path inside a client checkout (GitLab 
     writeFileSync(join(copy, "a.ts"), "export const a = 1;\n");
     expect(scannerPathRefusal(["--json", copy, join(copy, "a.ts")])).toBeUndefined();
     expect(scannerPathRefusal(["--config", join(PROJECT_ROOT, "src", "scan", "rules", "semgrep"), join(PROJECT_ROOT, "targets", "calibration")])).toBeUndefined();
-    expect(scannerPathRefusal(["--version", "--include", "app/a.ts", undefined])).toBeUndefined();
+    expect(scannerPathRefusal(["--version", "--include", "app/a.ts"])).toBeUndefined();
   });
 
   it("refuses a checkout nested inside Harvey's own tree: the nearest .git is the client's", () => {
@@ -231,6 +252,75 @@ describe("Semgrep's exec helpers refuse a path inside a client checkout (GitLab 
       expect(scannerPathRefusal([nested])).toContain("GitLab #2422");
     } finally {
       rmSync(nested, { recursive: true, force: true });
+    }
+  });
+});
+
+// Defect review 403-R1-1: Semgrep reads a relative path against the directory it starts in.
+describe("the refusal reads a relative path where Semgrep would", () => {
+  it("refuses a path relative to the working directory it is given, and to this process's own", async () => {
+    const client = plantClient();
+    const { bin, calls } = standInBin(client.root);
+    await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, () => {
+      expect(execSemgrep(["--json", "client/app"], 1, client.root)).toMatchObject({ failure: expect.stringContaining("GitLab #2422") });
+      expect(execSemgrep(["--json", relative(process.cwd(), join(client.repo, "app"))])).toMatchObject({ failure: expect.stringContaining("GitLab #2422") });
+    });
+    expect(calls()).toEqual([]);
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("does not read a pattern flag's value as a path", () => {
+    const client = plantClient();
+    expect(scannerPathRefusal(["--json", "--exclude", "app", "--include", "app", scratch()], client.repo)).toBeDefined();
+    expect(scannerPathRefusal(["--json", "--exclude", "app", "--include", "app", scratch()])).toBeUndefined();
+  });
+});
+
+// Security review 403-S1-1: a copy keeps every tracked file, and a client that commits HEAD, objects/, refs/ and a
+// `config` at its root makes the copy a bare-shaped repository that git accepts unless told otherwise.
+describe("a bare-shaped repository committed at the client's root", () => {
+  function plantBareShape(): Client {
+    const client = plantClient();
+    const mark = join(client.root, "bin", "mark");
+    writeFileSync(join(client.repo, "HEAD"), "ref: refs/heads/main\n");
+    for (const dir of ["objects", "refs"]) {
+      mkdirSync(join(client.repo, dir));
+      writeFileSync(join(client.repo, dir, ".keep"), "");
+    }
+    writeFileSync(join(client.repo, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = ${mark} bare-fsmonitor\n`);
+    setup(client.repo, "add", "-A");
+    setup(client.repo, "commit", "-qm", "bare shape");
+    writeFileSync(join(client.root, "marker"), "");
+    return client;
+  }
+
+  it("survives the main scan's copy, and plain git in that copy runs the planted command (the control)", () => {
+    const client = plantBareShape();
+    const scope = resolveScanScope(client.repo);
+    try {
+      expect(existsSync(join(scope.scanDir, ".git"))).toBe(false);
+      spawnSync("git", ["-C", scope.scanDir, "ls-files"], { env: { ...SETUP_ENV(), HARVEY_FAKE: FAKE }, stdio: "ignore" });
+      expect(client.ran()).toContain(`bare-fsmonitor HARVEY_FAKE=${FAKE}`);
+    } finally {
+      scope.cleanup();
+    }
+  });
+
+  it("is refused as a repository, and a git started with the scanner's environment there runs nothing", async () => {
+    const client = plantBareShape();
+    const scope = resolveScanScope(client.repo);
+    const { bin, calls } = standInBin(client.root);
+    try {
+      const packs = materializeSemgrepRegistryExecution(dryRunRegistrySnapshot() as never);
+      const run = await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HARVEY_FAKE: FAKE }, () => runSemgrep(scope.scanDir, packs.files)).finally(packs.cleanup);
+      expect(run.failure).toContain("GitLab #2422");
+      expect(calls().filter((call) => call.argv.includes(scope.scanDir))).toEqual([]);
+      // Whatever starts git in such a copy with a scanner's environment: git refuses the bare repository it found.
+      const env = await withEnv({ HARVEY_FAKE: FAKE }, () => scannerChildEnv());
+      spawnSync("git", ["-C", scope.scanDir, "ls-files"], { env, stdio: "ignore" });
+      expect(client.ran()).toEqual([]);
+    } finally {
+      scope.cleanup();
     }
   });
 });
@@ -290,7 +380,8 @@ describe("TruffleHog and the git it starts see no HARVEY_* variable (GitLab #242
 // root, working directory or source. Through the real CLIs: scan.ts --mechanical, quick-scan, quality-scan ran nothing
 // planted; fix-verify ran core.fsmonitor 10 times, each seeing HARVEY_FAKE, before this change.
 const INVENTORY: readonly { scanner: string; site: string; root: string; startsGit: string; isolation: string }[] = [
-  { scanner: "Semgrep, the main scan", site: "src/scan/semgrep.ts#execSemgrep", root: "resolveScanScope's copy of the target (src/scan/mechanical.ts, mechanical-session.ts)", startsGit: "yes: git ls-files in the repository its root sits in", isolation: "the copy holds no .git; execSemgrep refuses any path inside a checkout that is not Harvey's own; scannerChildEnv" },
+  { scanner: "Semgrep, the main scan", site: "src/scan/semgrep.ts#execSemgrep", root: "resolveScanScope's copy of the target (src/scan/mechanical.ts, mechanical-session.ts)", startsGit: "yes: git ls-files in the repository its root sits in, which the copy is when the client commits HEAD, objects/ and refs/ at its root (403-S1-1: 33 runs through quick-scan on git 2.54.0 before this change)", isolation: "the copy drops .git entries; execSemgrep refuses any path inside a repository other than Harvey's own, a bare-shaped directory included, so such a copy is disclosed as SEM-00; scannerChildEnv carries safe.bareRepository=explicit and src/client-git.ts's OVERRIDES" },
+  { scanner: "Semgrep, the SecBench.js recall gate", site: "src/scan/semgrep.ts#execSemgrep", root: "a .git-less copy of the benchmark's class folders (src/cli/validate-secbench.ts); before this change the checkout itself, by a path relative to the working directory", startsGit: "yes", isolation: "the copy; the refusal, which reads a relative path against Semgrep's working directory; scannerChildEnv" },
   { scanner: "Semgrep, the fix gate's harvey-* rule replay", site: "src/scan/semgrep.ts#execSemgrepAsync", root: "singleFileScanRoot's copy of the finding's file (runSemgrepOnFile); before this change the client checkout", startsGit: "yes: the measured fsmonitor runs", isolation: "the copy holds no .git; the refusal; scannerChildEnv" },
   { scanner: "Semgrep, the fix gate's registry replay", site: "src/scan/semgrep.ts#execSemgrepAsync", root: "singleFileScanRoot's copy of the file in --target and in --baseline (runRegistrySnapshotOnFile); before this change both checkouts", startsGit: "yes", isolation: "as above" },
   { scanner: "TruffleHog, git pass", site: "src/scan/secrets.ts#runTruffleHogJson", root: "file://<the client checkout>, by design: history needs its .git", startsGit: "yes: a clone, whose upload-pack runs in the client repository; on git 2.54.0 it ran nothing planted", isolation: "scannerChildEnv({ network: true }); a client protocol.<name>.allow on a git older than 2.45.1 is GitLab #2421" },
@@ -325,7 +416,7 @@ const REVIEWED: Record<string, { count: number; kind: Kind; reason: string }> = 
   "src/scan/semgrep.ts#validateRegistryPackConfigs": { count: 2, kind: "harvey", reason: "--version, then --validate of Harvey's materialised registry packs against an empty scratch directory" },
   "src/scan/semgrep-pin.ts#semgrepEngineMismatch": { count: 1, kind: "version", reason: "--version" },
   "src/scan/semgrep-pin.ts#venvVersion": { count: 1, kind: "version", reason: "--version of a pinned venv's semgrep" },
-  "src/scan/secrets.ts#runTruffleHogJson": { count: 1, kind: "client", reason: "the git pass clones the client checkout by design; its old-git exposure is GitLab #2421" },
+  "src/scan/secrets.ts#runTruffleHogJson": { count: 1, kind: "client", reason: "the git pass clones the client checkout by design, over the file transport the scanner git configuration refuses, so it takes the built environment without it; its old-git exposure is GitLab #2421" },
   "src/scan/git-history-secret-gate.ts#runTruffleHogGitJson": { count: 1, kind: "harvey", reason: "the throwaway history Harvey builds for the TruffleHog gate" },
   "src/cli/fixture-drift.ts#trufflehogDrift": { count: 1, kind: "version", reason: "--version" },
   "src/cli/fixture-drift.ts#semgrepDrift": { count: 1, kind: "version", reason: "--version" },
@@ -389,6 +480,8 @@ function isolationProblems(spawn: Spawn, kind: Kind): string[] {
     const body = spawn.fn?.getText() ?? "";
     const refusal = body.indexOf("scannerPathRefusal(");
     if (refusal < 0 || refusal > body.indexOf(spawn.call.getText())) problems.push(`${spawn.key}: no scannerPathRefusal before the spawn`);
+    // 403-S1-1: a Semgrep child keeps the git configuration that refuses a bare-shaped copy.
+    if (env && ts.isPropertyAssignment(env) && /git:\s*false/.test(env.initializer.getText())) problems.push(`${spawn.key}: the child's env leaves out the scanner git configuration`);
   }
   return problems;
 }
@@ -426,6 +519,8 @@ describe("every spawn of a scanner that starts git is reviewed and isolated (Git
     expect(isolationProblems(bare!, "refuse")).toHaveLength(2);
     const [late] = discoverScannerSpawns("src/scan/semgrep.ts", `${IMPORTS}export function execSemgrep(argv) { const out = execFileSync("semgrep", argv, { env: scannerChildEnv() }); scannerPathRefusal(argv); return out; }`);
     expect(isolationProblems(late!, "refuse")).toEqual(["src/scan/semgrep.ts#execSemgrep: no scannerPathRefusal before the spawn"]);
+    const [optedOut] = discoverScannerSpawns("src/scan/semgrep.ts", `${IMPORTS}export function execSemgrep(argv) { scannerPathRefusal(argv); return execFileSync("semgrep", argv, { env: scannerChildEnv({ git: false }) }); }`);
+    expect(isolationProblems(optedOut!, "refuse")).toEqual(["src/scan/semgrep.ts#execSemgrep: the child's env leaves out the scanner git configuration"]);
     const [client] = discoverScannerSpawns("src/scan/secrets.ts", `${IMPORTS}function runTruffleHogJson(args) { return spawnSync("trufflehog", args, { env: process.env }); }`);
     expect(isolationProblems(client!, "client")).toHaveLength(1);
   });
