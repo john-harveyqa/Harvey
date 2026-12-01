@@ -70,6 +70,11 @@ export interface JscpdReport {
     formats?: Record<string, { sources?: Record<string, unknown> }>;
   };
   duplicates: JscpdDuplicate[];
+  /**
+   * GitLab #2446: the files whose path names a credential that jscpd was asked to consider, before it drops one over its
+   * line or size limit (runJscpd). Absent from a report built by hand.
+   */
+  credentialFilesConsidered?: readonly string[];
 }
 
 interface KnipExportIssue {
@@ -438,11 +443,14 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   const worst = report.duplicates.filter(isSignificantClone).sort((a, b) => b.lines - a.lines);
   // 404-R3-1: every clone of the report is given, and only the significant ones are quoted in a finding. A clone under
   // the floor still says which files hold the same text, and a value hidden for one copy is hidden for all of them.
-  // GitLab #2446: the files jscpd compared are the ones a clone can name; a credential-named file outside them (over its
-  // line or size limit) is read for its values instead. A report that does not say gives no such file.
+  // GitLab #2446: a clone can name only a file jscpd compared; a credential-named file it was asked to consider and did not
+  // compare (over its line or size limit) is read for its values instead. A report that says neither gives no such file.
+  const unprefixed = (name: string): string => name.replace(/^\.\//, "");
   const compared = report.statistics.formats === undefined ? undefined
-    : new Set(Object.values(report.statistics.formats).flatMap((format) => Object.keys(format.sources ?? {})));
-  const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source, undefined, compared);
+    : new Set(Object.values(report.statistics.formats).flatMap((format) => Object.keys(format.sources ?? {}).map(unprefixed)));
+  const skipped = compared === undefined || report.credentialFilesConsidered === undefined ? undefined
+    : report.credentialFilesConsidered.filter((name) => !compared.has(name));
+  const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source, undefined, skipped);
 
   const findings = worst.map((dup, i): Finding => {
     // #361: same signal M5 already uses for dead code — check BOTH sides, since either copy
@@ -777,6 +785,8 @@ export function mergeJscpdReports(reports: JscpdReport[]): JscpdReport {
       } : {}),
     },
     duplicates: reports.flatMap((r) => r.duplicates),
+    ...(reports.length > 0 && reports.every((r) => r.credentialFilesConsidered !== undefined)
+      ? { credentialFilesConsidered: [...new Set(reports.flatMap((r) => r.credentialFilesConsidered!))] } : {}),
   };
 }
 

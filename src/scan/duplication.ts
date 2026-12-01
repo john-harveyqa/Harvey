@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
 import { credentialName } from "../credential-name.js";
-import { readEntriesLstatSafe, readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
@@ -191,13 +191,47 @@ const MAX_PATTERN_LENGTH = 512;
 
 type GenerateTasks = (patterns: string[], options: { cwd: string; dot: boolean }) => Array<{ patterns: string[] }>;
 
-/** fast-glob's generateTasks from the copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
-function jscpdGenerateTasks(): GenerateTasks | undefined {
+/** The fast-glob copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
+function jscpdFastGlob(): { generateTasks?: unknown; sync?: unknown } | undefined {
   try {
     const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
     const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
-    const fastGlob = createRequire(finder)("fast-glob") as { generateTasks?: unknown };
-    return typeof fastGlob.generateTasks === "function" ? fastGlob.generateTasks as GenerateTasks : undefined;
+    return createRequire(finder)("fast-glob") as { generateTasks?: unknown; sync?: unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/** fast-glob's generateTasks from the copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
+function jscpdGenerateTasks(): GenerateTasks | undefined {
+  const fastGlob = jscpdFastGlob();
+  return typeof fastGlob?.generateTasks === "function" ? fastGlob.generateTasks as GenerateTasks : undefined;
+}
+
+/**
+ * GitLab #2446: the credential-named files jscpd was asked to consider, before it drops one for its size or line limit:
+ * the same file list its finder builds (getFilesToDetect in @jscpd/finder 4.3.0, read for this), from the same ignore
+ * entries as they reach it (resolveIgnorePattern in jscpd's options, then the finder's own spellings), the same pattern
+ * and link rule, through the same fast-glob. A file the target's rules, the client's ignore or Harvey's own globs left
+ * out is not in it, so "considered and not compared" means over the limits (or under the minimum), not excluded on
+ * purpose. Undefined when that fast-glob fails to load or throws: the caller then has no such list.
+ */
+function credentialFilesJscpdConsidered(scanDir: string, configDir: string, pattern: unknown, noSymlinks: unknown, ignore: readonly string[]): string[] | undefined {
+  const fastGlob = jscpdFastGlob();
+  if (typeof fastGlob?.sync !== "function") return undefined;
+  const resolved = ignore.map((entry) => {
+    if (isAbsolute(entry) || entry.startsWith("**/")) return entry;
+    const absolute = resolve(configDir, entry);
+    const inside = relative(scanDir, absolute);
+    return inside.startsWith("..") ? absolute : inside;
+  });
+  const spellings = resolved.flatMap((entry) => isAbsolute(entry) || entry.startsWith("**/") ? [entry] : [...new Set([entry, join(".", entry), resolve(scanDir, ".", entry)])]);
+  try {
+    const found = (fastGlob.sync as (patterns: string[], options: object) => string[])(
+      [`./${typeof pattern === "string" && pattern !== "" ? pattern : "**/*"}`],
+      { ignore: spellings, onlyFiles: true, dot: true, absolute: false, followSymbolicLinks: noSymlinks !== true, cwd: scanDir },
+    );
+    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialName(name)).sort();
   } catch {
     return undefined;
   }
@@ -370,20 +404,21 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     // The client's own `gitignore: false` still turns the target's rules off, as it did in jscpd.
     const targetRules = honoured.gitignore === false ? [] : targetIgnoreRules(scanDir);
     const configPath = join(outDir, "jscpd.harvey.json");
+    // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
+    // temporary report directory, so a target-relative entry is anchored at the scan directory
+    // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
+    // (ignoreRelativeToTemporaryConfig). Absolute and leading-** patterns already carry their own
+    // coordinate/any-depth semantics.
+    const ignoreEntries = [...new Set([
+      ...targetIgnore.map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
+      ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
+      ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
+    ])];
     writeFileSync(configPath, JSON.stringify({
       ...honoured,
       ...JSCPD_HARVEY_VALUES,
       gitignore: false,
-      // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
-      // temporary report directory, so a target-relative entry is anchored at the scan directory
-      // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
-      // (ignoreRelativeToTemporaryConfig). Absolute and leading-** patterns already carry their own
-      // coordinate/any-depth semantics.
-      ignore: [...new Set([
-        ...targetIgnore.map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
-        ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
-        ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
-      ])],
+      ignore: ignoreEntries,
     }));
     // --threshold 100 overrides any client .jscpd.json so the scan never exits
     // non-zero on us — we want the raw report, not jscpd's own pass/fail gate.
@@ -451,7 +486,9 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       dup.firstFile.name = relative(scanDir, resolve(scanDir, dup.firstFile.name));
       dup.secondFile.name = relative(scanDir, resolve(scanDir, dup.secondFile.name));
     }
-    return { ...report, settingsNotApplied: notApplied };
+    // GitLab #2446: asked of the same file list jscpd built, now that its run is over.
+    const credentialFilesConsidered = credentialFilesJscpdConsidered(scanDir, outDir, honoured.pattern, honoured.noSymlinks, ignoreEntries);
+    return { ...report, settingsNotApplied: notApplied, ...(credentialFilesConsidered !== undefined ? { credentialFilesConsidered } : {}) };
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
@@ -474,36 +511,7 @@ export function cloneSourceIn(dir: string): CloneSource {
       return undefined;
     }
   };
-  // GitLab #2446: listed on first use, once. jscpd leaves out a credential-named file over its line or size limit, so no
-  // clone names it and the path rule has nothing to see; the listing is how its values are found anyway.
-  let listed: string[] | undefined;
-  source.credentialFiles = () => listed ??= credentialNamedFilesIn(dir);
   return source;
-}
-
-/**
- * The regular files under `dir` whose path (the whole path below `dir`, so a folder counts as its file name does) names a
- * credential, without following a link and without entering `node_modules` or `.git`. A directory that fails to list is
- * left out: what it holds is then in no clone's reach, and the rule's residual says so.
- */
-function credentialNamedFilesIn(dir: string): string[] {
-  const found: string[] = [];
-  const walk = (rel: string): void => {
-    let entries: ReturnType<typeof readEntriesLstatSafe>;
-    try {
-      entries = readEntriesLstatSafe(rel === "" ? dir : join(dir, rel));
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const path = rel === "" ? entry.name : `${rel}/${entry.name}`;
-      if (entry.isDirectory) {
-        if (entry.name !== "node_modules" && entry.name !== ".git") walk(path);
-      } else if (entry.isFile && credentialName(path)) found.push(path);
-    }
-  };
-  walk("");
-  return found.sort();
 }
 
 /**

@@ -1229,6 +1229,46 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(clones[0]!.evidence).toContain(`export const k0 = "${MARKER}0";`);
         }
       });
+
+      // 409-R1-2 and 409-S1-1: the skipped file and the copies need not share a jscpd format, an extension or a quote mark.
+      const LINES = BULK["over 1,000 lines"]!;
+      const keysAs = (quote: string): string => keys.replaceAll('"', quote);
+      const jsonKeys = `{${Array.from({ length: 12 }, (_, i) => `"k${i}": "${MARKER}${i}"`).join(", ")}, "pad": "${"x".repeat(110_000)}"}`;
+      it.each<[string, string, string, string, string, string]>([
+        ["a .ts file copied into .tsx files", "config/secrets.ts", `${keys}\n${LINES}`, "tsx", "tsx", keys],
+        ["a .js file copied into .ts files", "config/secrets.js", `${keys}\n${LINES}`, "ts", "ts", keys],
+        ["a .ts file copied into .js files", "config/secrets.ts", `${keys}\n${LINES}`, "js", "js", keys],
+        ["a .json file copied into .ts files", "config/secrets.json", jsonKeys, "ts", "ts", keys],
+        ["double quotes copied with single quotes", "config/secrets.ts", `${keys}\n${LINES}`, "ts", "ts", keysAs("'")],
+        ["double quotes copied with backticks", "config/secrets.ts", `${keys}\n${LINES}`, "ts", "ts", keysAs("`")],
+      ])("hides the values two ordinary copies share when %s", (_what, secrets, text, ext, _again, copied) => {
+        const ordinary: Array<[string, string]> = [[`lib/a.${ext}`, `// one\nexport const lead = 1;\n${copied}`], [`lib/b.${ext}`, `// two\n${copied}`]];
+        const { report, runs } = bothOrders([[secrets, text], ...ordinary]);
+        expect(report.duplicates.some((dup) => names(dup).includes(secrets))).toBe(false);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER) && dup.lines >= 10)).toBe(true);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain("that jscpd did not compare, holds a string, number or comment of this copy");
+        }
+        expectNoValue(runs);
+      });
+
+      // 409-R1-1: a credential-named file that jscpd was never asked to compare (the target's own ignore rules left it out)
+      // is not one it skipped for its size, and must not blank the ordinary clone's quote.
+      it.each<[string, string, string, string, string]>([
+        ["a gitignored dist/auth.js", "dist/", "dist/auth.js", "js", `${keys}\n${LINES}`],
+        ["a gitignored .venv of Python files", ".venv/", ".venv/lib/python3.12/site-packages/google/auth/token.py", "py",
+          `${Array.from({ length: 20 }, (_, i) => `K${i} = "${MARKER}${i}"`).join("\n")}\n${Array.from({ length: 1200 }, (_, i) => `Z${i} = ${i}`).join("\n")}`],
+      ])("leaves the quote of the ordinary clone as written when %s holds the same values", (_what, rule, excluded, ext, excludedText) => {
+        const held = ext === "py" ? Array.from({ length: 20 }, (_, i) => `K${i} = "${MARKER}${i}"`).join("\n") : keys;
+        const ordinary: Array<[string, string]> = [[".gitignore", rule], [`lib/a.${ext}`, `${ext === "py" ? "#" : "//"} one\n${held}`], [`lib/b.${ext}`, `${ext === "py" ? "#" : "//"} two\n${held}`]];
+        const evidenceOf = (files: Array<[string, string]>): string[] =>
+          scannedAt(files, (scanned, target) => clonesOf(jscpdToFindings(scanned, cloneSourceIn(target))).map((finding) => finding.evidence));
+        const without = evidenceOf(ordinary);
+        expect(without.length).toBeGreaterThanOrEqual(1);
+        expect(without.some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
+        expect(evidenceOf([...ordinary, [excluded, excludedText]])).toEqual(without);
+      });
     });
   });
 });
