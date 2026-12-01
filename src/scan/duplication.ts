@@ -219,6 +219,16 @@ function jscpdTokenizer(): { getFormatByFile?: unknown; getSupportedFormats?: un
   }
 }
 
+/** Whether a listed name, links followed, is a file whose real path is inside the scan directory (GitLab #2446: a link out of the target is not read). */
+function insideTarget(scanDir: string, name: string): boolean {
+  try {
+    const inside = relative(scanDir, realpathSync(join(scanDir, name)));
+    return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * GitLab #2446: the credential-named files jscpd was asked to consider, before it drops one for its size or line limit:
  * the same file list its finder builds (getFilesToDetect in @jscpd/finder 4.3.0, read for this), from the same ignore
@@ -227,7 +237,8 @@ function jscpdTokenizer(): { getFormatByFile?: unknown; getSupportedFormats?: un
  * getFormatByFile with the client's formatsExts and formatsNames, kept when the format is in the client's `format`, every
  * supported format when it sets none). A file the target's rules, the client's ignore, pattern or format setting, or
  * Harvey's globs left out is not in it (GitLab #2455 would read those), so "considered and not compared" means over the
- * limits (or under the minimum), and the listing walks only what jscpd walked. Undefined when that fast-glob or the
+ * limits (or under the minimum), and the listing walks only what jscpd walked; a name whose real path (a link followed) is outside
+ * the target is dropped, since the read refuses it and that must not hide every clone. Undefined when that fast-glob or the
  * tokenizer fails to load or the listing throws: the caller then has no such list.
  */
 function credentialFilesInTarget(scanDir: string, configDir: string, honoured: Record<string, unknown>, ignore: readonly string[]): string[] | undefined {
@@ -248,7 +259,7 @@ function credentialFilesInTarget(scanDir: string, configDir: string, honoured: R
       [`./${pattern}`],
       { ignore: spellings, onlyFiles: true, dot: true, absolute: false, followSymbolicLinks: honoured.noSymlinks !== true, cwd: scanDir },
     );
-    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "")).sort();
+    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "") && insideTarget(scanDir, name)).sort();
   } catch {
     return undefined;
   }

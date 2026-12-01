@@ -1399,29 +1399,45 @@ function disjointSets(size: number): { find: (id: number) => number; unite: (a: 
 }
 
 /**
- * A string literal's text between its delimiters, as written and with its backslash escapes read, or undefined when
- * the text is not a quoted string. The delimiters are the forms the lexed languages write: a prefix of up to three
- * letters, `@` or `$` (C# `@"..."`, `$@"..."`, Rust `br"..."`, Python `rb'...'`), `#` marks (Rust `r#"..."#`), one or three
- * quote marks (Kotlin and Java `"""`), a backtick (Go, JavaScript), and the C++ raw form `R"d(...)d"`. A raw form (an `r` or
- * `R` or `@` prefix, or `#` marks) is not decoded.
+ * A string literal's text between its delimiters, as written and as its language reads it, or undefined when the text is
+ * not a quoted string. The delimiters are the forms the lexed languages write: a prefix of up to three letters, digits,
+ * `@` or `$` (C# `@"..."` and `$@"..."`, Rust `br"..."`, Python `rb'...'`, C++ `u8R"(...)"`), `#` marks (Rust `r#"..."#`),
+ * one or three quote marks (Kotlin and Java `"""`), a backtick (Go, JavaScript), and the C++ raw form `R"d(...)d"`. Read:
+ * escapes are decoded except in a raw form (an `r` or `R` prefix, or `#` marks); a C# verbatim string has its doubled
+ * quote read as one; a Java text block (a `"""` body that starts with a line break) loses that break and its common
+ * leading indentation, then has its escapes decoded.
  */
 function stringBodies(text: string): { raw: string; decoded: string } | undefined {
-  const open = /^([A-Za-z@$]{0,3})(#*)("""|'''|"|'|`)/.exec(text);
+  const open = /^([A-Za-z0-9@$]{0,3})(#*)("""|'''|"|'|`)/.exec(text);
   if (open === null) return undefined;
   const [, prefix, marks, quote] = open as unknown as [string, string, string, string];
   const closing = quote + marks;
   const after = text.slice(open[0].length);
   let raw = after.endsWith(closing) ? after.slice(0, -closing.length) : after;
   if (quote === '"' && /R/.test(prefix)) raw = /^([^()\\\s]{0,16})\(([\s\S]*)\)\1$/.exec(raw)?.[2] ?? raw;
-  return { raw, decoded: /[rR@]/.test(prefix) || marks !== "" ? raw : decodeEscapes(raw) };
+  if (prefix.includes("@")) return { raw, decoded: raw.replaceAll('""', '"') };
+  if (/[rR]/.test(prefix) || marks !== "") return { raw, decoded: raw };
+  return { raw, decoded: decodeEscapes(quote === '"""' ? textBlock(raw) : raw) };
+}
+
+/** A Java text block's content: its first line break and the indentation its lines share removed, and trailing blanks off each line. */
+function textBlock(raw: string): string {
+  const start = /^[ \t]*\r?\n/.exec(raw);
+  if (start === null) return raw;
+  const lines = raw.slice(start[0].length).split(/\r?\n/);
+  // The lines that count for the indentation are the ones with text and the last one, which holds the closing delimiter.
+  const indent = Math.min(...lines.map((line, i) => (line.trim() === "" && i < lines.length - 1 ? Infinity : /^[ \t]*/.exec(line)![0].length)));
+  return lines.map((line) => line.slice(Number.isFinite(indent) ? indent : 0).replace(/[ \t]+$/, "")).join("\n");
 }
 
 /**
  * A literal's two hashes, of its lower-cased text. A string is hashed by its decoded value (without its quote marks or
  * prefix, its escapes read as the language reads them: `\n`, `\/`, `\u0041`, `\x41`), which is what JSON.parse gives for a
  * JSON string, and by its text as written between its delimiters. A copy matches a value when either hash of the two
- * agree, so no one language's literal grammar (a Go raw string, a Kotlin `"""`, a C# `@"..."`) can cause a miss. Anything
- * else is hashed by its text, twice.
+ * agrees. That covers the forms stringBodies reads: the raw, verbatim and text-block forms of Go, Kotlin, C#, Rust, C++,
+ * Java and Python. A form it does not read (a Rust string with a continuation, a Swift `#"..."#`, an interpolated
+ * C# `$"..."`, a Java text block with an escaped line break) is hashed by its text as written, so it matches only a
+ * copy spelled the same. Anything else is hashed by its text, twice.
  */
 function literalHashes(kind: number, text: string): [decoded: number, raw: number] {
   const bodies = kind === STR ? stringBodies(text) : undefined;
@@ -1810,18 +1826,20 @@ function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: n
 // names a credential has every string, number and comment hidden (quoteClones). GitLab #2446 takes a second: a
 // credential-named file that jscpd was asked to consider and did not compare (over its 1,000 lines or 100 kB) hides a
 // clone that copies one of its literals, in any language that reads the copy; a string matches by its decoded value and
-// by its text as written between its delimiters, so quote marks, escapes and the raw and verbatim forms of the lexed
-// languages do not matter. NOT read, and so printing as on main (follow-up GitLab #2455, operator ruling 2026-12-01):
-// a credential-named file that an ignore rule kept from jscpd (the target's .gitignore or .git/info/exclude, the
-// client's jscpd ignore or pattern, Harvey's own ignore globs, the inventory's excluded directories), and one that the
-// client's jscpd format setting left out. Reading them blanked most previews on real working trees (tool sandboxes,
-// agent worktrees, ignored tests) and walked folders jscpd never enters. Also in the residual: a credential copy
-// under jscpd's minimum (the client's minLines or minTokens, default 5 lines or 50 tokens) in a file jscpd did compare,
-// so that no clone names the file and the clone between two ordinary files that hold the same lines prints them; a
-// secret in a file whose path names nothing, among them an ordinary file that a credential-named symbolic link points
-// at; a skipped credential-named file in a format this module does not lex (YAML, an .env file, a .jsonc or .json5
-// file) copied into code; and a value written in pieces (`"ab" + "cd"`) in the skipped file and whole in the copy, or a
-// number written in another base.
+// by its text as written between its delimiters (stringBodies and literalHashes name the forms read: quote marks,
+// escapes, and the raw, verbatim and text-block forms of Go, Kotlin, C#, Rust, C++, Java and Python). A form those do
+// not read matches only a copy spelled the same. NOT read, and so printing as on main (follow-up GitLab #2455, operator
+// ruling 2026-12-01): a credential-named file that an ignore rule kept from jscpd (the target's .gitignore or
+// .git/info/exclude, the client's jscpd ignore or pattern, Harvey's own ignore globs, the inventory's excluded
+// directories), one that the client's jscpd format setting left out, and one reached through a symbolic link whose real
+// path is outside the target (it is dropped from the list, not read). Reading them blanked most previews on real
+// working trees (tool sandboxes, agent worktrees, ignored tests) or every preview (a link out of the target). Also in
+// the residual: a credential copy under jscpd's minimum (the client's minLines or minTokens, default 5 lines or 50
+// tokens) in a file jscpd did compare, so that no clone names the file and the clone between two ordinary files that
+// hold the same lines prints them; a secret in a file whose path names nothing, among them an ordinary file that a
+// credential-named symbolic link points at; a skipped credential-named file in a format this module does not lex
+// (YAML, an .env file, a .jsonc or .json5 file) copied into code; and a value written in pieces (`"ab" + "cd"`) in the
+// skipped file and whole in the copy, or a number written in another base.
 // jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
 // data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;

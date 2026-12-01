@@ -1325,6 +1325,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           case "go": return `package p\n// ${tag}\nfunc F${tag}() []string {\n${rows((i, l) => `\tx${i} := call("${i}", ${l}, ${i})`)}\n\treturn nil\n}\n`;
           case "kt": return `// ${tag}\nfun f${tag}() {\n${rows((i, l) => `    val x${i} = call("${i}", ${l}, ${i})`)}\n}\n`;
           case "cs": return `// ${tag}\nclass C${tag} { void F() {\n${rows((i, l) => `    var x${i} = Call("${i}", ${l}, ${i});`)}\n} }\n`;
+          case "java": return `// ${tag}\nclass J${tag} { void f() {\n${rows((i, l) => `    var x${i} = call("${i}", ${l}, ${i});`)}\n} }\n`;
           case "rs": return `// ${tag}\nfn f${tag}() {\n${rows((i, l) => `    let x${i} = call("${i}", ${l}, ${i});`)}\n}\n`;
           default: return `// ${tag}\nvoid f${tag}() {\n${rows((i, l) => `    auto x${i} = call("${i}", ${l}, ${i});`)}\n}\n`;
         }
@@ -1335,6 +1336,8 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         ["a C# verbatim string", "cs", plainValue, `@"${plainValue}"`],
         ["a Rust raw string", "rs", plainValue, `r#"${plainValue}"#`],
         ["a C++ raw string", "cpp", plainValue, `R"(${plainValue})"`],
+        ["a C++ u8R raw string", "cpp", plainValue, `u8R"(${plainValue})"`],
+        ["a Java text block", "java", plainValue, `"""\n        ${plainValue}"""`],
       ])("hides the values two ordinary copies share when a skipped JSON file holds %s's value", (_what, ext, value, literal) => {
         const json = JSON.stringify({ p: value, pad: "x".repeat(110_000) });
         const { report, runs } = bothOrders([["secrets/credentials.json", json], [`a.${ext}`, langBlock(ext, literal, "a")], [`b.${ext}`, langBlock(ext, literal, "b")]]);
@@ -1344,6 +1347,48 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           for (const clone of clonesOf(findings)) expect(clone.evidence).not.toContain("Qm7vRt9xK");
         }
       });
+      // A C# verbatim string writes a quote as two, an ordinary one as a backslash and a quote: one value, either way round.
+      const csSkipped = (literal: string): string => `class S { void F() {\n    var x = Call(${literal});\n} }\n${Array.from({ length: 1200 }, (_, i) => `// pad ${i}`).join("\n")}\n`;
+      it.each<[string, string, string]>([
+        ["a verbatim string with a doubled quote copied as an escaped one", `@"q""${plainValue}"`, `"q\\"${plainValue}"`],
+        ["an escaped quote copied as a verbatim string with a doubled one", `"q\\"${plainValue}"`, `@"q""${plainValue}"`],
+      ])("hides the values two ordinary .cs copies share when a skipped .cs file holds %s", (_what, skippedLiteral, copiedLiteral) => {
+        const { report, runs } = bothOrders([["config/Secrets.cs", csSkipped(skippedLiteral)], ["a.cs", langBlock("cs", copiedLiteral, "a")], ["b.cs", langBlock("cs", copiedLiteral, "b")]]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes("Qm7vRt9xK"))).toBe(true);
+        expect(report.duplicates.some((dup) => names(dup).includes("config/Secrets.cs"))).toBe(false);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          for (const clone of clonesOf(findings)) { expect(clone.evidence).not.toContain("Qm7vRt9xK"); expect(clone.evidence).toContain("that jscpd did not compare, holds a string, number or comment of this copy"); }
+        }
+      });
+
+      // 409-R4-1: a link, not ignored, from the target to a folder outside it. jscpd follows it; the read refuses it, which
+      // must not hide every preview. The files print as on main.
+      it.each<[string, string]>([
+        ["a 1-line", "export const t = \"x\";\n"],
+        ["a 1,200-line", `${Array.from({ length: 1200 }, (_, i) => `export const s${i} = "v${i}";`).join("\n")}\n`],
+      ])("leaves the quote of the ordinary clone as written when a link out of the target leads to %s credential-named file", (_what, outside) => {
+        const evidenceWith = (linked: boolean): string[] => {
+          const base = mkdtempSync(join(tmpdir(), "harvey-m4-2446-link-"));
+          try {
+            const target = join(base, "target"), out = join(base, "outside");
+            mkdirSync(join(target, "lib"), { recursive: true });
+            mkdirSync(join(out, "auth"), { recursive: true });
+            writeFileSync(join(out, "auth", "token.ts"), outside);
+            writeFileSync(join(target, "lib/a.ts"), `// one\n${keys}\n`);
+            writeFileSync(join(target, "lib/b.ts"), `// two\n${keys}\n`);
+            if (linked) symlinkSync(out, join(target, "ext"));
+            const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => 3 });
+            return clonesOf(jscpdToFindings(report, cloneSourceIn(target))).map((finding) => finding.evidence);
+          } finally {
+            rmSync(base, { recursive: true, force: true });
+          }
+        };
+        const without = evidenceWith(false);
+        expect(without.some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
+        expect(evidenceWith(true)).toEqual(without);
+      });
+
       it("hides the values two ordinary .ts copies share when a skipped JSON file holds a negative number", () => {
         const line = "export const n = -7391842;";
         const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${copiedWith(line)}`], ["lib/b.ts", `// two\n${copiedWith(line)}`]];
