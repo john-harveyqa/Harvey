@@ -111,7 +111,8 @@ describe("runSemgrep refuses an incomplete run (#1664)", () => {
     semgrepBehavior = () => {
       throw execError({ status: 2, stdout: EXIT7_ENVELOPE });
     };
-    const { failure } = await runSemgrepOnFile("/some/target/a.ts", "/some/target");
+    // GitLab #2422: the re-run copies the file before Semgrep starts, so it must exist; a missing one is its own failure.
+    const { failure } = await runSemgrepOnFile(join(targetRoot, "a.ts"), targetRoot);
     expect(failure).toBeDefined();
     expect(failure).toContain("exited with code 2");
   });

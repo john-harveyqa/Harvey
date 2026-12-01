@@ -177,12 +177,12 @@ describe("the fix gate's Semgrep runs nothing a client checkout names (GitLab #2
     const document: FindingsDocument = { meta: { client: "Acme", subtitle: "q", date: "2026-11-30", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o" }, findings: [redirectFinding()] };
     writeFileSync(findings, JSON.stringify(document));
     const out = join(client.root, "fix-verify.json");
-    const run = spawnSync(join(PROJECT_ROOT, "node_modules", ".bin", "tsx"), [join(PROJECT_ROOT, "src", "cli", "fix-verify.ts"), findings, "--target", client.repo, "--out", out], { cwd: PROJECT_ROOT, encoding: "utf8", env: { ...process.env, HARVEY_FAKE: FAKE }, timeout: 120_000 });
+    const run = spawnSync(join(PROJECT_ROOT, "node_modules", ".bin", "tsx"), [join(PROJECT_ROOT, "src", "cli", "fix-verify.ts"), findings, "--target", client.repo, "--out", out], { cwd: PROJECT_ROOT, encoding: "utf8", env: { ...process.env, HARVEY_FAKE: FAKE }, timeout: 25_000 });
     expect(run.status, run.stderr).toBe(0);
     const report = JSON.parse(readFileSync(out, "utf8")) as { results: { status: string; detail: string }[] };
     expect(report.results[0], report.results[0]?.detail).toMatchObject({ status: "persistent" });
     expect(client.ran()).toEqual([]);
-  }, 120_000);
+  });
 });
 
 describe("Semgrep's exec helpers refuse a path inside a client checkout (GitLab #2422)", () => {

@@ -18,6 +18,8 @@ import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
 
 const root = process.cwd();
 const fixtures = join(root, "src", "__fixtures__", "corpus-cache-preflight");
+/** The variables binary.mjs reads, as the operator's passthrough list (HARVEY_CLIENT_ENV_PASSTHROUGH). */
+const PREFLIGHT_BINARY_VARIABLES = ["TRACE", "TOOL_VERSION", "HANG", "CANCEL_RECORD", "CANCEL_STAGED_WRITE", "CHANGED_OUTPUT"].map((name) => `HARVEY_PREFLIGHT_${name}`).join(",");
 // GitLab #1533 / #1599: every test and hook that runs the shipping corpus CLI carries a wall-clock
 // BACKSTOP, and each invocation is bounded by the CPU it consumes, not by the clock. Neither is a
 // change to the suite-wide 30 s timeouts (src/vitest-timeout-budget.test.ts holds those to one number).
@@ -202,7 +204,9 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       cwd: root,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...environment, HARVEY_CORPUS_PHASE_CACHE_DIR: cache, HARVEY_PREFLIGHT_TRACE: trace, ...extraEnvironment },
+      // GitLab #2422: Semgrep and TruffleHog children get a built environment, so the fixture binary's own variables
+      // reach them through the operator's passthrough list.
+      env: { ...environment, HARVEY_CLIENT_ENV_PASSTHROUGH: PREFLIGHT_BINARY_VARIABLES, HARVEY_CORPUS_PHASE_CACHE_DIR: cache, HARVEY_PREFLIGHT_TRACE: trace, ...extraEnvironment },
     });
     let settle!: (result: InvocationResult) => void;
     const result = new Promise<InvocationResult>((resolve) => { settle = resolve; });
