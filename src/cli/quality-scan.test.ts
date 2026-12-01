@@ -1921,25 +1921,37 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
     const byPath = ['export const stripe = "MKBYPATHTS";', ...rows.map((i) => `export const sec${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
     write(repo, "five/config/secrets.ts", `${byPath}\n`);
     write(repo, "five/lib/secrets.ts", `${byPath}\n`);
+    // 404-R2-1: three copies of one text, which jscpd reports as pairs. One is in a file named for secrets; the other
+    // two are ordinary files that share one more line, so there is a clone between them that names no such file.
+    const group = ['export const stripe = "MKGROUPTS";', ...rows.map((i) => `export const grp${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    write(repo, "six/config/secrets.ts", `${group}\n`);
+    write(repo, "six/app/panel.ts", `export const lead = start(stage);\n${group}\n`);
+    write(repo, "six/app/form.ts", `export const lead = start(stage);\n${group}\n`);
     const findings = await runCli(repo, ["--timeout", "60"]);
     const clone = (folder: string) => findings.find((f) => f.title.startsWith("Duplicated code") && f.location.startsWith(`${folder}/`));
-    const note = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential (statements are read whole from the two files, so the name can be outside the quoted lines or in the other copy).)";
+    const note = "(Hidden as [REDACTED] in this quote: each string, number and comment in a statement that names a credential (statements are read whole from the files this text is copied in, so the name can be outside the quoted lines or in another copy).)";
     expect(clone("one")?.evidence).toMatch(/^\); \/ {3}return \[REDACTED\]; \/ \} \/ export const fn0 = compute\(0, "neighbour_0"\);/);
     expect(clone("one")?.evidence.endsWith(note)).toBe(true);
     expect(clone("two")?.evidence).toMatch(/^\) \/ {5}return \[REDACTED\] \/ {2}\/ py_0 = compute\(0, "neighbour_0"\)/);
     expect(clone("two")?.evidence.endsWith(note)).toBe(true);
     expect(clone("three")?.evidence).toMatch(/^\) \/ {5}return "MKPLAINPY" \/ {2}\/ plain_0 = compute\(0, "neighbour_0"\)/);
     expect(clone("four")?.evidence).toMatch(/defaultValue=\[REDACTED\] \/> \/ {5}<p>\{field0\} \[REDACTED\]<\/p>/);
-    expect(clone("four")?.evidence).toContain("in a statement that names a credential (statements are read whole from the two files");
+    expect(clone("four")?.evidence).toContain("in a statement that names a credential (statements are read whole from the files this text is copied in");
     // The clone and its place still report; its strings and numbers do not.
     expect(clone("five")?.location).toMatch(/^five\/(?:config|lib)\/secrets\.ts:1-41 ↔ five\/(?:config|lib)\/secrets\.ts:1-41$/);
     expect(clone("five")?.evidence).toMatch(/^export const stripe = \[REDACTED\]; \/ export const sec0 = compute\(\[REDACTED\], \[REDACTED\]\);/);
     expect(clone("five")?.evidence.endsWith("(Hidden as [REDACTED] in this quote: each string, number and comment, because the path of a file this clone is in names a credential.)")).toBe(true);
+    // The clone between the two ordinary files is hidden with the one that names the secrets file, and says why.
+    const between = findings.find((f) => f.title.startsWith("Duplicated code") && /^six\/app\/\w+\.ts:\d+-\d+ ↔ six\/app\/\w+\.ts:\d+-\d+$/.test(f.location));
+    expect(between?.evidence).toMatch(/^export const lead = start\(stage\); \/ export const stripe = \[REDACTED\]; \/ export const grp0 = compute\(\[REDACTED\], \[REDACTED\]\);/);
+    expect(between?.evidence.endsWith("(Hidden as [REDACTED] in this quote: each string, number and comment, because this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential.)")).toBe(true);
+    expect(findings.some((f) => f.title.startsWith("Duplicated code") && f.location.includes("six/config/secrets.ts"))).toBe(true);
     const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
     for (const document of documents) {
-      for (const value of ["MKABOVETS", "MKABOVEPY", "MKCONTAINER", "MKBYPATHTS"]) expect(document).not.toContain(value);
-      expect(document).toContain("statements are read whole from the two files");
+      for (const value of ["MKABOVETS", "MKABOVEPY", "MKCONTAINER", "MKBYPATHTS", "MKGROUPTS"]) expect(document).not.toContain(value);
+      expect(document).toContain("statements are read whole from the files this text is copied in");
       expect(document).toContain("because the path of a file this clone is in names a credential");
+      expect(document).toContain("shares copied lines, directly or through other clones, with a clone in a file whose path names a credential");
     }
   }, 120_000);
 });
