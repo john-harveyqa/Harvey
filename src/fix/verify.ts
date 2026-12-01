@@ -29,7 +29,11 @@ export interface CommandRun {
   notRun?: string;
 }
 
-/** The disposable checkout Harvey made that a client command runs in, and the node_modules folder Harvey linked into it. */
+/**
+ * The disposable checkout Harvey made that a client command runs in, and the node_modules folder Harvey linked into it:
+ * its real path as resolved once, when Harvey checked it and made the link. It is never resolved again (410-S1-1 race):
+ * the operator's folder can become a link to anywhere while a run is in progress.
+ */
 export interface RunCopy {
   root: string;
   linkedPackages?: string;
@@ -44,8 +48,8 @@ function foreignPackagesLink(runCopy: RunCopy): string | undefined {
   } catch {
     return undefined;
   }
-  if (!linked || (runCopy.linkedPackages !== undefined && realOrSelf(link) === realOrSelf(runCopy.linkedPackages))) return undefined;
-  return "the checkout holds a node_modules link Harvey did not make, which could lead the client's command anywhere on this machine, so the command was not run";
+  if (!linked || (runCopy.linkedPackages !== undefined && realOrSelf(link) === runCopy.linkedPackages)) return undefined;
+  return "the checkout's node_modules does not lead to the folder Harvey checked and linked (the client committed a link of its own, or the installed folder changed during the run), which could lead the client's command anywhere on this machine, so the command was not run";
 }
 
 export interface DetectorRun {
@@ -181,7 +185,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   const notRun = (reason: string): Promise<CommandRun> => Promise.resolve({ command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${reason}`, notRun: reason });
   const foreign = sandbox.kind === "seatbelt" && runCopy ? foreignPackagesLink(runCopy) : undefined;
   if (foreign) return notRun(foreign);
-  const linkedPackages = runCopy?.linkedPackages !== undefined ? [realOrSelf(runCopy.linkedPackages)] : [];
+  const linkedPackages = runCopy?.linkedPackages !== undefined ? [runCopy.linkedPackages] : [];
   let sandboxed: ReturnType<typeof sandboxedClientRun>;
   try {
     sandboxed = sandboxedClientRun(sandbox, {

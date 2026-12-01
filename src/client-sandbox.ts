@@ -307,7 +307,8 @@ interface ClientRunRequest {
   metadataTrees?: string[];
   /**
    * The folders every entry of `readTrees` and `metadataTrees` must lie inside (410-S1-1). Those entries are read from
-   * the client's own files, so one outside these, and one that is the home folder or holds it, is refused.
+   * the client's own files, so one outside these, and one that is the home folder or holds it, is refused. All three
+   * lists hold real paths the caller resolved once, when it checked them.
    */
   treeBounds?: string[];
   /** The operator's environment, for the toolchain folders it names. */
@@ -338,9 +339,11 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
   const checkout = realOrSelf(request.checkout);
   const home = realOrSelf(homedir());
   if (contains(checkout, home)) throw new ClientSandboxRefusal("the checkout is the home folder or holds it, so no sandbox profile can be built for it");
-  const extraReads = (request.readTrees ?? []).map(realOrSelf);
-  const extraMetadata = (request.metadataTrees ?? []).map(realOrSelf);
-  const bounds = (request.treeBounds ?? []).map(realOrSelf);
+  // Taken as written, never resolved again here (410-S1-1 race): a caller hands over the real path it checked, and a
+  // path that has since become a link opens nothing, because the profile matches the real path of what is read.
+  const extraReads = request.readTrees ?? [];
+  const extraMetadata = request.metadataTrees ?? [];
+  const bounds = request.treeBounds ?? [];
   for (const tree of [...extraReads, ...extraMetadata]) {
     if (contains(tree, home) || !bounds.some((bound) => contains(bound, tree))) {
       throw new ClientSandboxRefusal("a folder the client's files lead to is outside the folders Harvey opens to the client's code, so the client's code was not run");

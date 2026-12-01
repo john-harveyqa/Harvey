@@ -7,6 +7,7 @@
 
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { checkoutClientCommit } from "../client-git.js";
+import { clientSandbox } from "../client-sandbox.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -257,8 +258,11 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
   const installed = lstatSync(src);
   const real = realpathSync(src);
   const checkout = realpathSync(fromDir);
-  if (!installed.isDirectory() || !real.startsWith(`${checkout}/`)) {
-    notLinked.set(resolve(toDir), "the client checkout's node_modules is a link, or leads outside the checkout, so Harvey did not open it to the client's commands and did not run them; install the project's dependencies into a real node_modules folder in the checkout");
+  // 410-R3-1: only where the commands will run sandboxed. With no sandbox (a host without one, or the operator's
+  // HARVEY_CLIENT_SANDBOX=unavailable) they already run with the operator's own file access, so refusing the link
+  // contained nothing and only took away the green such a checkout gets on main.
+  if (clientSandbox().kind !== "none" && (!installed.isDirectory() || !real.startsWith(`${checkout}/`))) {
+    notLinked.set(resolve(toDir), "the client checkout's node_modules is a link, or leads outside the checkout, so Harvey did not open it to the client's sandboxed commands and did not run them; install the project's dependencies into a real node_modules folder in the checkout");
     return;
   }
   try {

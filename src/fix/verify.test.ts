@@ -450,10 +450,56 @@ describe("client verification under the sandbox fails closed (!410 round 1)", ()
       // After the pull: the folder is a link to the sibling engagement.
       rmSync(join(repo, "node_modules"), { recursive: true });
       symlinkSync(join(base, "sibling-engagement"), join(repo, "node_modules"), "dir");
-      const link = await baseline();
-      expect(link.linked).toBe(false);
-      expect(link.run.outputTail).not.toContain("made-up-other-engagement-410");
-      expect(link.run.notRun).toContain("the client checkout's node_modules is a link, or leads outside the checkout");
+      // 410-R3-1: refused where the command would run sandboxed; with no sandbox it is linked and run, as on main.
+      if (sandboxed) {
+        const link = await baseline();
+        expect(link.linked).toBe(false);
+        expect(link.run.outputTail).not.toContain("made-up-other-engagement-410");
+        expect(link.run.notRun).toContain("the client checkout's node_modules is a link, or leads outside the checkout");
+      }
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const open = await baseline();
+        expect(open.linked).toBe(true);
+        expect(open.run.notRun).toBeUndefined();
+      } finally {
+        logged.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // 410-S1-1, the race (round 3): the operator's node_modules is a real folder when Harvey checks and links it, and a
+  // pull turns it into a link to the folder above while the baseline's commands are still running. The path Harvey
+  // recorded was resolved again at each spawn, so the second command got the parent folder, siblings and all.
+  it.runIf(sandboxed)("keeps the folder it checked when the operator's node_modules becomes a link between two baseline commands", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-410-")));
+    try {
+      mkdirSync(join(base, "sibling-engagement"));
+      writeFileSync(join(base, "sibling-engagement", ".env"), "made-up-sibling-410\n");
+      const repo = join(base, "client");
+      mkdirSync(join(repo, "node_modules"), { recursive: true });
+      writeFileSync(join(repo, "node_modules", "installed.txt"), "made-up-installed-410\n");
+      writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
+      const git = (...args: string[]): string => execFileSync("/usr/bin/git", ["-C", repo, "-c", "user.name=z", "-c", "user.email=z@example.invalid", ...args], { encoding: "utf8" });
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "c");
+      const read = `cat node_modules/installed.txt; cat node_modules/sibling-engagement/.env; cat ${join(base, "sibling-engagement", ".env")}`;
+      const [first, second] = await withBaselineWorktree(repo, git("rev-parse", "HEAD").trim(), async (root) => {
+        const before = [...(await runBaseline([{ command: read, workspace: "", source: "fixture" }], root)).values()][0]!;
+        rmSync(join(repo, "node_modules"), { recursive: true });
+        symlinkSync("..", join(repo, "node_modules"), "dir");
+        const after = [...(await runBaseline([{ command: `${read}; true`, workspace: "", source: "fixture" }], root)).values()][0]!;
+        return [before, after] as const;
+      });
+      expect(first.outputTail).toContain("made-up-installed-410");
+      for (const run of [first, second]) expect(run.outputTail).not.toContain("made-up-sibling-410");
+      expect(second.notRun).toContain("does not lead to the folder Harvey checked and linked");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -477,7 +523,7 @@ describe("client verification under the sandbox fails closed (!410 round 1)", ()
       const runs = await withBaselineWorktree(repo, git("rev-parse", "HEAD").trim(), (root) => runBaseline(commands, root));
       const run = [...runs.values()][0]!;
       expect(run.outputTail).not.toContain("made-up-operator-secret-410");
-      expect(run.notRun).toContain("a node_modules link Harvey did not make");
+      expect(run.notRun).toContain("does not lead to the folder Harvey checked and linked");
       // A link named as Harvey's own that leads to the filesystem root or the home folder is refused too.
       const copy = join(base, "copy");
       mkdirSync(copy);
