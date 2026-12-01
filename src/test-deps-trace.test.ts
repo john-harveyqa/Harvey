@@ -128,6 +128,63 @@ describe("test-deps tracer leaves a Python child's environment as its caller bui
   });
 });
 
+// GitLab #2424. A git child keeps the environment its caller built, by the program started: the launcher in
+// src/client-git.ts builds git's whole environment and its test asserts the exact names. Lost: a fake `git` written in
+// Node is not traced. MEASURED 2026-11-30: 5 light-suite files start one, each from a scratch directory, reading no
+// repository file (list and method in tools/test-deps-trace.mjs, isGit), so no dependency edge is lost.
+describe("test-deps tracer leaves a git child's environment as its caller built it", () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-git-")); });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("adds NODE_OPTIONS to a shell child and not to git, started by name or by absolute path", () => {
+    const out = join(dir, "trace.jsonl");
+    writeFileSync(out, "");
+    const flagFor = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent("src/some.test.ts")}`;
+    const program = [
+      "const { execFileSync, spawnSync } = require('node:child_process');",
+      "const env = { PATH: process.env.PATH };",
+      "const sh = execFileSync('/bin/sh', ['-c', 'printf %s \"$NODE_OPTIONS\"'], { env, encoding: 'utf8' });",
+      "const probe = ['-c', 'alias.probe=!printf %s \"$NODE_OPTIONS\"', 'probe'];",
+      "const named = execFileSync('git', probe, { env, encoding: 'utf8', cwd: '/' });",
+      "const gitPath = spawnSync('/bin/sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).stdout.trim();",
+      "const absolute = execFileSync(gitPath, probe, { env, encoding: 'utf8', cwd: '/' });",
+      "process.stdout.write(JSON.stringify({ sh, named, absolute }));",
+    ].join("\n");
+    const run = spawnSync(process.execPath, ["--import", flagFor, "-e", program], { cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out } });
+    expect(run.status, run.stderr).toBe(0);
+    const seen = JSON.parse(run.stdout) as { sh: string; named: string; absolute: string };
+    expect(seen.sh, "the control: a shell child carries the tracer").toContain("--import=");
+    expect(seen.named, "git started by name was handed NODE_OPTIONS").toBe("");
+    expect(seen.absolute, "git started by absolute path was handed NODE_OPTIONS").toBe("");
+  });
+
+  // A shell starts the line, so its first word is not the program started and a later command may be Node: the
+  // exemption holds only when no shell runs the command (400-R1-1). The same holds for python3.
+  it("keeps the tracer on a shell line or a shell: true child whose first word is git or python3", () => {
+    const out = join(dir, "trace-shell.jsonl");
+    writeFileSync(out, "");
+    const flagFor = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent("src/some.test.ts")}`;
+    const program = [
+      "const { execSync, spawnSync } = require('node:child_process');",
+      "const env = { PATH: process.env.PATH };",
+      "const tail = ['>/dev/null;', 'printf', '%s', '\"$NODE_OPTIONS\"'];",
+      "const seen = {",
+      "  gitLine: execSync('git --version >/dev/null; printf %s \"$NODE_OPTIONS\"', { env, encoding: 'utf8' }),",
+      "  pythonLine: execSync('python3 --version >/dev/null; printf %s \"$NODE_OPTIONS\"', { env, encoding: 'utf8' }),",
+      "  gitShellOption: spawnSync('git', ['--version', ...tail], { env, encoding: 'utf8', shell: true }).stdout,",
+      "  pythonShellOption: spawnSync('python3', ['--version', ...tail], { env, encoding: 'utf8', shell: true }).stdout,",
+      "};",
+      "process.stdout.write(JSON.stringify(seen));",
+    ].join("\n");
+    const run = spawnSync(process.execPath, ["--import", flagFor, "-e", program], { cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out } });
+    expect(run.status, run.stderr).toBe(0);
+    const seen = JSON.parse(run.stdout) as Record<string, string>;
+    for (const [name, value] of Object.entries(seen)) expect(value, `${name}: a shell started the line, so it carries the tracer`).toContain("--import=");
+    expect(Object.keys(seen)).toHaveLength(4);
+  });
+});
+
 // GitLab #1670 criterion 3. tsx's own test, read from the installed distribution (`isTypeScriptImport` in
 // node_modules/tsx/dist/register-*.mjs) so a tsx upgrade that changes it changes this test with it: the
 // NODE_OPTIONS path scans every `--import` specifier with it, and `hasCliTypeScriptPreload` applies it to the
