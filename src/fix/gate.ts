@@ -20,6 +20,7 @@
 // findings-to-tickets stamped when it filed the ticket.
 
 import { runClientGit } from "../client-git.js";
+import { gitProbeRefusal, gitRefusalSummary } from "../scan/git-probe.js";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";
@@ -69,11 +70,14 @@ interface GateOptions extends Pick<FindingIdentityOptions, "caseSensitive"> {
   registry?: RegistryReplay;
 }
 
+// GitLab #2418: "not a git repository" (or no git) is an answer; any other failure is git or the launcher refusing to
+// read the target, named with its own reason and no machine-local path.
 function targetCommit(targetDir: string): string {
   try {
-    return runClientGit(targetDir, ["rev-parse", "HEAD"], { stderr: "ignore" }).trim();
-  } catch {
-    return "unknown (target is not a git checkout)";
+    return runClientGit(targetDir, ["rev-parse", "HEAD"]).trim();
+  } catch (error) {
+    const refusal = gitProbeRefusal(error);
+    return refusal === undefined ? "unknown (target is not a git checkout)" : `unknown (git refused to read the target: ${gitRefusalSummary(refusal, targetDir)})`;
   }
 }
 

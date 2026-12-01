@@ -130,7 +130,15 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   // linked worktree's context includes; a clone copies none of it, and nothing is written into the client's repository.
   const worktree = mkdtempSync(join(tmpdir(), "harvey-fix-"));
   try {
-    await checkoutClientCommit(opts.targetDir, worktree, opts.baselineCommit);
+    try {
+      await checkoutClientCommit(opts.targetDir, worktree, opts.baselineCommit);
+    } catch (error) {
+      // GitLab #2420, #2421: a refused or failed baseline checkout leaves no tree to verify against, so the fix is not
+      // assessed. Only the launcher's own reason is kept: git's stderr would name machine-local paths.
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = message.startsWith("client-git: ") ? message.slice("client-git: ".length) : "git could not check out the baseline commit in Harvey's clone of the client's repository";
+      return { ...base, abortReason: `not assessed: the baseline checkout did not complete, so the diff was never applied or verified (${reason})` };
+    }
     const result = await verifySuggestedFix(diff, { targetDir: worktree, effectCommand: opts.effectCommand });
     if (!result.verified) return { ...base, outcome: "verify-failed", verification: result.detail };
     // Detector-after (§2.3): verifySuggestedFix only `git apply --check`s, so the worktree is still at

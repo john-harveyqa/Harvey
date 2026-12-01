@@ -9,9 +9,9 @@
 // a verified-green result, and `--dry-run` (the default) withholds every push.
 
 import { execFileSync } from "node:child_process";
-import { runClientGit } from "../client-git.js";
+import { operatorGhEnv, pushClientCommit, runClientGit } from "../client-git.js";
 import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
@@ -24,16 +24,21 @@ import type { VerificationEvidence } from "./verify.js";
 export type CommandRunner = (file: "git" | "gh", args: string[], cwd: string, input?: string) => string;
 
 const defaultRunner: CommandRunner = (file, args, cwd, input) => {
-  // GitLab #2348: a git read in the client checkout runs none of the commands its configuration names. The live
-  // delivery's two writes, the branch and its push, still read the client's hook, remote, credential and ssh
-  // configuration with the operator's environment: GitLab #2413.
-  if (file === "git" && args[0] !== "push" && args[0] !== "branch") return runClientGit(cwd, args, input === undefined ? {} : { input }).trim();
-  // git is scoped with -C so it acts on the client checkout; gh reads the repo from cwd.
-  const full = file === "git" ? ["-C", cwd, ...args] : args;
+  if (file === "git") {
+    // GitLab #2348: a git read in the client checkout runs none of the commands its configuration names. GitLab #2413:
+    // the live push runs from a clone Harvey makes, with the operator's credentials and none of the client's configuration.
+    if (args[0] !== "push") return runClientGit(cwd, args, input === undefined ? {} : { input }).trim();
+    const refspec = args.length === 3 && args[1] === "origin" ? /^([^:]+):refs\/heads\/(.+)$/.exec(args[2]!) : null;
+    if (!refspec) throw new Error(`the transport pushes only \`push origin <source>:refs/heads/<branch>\`, not \`git ${args.join(" ")}\``);
+    pushClientCommit(cwd, refspec[1]!, refspec[2]!);
+    return "";
+  }
+  // GitLab #2413: gh names the repository through GH_REPO and starts in the filesystem root, so it reads no repository
+  // and runs nothing the client's checkout names; its environment carries no HARVEY_* or engagement variable.
+  const env = operatorGhEnv(cwd);
   try {
-    return execFileSync(file, full, { cwd, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+    return execFileSync("gh", args, { cwd: parse(process.execPath).root, env, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
   } catch (error) {
-    if (file !== "gh") throw error;
     // The remote may echo the submitted body. Do not retain the original error or its streams.
     const status = error !== null && typeof error === "object" && "status" in error && typeof error.status === "number" ? `exit ${error.status}` : "spawn failure";
     throw new Error(`gh transport failed (${status}); output withheld (verify the remote before retrying)`);
@@ -93,14 +98,15 @@ function assertRefPushable(client: GitGhClient, ref: string): void {
   if (isProtectedBranch(branch, client.protectedBranches)) throw new Error(`refusing push to protected branch: ${branch}`);
 }
 
-// A live push of `ref`, made first at `baselineCommit` when one is given: `git branch` writes the ref only, never the
-// client's working tree.
+// A live push of `baselineCommit` (or of the client's own `ref`, when none is given) to the remote branch `ref`.
+// GitLab #2413: one refspec push writes nothing into the client's repository: no local branch (the former `git branch`),
+// no upstream setting (`-u`) and no remote-tracking ref.
 export function pushFixBranch(client: GitGhClient, ref: string, baselineCommit?: string): { pushed: boolean; reason?: string } {
   assertRefPushable(client, ref);
   if (client.dryRun) return { pushed: false, reason: "--dry-run: push withheld" };
   assertNotHarveyItself(client);
-  if (baselineCommit !== undefined) client.run("git", ["branch", ref, baselineCommit], client.targetDir);
-  client.run("git", ["push", "-u", "origin", ref], client.targetDir);
+  const branch = ref.replace(/^refs\/heads\//, "");
+  client.run("git", ["push", "origin", `${baselineCommit ?? branch}:refs/heads/${branch}`], client.targetDir);
   return { pushed: true };
 }
 
@@ -118,12 +124,19 @@ export function openDraftPr(client: GitGhClient, input: DraftPrInput): { url?: s
   assertNotHarveyItself(client);
   // The CLI's --title flag has no stdin form. The fixed draft-create API accepts the complete
   // title/body as JSON stdin without placing either value in argv or another process environment.
-  const reply = client.run(
-    "gh",
-    ["api", "--method", "POST", "repos/{owner}/{repo}/pulls", "--input", "-", "--jq", "{url: .html_url, draft: .draft}"],
-    client.targetDir,
-    JSON.stringify({ base: input.base, head: input.head, title: input.title, body: input.body, draft: true, maintainer_can_modify: true }),
-  );
+  let reply: string;
+  try {
+    reply = client.run(
+      "gh",
+      ["api", "--method", "POST", "repos/{owner}/{repo}/pulls", "--input", "-", "--jq", "{url: .html_url, draft: .draft}"],
+      client.targetDir,
+      JSON.stringify({ base: input.base, head: input.head, title: input.title, body: input.body, draft: true, maintainer_can_modify: true }),
+    );
+  } catch (error) {
+    // 408-S1-2: the launcher's refusal to start gh (it names no path or payload) withholds the PR with its reason.
+    if (error instanceof Error && error.message.startsWith("client-git: ")) return { opened: false, reason: `draft PR withheld: ${error.message.slice("client-git: ".length)}` };
+    throw error;
+  }
   try {
     const result: unknown = JSON.parse(reply);
     if (result !== null && typeof result === "object" && "draft" in result && result.draft === true && "url" in result && typeof result.url === "string") {
@@ -189,5 +202,9 @@ export function deliverFix(client: GitGhClient, input: DeliverInput): FixResult 
     return { ...base, branch: ref, downgradeOrAbortReason: `${push.reason} — draft PR withheld pending a live run` };
   }
   const pr = openDraftPr(client, { base: input.baseBranch, head: ref, title: prTitle(finding, input.summary), body });
+  if (!pr.opened) {
+    railEvents.push(pr.reason ?? "draft PR withheld");
+    return { ...base, branch: ref, downgradeOrAbortReason: `the branch was pushed; ${pr.reason ?? "draft PR withheld"}` };
+  }
   return { ...base, outcome: "pr-opened", branch: ref, prUrl: pr.url, railEvents };
 }

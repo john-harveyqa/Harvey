@@ -19,11 +19,16 @@ export function gitProbeRefusal(error: unknown): string | undefined {
 // named "(repo-wide)" (a real path would differ per machine and run) and credentials are redacted.
 // Git quotes the path it resolved, which is the realpath (`/private/var/...` on macOS), not the
 // string the caller passed, so every single-quoted absolute path is rewritten, not only `dir`.
+// 408-S1-3: git also prints paths outside the target unquoted (a linked worktree's shared config: "bad config line 8 in
+// file /abs/main/.git/config"), so every remaining absolute path is rewritten too: a run that starts with `/` or a drive
+// letter where no word, URL or relative path continues into it, up to whitespace or a quote, never ending on punctuation.
+const LOCAL_PATH = /(?<![\w.~:/\\)-])(?:\/|[A-Za-z]:[\\/])[^\s'"]*[^\s'".,:;)]/g;
+
 export function gitRefusalSummary(text: string, dir: string): string {
   const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "no diagnostic";
   const known = [...new Set([dir, statSafe(dir) ? realpathSync(dir) : dir])].sort((a, b) => b.length - a.length);
   const named = known.reduce((line, path) => line.replaceAll(path, "(repo-wide)"), first);
-  return redactSecrets(named.replace(/'(?:\/|[A-Za-z]:[\\/])[^']*'/g, "'(repo-wide)'"));
+  return redactSecrets(named.replace(/'(?:\/|[A-Za-z]:[\\/])[^']*'/g, "'(repo-wide)'").replace(LOCAL_PATH, "(local path)"));
 }
 
 // The refusal text for `dir` when git refuses to answer, else undefined (a repository root, or an

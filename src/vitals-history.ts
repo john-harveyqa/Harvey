@@ -19,10 +19,11 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { cloneClientRepository, runClientGit } from "./client-git.js";
+import { cloneClientRepository, lazyFetchRefusal, runClientGit } from "./client-git.js";
 import type { Finding } from "./findings.js";
 import { isPermissionError, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
+import { gitProbeRefusal, gitRefusalSummary } from "./scan/git-probe.js";
 import type { UnassessedAlias } from "./scan/scan-scope.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
 
@@ -41,6 +42,8 @@ interface VitalsAvailability {
   aiProvenance: VitalsSignalAvailability;
   /** GitLab #2348: why some changed paths were not compared with the bound revision, when any were not. */
   sourceComparison?: string;
+  /** GitLab #2418: why no source revision was bound, when git refused to read the target. */
+  sourceRevision?: string;
 }
 
 interface VitalsMeasuredPopulations {
@@ -55,6 +58,8 @@ export interface VitalsHistoryBinding {
   sourceDirty: boolean;
   /** Tracked paths the checkout reports changed that carry a git filter attribute, left out of sourceDirty (GitLab #2348). */
   filteredPathsNotCompared?: number;
+  /** Git's or the launcher's reason, with no machine-local path, when git refused to read the target (GitLab #2418). */
+  gitRefusal?: string;
   capturedAt: string;
   toolVersion: string;
   windows: { churnDays: 90; couplingDays: 180; knowledgeDays: 730; provenanceDays: 30 };
@@ -193,6 +198,32 @@ const gitText = (cwd: string, args: string[], input?: string): string | undefine
     return undefined;
   }
 };
+
+/**
+ * GitLab #2418: the target's repository root, or git's refusal to name one. "Not a git repository" (and no git at all)
+ * is an answer, the same rule as the M1 probe's gitProbeRefusal; anything else, such as dubious ownership or the
+ * launcher's own refusal of a moved core.worktree or an old git, is a refusal, with its first line and no machine-local
+ * path. A partial clone that this git would lazy-fetch from is refused the same way before it is cloned (GitLab #2421).
+ */
+function gitRoot(target: string): { root?: string; refusal?: string } {
+  let root: string;
+  try {
+    root = runClientGit(target, ["rev-parse", "--show-toplevel"]).trim();
+  } catch (error) {
+    const refusal = gitProbeRefusal(error);
+    return refusal === undefined ? {} : { refusal: gitRefusalSummary(refusal, target) };
+  }
+  if (root === "") return {};
+  let lazyFetch: string | undefined;
+  try {
+    lazyFetch = lazyFetchRefusal(root);
+  } catch (error) {
+    // The launcher's refusal to clone (408-S1-1: a git directory holding a .git of its own) is a refusal like any other.
+    if (!(error instanceof Error && error.message.startsWith("client-git: "))) throw error;
+    lazyFetch = error.message;
+  }
+  return lazyFetch === undefined ? { root } : { refusal: gitRefusalSummary(lazyFetch, target) };
+}
 
 /**
  * Whether the checkout differs from HEAD, judged only on what Harvey can compare. A tracked path that carries a git
@@ -476,7 +507,7 @@ export function prepareVitalsRun(input: {
   // GitLab #2259, 362-R2-3: one resolver for every path compared below. realpathSync keeps the case the operator typed;
   // link targets come back in on-disk case, so mixing them put every in-target link "outside" on a case-insensitive volume.
   const requestedTarget = realpathSync.native(input.targetDir);
-  const gitRootText = gitText(requestedTarget, ["rev-parse", "--show-toplevel"]);
+  const { root: gitRootText, refusal: gitRefusal } = gitRoot(requestedTarget);
   const sourceRoot = gitRootText ? realpathSync.native(gitRootText) : requestedTarget;
   const targetRelative = gitRootText ? relative(sourceRoot, requestedTarget) : "";
   const sourceRevision = gitRootText ? gitText(requestedTarget, ["rev-parse", "HEAD"]) : undefined;
@@ -607,6 +638,7 @@ export function prepareVitalsRun(input: {
     ...(sourceRevision ? { sourceRevision } : {}),
     sourceDirty,
     ...(comparison.filtered > 0 ? { filteredPathsNotCompared: comparison.filtered } : {}),
+    ...(gitRefusal ? { gitRefusal } : {}),
     capturedAt: (input.now ?? new Date()).toISOString(),
     toolVersion: input.toolVersion,
     windows: { churnDays: 90, couplingDays: 180, knowledgeDays: 730, provenanceDays: 30 },
@@ -678,6 +710,9 @@ interface RawVitalsExport {
   file_health?: Record<string, number>;
 }
 
+// GitLab #2418: a refusal is not "not a git checkout"; the reason that follows is git's or the launcher's own.
+const REFUSED_BINDING = "git refused to read the target, so no source revision was bound and its files were read as a directory without git history";
+
 export function buildRawVitalsExport(raw: string, binding: VitalsHistoryBinding, command: string[]): RawVitalsExport {
   const report = JSON.parse(raw) as VitalsReport;
   const bound = binding.sourceRevision !== undefined && !binding.sourceDirty;
@@ -685,7 +720,7 @@ export function buildRawVitalsExport(raw: string, binding: VitalsHistoryBinding,
     captureKind: "fresh-rerun",
     capturedAt: binding.capturedAt,
     toolVersion: binding.toolVersion,
-    ...(bound ? { sourceRevision: binding.sourceRevision } : { unboundReason: binding.sourceRevision === undefined ? "the target is not a git checkout, so no source revision exists to bind to" : `the working tree at ${binding.sourceRevision} was dirty, so the examined bytes are not that revision's bytes` }),
+    ...(bound ? { sourceRevision: binding.sourceRevision } : { unboundReason: binding.sourceRevision === undefined ? binding.gitRefusal ? `${REFUSED_BINDING}: ${binding.gitRefusal}` : "the target is not a git checkout, so no source revision exists to bind to" : `the working tree at ${binding.sourceRevision} was dirty, so the examined bytes are not that revision's bytes` }),
     sourceDirty: binding.sourceDirty,
     command,
     rawReportSha256: createHash("sha256").update(raw).digest("hex"),
@@ -727,6 +762,7 @@ export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistory
     ...(binding?.filteredPathsNotCompared
       ? { sourceComparison: `${binding.filteredPathsNotCompared} changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with ${binding.sourceRevision ?? "HEAD"}: the comparison runs the filter's own program, which Harvey does not run on client content. Whether the measured files are that revision's was judged on the other paths.` }
       : {}),
+    ...(binding?.gitRefusal ? { sourceRevision: `${REFUSED_BINDING}: ${binding.gitRefusal}` } : {}),
   };
 }
 
@@ -747,6 +783,7 @@ export function vitalsAvailabilityFinding(availability: VitalsAvailability): Fin
       line("Knowledge risk", availability.knowledgeRisk),
       line("AI provenance", availability.aiProvenance),
       ...(availability.sourceComparison ? [`Source comparison: ${availability.sourceComparison}`] : []),
+      ...(availability.sourceRevision ? [`Source revision: ${availability.sourceRevision}.`] : []),
     ].join("\n"),
     impact: "Separates an examined clean result from a signal that was unavailable or failed.",
     fix: "Restore the named history or runtime prerequisite before treating an unavailable signal as assessed.",

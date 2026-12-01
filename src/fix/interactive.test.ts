@@ -11,9 +11,14 @@
 // client suite (rejected, and green before this wiring), the suite was already red at baseline
 // (skipped, green survives), and nothing was discoverable at all (rejected — never a vacuous pass).
 
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
+import { attachAll } from "./attach.js";
 import { emitFixPrompt, ingestFixDiff } from "./interactive.js";
 import type { BaselineCache } from "./verify-harness.js";
 import { capturePatch, disposeCorpus, materialize, readCalibration, type MaterializedCorpus } from "./materialize-calibration.js";
@@ -55,8 +60,10 @@ const clientRepo = (src: string, suite: keyof typeof CLIENT_TESTS) => ({
 const NPM = "npm";
 
 const created: MaterializedCorpus[] = [];
+const partials: string[] = [];
 afterEach(() => {
   for (const c of created.splice(0)) disposeCorpus(c);
+  for (const dir of partials.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 function corpus(files: Record<string, string>): MaterializedCorpus {
   const c = materialize(files);
@@ -159,6 +166,29 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     expect(ingest.green).toBe(false);
     expect(ingest.rejected).toBe(true);
     expect(ingest.rejectReason).toContain("rails/apply gate");
+  });
+
+  // GitLab #2420: a partial clone that never fetched the baseline's files gave Harvey's clone an empty work tree, and the
+  // fix was verified against it. The baseline checkout is now refused, the fix is not assessed, the reason reaches the
+  // operator (rejectReason, and the attach ledger the CLI prints), and no client artifact lists the fix.
+  it("a partial-clone target whose baseline files were never fetched is not assessed, and nothing lists the fix", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus(clientRepo(src, "ok"));
+    execFileSync("git", ["-C", c.dir, "config", "uploadpack.allowFilter", "true"]);
+    const partial = mkdtempSync(join(tmpdir(), "harvey-partial-"));
+    partials.push(partial);
+    execFileSync("git", ["-c", "protocol.file.allow=always", "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${c.dir}`, join(partial, "client")], { stdio: "ignore" });
+    const diff = capturePatch(c, M5_FILE, dropParam(src));
+
+    const ingest = await ingestFixDiff({ finding, diff, targetDir: join(partial, "client"), baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+    expect(ingest.execution.outcome).toBe("aborted");
+    expect(ingest.green).toBe(false);
+    expect(ingest.rejectReason).toMatch(/^diff did not clear the rails\/apply gate \(aborted\): not assessed: the baseline checkout did not complete, so the diff was never applied or verified \(\d+ object\(s\) of the commit's tree are not in the client's repository, which is a partial clone/);
+    expect(ingest.rejectReason).not.toContain(partial);
+    expect(ingest.evidence.clientChecks).toEqual([]);
+    const ledger = attachAll([finding], new Map([[finding.id, { finding, diff, green: ingest.green, evidence: ingest.evidence, rejectReason: ingest.rejectReason }]]), { paid: true });
+    expect(ledger.refused).toEqual([{ findingId: finding.id, reason: `the proposed diff did not verify, so it is NOT attached: ${ingest.rejectReason}` }]);
+    expect(ledger.findings[0]!.suggestedFix).toBeUndefined();
   });
 });
 
