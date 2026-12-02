@@ -358,6 +358,24 @@ describe("a git on PATH that ignores the scanner git configuration", () => {
     await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, () => execSemgrep(["--json", copy]));
     expect(calls()).toHaveLength(1);
   });
+
+  // GitLab #2439: an ENOENT from the check's own mkdtemp (TMPDIR names a missing folder) was read as "no git installed",
+  // and Semgrep started under a git the check never asked. Only git's launch finding no git may allow.
+  it("refuses when the check could not be made, and allows only when git itself is not installed", async () => {
+    const root = scratch();
+    const oldGit = join(root, "old-git");
+    mkdirSync(oldGit);
+    writeFileSync(join(oldGit, "git"), `#!/bin/sh\nif [ "$1" = version ]; then echo "git version 2.30.2"; exit 0; fi\nexit 1\n`);
+    chmodSync(join(oldGit, "git"), 0o755);
+    const missing = join(root, "missing-tmp");
+    const refusal = await withEnv({ PATH: `${oldGit}${delimiter}${process.env.PATH ?? ""}`, TMPDIR: missing }, () => scannerPathRefusal(["--json", root]));
+    expect(refusal).toMatch(/^semgrep was not started: whether the git it would start honours .* could not be checked \(GitLab #2439\): .*ENOENT from mkdtemp/);
+    expect(refusal).not.toContain(root);
+    // No git on PATH at all is the one ENOENT that allows (a missing TMPDIR too: git's launch fails first).
+    const noGit = join(root, "no-git");
+    mkdirSync(noGit);
+    expect(await withEnv({ PATH: noGit, TMPDIR: missing }, () => scannerPathRefusal(["--json", root]))).toBeUndefined();
+  });
 });
 
 describe("singleFileScanRoot", () => {

@@ -442,6 +442,28 @@ else {
     expect(withEnv({ PATH: empty }, () => gitRefusalOf(root))).toBeUndefined();
   });
 
+  // GitLab #2439: the launcher's own mkdtemp fails with ENOENT when TMPDIR names a missing folder; read as "no git", it
+  // turned a check that was never made into "not a repository". A PATH no earlier test used, so the git is read afresh.
+  it("does not throw ENOENT when only TMPDIR is missing, so the scan reports a refusal instead of no repository", () => {
+    const root = scratch();
+    const fresh = join(root, "fresh-path-entry");
+    mkdirSync(fresh);
+    const vars = { PATH: `${fresh}${delimiter}${process.env.PATH ?? ""}`, TMPDIR: join(root, "missing") };
+    const caught = withEnv(vars, () => {
+      try {
+        runClientGit(root, ["rev-parse", "--show-toplevel"]);
+      } catch (error) {
+        return error as { code?: string; message?: string };
+      }
+      return undefined;
+    });
+    expect(caught?.code).not.toBe("ENOENT");
+    expect(caught?.message).toMatch(/^client-git: the empty HOME for git's children was not made \(ENOENT from mkdtemp in the temporary folder\)/);
+    const refusal = withEnv(vars, () => gitRefusalOf(root));
+    expect(refusal).toMatch(/^client-git: the empty HOME/);
+    expect(refusal).not.toContain(root);
+  });
+
   // 398-S1-3: every override travels in GIT_CONFIG_COUNT pairs, which a git older than 2.31 ignores without error.
   it("refuses, before running anything in a checkout, a git too old for the overrides or one that ignores them", () => {
     for (const [version, honours, refusal] of [["2.30.2", true, /older than 2\.31/], ["2.54.0", false, /did not honour the configuration override channel/]] as const) {

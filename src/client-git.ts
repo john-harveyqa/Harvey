@@ -144,11 +144,18 @@ function operatorGit(): OperatorGit {
   const known = OPERATOR[key];
   if (known) return known;
   const safeDirectories = (operatorRead(["config", "--type=path", "--null", "--get-all", "safe.directory"]) ?? "").split("\0").filter(Boolean);
+  // GitLab #2439: callers read ENOENT as "no git installed", so a missing TMPDIR must not reach them as one.
+  let home: string;
+  try {
+    home = mkdtempSync(join(tmpdir(), "harvey-git-home-"));
+  } catch (error) {
+    const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+    throw new Error(`client-git: the empty HOME for git's children was not made (${String(code ?? "error")} from ${String(syscall ?? "mkdtemp")} in the temporary folder); Harvey runs no git command in a client checkout without it`);
+  }
   // One exit handler removes every HOME made here, however many keys the process sees.
   if (Object.keys(OPERATOR).length === 0) process.once("exit", () => {
     for (const { home } of Object.values(OPERATOR)) rmSync(home, { recursive: true, force: true });
   });
-  const home = mkdtempSync(join(tmpdir(), "harvey-git-home-"));
   const configured = operatorRead(["config", "--type=path", "--get", "core.excludesFile"])?.trim();
   const xdg = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? "", ".config"), "git", "ignore");
   const excludesFile = configured || (process.env.HOME && existsSync(xdg) ? xdg : undefined);
@@ -228,10 +235,16 @@ export function lazyFetchRefusal(source: string): string | undefined {
   return lazyFetchRefusalAt(cloneSourceGitDir(source), operator);
 }
 
+/** Whether `error` is the launch of git itself finding no git on PATH (GitLab #2439): an ENOENT from any other call is not. */
+export function gitNotInstalled(error: unknown): boolean {
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  return code === "ENOENT" && typeof syscall === "string" && /^spawn(?:Sync)? /.test(syscall);
+}
+
 /**
  * Why the git on PATH must not be trusted with OVERRIDES (it is older than 2.31, or did not read the override channel
  * back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
- * git is installed.
+ * git is installed (gitNotInstalled).
  */
 export function overrideChannelRefusal(): string | undefined {
   return operatorGit().refusal;

@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
-import { OVERRIDES, overrideChannelRefusal } from "../client-git.js";
+import { gitNotInstalled, OVERRIDES, overrideChannelRefusal } from "../client-git.js";
 import { readBytesInside } from "../fs-walk.js";
 
 /**
@@ -58,14 +58,21 @@ function checkoutOf(path: string): string | undefined {
   }
 }
 
-/** The reason Semgrep is not started under the git on PATH (it ignores rule 3's settings); undefined when it honours them or no git is installed. */
+/**
+ * The reason Semgrep is not started under the git on PATH (it ignores rule 3's settings, or the check could not be
+ * made); undefined when it honours them or no git is installed. Only git's own launch finding no git allows: an ENOENT
+ * from anything else (a missing TMPDIR, GitLab #2439) is a check that was not made, and refuses.
+ */
 function scannerGitRefusal(): string | undefined {
   try {
     const refusal = overrideChannelRefusal();
     return refusal === undefined ? undefined : `semgrep was not started: the git it would start ignores the settings that stop a repository's own configuration from running commands (GitLab #2422): ${refusal}`;
   } catch (error) {
-    if ((error as { code?: unknown }).code === "ENOENT") return undefined;
-    throw error;
+    if (gitNotInstalled(error)) return undefined;
+    const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+    // The error's own message can name a local path, and this reason reaches the client deliverable.
+    const named = error instanceof Error && error.message.startsWith("client-git: ") ? error.message : `${String(code ?? "an error")}${typeof syscall === "string" ? ` from ${syscall.split(" ")[0]}` : ""}`;
+    return `semgrep was not started: whether the git it would start honours the settings that stop a repository's own configuration from running commands could not be checked (GitLab #2439): ${named}`;
   }
 }
 
