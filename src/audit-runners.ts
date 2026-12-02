@@ -494,6 +494,8 @@ function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Fi
 // files the text cites (`src/lib/postgres.ts:12`) are the ones whose text vouches for an identifier it names; every held
 // value that is not word-shaped, and a word no file of the target holds, is hidden as before.
 const CITED_FILE_LIMIT = 16;
+// A dependency or vendored file is not the project's own source, so it vouches for no name (411-S1-2).
+const DEPENDENCY_DIRECTORY = /(?:^|\/)(?:node_modules|vendor|third_party|bower_components|site-packages|\.venv|venv|\.pnpm-store|\.git)(?:\/|$)/;
 function hideHeldKeepingNames(text: string, targetDir: string): string {
   const held = heldCredentials();
   if (held.length === 0) return redactSecrets(text, held);
@@ -503,8 +505,9 @@ function hideHeldKeepingNames(text: string, targetDir: string): string {
     const path = citedPath(match[0]);
     if (path.includes("/") || path.includes(".")) cited.add(path);
   }
-  const files = [...cited].filter((path) => clientFileText(targetDir, path) !== undefined);
-  return redactSecretsKeepingNames(text, held, ownNameVouching(held, targetDir).holds(files));
+  const files = [...cited].filter((path) => !DEPENDENCY_DIRECTORY.test(path) && clientFileText(targetDir, path) !== undefined);
+  const vouches = ownNameVouching(held, targetDir).holds(files);
+  return redactSecretsKeepingNames(text, held, (name) => !DEPENDENCY_DIRECTORY.test(name) && vouches(name));
 }
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(hideHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
 

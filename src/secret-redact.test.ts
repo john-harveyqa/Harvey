@@ -1960,6 +1960,53 @@ describe("redactConfiguredSecretsKeepingNames (GitLab #2416)", () => {
     expect(redactSecretsKeepingNames("postgresClient postgresWorker", held, vouch("postgresClient"))).toBe("postgresClient [REDACTED]Worker");
   });
 
+  // 411-R1-1, 411-S1-1, 411-S1-2: what is hidden is decided on the text as given; a kept run is put back only where the
+  // ordinary value alone hid it, and a name exactly equal to a held value is never kept.
+  describe("redactSecretsKeepingNames hides what redactSecrets hides, except an ordinary word inside a longer vouched name", () => {
+    const always = () => true;
+    const anchors: [string, Record<string, string>, string, string][] = [
+      ["`password` from DB_PASSWORD", { DB_PASSWORD: "password" }, "login failed with password=Pr0dS3cretVal", "Pr0dS3cretVal"],
+      ["`password` from a DATABASE_URL", { DATABASE_URL: "postgres://user:password@localhost:5432/app_test" }, "login failed with { password: 'Pr0dS3cretVal' }", "Pr0dS3cretVal"],
+      ["a value starting `token=`", { HARVEY_FIXTURE_TOKEN: "token=Qx7vLm2p" }, "sent token=Qx7vLm2pRt9wZk4nBy6c upstream", "Rt9wZk4nBy6c"],
+      ["a value starting `Bearer `", { HARVEY_FIXTURE_AUTH: "Bearer Qx7vLm2p" }, "Authorization: Bearer Qx7vLm2pRt9wZk4nBy6c", "Rt9wZk4nBy6c"],
+      ["an AKIA key prefix", { HARVEY_FIXTURE_ACCESS_KEY: "AKIAABCD" }, "used key AKIAABCDEFGHIJKLMNOP", "EFGHIJKLMNOP"],
+      ["a JWT's first characters", { HARVEY_FIXTURE_SECRET: "eyJhbGci" }, "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLTIzNjcifQ.Qx7vLm2pRt9wZk4nBy6cTb1sUe3dVf5g", "Qx7vLm2pRt9wZk4nBy6c"],
+    ];
+    it.each(anchors)("hides the secret after a held %s, whatever vouches for the name", (_name, env, text, secret) => {
+      const keys = environmentCredentialValues(env);
+      expect(redactSecretsKeepingNames(text, keys, always)).not.toContain(secret);
+      expect(redactSecretsKeepingNames(text, keys, always)).toBe(redactSecrets(text, keys));
+    });
+
+    it("hides a URL's userinfo when the scheme is the held word", () => {
+      const text = "connect postgres://admin:Pr0dPassw0rdX@db.prod.example.com:5432/app refused";
+      expect(redactSecretsKeepingNames(text, held, always)).not.toContain("Pr0dPassw0rdX");
+      expect(redactSecretsKeepingNames(text, held, always)).toBe(redactSecrets(text, held));
+    });
+
+    it.each([
+      ["a colon", "postgres:Xk29ProdPw", "failed for postgres:Xk29ProdPw"],
+      ["a space", "postgres Xk29ProdPw", "failed for postgres Xk29ProdPw"],
+      ["a JSON pair", "Xk29ProdPw", 'failed for {"user":"postgres","pass":"Xk29ProdPw"}'],
+    ])("hides a longer held value beside the held word: %s", (_name, extra, tail) => {
+      const text = `psql at src/lib/postgres.ts:4 ${tail}`;
+      const out = redactSecretsKeepingNames(text, [...held, extra], always);
+      expect(out).not.toContain("Xk29ProdPw");
+      expect(out).toContain("src/lib/postgres.ts:4");
+    });
+
+    it("hides a pattern token that holds the word, and a name exactly equal to the word", () => {
+      const out = redactSecretsKeepingNames("tok.ts:1 sk_live_postgresAbCdEf1234567890ab value was postgres", held, always);
+      expect(out).not.toContain("postgresAbCdEf");
+      expect(out).toContain("value was [REDACTED]");
+    });
+
+    it("keeps the word only inside a longer name, and a second occurrence after a labelled one is hidden", () => {
+      expect(redactSecretsKeepingNames("src/lib/postgres.ts:12 postgresClient", held, always)).toBe("src/lib/postgres.ts:12 postgresClient");
+      expect(redactSecretsKeepingNames("dict.txt: password=sunshine; later sunshine", ["sunshine"], always)).not.toContain("sunshine");
+    });
+  });
+
   it("equals redactConfiguredSecrets when no held value is ordinary", () => {
     const keys = ["Zq9generated2416Key", "https://user:Zq9pass2416@host.example/db"];
     for (const text of ["x Zq9generated2416Key y", "dial https://user:Zq9pass2416@host.example/db now", "nothing held here"]) {

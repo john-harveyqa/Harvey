@@ -2715,6 +2715,42 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect(reason).toContain("[REDACTED]Worker");
     });
 
+    // 411-R1-1, 411-S1-2: a cited file that holds the word must not take the cover off a pattern anchor, a URL's userinfo or
+    // a dependency's name, in either function, against a real target.
+    const both = async (dir: string, text: string, env: Record<string, string>): Promise<string[]> => {
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+      return [await failedVitals(dir, text), await recorded(dir, `x ${text}`, {})];
+    };
+    const withFiles = (files: Record<string, string>): string => {
+      const dir = target();
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+      return dir;
+    };
+
+    it("hides the secret after a held `password` when the cited file holds the word", async () => {
+      const dir = withFiles({ "src/auth/login.ts": "export const label = 'password';\n" });
+      for (const reason of await both(dir, "src/auth/login.ts:42 login failed with password=Pr0dS3cretVal", { DB_PASSWORD: "password" })) {
+        expect(reason).not.toContain("Pr0dS3cretVal");
+      }
+    });
+
+    it("hides a URL's userinfo when the held word is its scheme and the cited file holds the word", async () => {
+      const dir = withFiles({ "src/db.ts": "import postgres from 'postgres';\n" });
+      for (const reason of await both(dir, "Error at src/db.ts:2 connect postgres://admin:Pr0dPassw0rdX@db.prod.example.com:5432/app refused", { SUPABASE_DB_URL: LOCAL_URL })) {
+        expect(reason).not.toContain("Pr0dPassw0rdX");
+      }
+    });
+
+    it("hides a bare held word that only a dependency file, or a file at the target root, holds", async () => {
+      const dir = withFiles({ "node_modules/pg/lib/client.js": "// postgres\\n", sunshine: "x\\n" });
+      const [dependency, root] = [await both(dir, "at Client (node_modules/pg/lib/client.js:12) user postgres", { SUPABASE_DB_URL: LOCAL_URL }), await both(dir, "value was sunshine", { DB_PASSWORD: "sunshine" })];
+      for (const reason of dependency) expect(reason).toContain("user [REDACTED]");
+      for (const reason of root) expect(reason).toContain("value was [REDACTED]");
+    });
+
     it("hides, in both functions, a value that is not ordinary, a word after a credential label, and a word no file of the target holds", async () => {
       const dir = target();
       vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
