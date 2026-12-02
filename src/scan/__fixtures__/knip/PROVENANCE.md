@@ -42,3 +42,18 @@ CAPTURED 2026-12-02 with the same knip 5.88.1, `knip --reporter json --no-exit-c
 - referenced-optional-peer: `peerDependencies` + `peerDependenciesMeta` optional `react-dom`, imported by `src/index.ts`.
 
 Nothing elided. The `left-pad` unused-dependency record in the catalog projects is knip's own output.
+
+## `knip-5.88.1-bun-leftover-pnpm-workspace.json`, `-bun-leftover-yarnrc.json`, `-pnpm-flow-catalog.json` (#2438, !414 review finding 414-R1-1)
+
+CAPTURED 2026-12-02, knip 5.88.1, same command and project shape as the catalog captures above:
+
+- bun-leftover-pnpm-workspace: the bun project (`workspaces.catalog` in `package.json`) plus a
+  `pnpm-workspace.yaml` that holds only `packages: []`. knip cites `pnpm-workspace.yaml` for the
+  `stale-lib` entry, with no `line`, although the catalog is in `package.json`.
+- bun-leftover-yarnrc: the same bun project plus a `.yarnrc.yml` that holds only
+  `nodeLinker: node-modules`. knip cites `.yarnrc.yml`, again with no `line`.
+- pnpm-flow-catalog: a pnpm project whose `pnpm-workspace.yaml` is `packages: []` and
+  `catalog: {flowlib: 1.0.0, "q-flow": 2}`. These entries really are in the cited YAML file and
+  still carry no `line`, so a missing `line` alone does not mean "not in this file".
+
+Nothing elided.

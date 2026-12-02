@@ -1277,6 +1277,20 @@ if (knipReport) {
   }
 }
 
+// The YAML files knip cited for a catalog entry, read so a lineless entry can be placed in that file
+// or in package.json (catalogHome in src/quality-scan.ts).
+const catalogFileText = new Map<string, string>();
+if (knipReport) {
+  for (const issue of knipReport.issues) {
+    if (!issue.catalog?.length || catalogFileText.has(issue.file) || !/\.ya?ml$/.test(issue.file)) continue;
+    try {
+      catalogFileText.set(issue.file, readFileSync(join(targetDir, issue.file), "utf8"));
+    } catch {
+      // Unreadable: the entry is reported with the manager unnamed.
+    }
+  }
+}
+
 // #1080: file counts the ignore globs excluded, disclosed as M4-SCOPE-00 (see jscpdIgnoreScopeFinding's
 // header for why this is its own walk rather than reusing countSourceFiles/securityPathFiles).
 const jscpdGlobMatches = tallyJscpdIgnoredFiles(targetDir);
@@ -1306,6 +1320,7 @@ const findings: Finding[] = [
         unresolvedDepScopes,
         unresolvedDependencySurfacePaths,
         unresolvedUnlistedImportPaths,
+        catalogFileText,
       )
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),

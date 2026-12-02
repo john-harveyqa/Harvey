@@ -110,18 +110,41 @@ export interface KnipIssue {
   binaries?: { name: string }[];
   duplicates?: KnipExportIssue[][];
   enumMembers?: Record<string, KnipExportIssue[]>;
-  catalog?: KnipExportIssue[];
+  catalog?: { name: string; line?: number }[];
 }
 
-// The catalog's own file decides the package manager (knip util/catalog.js: pnpm-workspace.yaml
-// first, then .yarnrc.yml, else the root package.json, whose `catalog` / `workspaces.catalog` is
-// Bun's form). Anything else is named by its file, never assumed to be pnpm.
-function catalogSource(file: string): { label: string; where: string } {
+// knip names ONE file for a catalog issue, chosen by which files exist (util/catalog.js: a
+// pnpm-workspace.yaml first, then .yarnrc.yml, else the root package.json), not by where the catalog
+// it read lives. A Bun project whose catalog is in package.json but that also has a catalog-less
+// pnpm-workspace.yaml or a leftover .yarnrc.yml is cited at that YAML file (MEASURED, knip 5.88.1).
+// So the cited file alone does not decide the manager; each entry does. An entry knip found in a
+// YAML catalog usually carries a line, a misattributed one carries none, but a flow-style YAML
+// catalog (`catalog: {a: 1}`) also carries none (MEASURED). A lineless entry is therefore looked
+// up as a key in the cited file's own text; an entry in neither is a package.json (Bun) entry, and
+// with no text to look in the manager is left unnamed instead of guessed.
+type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
+
+function catalogHome(file: string, entry: { name: string; line?: number }, fileText: string | undefined): CatalogHome {
   const base = file.split("/").pop() ?? file;
-  if (base === "pnpm-workspace.yaml") return { label: "pnpm catalog", where: `the catalog in ${file} (pnpm)` };
-  if (base === ".yarnrc.yml") return { label: "yarn catalog", where: `the catalog in ${file} (yarn)` };
-  if (base === "package.json") return { label: "bun catalog", where: `the \`catalog\`/\`workspaces.catalog\` field in ${file} (bun)` };
-  return { label: "catalog", where: `the catalog in ${file}` };
+  if (base === "package.json") return "bun";
+  const yaml: CatalogHome | undefined = base === "pnpm-workspace.yaml" ? "pnpm" : base === ".yarnrc.yml" ? "yarn" : undefined;
+  if (yaml === undefined) return "unknown";
+  if (entry.line !== undefined) return yaml;
+  if (fileText === undefined) return "unknown";
+  const escaped = entry.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const key = new RegExp(`(?:^|[\\s{,])(?:"${escaped}"|'${escaped}'|${escaped})\\s*:`, "m");
+  return key.test(fileText) ? yaml : "bun";
+}
+
+function catalogSource(home: CatalogHome, citedFile: string): { label: string; file: string; where: string } {
+  const dir = citedFile.includes("/") ? citedFile.slice(0, citedFile.lastIndexOf("/") + 1) : "";
+  if (home === "pnpm") return { label: "pnpm catalog", file: citedFile, where: `the catalog in ${citedFile} (pnpm)` };
+  if (home === "yarn") return { label: "yarn catalog", file: citedFile, where: `the catalog in ${citedFile} (yarn)` };
+  if (home === "bun") {
+    const file = `${dir}package.json`;
+    return { label: "bun catalog", file, where: `the \`catalog\`/\`workspaces.catalog\` field in ${file} (bun)` };
+  }
+  return { label: "catalog", file: citedFile, where: `the catalog knip read, cited at ${citedFile} (a pnpm-workspace.yaml, .yarnrc.yml or package.json catalog)` };
 }
 
 export interface KnipReport {
@@ -851,6 +874,9 @@ export function knipToFindings(
   // plugins/config were disabled. The reference is visible, but its resolver/declaration context
   // is not; keep the row visible and informational until the full tier runs.
   unresolvedUnlistedImportPaths: Set<string> = new Set(),
+  // The text of each catalog-citing YAML file, keyed by the path knip cited, so a lineless entry
+  // can be placed in that file or in package.json (see catalogHome).
+  catalogFileText: ReadonlyMap<string, string> = new Map(),
 ): Finding[] {
   const findings: Finding[] = [];
   let n = 0;
@@ -1138,33 +1164,40 @@ export function knipToFindings(
       });
     }
 
-    // #1080: catalog — a catalog entry no workspace manifest references. knip puts the catalog's own
-    // file in `issue.file` (CatalogCounselor.filePath), so the package manager is read from it.
+    // #1080: catalog — a catalog entry no workspace manifest references. The manager is decided
+    // per entry, not from the file knip cites (see catalogHome).
     if (issue.catalog?.length) {
-      const names = issue.catalog.map((d) => d.name);
-      const source = catalogSource(issue.file);
-      const kind = names.length === 1 ? `${source.label} entry` : `${source.label} entries`;
-      const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file);
-      n += 1;
-      findings.push({
-        id: positionalId("M5", n),
-        title: `Unused ${kind} declared in ${issue.file}`,
-        severity: unresolvedDependencySurface ? "Info" : "Low",
-        confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
-        category: "Maintainability",
-        taxonomy: "M5 — Slop / dead code",
-        location: issue.file,
-        status: "Open",
-        evidence: `knip: ${kind} declared but never referenced by a catalog: protocol dependency: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
-        impact: `${names.length} declared ${kind} nothing in this scope references — a stale declaration, or a consumer-facing surface no longer used.${ownerNote}`,
-        fix: unresolvedDependencySurface
-          ? `Restore dependency preparation and re-run the full Knip tier before removing ${names.join(", ")} from ${source.where}.`
-          : `Remove ${names.join(", ")} from ${source.where} if genuinely unused, or confirm it's kept for a downstream consumer.`,
-        value: 1,
-        ease: 5,
-        safety: 4,
-        precisionTier: unresolvedDependencySurface ? "review" : "high",
-      });
+      const groups = new Map<string, { source: ReturnType<typeof catalogSource>; names: string[] }>();
+      for (const entry of issue.catalog) {
+        const source = catalogSource(catalogHome(issue.file, entry, catalogFileText.get(issue.file)), issue.file);
+        const group = groups.get(source.label) ?? { source, names: [] };
+        group.names.push(entry.name);
+        groups.set(source.label, group);
+      }
+      for (const { source, names } of groups.values()) {
+        const kind = names.length === 1 ? `${source.label} entry` : `${source.label} entries`;
+        const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file) || unresolvedDependencySurfacePaths.has(source.file);
+        n += 1;
+        findings.push({
+          id: positionalId("M5", n),
+          title: `Unused ${kind} declared in ${source.file}`,
+          severity: unresolvedDependencySurface ? "Info" : "Low",
+          confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
+          category: "Maintainability",
+          taxonomy: "M5 — Slop / dead code",
+          location: source.file,
+          status: "Open",
+          evidence: `knip: ${kind} declared but never referenced by a catalog: protocol dependency: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
+          impact: `${names.length} declared ${kind} nothing in this scope references — a stale declaration, or a consumer-facing surface no longer used.${ownerNote}`,
+          fix: unresolvedDependencySurface
+            ? `Restore dependency preparation and re-run the full Knip tier before removing ${names.join(", ")} from ${source.where}.`
+            : `Remove ${names.join(", ")} from ${source.where} if genuinely unused, or confirm it's kept for a downstream consumer.`,
+          value: 1,
+          ease: 5,
+          safety: 4,
+          precisionTier: unresolvedDependencySurface ? "review" : "high",
+        });
+      }
     }
 
     // #1080: binaries — knip's type is "Unlisted binaries" (constants.js ISSUE_TYPE_TITLE): a program

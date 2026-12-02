@@ -1,0 +1,26 @@
+{
+  "files": [],
+  "issues": [
+    {
+      "file": "pnpm-workspace.yaml",
+      "dependencies": [],
+      "devDependencies": [],
+      "optionalPeerDependencies": [],
+      "unlisted": [],
+      "binaries": [],
+      "unresolved": [],
+      "exports": [],
+      "types": [],
+      "enumMembers": {},
+      "duplicates": [],
+      "catalog": [
+        {
+          "name": "flowlib"
+        },
+        {
+          "name": "q-flow"
+        }
+      ]
+    }
+  ]
+}
