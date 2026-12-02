@@ -113,6 +113,17 @@ export interface KnipIssue {
   catalog?: KnipExportIssue[];
 }
 
+// The catalog's own file decides the package manager (knip util/catalog.js: pnpm-workspace.yaml
+// first, then .yarnrc.yml, else the root package.json, whose `catalog` / `workspaces.catalog` is
+// Bun's form). Anything else is named by its file, never assumed to be pnpm.
+function catalogSource(file: string): { label: string; where: string } {
+  const base = file.split("/").pop() ?? file;
+  if (base === "pnpm-workspace.yaml") return { label: "pnpm catalog", where: `the catalog in ${file} (pnpm)` };
+  if (base === ".yarnrc.yml") return { label: "yarn catalog", where: `the catalog in ${file} (yarn)` };
+  if (base === "package.json") return { label: "bun catalog", where: `the \`catalog\`/\`workspaces.catalog\` field in ${file} (bun)` };
+  return { label: "catalog", where: `the catalog in ${file}` };
+}
+
 export interface KnipReport {
   files: string[];
   issues: KnipIssue[];
@@ -1097,31 +1108,29 @@ export function knipToFindings(
       });
     }
 
-    // #1080: optionalPeerDependencies / catalog — same "declared but nothing imports it" shape as
-    // the dependencies block above, for the two dependency-declaration surfaces #1050 didn't cover.
-    const namedDepClasses = [
-      { entries: issue.optionalPeerDependencies, kind: "optional peer dependency", plural: "optional peer dependencies", where: "peerDependenciesMeta/peerDependencies" },
-      { entries: issue.catalog, kind: "pnpm catalog entry", plural: "pnpm catalog entries", where: "the pnpm-workspace.yaml catalog" },
-    ];
-    for (const { entries, kind, plural, where } of namedDepClasses) {
-      if (!entries?.length) continue;
-      const names = entries.map((d) => d.name);
+    // optionalPeerDependencies: knip's own title for this type is "Referenced optional
+    // peerDependencies" (knip/dist/constants.js ISSUE_TYPE_TITLE; DependencyDeputy.js reports it only
+    // when the code DOES reference the package and no dependencies/devDependencies entry installs
+    // it). The row used to say the opposite ("declared but never imported").
+    if (issue.optionalPeerDependencies?.length) {
+      const names = issue.optionalPeerDependencies.map((d) => d.name);
+      const kind = names.length === 1 ? "optional peer dependency" : "optional peer dependencies";
       const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file);
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unused ${names.length === 1 ? kind : plural} declared in ${issue.file}`,
+        title: `Referenced ${kind} not installed for development in ${issue.file}`,
         severity: unresolvedDependencySurface ? "Info" : "Low",
         confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
         category: "Maintainability",
         taxonomy: "M5 — Slop / dead code",
         location: issue.file,
         status: "Open",
-        evidence: `knip: ${names.length === 1 ? kind : plural} declared but never imported: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
-        impact: `${names.length} declared ${names.length === 1 ? kind : plural} nothing in this scope imports — a stale declaration, or a consumer-facing surface no longer used.${ownerNote}`,
+        evidence: `knip: ${kind} that code in this scope references but that is not listed in dependencies or devDependencies: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
+        impact: `${names.length} ${kind} used by this package's code but installed from nowhere in its own manifest — the package builds and tests only if a consumer or a hoist happens to provide ${names.length === 1 ? "it" : "them"}.${ownerNote}`,
         fix: unresolvedDependencySurface
-          ? `Restore dependency preparation and re-run the full Knip tier before removing ${names.join(", ")} from ${where}.`
-          : `Remove ${names.join(", ")} from ${where} if genuinely unused, or confirm it's kept for a downstream consumer.`,
+          ? `Restore dependency preparation and re-run the full Knip tier before changing how ${names.join(", ")} is declared in peerDependencies/peerDependenciesMeta.`
+          : `Add ${names.join(", ")} to devDependencies so it is installed for development and tests (keep the optional peer entry), or stop referencing it from code that always runs.`,
         value: 1,
         ease: 5,
         safety: 4,
@@ -1129,25 +1138,56 @@ export function knipToFindings(
       });
     }
 
-    // #1080: binaries — a CLI binary nothing in the scripts/config knip scanned invokes.
-    if (issue.binaries?.length) {
-      const names = issue.binaries.map((b) => b.name);
+    // #1080: catalog — a catalog entry no workspace manifest references. knip puts the catalog's own
+    // file in `issue.file` (CatalogCounselor.filePath), so the package manager is read from it.
+    if (issue.catalog?.length) {
+      const names = issue.catalog.map((d) => d.name);
+      const source = catalogSource(issue.file);
+      const kind = names.length === 1 ? `${source.label} entry` : `${source.label} entries`;
       const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file);
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unused binary/binaries declared in ${issue.file}`,
+        title: `Unused ${kind} declared in ${issue.file}`,
         severity: unresolvedDependencySurface ? "Info" : "Low",
         confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
         category: "Maintainability",
         taxonomy: "M5 — Slop / dead code",
         location: issue.file,
         status: "Open",
-        evidence: `knip: binary/binaries never invoked from any script/config knip scanned: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so this is not a complete invocation surface." : ""}`,
-        impact: `${names.length} CLI binar${names.length === 1 ? "y" : "ies"} nothing in this scope's scripts/config invokes — its backing package may itself be unused (cross-check against the unused-dependency rows above).${ownerNote}`,
+        evidence: `knip: ${kind} declared but never referenced by a catalog: protocol dependency: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
+        impact: `${names.length} declared ${kind} nothing in this scope references — a stale declaration, or a consumer-facing surface no longer used.${ownerNote}`,
         fix: unresolvedDependencySurface
-          ? `Restore dependency preparation and re-run the full Knip tier before removing the packages behind ${names.join(", ")}.`
-          : `Confirm ${names.join(", ")} isn't invoked from a shell script, CI workflow, or Makefile knip doesn't parse; if genuinely unused, remove the backing package.`,
+          ? `Restore dependency preparation and re-run the full Knip tier before removing ${names.join(", ")} from ${source.where}.`
+          : `Remove ${names.join(", ")} from ${source.where} if genuinely unused, or confirm it's kept for a downstream consumer.`,
+        value: 1,
+        ease: 5,
+        safety: 4,
+        precisionTier: unresolvedDependencySurface ? "review" : "high",
+      });
+    }
+
+    // #1080: binaries — knip's type is "Unlisted binaries" (constants.js ISSUE_TYPE_TITLE): a program
+    // a script or config RUNS that no dependency in package.json provides. This row used to say the
+    // reverse ("never invoked ... remove the backing package"), which would delete a used tool.
+    if (issue.binaries?.length) {
+      const names = issue.binaries.map((b) => b.name);
+      const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file);
+      n += 1;
+      findings.push({
+        id: positionalId("M5", n),
+        title: `Unlisted binary/binaries invoked from ${issue.file}`,
+        severity: unresolvedDependencySurface ? "Info" : "Low",
+        confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
+        category: "Maintainability",
+        taxonomy: "M5 — Slop / dead code",
+        location: issue.file,
+        status: "Open",
+        evidence: `knip: binary/binaries run by a script or config knip scanned but provided by no dependency in package.json: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so this is not a complete view of what the installed packages provide." : ""}`,
+        impact: `${names.length} CLI binar${names.length === 1 ? "y" : "ies"} this scope's scripts/config run but no declared dependency provides — the command works only where a global install or another package's hoisted binary supplies it, so a clean install can fail.${ownerNote}`,
+        fix: unresolvedDependencySurface
+          ? `Restore dependency preparation and re-run the full Knip tier before deciding which package should provide ${names.join(", ")}.`
+          : `Add the package that provides ${names.join(", ")} to package.json (devDependencies if only scripts/CI use it), or stop invoking it. A binary that is a system tool (for example git or docker) is not a package: confirm that before adding anything.`,
         value: 1,
         ease: 4,
         safety: 4,

@@ -2176,3 +2176,77 @@ describe("positional M4/M5 ids never collide with the fixed sentinel ids (#1470)
     expect(jscpdToFindings(jscpdReport).map((f) => f.id).slice(0, 3)).toEqual(["M4-01", "M4-02", "M4-03"]);
   });
 });
+
+// #2438 / #2447: rows built from REAL knip 5.88.1 output (see __fixtures__/knip/PROVENANCE.md), then
+// carried through buildHtml, the client deliverable. The wording is held to knip's own meaning of
+// each issue type (knip/dist/constants.js ISSUE_TYPE_TITLE), not to what the row used to say.
+describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", () => {
+  const load = (name: string) =>
+    JSON.parse(readFileSync(fileURLToPath(new URL(`./scan/__fixtures__/knip/${name}`, import.meta.url)), "utf8")) as KnipReport;
+  const meta = {
+    client: "Acme", subtitle: "q", date: "2026-12-02", commit: "abc1234", auditor: "Harvey", confidential: true,
+    overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const htmlText = (html: string) => html.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&#x27;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  const row = (report: KnipReport, needle: string) => {
+    const found = knipToFindings(report).filter((f) => f.title.includes(needle));
+    expect(found).toHaveLength(1);
+    return found[0]!;
+  };
+
+  it.each([
+    { fixture: "knip-5.88.1-pnpm-catalog.json", file: "pnpm-workspace.yaml", label: "pnpm catalog", others: ["bun", "yarn"] },
+    { fixture: "knip-5.88.1-yarn-catalog.json", file: ".yarnrc.yml", label: "yarn catalog", others: ["pnpm", "bun"] },
+    { fixture: "knip-5.88.1-bun-catalog.json", file: "package.json", label: "bun catalog", others: ["pnpm", "yarn"] },
+  ])("names the real catalog source for $label, decided from the cited file", ({ fixture, file, label, others }) => {
+    const finding = row(load(fixture), "catalog entry");
+    expect(finding.location).toBe(file);
+    expect(finding.title).toBe(`Unused ${label} entry declared in ${file}`);
+    expect(finding.evidence).toContain("stale-lib");
+    expect(finding.fix).toContain(file);
+    for (const other of others) {
+      expect(`${finding.title} ${finding.evidence} ${finding.impact} ${finding.fix}`).not.toContain(other);
+    }
+    if (file !== "pnpm-workspace.yaml") expect(finding.fix).not.toContain("pnpm-workspace.yaml");
+    const html = htmlText(buildHtml({ meta, findings: [finding] }));
+    expect(html).toContain(finding.title);
+    expect(html).toContain(finding.evidence);
+    expect(html).toContain(finding.fix);
+  });
+
+  it("shows several catalogs in one run without carrying one manager's wording to another", () => {
+    const merged: KnipReport = {
+      files: [],
+      issues: [...load("knip-5.88.1-yarn-catalog.json").issues, ...load("knip-5.88.1-pnpm-catalog.json").issues, ...load("knip-5.88.1-bun-catalog.json").issues],
+    };
+    const titles = knipToFindings(merged).filter((f) => f.title.includes("catalog")).map((f) => f.title);
+    expect(titles.sort()).toEqual([
+      "Unused bun catalog entry declared in package.json",
+      "Unused pnpm catalog entry declared in pnpm-workspace.yaml",
+      "Unused yarn catalog entry declared in .yarnrc.yml",
+    ]);
+  });
+
+  it("says an unlisted binary is invoked but provided by no dependency, and never says it is unused", () => {
+    const finding = row(load("knip-5.88.1-unlisted-binaries.json"), "binar");
+    expect(finding.title).toBe("Unlisted binary/binaries invoked from package.json");
+    expect(finding.evidence).toContain("run by a script or config");
+    expect(finding.evidence).toContain("provided by no dependency in package.json: concurrently, nodemon, tsc");
+    expect(finding.fix).toContain("Add the package that provides concurrently, nodemon, tsc");
+    expect(finding.fix).toContain("or stop invoking it");
+    const text = `${finding.title} ${finding.evidence} ${finding.impact} ${finding.fix}`;
+    expect(text).not.toMatch(/never invoked|Unused binar|remove the backing package/);
+    const html = htmlText(buildHtml({ meta, findings: [finding] }));
+    expect(html).toContain(finding.title);
+    expect(html).toContain(finding.evidence);
+    expect(html).toContain(finding.fix);
+  });
+
+  it("says a referenced optional peer dependency is used by code, not that it is never imported", () => {
+    const finding = row(load("knip-5.88.1-referenced-optional-peer.json"), "optional peer dependency");
+    expect(finding.title).toBe("Referenced optional peer dependency not installed for development in package.json");
+    expect(finding.evidence).toContain("references but that is not listed in dependencies or devDependencies: react-dom");
+    expect(finding.fix).toContain("Add react-dom to devDependencies");
+    expect(`${finding.title} ${finding.evidence} ${finding.impact} ${finding.fix}`).not.toMatch(/never imported|Unused|nothing imports/);
+  });
+});

@@ -1,0 +1,29 @@
+{
+  "files": [],
+  "issues": [
+    {
+      "file": "package.json",
+      "dependencies": [],
+      "devDependencies": [],
+      "optionalPeerDependencies": [],
+      "unlisted": [],
+      "binaries": [
+        {
+          "name": "concurrently"
+        },
+        {
+          "name": "nodemon"
+        },
+        {
+          "name": "tsc"
+        }
+      ],
+      "unresolved": [],
+      "exports": [],
+      "types": [],
+      "enumMembers": {},
+      "duplicates": [],
+      "catalog": []
+    }
+  ]
+}

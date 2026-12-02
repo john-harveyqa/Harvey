@@ -29,3 +29,16 @@ Captured 2026-07-26 against a purpose-built mini TypeScript project:
 reporter emitted is present, including the empty issue-category arrays (`dependencies`, `unlisted`,
 `binaries`, …) and the `col`/`pos` offsets on each export record that `KnipExportIssue` does not
 read. Keeping them proves the parser tolerates the real, wider record shape.
+
+## `knip-5.88.1-{pnpm,bun,yarn}-catalog.json`, `-unlisted-binaries.json`, `-referenced-optional-peer.json` (#2438, #2447)
+
+CAPTURED 2026-12-02 with the same knip 5.88.1, `knip --reporter json --no-exit-code`, re-indented by
+`jq`, one tiny project each (`knip.json` `entry: ["src/index.ts"]`, `src/index.ts` = `export const x = 1;`):
+
+- pnpm: `package.json` with `left-pad: "catalog:"` plus `pnpm-workspace.yaml` `catalog:` of `left-pad` and `stale-lib`.
+- bun: `package.json` with `workspaces.catalog` of `left-pad` and `stale-lib`.
+- yarn: `package.json` plus `.yarnrc.yml` `catalog:` of `left-pad` and `stale-lib`.
+- unlisted-binaries: `package.json` script `concurrently "nodemon server.js" "tsc -w"`, no dependencies.
+- referenced-optional-peer: `peerDependencies` + `peerDependenciesMeta` optional `react-dom`, imported by `src/index.ts`.
+
+Nothing elided. The `left-pad` unused-dependency record in the catalog projects is knip's own output.
