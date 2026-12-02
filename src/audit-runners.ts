@@ -41,7 +41,7 @@ import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { environmentCredentialValues, heldCredentials, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, heldCredentials, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
@@ -398,7 +398,7 @@ function clientFileText(targetDir: string, location: string): string | undefined
 // and answered from memory after, and each top-level field of the artifact has its own search budget, so the mutated code
 // Stryker reports in `summary` (which the client does not see) does not spend what the findings need (405-R1-1). A search
 // that would pass the budget, or a file past the read limit, answers "not held": the name is hidden.
-function heldValueHider(held: readonly string[], targetDir: string): (value: unknown) => unknown {
+function ownNameVouching(held: readonly string[], targetDir: string): { holds: (cited: string | readonly string[] | undefined) => (name: string) => boolean; resetSearch: () => void } {
   const texts = new Map<string, string | undefined>();
   const answers = new Map<string, boolean>();
   let read = 0;
@@ -435,9 +435,7 @@ function heldValueHider(held: readonly string[], targetDir: string): (value: unk
       return false;
     }
   };
-  const holds = (cited: string | undefined) => (name: string): boolean => {
-    if (projectPath(name)) return true;
-    if (cited === undefined) return false;
+  const fileHolds = (cited: string, name: string): boolean => {
     const key = `${cited}\0${name}`;
     const known = answers.get(key);
     if (known !== undefined) return known;
@@ -453,6 +451,12 @@ function heldValueHider(held: readonly string[], targetDir: string): (value: unk
     answers.set(key, answer);
     return answer;
   };
+  const holds = (cited: string | readonly string[] | undefined) => (name: string): boolean =>
+    projectPath(name) || (cited !== undefined && [cited].flat().some((file) => fileHolds(file, name)));
+  return { holds, resetSearch: () => { searched = 0; } };
+}
+function heldValueHider(held: readonly string[], targetDir: string): (value: unknown) => unknown {
+  const { holds, resetSearch } = ownNameVouching(held, targetDir);
   const hide = (value: unknown, cited: string | undefined, topLevel = false): unknown => {
     if (typeof value === "string") return redactConfiguredSecretsKeepingNames(value, held, holds(cited));
     if (Array.isArray(value)) return value.map((entry) => hide(entry, cited));
@@ -461,12 +465,12 @@ function heldValueHider(held: readonly string[], targetDir: string): (value: unk
     const here = [object.location, object.file, object.path].find((entry): entry is string => typeof entry === "string");
     const inside = here === undefined ? cited : citedPath(here);
     return Object.fromEntries(Object.entries(object).map(([key, entry]) => {
-      if (topLevel) searched = 0;
+      if (topLevel) resetSearch();
       return [key, RECEIPT_KEYS.has(key) ? entry : hide(entry, inside)];
     }));
   };
   return (value) => {
-    searched = 0;
+    resetSearch();
     return hide(value, undefined, true);
   };
 }
@@ -486,11 +490,27 @@ function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Fi
   });
 }
 
-const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output), heldCredentials()), limit, ctx.targetDir);
+// GitLab #2433: probe reasons and child-output excerpts keep the project's own names the way the row redaction does. The
+// files the text cites (`src/lib/postgres.ts:12`) are the ones whose text vouches for an identifier it names; every held
+// value that is not word-shaped, and a word no file of the target holds, is hidden as before.
+const CITED_FILE_LIMIT = 16;
+function hideHeldKeepingNames(text: string, targetDir: string): string {
+  const held = heldCredentials();
+  if (held.length === 0) return redactSecrets(text, held);
+  const cited = new Set<string>();
+  for (const match of text.matchAll(/[\w@./-]+/g)) {
+    if (cited.size >= CITED_FILE_LIMIT) break;
+    const path = citedPath(match[0]);
+    if (path.includes("/") || path.includes(".")) cited.add(path);
+  }
+  const files = [...cited].filter((path) => clientFileText(targetDir, path) !== undefined);
+  return redactSecretsKeepingNames(text, held, ownNameVouching(held, targetDir).holds(files));
+}
+const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(hideHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
-const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(redactSecrets(stripTerminalControls(reason), heldCredentials()), ctx.targetDir);
+const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(hideHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -1937,6 +1937,27 @@ describe("redactConfiguredSecretsKeepingNames (GitLab #2416)", () => {
     expect(redactConfiguredSecretsKeepingNames("export SECRET=postgres", held, always)).toBe("export SECRET=[REDACTED]");
     expect(redactConfiguredSecretsKeepingNames(`name ${"x".repeat(600)}postgres`, held, always)).toBe(`name ${"x".repeat(600)}[REDACTED]`);
     expect(redactConfiguredSecretsKeepingNames(`url=${LOCAL_URL} and src/postgres.ts`, held, always)).toBe("url=[REDACTED] and src/postgres.ts");
+  });
+
+  // GitLab #2435: a rule that let a separator into an ordinary value leaves a name that ends where the walk stands; the
+  // walk must still advance, and the separator (part of the held value) is hidden rather than vouched for.
+  it("finishes, and hides the separator, when the rule is widened to admit one (GitLab #2435)", () => {
+    const widened = /^[\s\S]+$/;
+    const asked = vi.fn(() => true);
+    expect(redactConfiguredSecretsKeepingNames("ab\ncd\n\nef", ["\n"], asked, widened)).toBe("ab[REDACTED]cd[REDACTED]ef");
+    expect(redactConfiguredSecretsKeepingNames("a postgres b", ["postgres"], () => true, widened)).toBe("a postgres b");
+  });
+
+  // GitLab #2433: the same rule with the pattern rules read in the same pass.
+  it("redactSecretsKeepingNames keeps a vouched name, hides the rest, and keeps a held anchor in the union (GitLab #2433)", () => {
+    const text = "src/lib/postgres.ts:12 postgresClient postgresWorker Zq9generated2416Key password=Pr0dS3cretVal ghp_Zq9FakeGithubTokenValue0123456789";
+    const out = redactSecretsKeepingNames(text, [...held, "Zq9generated2416Key", "password"], vouch("src/lib/postgres.ts", "postgresClient"));
+    expect(out).toContain("src/lib/postgres.ts:12 postgresClient [REDACTED]Worker [REDACTED]");
+    for (const leaked of ["Zq9generated2416Key", "Pr0dS3cretVal", "ghp_Zq9"]) expect(out).not.toContain(leaked);
+    expect(redactSecretsKeepingNames(text, held, vouch())).toBe(redactSecrets(text, held));
+    // A later occurrence of the same word is decided on its own, in either order.
+    expect(redactSecretsKeepingNames("postgresWorker postgresClient", held, vouch("postgresClient"))).toBe("[REDACTED]Worker postgresClient");
+    expect(redactSecretsKeepingNames("postgresClient postgresWorker", held, vouch("postgresClient"))).toBe("postgresClient [REDACTED]Worker");
   });
 
   it("equals redactConfiguredSecrets when no held value is ordinary", () => {

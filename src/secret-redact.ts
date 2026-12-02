@@ -506,6 +506,7 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
 // hidden wherever it occurs. A word-shaped password the project also spells out is the one case this still keeps.
 const ORDINARY_HELD = /^[a-z]+(?:[_-][a-z]+)*$/;
 const ORDINARY_HELD_MAX = 32;
+const isOrdinaryHeld = (secret: string, rule: RegExp = ORDINARY_HELD): boolean => secret.length <= ORDINARY_HELD_MAX && rule.test(secret);
 // A name is a run of characters between these. `/` and `.` stay inside it, so `src/lib/postgres.ts` is one path.
 // Longer names are hidden unsearched.
 const NAME_BREAK = /[\s"'`()[\]{}<>,;:|=]/;
@@ -516,31 +517,72 @@ const NAME_LIMIT = 512;
  * inside a name `isOwnName` vouches for: a path that is the project's own, a name its file holds. The name is the run of
  * characters around the occurrence, without a trailing `.` or `-`. It is still hidden when a credential label
  * (`password: `, `secret=`) comes just before it, or when the name is longer than NAME_LIMIT. Every other held value is
- * hidden wherever it occurs, as before.
+ * hidden wherever it occurs, as before. `ordinaryRule` is a seam for the test that widens the rule (GitLab #2435).
  */
-export function redactConfiguredSecretsKeepingNames(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
+export function redactConfiguredSecretsKeepingNames(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean, ordinaryRule: RegExp = ORDINARY_HELD): string {
   const ordinary: string[] = [];
   const rest: string[] = [];
-  for (const secret of new Set(configuredSecrets)) (secret.length <= ORDINARY_HELD_MAX && ORDINARY_HELD.test(secret) ? ordinary : rest).push(secret);
+  for (const secret of new Set(configuredSecrets)) (isOrdinaryHeld(secret, ordinaryRule) ? ordinary : rest).push(secret);
   const soft = ordinary.length > 0 ? coveredBy(text, ordinary) : undefined;
   if (!soft) return redactCovered(text, rest);
-  let covered = coveredBy(text, rest);
+  const covered = coveredBy(text, rest);
+  const hidden = ordinaryHidden(text, soft, isOwnName);
+  if (!hidden) return hideCovered(text, covered);
+  if (covered) for (let k = 0; k < hidden.length; k++) if (hidden[k]) covered[k] = 1;
+  return hideCovered(text, covered ?? hidden);
+}
+
+// The marks of `soft` (the ordinary held values' occurrences) that are not inside a name the project holds. The walk
+// takes one name per pass and always advances (GitLab #2435).
+function ordinaryHidden(text: string, soft: Uint8Array, isOwnName: (name: string) => boolean): Uint8Array | undefined {
+  let hidden: Uint8Array | undefined;
   for (let i = 0; i < text.length;) {
     if (!soft[i]) { i++; continue; }
     let start = i;
     while (start > 0 && !NAME_BREAK.test(text[start - 1]!)) start--;
     let end = i;
     while (end < text.length && !NAME_BREAK.test(text[end]!)) end++;
-    const kept = end - start <= NAME_LIMIT
+    // An occurrence that is itself a separator has no name to vouch for: it is hidden (fail closed, GitLab #2435).
+    const stop = Math.max(end, i + 1);
+    const kept = end > i && end - start <= NAME_LIMIT
       && unfinishedCredentialLabel(text.slice(Math.max(0, start - 64), start)) < 0
       && isOwnName(text.slice(start, end).replace(/[.-]+$/, ""));
     if (!kept) {
-      covered ??= new Uint8Array(text.length);
-      for (let k = start; k < end; k++) if (soft[k]) covered[k] = 1;
+      hidden ??= new Uint8Array(text.length);
+      for (let k = start; k < stop; k++) if (soft[k]) hidden[k] = 1;
     }
-    i = end;
+    i = stop;
   }
-  return hideCovered(text, covered);
+  return hidden;
+}
+
+/**
+ * `redactSecrets`, except that an occurrence of an ordinary held value (see ORDINARY_HELD) inside a name `isOwnName`
+ * vouches for stays as written (GitLab #2433). The kept occurrences are set aside while `redactSecrets` reads the text
+ * with every held value and the pattern rules together, so a held value that anchors a credential (`password`) keeps
+ * its place in the union (GitLab #2411) and every other occurrence is hidden as before.
+ */
+export function redactSecretsKeepingNames(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
+  const ordinary = configuredSecrets.filter((secret) => isOrdinaryHeld(secret));
+  const soft = ordinary.length > 0 ? coveredBy(text, ordinary) : undefined;
+  if (!soft) return redactSecrets(text, configuredSecrets);
+  const hidden = ordinaryHidden(text, soft, isOwnName);
+  // A private-use character the text does not hold marks each kept run; the run is put back after the other rules ran.
+  let open = 0xe000;
+  while (text.includes(String.fromCharCode(open)) && open < 0xf8ff) open++;
+  const mark = String.fromCharCode(open);
+  const keptRuns: string[] = [];
+  let masked = "";
+  for (let i = 0, j = 0; i < text.length; i = j) {
+    const keptHere = soft[i] === 1 && !hidden?.[i];
+    while (j < text.length && (soft[j] === 1 && !hidden?.[j]) === keptHere) j++;
+    if (keptHere) {
+      masked += `${mark}${keptRuns.length}${mark}`;
+      keptRuns.push(text.slice(i, j));
+    } else masked += text.slice(i, j);
+  }
+  if (keptRuns.length === 0) return redactSecrets(text, configuredSecrets);
+  return redactSecrets(masked, configuredSecrets).replace(new RegExp(`${mark}(\\d+)${mark}`, "g"), (_whole, index: string) => keptRuns[Number(index)] ?? "").replaceAll(mark, "");
 }
 
 // `alsoCover`, when given, marks more of `text` (the line redactor's carried values, GitLab #2252); its marks join the

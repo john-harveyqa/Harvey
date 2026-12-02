@@ -2672,6 +2672,63 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     }
   });
 
+  // GitLab #2433: the held `postgres` (the local Supabase default) blanked the client's own names in probe reasons and
+  // output excerpts. The target below really holds `src/lib/postgres.ts` and `postgresClient`.
+  describe("probe reasons and excerpts keep the project's own names for an ordinary held word (GitLab #2433)", () => {
+    const LOCAL_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+    const made: string[] = [];
+    const target = (): string => {
+      const dir = mkdtempSync(join(tmpdir(), "own-names-"));
+      made.push(dir);
+      mkdirSync(join(dir, "src/lib"), { recursive: true });
+      writeFileSync(join(dir, "src/lib/postgres.ts"), "export const postgresClient = 1;\n");
+      return dir;
+    };
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+    const failedVitals = (dir: string, output: string) => runAudit(AUDIT_RUNNERS, ctx({
+      targetDir: dir,
+      exec: async (_command, argv) => argv.join(" ").includes("hotspot-scan.ts") ? { ok: false, output } : cleanRun(argv),
+    })).then((run) => run.recorded.find((row) => row.module === "M3")?.reason ?? "");
+    const recorded = (dir: string, reason: string, env: Record<string, string>) => {
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+      return status(AUDIT_RUNNERS, ctx({
+        targetDir: dir,
+        artifactsDir: "/artifacts",
+        now: Date.parse("2026-07-17T12:00:00Z"),
+        readArtifact: (p: string) => p.endsWith("M2.not-assessed.json") ? { module: "M2", target: dir, generatedAt: "2026-07-16T12:00:00Z", reason, provenance: "MEASURED", falsifier: "re-run" } : undefined,
+      }), "M2").then((row) => row?.reason ?? "");
+    };
+
+    it("keeps a cited path and the identifier its file holds, through trimOut (child output)", async () => {
+      vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
+      const reason = await failedVitals(target(), "boom in src/lib/postgres.ts:12 (postgresClient) and postgresWorker");
+      expect(reason).toContain("src/lib/postgres.ts:12 (postgresClient)");
+      expect(reason).toContain("[REDACTED]Worker");
+    });
+
+    it("keeps a cited path and the identifier its file holds, through recordedReason", async () => {
+      const reason = await recorded(target(), "produced no probe evidence: crash in src/lib/postgres.ts:12 (postgresClient), then postgresWorker", { SUPABASE_DB_URL: LOCAL_URL });
+      expect(reason).toContain("src/lib/postgres.ts:12 (postgresClient)");
+      expect(reason).toContain("[REDACTED]Worker");
+    });
+
+    it("hides, in both functions, a value that is not ordinary, a word after a credential label, and a word no file of the target holds", async () => {
+      const dir = target();
+      vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
+      vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "Zq9OwnNameKey2433");
+      const text = "src/lib/postgres.ts:12 key Zq9OwnNameKey2433 password: postgres";
+      for (const reason of [await failedVitals(dir, text), await recorded(dir, `x ${text}`, {})]) {
+        expect(reason).toContain("src/lib/postgres.ts:12");
+        expect(reason).not.toContain("Zq9OwnNameKey2433");
+        expect(reason).toContain("password: [REDACTED]");
+      }
+      for (const reason of [await failedVitals(dir, "in postgresWorker"), await recorded(dir, "in postgresWorker", {})]) expect(reason).toContain("in [REDACTED]Worker");
+    });
+  });
+
   it("lets a fresh M2 pass outrank a not-assessed record, and ignores a stale or foreign record (#1583)", async () => {
     const record = (fields: Record<string, unknown>) => ({ module: "M2", target: "/target", generatedAt: iso(DAY), reason: "RECORDED-1583 app did not build", provenance: "MEASURED", falsifier: "re-run", ...fields });
     const withRecord = (fields: Record<string, unknown>, pass = false) => ctx({
