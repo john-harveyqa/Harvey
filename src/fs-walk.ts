@@ -135,7 +135,7 @@ export function readFileInside(root: string, path: string): string {
  * Text of a file a tool's own report names (GitLab #2438, 414-S2-1), or undefined. The report is the audited project's
  * to write, so `relPath` is joined to `root` and judged there the way every other check on that file is: an absolute
  * path, a path that resolves outside `root`, anything that is not a regular file (a FIFO is not opened) and a file
- * larger than `limit` bytes all give undefined, as does a file that cannot be read.
+ * larger than `limit` bytes all give undefined, as does a file that fails to open.
  */
 export function readCitedTextInside(root: string, relPath: string, limit: number): string | undefined {
   if (isAbsolute(relPath)) return undefined;

@@ -128,7 +128,7 @@ export interface KnipIssue {
 type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
 
 // The CLI reads a cited file only up to this size (KNIP_CITED_FILE_LIMIT in src/cli/quality-scan.ts);
-// a text longer than that is treated as absent here too, so a caller cannot make the parse unbounded.
+// a text longer than that is treated as absent here too, which keeps the parse bounded for any caller.
 const CATALOG_TEXT_LIMIT = 2 * 1024 * 1024;
 
 function yamlCatalogNames(text: string | undefined): Set<string> | undefined {
