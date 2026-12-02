@@ -107,6 +107,10 @@ describe("gitRefusalSummary leaves no part of a local path in the text it return
     ["with a colon and space, after `in file`", "fatal: bad config line 8 in file /Users/x/Client: Work/main/.git/config", "fatal: bad config line 8 in file (local path)"],
     ["with a colon and space, single-quoted", "warning: unable to access '/Users/x/Client: Work/.config/git/attributes': Permission denied", "warning: unable to access '(repo-wide)': Permission denied"],
     ["with a colon and space, before git's reason", "error: could not lock config file /Users/x/Client: Work/.git/config: File exists", "error: could not lock config file (local path): File exists"],
+    // 413-S2-2: a JavaScript `.` stops at CR, U+2028 and U+2029; a folder name can hold them.
+    ["with a carriage return, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/Client\rWork/main'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
+    ["with U+2028, single-quoted", "warning: unable to access '/Users/x/Client Work/.config/git/attributes': Permission denied", "warning: unable to access '(repo-wide)': Permission denied"],
+    ["with U+2029, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/Client Work/main'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
   ])("rewrites a path %s", (_where, refusal, summary) => {
     expect(gitRefusalSummary(refusal, target)).toBe(summary);
   });
@@ -123,5 +127,20 @@ describe("gitRefusalSummary leaves no part of a local path in the text it return
     const summary = gitRefusalSummary("fatal: unable to access 'https://user:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/acme/app.git/': token for /Users/x/John's Work", target);
     expect(summary).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
     expect(summary).not.toMatch(/John|Work/);
+  });
+
+  // 413-S2-1: a rewrite that runs to the last `: ` or the last matching quote can take a credential's key into the path
+  // and leave its value outside. A client's own configuration value is echoed in git's first stderr line, so the text
+  // after a path can be the client's. Letters-only values, which no shape rule recognises without their key.
+  it.each([
+    ["after git's `: `", "error: /Users/x/repo: password: lettersonlypassword", "lettersonlypassword"],
+    ["after a double-quoted path", "error: invalid value for 'extensions.objectformat': '\"/srv/a\" password=\" lettersonlypassword'", "lettersonlypassword"],
+    ["after a single-quoted path", "error: '/srv/a' token=' abcdefghijklmnopqrst", "abcdefghijklmnopqrst"],
+    ["as an Authorization header", "error: /Users/x/repo: Authorization: Basic dXNlcjpsZXR0ZXJzb25seXBhc3N3b3Jk", "dXNlcjpsZXR0ZXJzb25seXBhc3N3b3Jk"],
+  ])("redacts a credential whose key sits beside a rewritten path, %s", (_where, refusal, secret) => {
+    const summary = gitRefusalSummary(refusal, target);
+    expect(summary).not.toContain(secret);
+    expect(summary).toContain("[REDACTED]");
+    expect(summary).not.toMatch(/Users|srv/);
   });
 });

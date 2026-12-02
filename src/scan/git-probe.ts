@@ -30,16 +30,19 @@ export function gitProbeRefusal(error: unknown): string | undefined {
 //   - any other absolute path runs through spaces and quotes to the last colon and space (git's "<path>: <reason>") or
 //     the end of the line.
 // Words after a path on its line can be lost with it. `/dev/null`, which a launcher message names, is not a local path.
+// `[^\n]`, not `.`: a JavaScript `.` also stops at CR, U+2028 and U+2029, which a folder name can hold (413-S2-2).
 const ABSOLUTE = String.raw`(?!\/dev\/null(?![\w/-]|\.\w))(?:\/|[A-Za-z]:[\\/])`;
-const IN_FILE = new RegExp(String.raw`\bin file ${ABSOLUTE}.*$`);
-const QUOTED_PATH = new RegExp(String.raw`(['"])${ABSOLUTE}.*\1(?=[:\s,;.)]|$)`, "g");
-const LOCAL_PATH = new RegExp(String.raw`(?<![\w.~:/\\)-])${ABSOLUTE}(?:.*(?=:\s)|.*[^\s'".,:;)])`, "g");
+const IN_FILE = new RegExp(String.raw`\bin file ${ABSOLUTE}[^\n]*$`);
+const QUOTED_PATH = new RegExp(String.raw`(['"])${ABSOLUTE}[^\n]*\1(?=[:\s,;.)]|$)`, "g");
+const LOCAL_PATH = new RegExp(String.raw`(?<![\w.~:/\\)-])${ABSOLUTE}(?:[^\n]*(?=:\s)|[^\n]*[^\s'".,:;)])`, "g");
 
 export function gitRefusalSummary(text: string, dir: string): string {
   const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "no diagnostic";
   const known = [...new Set([dir, statSafe(dir) ? realpathSync(dir) : dir])].sort((a, b) => b.length - a.length);
   const named = known.reduce((line, path) => line.replaceAll(path, "(repo-wide)"), first);
-  const scrubbed = named
+  // Redaction runs before the path rewrite as well as after it (413-S2-1): a rewrite that runs to the last `: ` or the last
+  // matching quote can take a credential's key into the path and leave its value outside, where nothing marks it.
+  const scrubbed = redactSecrets(named)
     .replace(IN_FILE, "in file (local path)")
     .replace(QUOTED_PATH, (_path, quote: string) => (quote === "'" ? "'(repo-wide)'" : '"(local path)"'))
     .replace(LOCAL_PATH, "(local path)");
