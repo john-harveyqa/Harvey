@@ -1275,8 +1275,10 @@ describe("Vitals, the fix gate and the stand-up report a git refusal as one (Git
     "core.worktree": { reason: /core\.worktree moves git's working tree outside the checkout/, arrange: (repo: string, root: string) => { mkdirSync(join(root, "sibling")); setup(repo, "config", "core.worktree", join(root, "sibling")); return {}; } },
     "dubious ownership": { reason: /dubious ownership/, arrange: () => ({ GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }) },
   } as const;
-  const twoFiles = (): { root: string; repo: string } => {
-    const root = scratch();
+  /** A one-commit repository with two files; `folder` names a folder (it can hold a space) the repository sits in. */
+  const twoFiles = (folder?: string): { root: string; repo: string } => {
+    const root = folder === undefined ? scratch() : join(scratch(), folder);
+    mkdirSync(root, { recursive: true });
     const repo = join(root, "repo");
     mkdirSync(repo);
     setup(repo, "init", "-q");
@@ -1320,8 +1322,9 @@ describe("Vitals, the fix gate and the stand-up report a git refusal as one (Git
   // 408-S1-3: git prints some paths unquoted, and outside the target: a linked worktree whose shared configuration is
   // malformed fails with "bad config line N in file /…/main/.git/config". MEASURED by the security review at
   // fef74bde9: that absolute path reached the stand-up's revisionRefusal and the M3 export's unboundReason.
-  it("names no machine-local path when the refusal names one outside the target (a linked worktree's shared config)", async () => {
-    const { root, repo } = twoFiles();
+  // GitLab #2444: the same refusal under a folder whose name holds a space kept "Work/repo/.git/config" after the space.
+  it.each([["a folder without a space", undefined], ["a folder whose name holds a space", "Client Work"]])("names no machine-local path when the refusal names one outside the target (a linked worktree's shared config), in %s", async (_name, folder) => {
+    const { root, repo } = twoFiles(folder);
     const linked = join(root, "linked");
     setup(repo, "worktree", "add", "-q", linked);
     writeFileSync(join(repo, ".git", "config"), `${readFileSync(join(repo, ".git", "config"), "utf8")}[core\n`);
@@ -1341,6 +1344,8 @@ describe("Vitals, the fix gate and the stand-up report a git refusal as one (Git
       expect(text, where).toMatch(/bad config line \d+ in file \(local path\)/);
       expect(text, where).not.toContain(root);
       expect(text, where).not.toMatch(/(?:^|[\s'"(=])\/[^\s]*\.git\/config/);
+      // No part of the path either: the folder's name and the tail after its space.
+      expect(text, where).not.toMatch(/Client|Work|repo\/\.git|\.git\/config/);
     }
   });
 

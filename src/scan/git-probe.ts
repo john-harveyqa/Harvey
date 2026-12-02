@@ -21,8 +21,11 @@ export function gitProbeRefusal(error: unknown): string | undefined {
 // string the caller passed, so every single-quoted absolute path is rewritten, not only `dir`.
 // 408-S1-3: git also prints paths outside the target unquoted (a linked worktree's shared config: "bad config line 8 in
 // file /abs/main/.git/config"), so every remaining absolute path is rewritten too: a run that starts with `/` or a drive
-// letter where no word, URL or relative path continues into it, up to whitespace or a quote, never ending on punctuation.
-const LOCAL_PATH = /(?<![\w.~:/\\)-])(?:\/|[A-Za-z]:[\\/])[^\s'"]*[^\s'".,:;)]/g;
+// letter where no word, URL or relative path continues into it, never ending on punctuation. GitLab #2444: a folder name
+// can hold a space, and git does not quote it, so the run goes on through spaces up to a quote, a colon and space (git's
+// "<path>: <reason>"), or the end of the line; words after an unquoted path are lost with it, and no part of the path is
+// left. `/dev/null`, which a launcher message names, is not a local path.
+const LOCAL_PATH = /(?<![\w.~:/\\)-])(?!\/dev\/null(?![\w/-]|\.\w))(?:\/|[A-Za-z]:[\\/])(?:(?!:\s)[^'"\n])*[^\s'".,:;)]/g;
 
 export function gitRefusalSummary(text: string, dir: string): string {
   const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "no diagnostic";

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { gitProbeRefusal } from "./git-probe.js";
+import { gitProbeRefusal, gitRefusalSummary } from "./git-probe.js";
 
 // GitLab #1663: `git rev-parse` on a non-repository prints "fatal: not a git repository" to its
 // stderr, which a probe that EXPECTS that answer must not forward. But git also fails for reasons
@@ -83,5 +83,28 @@ describe("gitProbeRefusal classifies only the expected failures as expected", ()
     expect(gitProbeRefusal({ status: 128, stderr: "fatal: detected dubious ownership in repository at '/x'\n" })).toMatch(/dubious ownership/);
     expect(gitProbeRefusal({ status: 1, stderr: "fatal: not a git repository\n" })).toMatch(/not a git repository/);
     expect(gitProbeRefusal({ message: "spawnSync git EPERM" })).toBe("spawnSync git EPERM");
+  });
+});
+
+// GitLab #2444: git prints some paths unquoted, and a folder name can hold a space. The scrubber stopped at the first
+// space and left the rest of the path ("(local path) Work/main/.git/config") in client text.
+describe("gitRefusalSummary leaves no part of a local path in the text it returns", () => {
+  const target = "/nonexistent-target-2444";
+  it.each([
+    ["at the end of the line", "fatal: bad config line 8 in file /Users/x/Client Work/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    ["before git's colon and reason", "error: could not lock config file /Users/x/Client Work/.git/config: File exists", "error: could not lock config file (local path): File exists"],
+    ["single-quoted", "fatal: unable to access '/Users/x/Client Work/.config/git/attributes': Permission denied", "fatal: unable to access '(repo-wide)': Permission denied"],
+    ["double-quoted", "fatal: not a git repository: \"/Users/x/Client Work/.git/worktrees/w\"", "fatal: not a git repository: \"(local path)\""],
+    ["as a Windows path", "fatal: bad config line 3 in file C:\\Users\\x\\Client Work\\repo\\.git\\config", "fatal: bad config line 3 in file (local path)"],
+    ["with no space, as before", "fatal: bad config line 8 in file /abs/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+  ])("rewrites a path %s", (_where, refusal, summary) => {
+    expect(gitRefusalSummary(refusal, target)).toBe(summary);
+  });
+
+  it("leaves /dev/null, a URL and a relative path alone", () => {
+    const launcher = "client-git: this git (2.54) did not honour the configuration override channel (core.hooksPath read back as \"\", not /dev/null); Harvey runs no git command in a client checkout with it";
+    expect(gitRefusalSummary(launcher, target)).toBe(launcher);
+    const other = "fatal: unable to access https://example.invalid/acme/app.git/ and src/a b.ts";
+    expect(gitRefusalSummary(other, target)).toBe(other);
   });
 });
