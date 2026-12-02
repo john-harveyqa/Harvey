@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -1937,6 +1937,105 @@ describe("redactConfiguredSecretsKeepingNames (GitLab #2416)", () => {
     expect(redactConfiguredSecretsKeepingNames("export SECRET=postgres", held, always)).toBe("export SECRET=[REDACTED]");
     expect(redactConfiguredSecretsKeepingNames(`name ${"x".repeat(600)}postgres`, held, always)).toBe(`name ${"x".repeat(600)}[REDACTED]`);
     expect(redactConfiguredSecretsKeepingNames(`url=${LOCAL_URL} and src/postgres.ts`, held, always)).toBe("url=[REDACTED] and src/postgres.ts");
+  });
+
+  // GitLab #2435: a rule that let a separator into an ordinary value leaves a name that ends where the walk stands; the
+  // walk must still advance, and the separator (part of the held value) is hidden rather than vouched for.
+  it("finishes, and hides the separator, when the rule is widened to admit one (GitLab #2435)", () => {
+    const widened = /^[\s\S]+$/;
+    const asked = vi.fn(() => true);
+    expect(redactConfiguredSecretsKeepingNames("ab\ncd\n\nef", ["\n"], asked, widened)).toBe("ab[REDACTED]cd[REDACTED]ef");
+    expect(redactConfiguredSecretsKeepingNames("a postgres b", ["postgres"], () => true, widened)).toBe("a postgres b");
+  });
+
+  // GitLab #2433: the same rule with the pattern rules read in the same pass.
+  it("redactSecretsKeepingNames keeps a vouched name, hides the rest, and keeps a held anchor in the union (GitLab #2433)", () => {
+    const text = "src/lib/postgres.ts:12 postgresClient postgresWorker Zq9generated2416Key password=Pr0dS3cretVal ghp_Zq9FakeGithubTokenValue0123456789";
+    const out = redactSecretsKeepingNames(text, [...held, "Zq9generated2416Key", "password"], vouch("src/lib/postgres.ts", "postgresClient"));
+    expect(out).toContain("src/lib/postgres.ts:12 postgresClient [REDACTED]Worker [REDACTED]");
+    for (const leaked of ["Zq9generated2416Key", "Pr0dS3cretVal", "ghp_Zq9"]) expect(out).not.toContain(leaked);
+    expect(redactSecretsKeepingNames(text, held, vouch())).toBe(redactSecrets(text, held));
+    // A later occurrence of the same word is decided on its own, in either order.
+    expect(redactSecretsKeepingNames("postgresWorker postgresClient", held, vouch("postgresClient"))).toBe("[REDACTED]Worker postgresClient");
+    expect(redactSecretsKeepingNames("postgresClient postgresWorker", held, vouch("postgresClient"))).toBe("postgresClient [REDACTED]Worker");
+  });
+
+  // 411-R1-1, 411-S1-1, 411-S1-2: what is hidden is decided on the text as given; a kept run is put back only where the
+  // ordinary value alone hid it, and a name exactly equal to a held value is never kept.
+  describe("redactSecretsKeepingNames hides what redactSecrets hides, except an ordinary word inside a longer vouched name", () => {
+    const always = () => true;
+    const anchors: [string, Record<string, string>, string, string][] = [
+      ["`password` from DB_PASSWORD", { DB_PASSWORD: "password" }, "login failed with password=Pr0dS3cretVal", "Pr0dS3cretVal"],
+      ["`password` from a DATABASE_URL", { DATABASE_URL: "postgres://user:password@localhost:5432/app_test" }, "login failed with { password: 'Pr0dS3cretVal' }", "Pr0dS3cretVal"],
+      ["a value starting `token=`", { HARVEY_FIXTURE_TOKEN: "token=Qx7vLm2p" }, "sent token=Qx7vLm2pRt9wZk4nBy6c upstream", "Rt9wZk4nBy6c"],
+      ["a value starting `Bearer `", { HARVEY_FIXTURE_AUTH: "Bearer Qx7vLm2p" }, "Authorization: Bearer Qx7vLm2pRt9wZk4nBy6c", "Rt9wZk4nBy6c"],
+      ["an AKIA key prefix", { HARVEY_FIXTURE_ACCESS_KEY: "AKIAABCD" }, "used key AKIAABCDEFGHIJKLMNOP", "EFGHIJKLMNOP"],
+      ["a JWT's first characters", { HARVEY_FIXTURE_SECRET: "eyJhbGci" }, "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLTIzNjcifQ.Qx7vLm2pRt9wZk4nBy6cTb1sUe3dVf5g", "Qx7vLm2pRt9wZk4nBy6c"],
+    ];
+    it.each(anchors)("hides the secret after a held %s, whatever vouches for the name", (_name, env, text, secret) => {
+      const keys = environmentCredentialValues(env);
+      expect(redactSecretsKeepingNames(text, keys, always)).not.toContain(secret);
+      expect(redactSecretsKeepingNames(text, keys, always)).toBe(redactSecrets(text, keys));
+    });
+
+    it("hides a URL's userinfo when the scheme is the held word", () => {
+      const text = "connect postgres://admin:Pr0dPassw0rdX@db.prod.example.com:5432/app refused";
+      expect(redactSecretsKeepingNames(text, held, always)).not.toContain("Pr0dPassw0rdX");
+      expect(redactSecretsKeepingNames(text, held, always)).toBe(redactSecrets(text, held));
+    });
+
+    it.each([
+      ["a colon", "postgres:Xk29ProdPw", "failed for postgres:Xk29ProdPw"],
+      ["a space", "postgres Xk29ProdPw", "failed for postgres Xk29ProdPw"],
+      ["a JSON pair", "Xk29ProdPw", 'failed for {"user":"postgres","pass":"Xk29ProdPw"}'],
+    ])("hides a longer held value beside the held word: %s", (_name, extra, tail) => {
+      const text = `psql at src/lib/postgres.ts:4 ${tail}`;
+      const out = redactSecretsKeepingNames(text, [...held, extra], always);
+      expect(out).not.toContain("Xk29ProdPw");
+      expect(out).toContain("src/lib/postgres.ts:4");
+    });
+
+    it("hides a pattern token that holds the word, and a name exactly equal to the word", () => {
+      const out = redactSecretsKeepingNames("tok.ts:1 sk_live_postgresAbCdEf1234567890ab value was postgres", held, always);
+      expect(out).not.toContain("postgresAbCdEf");
+      expect(out).toContain("value was [REDACTED]");
+    });
+
+    it("keeps the word only inside a longer name, and a second occurrence after a labelled one is hidden", () => {
+      expect(redactSecretsKeepingNames("src/lib/postgres.ts:12 postgresClient", held, always)).toBe("src/lib/postgres.ts:12 postgresClient");
+      expect(redactSecretsKeepingNames("dict.txt: password=sunshine; later sunshine", ["sunshine"], always)).not.toContain("sunshine");
+    });
+  });
+
+  // 411-R2-2: rows whose kept run sits inside a longer, vouched name that a pattern or a non-ordinary held value also
+  // covers. They assert the exact output, so each fails when the `alone` check that restores a run is removed.
+  describe("redactSecretsKeepingNames puts a run back only where the ordinary value alone hid it (411-R2-2)", () => {
+    const always = () => true;
+    it("hides a pattern token that holds the held word, with every name vouched", () => {
+      const text = "tok.ts:1 sk_live_postgresAbCdEf1234567890ab";
+      const out = redactSecretsKeepingNames(text, held, always);
+      expect(out).not.toContain("postgres");
+      expect(out).toBe(redactSecrets(text, held));
+    });
+
+    it("hides the whole run when a non-ordinary held value overlaps it", () => {
+      expect(redactSecretsKeepingNames("src/lib/postgres.ts:1 postgresCli9ent", [...held, "gresCli9"], always)).toBe("src/lib/postgres.ts:1 [REDACTED]ent");
+    });
+  });
+
+  // 411-R2-1: a name past NAME_LIMIT is hidden unsearched, so a long run of dots after the held word is never trimmed.
+  // Quadratic trimming took 22 s at 80k dots; the bound is far above the linear cost and far below that growth.
+  describe("the name walk does not trim a name past NAME_LIMIT (411-R2-1)", () => {
+    const text = `see postgres${".".repeat(80_000)}x here`;
+    it.each([
+      ["redactConfiguredSecretsKeepingNames", () => redactConfiguredSecretsKeepingNames(text, ["postgres"], () => true)],
+      ["redactSecretsKeepingNames", () => redactSecretsKeepingNames(text, ["postgres"], () => true)],
+    ])("%s finishes within a generous bound and hides the word", (_name, run) => {
+      const started = Date.now();
+      const out = run();
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(out.startsWith("see [REDACTED]")).toBe(true);
+    });
   });
 
   it("equals redactConfiguredSecrets when no held value is ordinary", () => {
