@@ -30,7 +30,7 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
@@ -118,7 +118,15 @@ function absolutePathEntries(path: string | undefined): string {
   return (path ?? "").split(delimiter).filter((entry) => entry !== "" && isAbsolute(entry)).join(delimiter);
 }
 
-interface OperatorGit { home: string; safeDirectories: readonly string[]; excludesFile?: string; refusal?: string; version?: readonly [number, number, number] }
+interface OperatorGit {
+  home: string;
+  safeDirectories: readonly string[];
+  excludesFile?: string;
+  refusal?: string;
+  version?: readonly [number, number, number];
+  /** Whether its upload-pack lazy-fetches (uploadPackLazyFetch); `fallback` is why the version rule answered instead of the probe. */
+  lazyFetch?: { lazy: boolean; fallback?: string };
+}
 /** What is read from the operator's own git, once for each value of the variables that choose that git and its configuration. */
 const OPERATOR: Record<string, OperatorGit> = {};
 /** Repositories this process cloned from a client checkout: the only ones a writing subcommand may run in. */
@@ -176,7 +184,7 @@ function operatorGit(): OperatorGit {
   return operator;
 }
 
-/** Whether this git's upload-pack refuses to lazy-fetch, judged on its version: a distribution's backport under an older version string is refused too. */
+/** Whether this git's upload-pack refuses to lazy-fetch, judged on its version: the fallback when the probe (uploadPackLazyFetch) shows nothing. */
 function lazyFetchFixed(version: OperatorGit["version"]): boolean {
   if (version === undefined) return false;
   const [major, minor, patch] = version;
@@ -217,10 +225,89 @@ function cloneSourceGitDir(source: string): string {
   return gitDir;
 }
 
+/** The environment and argv of a clone of a repository at `gitDir` (cloneClientRepository's, and the lazy-fetch probe's). */
+function cloneEnv(operator: OperatorGit): Record<string, string> {
+  const env = gitEnv(operator, [], false);
+  const index = Number(env.GIT_CONFIG_COUNT);
+  env[`GIT_CONFIG_KEY_${index}`] = "protocol.file.allow";
+  env[`GIT_CONFIG_VALUE_${index}`] = "always";
+  env.GIT_CONFIG_COUNT = String(index + 1);
+  return env;
+}
+const cloneArgv = (gitDir: string, destination: string, flags: readonly string[]): string[] => ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", gitDir, resolve(destination)];
+
+const shellQuoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+// A tag whose target is another tag that is missing: upload-pack peels it, so it needs the target, and an upload-pack that
+// lazy-fetches asks the promisor remote for it.
+const PROBE_TAG = `object ${"1".repeat(40)}\ntype tag\ntag harvey-lazy-fetch-probe\ntagger harvey <harvey@localhost> 0 +0000\n\nprobe\n`;
+
+/**
+ * GitLab #2441: whether this git's upload-pack lazy-fetches, shown by what it does, so a distribution's backport of the
+ * CVE-2024-32465 fix under an older version string is accepted. Harvey builds a repository of its own that names a
+ * promisor remote whose upload-pack is a shell command writing a marker, with PROBE_TAG under a ref, and clones it as
+ * cloneClientRepository clones a client's. The same clone with GIT_NO_LAZY_FETCH=0 must write the marker (a git with the
+ * fix lazy-fetches only then, one without it always), or the probe shows nothing; a clone that did not exit by itself
+ * shows nothing either. MEASURED 2026-12-01 on git 2.54.0 with this recipe: the marker ran 0 times with the children's
+ * environment and once with GIT_NO_LAZY_FETCH=0. Returns the answer, or why the probe shows nothing; names no path.
+ */
+function probeUploadPack(operator: OperatorGit): boolean | string {
+  const root = mkdtempSync(join(tmpdir(), "harvey-lazy-fetch-probe-"));
+  try {
+    const env = gitEnv(operator, [], false);
+    const source = join(root, "source");
+    run(["init", "--quiet", source], env);
+    run(["-C", source, "-c", "user.name=harvey", "-c", "user.email=harvey@localhost", "commit", "--quiet", "--allow-empty", "--message", "probe"], env);
+    const tag = run(["-C", source, "hash-object", "-t", "tag", "--literally", "-w", "--stdin"], env, { input: PROBE_TAG }).trim();
+    run(["-C", source, "update-ref", "refs/tags/harvey-lazy-fetch-probe", tag], env);
+    for (const [key, value] of [["core.repositoryformatversion", "1"], ["extensions.partialClone", "origin"], ["remote.origin.promisor", "true"], ["remote.origin.url", root], ["protocol.file.allow", "always"]] as const) {
+      run(["-C", source, "config", key, value], env);
+    }
+    const marked = (lazyFetch: "0" | "1"): number | undefined => {
+      const marker = join(root, `marker-${lazyFetch}`);
+      writeFileSync(marker, "");
+      run(["-C", source, "config", "remote.origin.uploadpack", `echo ran >> ${shellQuoted(marker)}; false`], env);
+      try {
+        run(cloneArgv(join(source, ".git"), join(root, `clone-${lazyFetch}`), ["--no-hardlinks", "--no-checkout"]), { ...cloneEnv(operator), GIT_NO_LAZY_FETCH: lazyFetch }, { timeout: 60_000 });
+      } catch (error) {
+        // An upload-pack with the fix may fail the clone; a clone killed or never started shows nothing.
+        if (typeof (error as { status?: unknown }).status !== "number") return undefined;
+      }
+      return readFileSync(marker, "utf8").split("\n").filter(Boolean).length;
+    };
+    const ran = marked("1");
+    const control = marked("0");
+    if (ran === undefined || control === undefined) return "the probe's clone did not finish";
+    if (control === 0) return "the probe's own lazy fetch did not run with GIT_NO_LAZY_FETCH=0, so it shows nothing about this git";
+    return ran > 0;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Whether this git's upload-pack lazy-fetches: the probe's answer once per git, else the version rule's. */
+function uploadPackLazyFetch(operator: OperatorGit): NonNullable<OperatorGit["lazyFetch"]> {
+  if (operator.lazyFetch === undefined) {
+    let probe: boolean | string;
+    try {
+      probe = probeUploadPack(operator);
+    } catch (error) {
+      const { code, status } = error as { code?: unknown; status?: unknown };
+      probe = `the probe was not built (${typeof status === "number" ? `git exited ${status}` : String(code ?? "error")})`;
+    }
+    operator.lazyFetch = typeof probe === "boolean" ? { lazy: probe } : { lazy: !lazyFetchFixed(operator.version), fallback: probe };
+  }
+  return operator.lazyFetch;
+}
+
 function lazyFetchRefusalAt(gitDir: string, operator: OperatorGit): string | undefined {
-  if (lazyFetchFixed(operator.version) || !namesPromisor(gitDir, operator)) return undefined;
+  if (!namesPromisor(gitDir, operator)) return undefined;
+  const judged = uploadPackLazyFetch(operator);
+  if (!judged.lazy) return undefined;
   const version = operator.version ? operator.version.join(".") : "an unidentified version";
-  return `client-git: the client's repository is a partial clone (its configuration names a promisor remote), and this git (${version}) predates the fix for CVE-2024-32465 (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later): a clone's upload-pack would fetch a missing object through the client's own remote configuration and run the program it names, so Harvey does not clone it with this git`;
+  const why = judged.fallback === undefined
+    ? `lacks the fix for CVE-2024-32465: its upload-pack fetched a missing object from the promisor remote of a repository Harvey built to test it`
+    : `predates the fix for CVE-2024-32465 (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later), judged on its version because ${judged.fallback}`;
+  return `client-git: the client's repository is a partial clone (its configuration names a promisor remote), and this git (${version}) ${why}: a clone's upload-pack would fetch a missing object through the client's own remote configuration and run the program it names, so Harvey does not clone it with this git`;
 }
 
 /**
@@ -231,7 +318,7 @@ function lazyFetchRefusalAt(gitDir: string, operator: OperatorGit): string | und
  */
 export function lazyFetchRefusal(source: string): string | undefined {
   const operator = operatorGit();
-  if (lazyFetchFixed(operator.version)) return undefined;
+  if (!uploadPackLazyFetch(operator).lazy) return undefined;
   return lazyFetchRefusalAt(cloneSourceGitDir(source), operator);
 }
 
@@ -417,13 +504,8 @@ export function cloneClientRepository(source: string, destination: string, optio
   const gitDir = cloneSourceGitDir(source);
   const lazyFetch = lazyFetchRefusalAt(gitDir, operator);
   if (lazyFetch) throw new Error(lazyFetch);
-  const env = gitEnv(operator, [], false);
-  const index = Number(env.GIT_CONFIG_COUNT);
-  env[`GIT_CONFIG_KEY_${index}`] = "protocol.file.allow";
-  env[`GIT_CONFIG_VALUE_${index}`] = "always";
-  env.GIT_CONFIG_COUNT = String(index + 1);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
-  execFileSync(GIT, ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", gitDir, resolve(destination)], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(GIT, cloneArgv(gitDir, destination, flags), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   OWN_CLONES.push(real(resolve(destination)));
   return gitDir;
 }

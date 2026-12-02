@@ -136,7 +136,7 @@ describe("TruffleHog's git-history pass on a partial clone, with a git that woul
     expect(readFileSync(marker, "utf8")).toBe("");
     expect(readFileSync(calls, "utf8").split("\n").filter(Boolean)).not.toContain("git");
     const row = findings.find((finding) => finding.id === "SEC-TH-GH-00");
-    expect(row?.evidence).toMatch(/partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) predates the fix for CVE-2024-32465 .*TruffleHog's clone was not started, so git history was not scanned/);
+    expect(row?.evidence).toMatch(/partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) lacks the fix for CVE-2024-32465: .*TruffleHog's clone was not started, so git history was not scanned/);
     expect(row?.evidence).not.toContain(root);
     // Not "run trufflehog git directly": on the same git that would run the client's program.
     expect(row?.fix).toMatch(/^Re-run the scan on a machine whose git carries the CVE-2024-32465 fix/);
@@ -144,7 +144,7 @@ describe("TruffleHog's git-history pass on a partial clone, with a git that woul
     const htmlPath = join(root, "report.html");
     await renderReport(document, { htmlPath });
     const html = readFileSync(htmlPath, "utf8");
-    expect(html).toContain("predates the fix for CVE-2024-32465");
+    expect(html).toContain("lacks the fix for CVE-2024-32465");
     expect(html).not.toContain(root);
   });
 });

@@ -1022,11 +1022,73 @@ describe("a partial-clone client checkout", () => {
             return Promise.reject(error);
           }
         });
-        await expect(started, `${transport} ${mode}`).rejects.toThrow(/partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) predates the fix for CVE-2024-32465/);
+        await expect(started, `${transport} ${mode}`).rejects.toThrow(/partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) lacks the fix for CVE-2024-32465/);
         expect(client.ran(), `${transport} ${mode}`).toEqual([]);
         expect(existsSync(join(client.outside, "clone")), `${transport} ${mode}`).toBe(false);
       }
     }
+  });
+
+  // GitLab #2441: the fix is judged by what upload-pack does, so a git whose version string predates its line's fixed
+  // release (a distribution backport) is accepted when its upload-pack does not lazy-fetch. Each stand-in reports 2.34.1
+  // (no 2.34 release carries the fix upstream) and records every call; `lazy` lets its upload-pack lazy-fetch.
+  const loggedGit = (root: string, name: string, lazy: boolean): { path: string; calls: () => string[] } => {
+    const dir = join(root, name);
+    const log = join(root, `${name}.log`);
+    mkdirSync(dir);
+    writeFileSync(log, "");
+    writeFileSync(join(dir, "git"), `#!/bin/sh\necho "$*" >> '${log}'\nif [ "$1" = version ]; then echo "git version 2.34.1"; exit 0; fi\n${lazy ? "GIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH\n" : ""}exec '${realGit}' "$@"\n`);
+    chmodSync(join(dir, "git"), 0o755);
+    return { path: `${dir}${delimiter}${process.env.PATH ?? ""}`, calls: () => readFileSync(log, "utf8").split("\n").filter(Boolean) };
+  };
+  const probeRuns = (calls: readonly string[]): string[] => calls.filter((call) => /^init --quiet \S*harvey-lazy-fetch-probe-/.test(call));
+
+  it("accepts a git reporting an old version whose upload-pack does not lazy-fetch, and refuses one whose upload-pack does", async () => {
+    const fixed = partialClone("ext");
+    const backported = loggedGit(fixed.outside, "git-2.34.1-backport", false);
+    expect(withEnv({ PATH: backported.path }, () => lazyFetchRefusal(fixed.repo))).toBeUndefined();
+    withEnv({ PATH: backported.path }, () => cloneClientRepository(fixed.repo, join(fixed.outside, "clone"), { checkout: false }));
+    expect(existsSync(join(fixed.outside, "clone", ".git"))).toBe(true);
+    expect(fixed.ran()).toEqual([]);
+    expect(probeRuns(backported.calls())).toHaveLength(1);
+
+    const lazy = partialClone("ext");
+    const unfixed = loggedGit(lazy.outside, "git-2.34.1-unfixed", true);
+    const refusal = /partial clone \(its configuration names a promisor remote\), and this git \(2\.34\.1\) lacks the fix for CVE-2024-32465: its upload-pack fetched a missing object from the promisor remote of a repository Harvey built to test it/;
+    expect(withEnv({ PATH: unfixed.path }, () => lazyFetchRefusal(lazy.repo))).toMatch(refusal);
+    expect(() => withEnv({ PATH: unfixed.path }, () => cloneClientRepository(lazy.repo, join(lazy.outside, "clone")))).toThrow(refusal);
+    await expect(withEnv({ PATH: unfixed.path }, () => checkoutClientCommit(lazy.repo, join(lazy.outside, "fix"), "HEAD"))).rejects.toThrow(refusal);
+    expect(lazy.ran()).toEqual([]);
+    expect(existsSync(join(lazy.outside, "clone"))).toBe(false);
+    expect(probeRuns(unfixed.calls())).toHaveLength(1);
+  });
+
+  it("probes each git at most once per process, in a repository of Harvey's own, and runs nothing of the client's", () => {
+    const root = scratch();
+    const first = loggedGit(root, "git-first", false);
+    const second = loggedGit(root, "git-second", true);
+    const clients = [partialClone("ext"), partialClone("file"), partialClone("ext")];
+    for (const git of [first, second, first, second]) {
+      for (const client of clients) {
+        withEnv({ PATH: git.path }, () => {
+          lazyFetchRefusal(client.repo);
+          try {
+            cloneClientRepository(client.repo, join(scratch(), "clone"), { checkout: false });
+          } catch { /* the unfixed git's refusal */ }
+        });
+      }
+    }
+    for (const git of [first, second]) {
+      const runs = probeRuns(git.calls());
+      expect(runs).toHaveLength(1);
+      const probeDir = /(\S*harvey-lazy-fetch-probe-[^/\s]+)/.exec(runs[0]!)![1]!;
+      // Every call that names the probe's repository names no client's, and the probe's repository is gone afterwards.
+      const probeCalls = git.calls().filter((call) => call.includes(probeDir));
+      expect(probeCalls.length).toBeGreaterThan(5);
+      for (const client of clients) expect(probeCalls.filter((call) => call.includes(client.outside))).toEqual([]);
+      expect(existsSync(probeDir)).toBe(false);
+    }
+    for (const client of clients) expect(client.ran()).toEqual([]);
   });
 
   // GitLab #2421 criterion 2: the refusal is disclosed, not thrown past the caller. Vitals reads the target as a directory
@@ -1059,7 +1121,7 @@ describe("a partial-clone client checkout", () => {
     } finally {
       process.env.PATH = savedPath;
     }
-    const refusal = /the client's repository is a partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) predates the fix for CVE-2024-32465/;
+    const refusal = /the client's repository is a partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) lacks the fix for CVE-2024-32465/;
     expect(unbound).toMatch(/^git refused to read the target, so no source revision was bound/);
     expect(unbound).toMatch(refusal);
     expect(row!).toMatch(refusal);
@@ -1120,12 +1182,23 @@ describe("a partial-clone client checkout", () => {
     expect(() => cloneClientRepository(nested.repo, join(nested.outside, "clone"))).toThrow(/^client-git: the client's git directory holds a \.git entry of its own/);
   });
 
-  it("judges the lazy-fetch fix by each maintenance line's first fixed release", () => {
+  // GitLab #2441: the version rule is the fallback when the probe shows nothing. Each stand-in here forces
+  // GIT_NO_LAZY_FETCH=1, so even the probe's GIT_NO_LAZY_FETCH=0 control fetches nothing and the probe shows nothing.
+  it("judges the lazy-fetch fix by each maintenance line's first fixed release when the probe shows nothing", () => {
     const client = partialClone("ext");
+    const blindGit = (version: string): string => {
+      const dir = join(client.outside, `git-${version}-blind`);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "git"), `#!/bin/sh\nif [ "$1" = version ]; then echo "git version ${version}"; exit 0; fi\nGIT_NO_LAZY_FETCH=1; export GIT_NO_LAZY_FETCH\nexec '${realGit}' "$@"\n`);
+      chmodSync(join(dir, "git"), 0o755);
+      return `${dir}${delimiter}${process.env.PATH ?? ""}`;
+    };
     for (const [version, refused] of [["2.31.0", true], ["2.38.5", true], ["2.39.3", true], ["2.39.4", false], ["2.40.1", true], ["2.40.2", false], ["2.43.3", true], ["2.43.4", false], ["2.44.0", true], ["2.44.1", false], ["2.45.0", true], ["2.45.1", false], ["2.46.0", false], ["2.54.0", false]] as const) {
-      const path = `${versionedGit(client.outside, version, false)}${delimiter}${process.env.PATH ?? ""}`;
-      expect(withEnv({ PATH: path }, () => lazyFetchRefusal(client.repo)) !== undefined, version).toBe(refused);
+      const refusal = withEnv({ PATH: blindGit(version) }, () => lazyFetchRefusal(client.repo));
+      expect(refusal !== undefined, version).toBe(refused);
+      if (refused) expect(refusal, version).toMatch(new RegExp(`this git \\(${version.replaceAll(".", "\\.")}\\) predates the fix for CVE-2024-32465 \\(2\\.39\\.4, .*\\), judged on its version because the probe's own lazy fetch did not run with GIT_NO_LAZY_FETCH=0`));
     }
+    expect(client.ran()).toEqual([]);
     // A repository with no promisor remote is cloned with any git the launcher accepts.
     const plainRepo = plantClient();
     expect(withEnv({ PATH: `${versionedGit(client.outside, "2.31.1", false)}${delimiter}${process.env.PATH ?? ""}` }, () => lazyFetchRefusal(plainRepo.repo))).toBeUndefined();
