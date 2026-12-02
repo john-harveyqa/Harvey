@@ -1924,6 +1924,9 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
     // 412-R4-1, 412-S4-1: the key qualifier reads what is left of the part's first word, and the plural bucket and limiter words strip too.
     "src/tokenbucketapi_key.ts", "src/tokenlimiterclient-key.ts", "src/tokenbucketsigning_key.ts", "src/tokenbucketprivate.key.ts", "src/tokenbucketaccess_keys.ts",
     "src/tokenbucketssecretvalue.ts", "src/tokenlimitersauthcode.ts", "src/tokenbucketstokenvalue/x.ts",
+    // 412-R5-1, 412-S5-1: a `key` reads its qualifier across a part that holds no word, and across a plural start read both ways.
+    "client/_/keys.ts", "api/./key.ts", "src/api/_/keys.ts", "config/private/-/key.ts", "api/@/keys.ts", "api//key.ts", "api/(..)/keys.ts",
+    "tokenbucketsapi/key.ts", "tokenbucketsprivate/key.ts", "tokenbucketsclient/keys.ts", "tokenlimiterssigning/key.ts", "tokenbucketsaccess/key.ts",
     "lib/api-token-bucket.ts", "config/github-token-bucket.ts", "src/refresh-token-limiter.ts", "lib/api-tokens/limiter.ts", "github-token/bucket.ts", "token/limiter.ts", "pkg/token/limiter.ts",
   ];
   const NAMES_NONE = [
