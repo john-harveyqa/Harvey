@@ -531,9 +531,12 @@ else {
   // 398-S2-1: upload-pack runs in the source repository, and git strips GIT_CONFIG_COUNT from its environment. A partial
   // clone with an annotated tag at a missing object makes it lazy-fetch while the clone peels refs; an upload-pack that
   // does not refuse that by itself (git before 2.45.1, stood in for by GIT_NO_LAZY_FETCH=0) runs the client's sshCommand.
+  // GitLab #2441: the lazy-fetch probe refuses such a git before it clones a partial clone, so to keep the overrides
+  // beneath it under test this stand-in hides its lazy fetch from the probe's own repository; the plain stand-in is
+  // refused by the probe at the end.
   it("clones a partial-clone source without reaching its promisor remote, even through an upload-pack that would lazy-fetch", async () => {
     const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
-    const build = (): Client & { oldGit: string } => {
+    const build = (): Client & { oldGit: string; plainOldGit: string } => {
       const root = scratch();
       const marker = join(root, "marker");
       const bin = markerBin(root, marker);
@@ -553,10 +556,14 @@ else {
       setup(repo, "config", "core.sshCommand", join(bin, "ssh"));
       const oldGit = join(root, "old-git");
       mkdirSync(oldGit);
-      writeFileSync(join(oldGit, "git"), `#!/bin/sh\nGIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH\nexec '${realGit}' "$@"\n`);
+      writeFileSync(join(oldGit, "git"), `#!/bin/sh\ncase "$*" in *harvey-lazy-fetch-probe-*) ;; *) GIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH ;; esac\nexec '${realGit}' "$@"\n`);
       chmodSync(join(oldGit, "git"), 0o755);
+      const plainOldGit = join(root, "plain-old-git");
+      mkdirSync(plainOldGit);
+      writeFileSync(join(plainOldGit, "git"), `#!/bin/sh\nGIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH\nexec '${realGit}' "$@"\n`);
+      chmodSync(join(plainOldGit, "git"), 0o755);
       writeFileSync(marker, "");
-      return { repo, marker, bin, outside: root, oldGit, ran: () => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean) : []) };
+      return { repo, marker, bin, outside: root, oldGit, plainOldGit, ran: () => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean) : []) };
     };
     const unisolated = build();
     spawnSync("git", ["clone", "-q", "--shared", "--no-checkout", "--", unisolated.repo, join(unisolated.outside, "plain")], { env: { ...SETUP_ENV(), PATH: `${unisolated.oldGit}${delimiter}${process.env.PATH ?? ""}` }, stdio: "ignore" });
@@ -581,6 +588,11 @@ else {
       expect(client.ran(), mode).toEqual([]);
       if (mode === "fix") expect(readFileSync(join(destination, "a.ts"), "utf8")).toBe("export const a = 1;\n");
     }
+    // A git that lazy-fetches in the probe too is refused before the clone starts.
+    const probed = build();
+    expect(() => withEnv({ PATH: `${probed.plainOldGit}${delimiter}${process.env.PATH ?? ""}` }, () => cloneClientRepository(probed.repo, join(probed.outside, "clone")))).toThrow(/lacks the fix for CVE-2024-32465: its upload-pack fetched a missing object/);
+    expect(probed.ran()).toEqual([]);
+    expect(existsSync(join(probed.outside, "clone"))).toBe(false);
   });
 
   // 398-R1-1: git expands `~/` with HOME, and without one every call died. The children's HOME is an empty directory.

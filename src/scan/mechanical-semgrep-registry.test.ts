@@ -23,7 +23,8 @@ vi.mock("node:child_process", async (importOriginal) => ({
       if (args.includes("rev-parse")) return "true\n";
       if (args.includes("ls-files")) return binary.tracked.join("\0");
     }
-    if (file !== "semgrep" || binary.unavailable) throw Object.assign(new Error("offline fixture"), { code: "ENOENT" });
+    // The shape a real launch of a missing binary throws (GitLab #2439 reads the syscall to tell it from another ENOENT).
+    if (file !== "semgrep" || binary.unavailable) throw Object.assign(new Error("offline fixture"), { code: "ENOENT", syscall: `spawnSync ${file}`, path: file });
     if (args.includes("--version")) return "1.173.0";
     binary.calls += 1;
     return binary.respond?.(args) ?? JSON.stringify({ version: "1.173.0", results: [], errors: [], skipped_rules: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } });
