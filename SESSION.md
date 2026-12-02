@@ -1,6 +1,68 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-02 (about 16:30Z): the 2026-12-01 to 2026-12-02 issue sweep is PAUSED with every in-flight merge request merged; this block supersedes every sweep status line below
+
+The sweep ran from 2026-12-01 00:38Z on a new account. On 2026-12-02 the operator said "Don't start any new batches just get everything in flight merged". Everything in flight is merged except !416, which the operator parked. No agent is running. The working ledger `issue-sweep-ledger.json` stays in the primary checkout. Thirteen batches remain queued and are HELD (`no_new_batches: true`). The next session resumes the same sweep: re-entrancy rule 2, do not re-triage. Every operator ruling is recorded word for word in the ledger's `operator_rulings_20261202`.
+
+- **Counts, MEASURED from GitLab on 2026-12-02 (window from 2026-12-01T00:00Z):**
+  - 17 merge requests merged: !400 to !406, !408 to !415, !417, !418.
+  - 28 issues closed.
+  - 56 issues filed: GitLab #2426 to #2481.
+- **Escapes, MEASURED** (`escape-rate.ts --since 2026-12-01T00:38:00Z`, log `~/.cache/claude-raw-logs/Harvey/2026-12-02-wrapup-escape-rate.log`):
+  - `main` red 0.1 h: the inherited 2026-12-01 00:38Z interval, recovered by pipeline 3135287895.
+  - 16 merges.
+  - 6 bugs traced to a merged change: defect-review should have caught 2, none 4.
+  - Trace lines were being fixed on the 15 untraced and 3 malformed issues when this was written.
+- **Merged on 2026-12-02:**
+  - !413: client and scanner git isolation, git refusal text. Closed GitLab #2436, #2439, #2440, #2441, #2443 and #2444.
+  - !412: GitLab #2434, path rule only; #2457 was split out.
+  - !411: GitLab #2435 closed. #2433 is partial: its remainder is #2465 and the report-side re-redaction is #2466. Operator signed off.
+  - !415: GitLab #2459.
+  - !417: the operator-approved wording, doctrine DD-0181 and DD-0182.
+  - !414: GitLab #2447 closed. #2438 is partial, remainder #2479.
+  - !418: GitLab #2457 and #2464; #2464 criterion 1 was amended by the operator.
+  - Main's push pipeline after the last merge, 3144758026 on `1abe3d706`, passed.
+- **Operator rulings on 2026-12-02:**
+  - Extra review rounds were allowed overnight where beneficial.
+  - !411 signed off.
+  - Keep pushing #2457. It was restarted on Fable with a jscpd-token design and merged as !418.
+  - `CLAUDE.md` and `AGENTS.md` now point to the runbook for isolation status.
+  - #2459 word list: drop secrete, secretes, secreted, secreting; keep secretor and secretors.
+  - !414 merged with test gap 414-R7-1 accepted (follow-up #2478).
+  - #2464 criterion 1 amended.
+  - Park !416.
+  - No new batches.
+- **!416 (GitLab #2461) is PARKED.**
+  - Done: security r2 is clean and pipeline 3144060351 is green at `2fb1daca3`.
+  - Blocked: the round-2 defect review stopped five times with "API Error: Output blocked by content filtering policy" (opus three times, sonnet, fable). The likely trigger is the errno and git message material it reads.
+  - Next: retry that review, then acceptance and the gate. The branch needs a rebase first.
+- **Lessons recorded in memory:**
+  - Any `rm` whose target is a plain shell variable is held by Claude Code's safety check for a person, and an unattended agent hangs on it. Use a literal path or `"${VAR:?}"`. This is now in `.claude/agents/sweep-executor.md`.
+  - Give reviewers "verdict first, no cleanup".
+
+**HELD queue, for the next sweep, in ledger order:**
+- Ready now:
+  - semgrep-refusal-2437
+  - fix-tier-2442 (#2442, #2454)
+  - fix-test-guard-2453
+  - client-sandbox-m8-2448 (#2448, #2451)
+  - knip-machine-values-2452
+  - m4-ignored-cred-2455
+  - macos-sandbox-ci-2456
+  - depdir-2460 (#2460, #2465)
+  - auditctx-2466
+  - git-stderr-2467
+- After the batch ahead of them merges: client-sandbox-installs-2449, then standup-sandbox-2450.
+- Not yet batched: the follow-ups filed this sweep (#2462 to #2481). They need triage.
+
+**Owed at the next session:**
+1. Re-arm the session-limit timer from `~/.cache/claude-rate-limits.json`. The one-shot armed for 13:22 local on 2026-12-02 dies with this session.
+2. Take the parked !416 (above), or close it if the operator prefers.
+3. Run `review-replay.ts --escapes` from `origin/main`. The !418 executor saw eight owed cases from before this sweep.
+4. Remove the merged agent worktrees the wrap-up agent left, if any; its report lists them in the ledger.
+5. Ask the operator for the next plan before dispatching the held queue.
+
 ## 2026-11-30 17:15 CST (23:15Z): the 2026-11-29 to 2026-11-30 issue sweep is at WRAP-UP with every sweep merge request merged; this block supersedes every sweep status line below
 
 The operator approved the top ten P1 issues on 2026-11-29, added nine more by ruling, and on 2026-11-30 17:20Z said "Don't start any new batches let's wrap up what's in progress". The host rebooted at about 17:58Z and ended that session and its agents; a new session resumed at 19:03Z ("resume") and finished the three merge requests that were open. No agent is running.
