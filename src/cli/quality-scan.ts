@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
+import { readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -48,7 +48,8 @@ import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJs
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
+import { createCitedFileReader, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
 import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -64,6 +65,8 @@ import {
   knipReachFinding,
   knipReducedTierFinding,
   knipSettingsFinding,
+  catalogFileKey,
+  isCatalogYamlFile,
   knipToFindings,
   knipUnavailableFinding,
   matchesGlob,
@@ -638,22 +641,25 @@ function execKnip(
       throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: excerpt(out.toString("utf8"), 300) });
     }
     refuseKnipReportOutside(report, dir, boundary);
+    // 414-R4-2, 414-S4-1: one canonical spelling per file, so the text cache below is keyed by the file, not by how
+    // the report wrote its name.
+    normalizeKnipReportPaths(report, dir);
     // GitLab #2371, 396-R1-2: the configuration can write this report itself. Names the project holds are kept as written;
     // any other name is redacted, and a result naming no file in the project is dropped and counted.
-    const reportedFile = (relPath: string): ReturnType<typeof statSafe> => {
+    const statSafeOrUndefined = (path: string): ReturnType<typeof statSafe> => {
       try {
-        return statSafe(resolve(dir, relPath));
+        return statSafe(path);
       } catch {
         return undefined;
       }
     };
-    const texts = new Map<string, string | undefined>();
-    const fileText = (relPath: string): string | undefined => {
-      if (!texts.has(relPath)) {
-        texts.set(relPath, (reportedFile(relPath)?.size ?? Infinity) <= KNIP_CITED_FILE_LIMIT ? readFileInsideOrUndefined(boundary, resolve(dir, relPath)) : undefined);
-      }
-      return texts.get(relPath);
-    };
+    const reportedFile = (relPath: string): ReturnType<typeof statSafe> => statSafeOrUndefined(resolve(dir, relPath));
+    // Each file is read once however it is named, keyed by its device and inode (a link, or a name differing only in case
+    // or Unicode form on a file system that ignores them, is the same file), and no more than KNIP_SEARCH_LIMIT
+    // characters are held in all.
+    const texts = createCitedFileReader(KNIP_SEARCH_LIMIT);
+    const fileText = (relPath: string): string | undefined =>
+      texts.read(resolve(dir, relPath), KNIP_CITED_FILE_LIMIT, (path) => readFileInsideOrUndefined(boundary, path))?.text;
     const verified = verifiedKnipReport(report, (relPath) => reportedFile(relPath)?.isFile() ?? false, fileText, redactHeld);
     return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.dropped };
   } finally {
@@ -839,11 +845,8 @@ function runKnipDegraded(
 }
 
 function lineCount(dir: string, relPath: string): number | undefined {
-  try {
-    return readFileSync(join(dir, relPath), "utf8").split("\n").length;
-  } catch {
-    return undefined;
-  }
+  const text = readCitedTextInside(dir, relPath, KNIP_CITED_FILE_LIMIT);
+  return text === undefined ? undefined : text.split("\n").length;
 }
 
 // #360/#399: collect the security-relevant source subset for the diverged-clone pass. Skips the
@@ -1277,6 +1280,22 @@ if (knipReport) {
   }
 }
 
+// The YAML files knip cited for a catalog entry, read so a lineless entry can be told from one of a catalog-less YAML
+// (catalogHome in src/quality-scan.ts). Read once per file (keyed by device and inode, so a link or a name that differs
+// only in case or Unicode form is the same file); no more than KNIP_SEARCH_LIMIT characters are held in all (a file past
+// that gets no text, and its row names no manager).
+const catalogFileText = new Map<string, { identity: string; text: string }>();
+if (knipReport) {
+  const cited = createCitedFileReader(KNIP_SEARCH_LIMIT);
+  for (const issue of knipReport.issues) {
+    if (!issue.catalog?.length || !isCatalogYamlFile(issue.file)) continue;
+    const key = catalogFileKey(issue.file);
+    if (catalogFileText.has(key)) continue;
+    const file = cited.read(resolve(targetDir, key), KNIP_CITED_FILE_LIMIT, () => readCitedTextInside(targetDir, key, KNIP_CITED_FILE_LIMIT));
+    if (file?.text !== undefined) catalogFileText.set(key, { identity: file.identity, text: file.text });
+  }
+}
+
 // #1080: file counts the ignore globs excluded, disclosed as M4-SCOPE-00 (see jscpdIgnoreScopeFinding's
 // header for why this is its own walk rather than reusing countSourceFiles/securityPathFiles).
 const jscpdGlobMatches = tallyJscpdIgnoredFiles(targetDir);
@@ -1306,6 +1325,7 @@ const findings: Finding[] = [
         unresolvedDepScopes,
         unresolvedDependencySurfacePaths,
         unresolvedUnlistedImportPaths,
+        catalogFileText,
       )
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),

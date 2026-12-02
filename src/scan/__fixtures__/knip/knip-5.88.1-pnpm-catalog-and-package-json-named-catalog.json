@@ -1,0 +1,41 @@
+{
+  "files": [],
+  "issues": [
+    {
+      "file": "package.json",
+      "dependencies": [
+        {
+          "name": "left-pad"
+        }
+      ],
+      "devDependencies": [],
+      "optionalPeerDependencies": [],
+      "unlisted": [],
+      "binaries": [],
+      "unresolved": [],
+      "exports": [],
+      "types": [],
+      "enumMembers": {},
+      "duplicates": [],
+      "catalog": []
+    },
+    {
+      "file": "pnpm-workspace.yaml",
+      "dependencies": [],
+      "devDependencies": [],
+      "optionalPeerDependencies": [],
+      "unlisted": [],
+      "binaries": [],
+      "unresolved": [],
+      "exports": [],
+      "types": [],
+      "enumMembers": {},
+      "duplicates": [],
+      "catalog": [
+        {
+          "name": "old-lib"
+        }
+      ]
+    }
+  ]
+}

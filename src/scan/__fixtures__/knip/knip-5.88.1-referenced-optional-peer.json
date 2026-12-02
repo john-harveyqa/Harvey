@@ -1,0 +1,23 @@
+{
+  "files": [],
+  "issues": [
+    {
+      "file": "package.json",
+      "dependencies": [],
+      "devDependencies": [],
+      "optionalPeerDependencies": [
+        {
+          "name": "react-dom"
+        }
+      ],
+      "unlisted": [],
+      "binaries": [],
+      "unresolved": [],
+      "exports": [],
+      "types": [],
+      "enumMembers": {},
+      "duplicates": [],
+      "catalog": []
+    }
+  ]
+}

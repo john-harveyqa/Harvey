@@ -6,6 +6,8 @@ import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from ".
 import { cloneEvidence, quoteClones, type CloneSource } from "./clone-evidence.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
+import { posix } from "node:path";
+import { parse as parseYaml } from "yaml";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -110,7 +112,94 @@ export interface KnipIssue {
   binaries?: { name: string }[];
   duplicates?: KnipExportIssue[][];
   enumMembers?: Record<string, KnipExportIssue[]>;
-  catalog?: KnipExportIssue[];
+  catalog?: { name: string; line?: number }[];
+}
+
+// knip names ONE file for a catalog issue, chosen by which files exist (util/catalog.js: a
+// pnpm-workspace.yaml first, then .yarnrc.yml, else the root package.json), not by where the catalog
+// it read lives, and it picks the default catalog and the named catalogs by two separate fallback
+// chains of that kind. A Bun project whose catalogs are in package.json is therefore cited at a
+// catalog-less pnpm-workspace.yaml or a leftover .yarnrc.yml (MEASURED, knip 5.88.1), and a YAML
+// `catalog:` beside package.json `catalogs:` (or the reverse) mixes the two. An entry is named for a
+// package manager only when that is certain:
+//   - cited at package.json: Bun's;
+//   - cited at a YAML file, with a line: that file's manager (knip found it there);
+//   - cited at a YAML file, with no line, and the file holds neither `catalog` nor `catalogs`: the
+//     YAML holds no catalog, so the entry is package.json's (Bun);
+//   - anything else (a lineless entry beside a YAML catalog, which a flow-style catalog, a blank line
+//     or a four-space indent produces, or a YAML that could not be read): the row names the cited file
+//     and no manager.
+type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
+
+// The CLI reads a cited file only up to this size (KNIP_CITED_FILE_LIMIT in src/cli/quality-scan.ts);
+// a text longer than that is treated as absent here too, which keeps the parse bounded for any caller.
+const CATALOG_TEXT_LIMIT = 2 * 1024 * 1024;
+
+// The YAML of one report is parsed within this many characters in all, and a text with more anchor or alias marks than
+// CATALOG_YAML_MARK_LIMIT is not parsed. MEASURED on this host (Apple silicon, load average 6-8, yaml 2.9.1, a 2 MiB
+// text, uniqueKeys false): block, flow or short keys 1.7 s, 4-space sequences 2.5 s, nested flow 3.2 s, quoted keys 1.1 s,
+// a text of parse errors 5.1 s, and a text of 107,000 anchor and alias marks 90 s (so those marks are bounded, not timed).
+// Two 2 MiB texts are the budget; two of the error text above took 10.1 s through knipToFindings, and 40 of them 11.5 s.
+const CATALOG_PARSE_BUDGET = 4 * 1024 * 1024;
+const CATALOG_YAML_MARK_LIMIT = 1000;
+
+// The only two files knip reads a catalog from besides package.json (util/catalog.js; `.yarnrc.yaml`
+// is not one). Any other cited file is neither read nor parsed.
+const CATALOG_YAML_HOME: Record<string, CatalogHome> = { "pnpm-workspace.yaml": "pnpm", ".yarnrc.yml": "yarn" };
+
+export function isCatalogYamlFile(file: string): boolean {
+  return Object.hasOwn(CATALOG_YAML_HOME, file.split("/").pop() ?? file);
+}
+
+// A cited path as one string however it was written, the key of the text map and of the parse cache.
+export function catalogFileKey(file: string): string {
+  return posix.normalize(file);
+}
+
+// Whether the YAML holds a `catalog` or a `catalogs` section, or undefined when its text is absent,
+// over the cap or not YAML.
+function yamlHoldsCatalog(text: string | undefined): boolean | undefined {
+  if (text === undefined || text.length > CATALOG_TEXT_LIMIT) return undefined;
+  let marks = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if ((code === 38 || code === 42) && (marks += 1) > CATALOG_YAML_MARK_LIMIT) return undefined;
+  }
+  let doc: unknown;
+  try {
+    // uniqueKeys: false drops the check that compares each key with every earlier one, which is quadratic
+    // in the number of keys (MEASURED, yaml 2.9.1: 20,000 keys took 9.3 s with it and 0.23 s without); a
+    // repeated key does not change whether a section is present. prettyErrors: false skips the
+    // line-position work on a failure. logLevel "error" keeps the library from writing a warning to stderr for each
+    // unknown tag in the client's file (MEASURED: one 2 MiB file wrote 169,864 lines, 11.8 MB, which overran the
+    // process runner's 1 MiB output limit); an error still throws. The default alias limit stays.
+    doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false, logLevel: "error" });
+  } catch {
+    return undefined;
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
+  const { catalog, catalogs } = doc as { catalog?: unknown; catalogs?: unknown };
+  return (catalog !== undefined && catalog !== null) || (catalogs !== undefined && catalogs !== null);
+}
+
+function catalogHome(file: string, entry: { line?: number }, yamlHolds: boolean | undefined): CatalogHome {
+  const base = file.split("/").pop() ?? file;
+  if (base === "package.json") return "bun";
+  const home = isCatalogYamlFile(file) ? CATALOG_YAML_HOME[base] : undefined;
+  if (home === undefined) return "unknown";
+  if (entry.line !== undefined) return home;
+  return yamlHolds === false ? "bun" : "unknown";
+}
+
+function catalogSource(home: CatalogHome, citedFile: string): { label: string; file: string; where: string } {
+  const dir = citedFile.includes("/") ? citedFile.slice(0, citedFile.lastIndexOf("/") + 1) : "";
+  if (home === "pnpm") return { label: "pnpm catalog", file: citedFile, where: `the catalog in ${citedFile} (pnpm)` };
+  if (home === "yarn") return { label: "yarn catalog", file: citedFile, where: `the catalog in ${citedFile} (yarn)` };
+  if (home === "bun") {
+    const file = `${dir}package.json`;
+    return { label: "bun catalog", file, where: `the \`catalog\`/\`workspaces.catalog\` field in ${file} (bun)` };
+  }
+  return { label: "catalog", file: citedFile, where: `the catalog knip reported at ${citedFile}, which holds it or stands in for the package.json catalog (this scan could not tell which package manager's catalog it is)` };
 }
 
 export interface KnipReport {
@@ -840,6 +929,11 @@ export function knipToFindings(
   // plugins/config were disabled. The reference is visible, but its resolver/declaration context
   // is not; keep the row visible and informational until the full tier runs.
   unresolvedUnlistedImportPaths: Set<string> = new Set(),
+  // The text of each catalog-citing YAML file, keyed by the path knip cited, so a lineless entry
+  // can be placed in that file or in package.json (see catalogHome).
+  // Each text comes with its file identity (device and inode), which keys the parse cache; a bare string is keyed by
+  // its cited path.
+  catalogFileText: ReadonlyMap<string, string | { identity: string; text: string }> = new Map(),
 ): Finding[] {
   const findings: Finding[] = [];
   let n = 0;
@@ -889,6 +983,8 @@ export function knipToFindings(
     });
   }
 
+  const parsedCatalogs = new Map<string, boolean | undefined>();
+  let parsedChars = 0;
   for (const issue of sortedIssues) {
     const securityPath = touchesSecurityPath(issue.file);
     // #1080: knip's CODEOWNERS enrichment on this row (present only when the target ships a
@@ -1097,31 +1193,29 @@ export function knipToFindings(
       });
     }
 
-    // #1080: optionalPeerDependencies / catalog — same "declared but nothing imports it" shape as
-    // the dependencies block above, for the two dependency-declaration surfaces #1050 didn't cover.
-    const namedDepClasses = [
-      { entries: issue.optionalPeerDependencies, kind: "optional peer dependency", plural: "optional peer dependencies", where: "peerDependenciesMeta/peerDependencies" },
-      { entries: issue.catalog, kind: "pnpm catalog entry", plural: "pnpm catalog entries", where: "the pnpm-workspace.yaml catalog" },
-    ];
-    for (const { entries, kind, plural, where } of namedDepClasses) {
-      if (!entries?.length) continue;
-      const names = entries.map((d) => d.name);
+    // optionalPeerDependencies: knip's own title for this type is "Referenced optional
+    // peerDependencies" (knip/dist/constants.js ISSUE_TYPE_TITLE; DependencyDeputy.js reports it only
+    // when the code DOES reference the package and no dependencies/devDependencies entry installs
+    // it). The row used to say the opposite ("declared but never imported").
+    if (issue.optionalPeerDependencies?.length) {
+      const names = issue.optionalPeerDependencies.map((d) => d.name);
+      const kind = names.length === 1 ? "optional peer dependency" : "optional peer dependencies";
       const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file);
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unused ${names.length === 1 ? kind : plural} declared in ${issue.file}`,
+        title: `Referenced ${kind} not installed for development in ${issue.file}`,
         severity: unresolvedDependencySurface ? "Info" : "Low",
         confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
         category: "Maintainability",
         taxonomy: "M5 — Slop / dead code",
         location: issue.file,
         status: "Open",
-        evidence: `knip: ${names.length === 1 ? kind : plural} declared but never imported: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
-        impact: `${names.length} declared ${names.length === 1 ? kind : plural} nothing in this scope imports — a stale declaration, or a consumer-facing surface no longer used.${ownerNote}`,
+        evidence: `knip: ${kind} that code in this scope references but that is not listed in dependencies or devDependencies: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
+        impact: `${names.length} ${kind} used by this package's code but installed from nowhere in its own manifest — the package builds and tests only if a consumer or a hoist happens to provide ${names.length === 1 ? "it" : "them"}.${ownerNote}`,
         fix: unresolvedDependencySurface
-          ? `Restore dependency preparation and re-run the full Knip tier before removing ${names.join(", ")} from ${where}.`
-          : `Remove ${names.join(", ")} from ${where} if genuinely unused, or confirm it's kept for a downstream consumer.`,
+          ? `Restore dependency preparation and re-run the full Knip tier before changing how ${names.join(", ")} is declared in peerDependencies/peerDependenciesMeta.`
+          : `Add ${names.join(", ")} to devDependencies so it is installed for development and tests (keep the optional peer entry), or stop referencing it from code that always runs.`,
         value: 1,
         ease: 5,
         safety: 4,
@@ -1129,25 +1223,80 @@ export function knipToFindings(
       });
     }
 
-    // #1080: binaries — a CLI binary nothing in the scripts/config knip scanned invokes.
+    // #1080: catalog — a catalog entry no workspace manifest references. The manager is decided
+    // per entry, not from the file knip cites (see catalogHome).
+    if (issue.catalog?.length) {
+      const groups = new Map<string, { source: ReturnType<typeof catalogSource>; names: string[] }>();
+      // A file is parsed at most once in this call, however many issues, entries and file names it comes
+      // with (the cache is keyed by the file's identity, not by its text, whose hash V8 computes from the
+      // length alone past 16,383 characters), and the texts parsed in all stay within CATALOG_PARSE_BUDGET
+      // characters: a file past it is not parsed and its rows name no manager.
+      let yamlHolds: boolean | undefined;
+      const key = catalogFileKey(issue.file);
+      const held = issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(key) ? catalogFileText.get(key) : undefined;
+      if (held !== undefined) {
+        const text = typeof held === "string" ? held : held.text;
+        const identity = typeof held === "string" ? `path:${key}` : held.identity;
+        if (!parsedCatalogs.has(identity)) {
+          const withinBudget = parsedChars + text.length <= CATALOG_PARSE_BUDGET;
+          if (withinBudget) parsedChars += text.length;
+          parsedCatalogs.set(identity, withinBudget ? yamlHoldsCatalog(text) : undefined);
+        }
+        yamlHolds = parsedCatalogs.get(identity);
+      }
+      for (const entry of issue.catalog) {
+        const source = catalogSource(catalogHome(issue.file, entry, yamlHolds), issue.file);
+        const group = groups.get(source.label) ?? { source, names: [] };
+        group.names.push(entry.name);
+        groups.set(source.label, group);
+      }
+      for (const { source, names } of groups.values()) {
+        const kind = names.length === 1 ? `${source.label} entry` : `${source.label} entries`;
+        const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file) || unresolvedDependencySurfacePaths.has(source.file);
+        n += 1;
+        findings.push({
+          id: positionalId("M5", n),
+          title: `Unused ${kind} declared in ${source.file}`,
+          severity: unresolvedDependencySurface ? "Info" : "Low",
+          confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
+          category: "Maintainability",
+          taxonomy: "M5 — Slop / dead code",
+          location: source.file,
+          status: "Open",
+          evidence: `knip: ${kind} declared but never referenced by a catalog: protocol dependency: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so consumer/config-only usages may be invisible." : ""}`,
+          impact: `${names.length} declared ${kind} nothing in this scope references — a stale declaration, or a consumer-facing surface no longer used.${ownerNote}`,
+          fix: unresolvedDependencySurface
+            ? `Restore dependency preparation and re-run the full Knip tier before removing ${names.join(", ")} from ${source.where}.`
+            : `Remove ${names.join(", ")} from ${source.where} if genuinely unused, or confirm it's kept for a downstream consumer.`,
+          value: 1,
+          ease: 5,
+          safety: 4,
+          precisionTier: unresolvedDependencySurface ? "review" : "high",
+        });
+      }
+    }
+
+    // #1080: binaries — knip's type is "Unlisted binaries" (constants.js ISSUE_TYPE_TITLE): a program
+    // a script or config RUNS that no dependency in package.json provides. This row used to say the
+    // reverse ("never invoked ... remove the backing package"), which would delete a used tool.
     if (issue.binaries?.length) {
       const names = issue.binaries.map((b) => b.name);
       const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file);
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unused binary/binaries declared in ${issue.file}`,
+        title: `Unlisted binary/binaries invoked from ${issue.file}`,
         severity: unresolvedDependencySurface ? "Info" : "Low",
         confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
         category: "Maintainability",
         taxonomy: "M5 — Slop / dead code",
         location: issue.file,
         status: "Open",
-        evidence: `knip: binary/binaries never invoked from any script/config knip scanned: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so this is not a complete invocation surface." : ""}`,
-        impact: `${names.length} CLI binar${names.length === 1 ? "y" : "ies"} nothing in this scope's scripts/config invokes — its backing package may itself be unused (cross-check against the unused-dependency rows above).${ownerNote}`,
+        evidence: `knip: binary/binaries run by a script or config knip scanned but provided by no dependency in package.json: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so this is not a complete view of what the installed packages provide." : ""}`,
+        impact: `${names.length} CLI binar${names.length === 1 ? "y" : "ies"} this scope's scripts/config run but no declared dependency provides — the command works only where a global install or another package's hoisted binary supplies it, so a clean install can fail.${ownerNote}`,
         fix: unresolvedDependencySurface
-          ? `Restore dependency preparation and re-run the full Knip tier before removing the packages behind ${names.join(", ")}.`
-          : `Confirm ${names.join(", ")} isn't invoked from a shell script, CI workflow, or Makefile knip doesn't parse; if genuinely unused, remove the backing package.`,
+          ? `Restore dependency preparation and re-run the full Knip tier before deciding which package should provide ${names.join(", ")}.`
+          : `Add the package that provides ${names.join(", ")} to package.json (devDependencies if only scripts/CI use it), or stop invoking it. A binary that is a system tool (for example git or docker) is not a package: confirm that before adding anything.`,
         value: 1,
         ease: 4,
         safety: 4,

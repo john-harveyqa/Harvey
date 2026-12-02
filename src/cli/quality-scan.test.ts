@@ -3181,3 +3181,38 @@ forge("zqSeen_" + seen.replace(/[^A-Za-z0-9=]+/g, "_"));
     expect(rooted.findings.some((finding) => finding.title === "Unused file: dist/bundle.js")).toBe(false);
   }, 240_000);
 });
+
+// GitLab #2438, !414 findings 414-R2-1 and 414-R2-2: through real knip and the real CLI, a catalog is attributed to the
+// file that holds it, and the cited file is read inside the target and under the size cap.
+describe("quality-scan CLI — the catalog's package manager (#2438)", () => {
+  const BUN_PACKAGE = JSON.stringify({ name: "m5-2438", private: true, version: "1.0.0", workspaces: { packages: ["packages/*"], catalog: { "left-pad": "1.3.0", "stale-lib": "1.0.0" } }, dependencies: { "left-pad": "catalog:" } });
+
+  async function catalogRows(yaml: string): Promise<string[]> {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2438-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", BUN_PACKAGE);
+    write(repo, "knip.json", JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"] }));
+    write(repo, "src/index.ts", "export const x = 1;\n");
+    write(repo, "pnpm-workspace.yaml", yaml);
+    const output = join(fixture, "findings.json");
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
+    const findings = JSON.parse(readFileSync(output, "utf8")) as Finding[];
+    return findings.filter((finding) => finding.title.includes("catalog")).map((finding) => finding.title).sort();
+  }
+
+  it("keeps a bun catalog on package.json when a leftover pnpm-workspace.yaml names the package only in a comment and in overrides", async () => {
+    expect(await catalogRows("packages: []\n# catalog:\n#   stale-lib: 1.0.0\noverrides:\n  stale-lib: 1.0.0\n"))
+      .toEqual(["Unused bun catalog entry declared in package.json"]);
+  }, 240_000);
+
+  it("names pnpm for the named pnpm catalog entry and no manager for the package.json default entry of the same name", async () => {
+    expect(await catalogRows("packages: []\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n"))
+      .toEqual(["Unused catalog entry declared in pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
+  }, 240_000);
+
+  it("names no manager, and does not hang, when the cited pnpm-workspace.yaml is over the size the scan reads", async () => {
+    expect(await catalogRows(`packages: []\n# ${"x".repeat(3 * 1024 * 1024)}\n`))
+      .toEqual(["Unused catalog entry declared in pnpm-workspace.yaml"]);
+  }, 240_000);
+});
