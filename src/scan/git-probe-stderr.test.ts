@@ -165,6 +165,75 @@ describe("gitRefusalSummary leaves no part of a local path in the text it return
     }
   });
 
+  // GitLab #2461: git prints no reason after a path that ends its line ("invalid gitfile format: <path>"), so a ": " in a
+  // folder name is not git's colon. The scrubber cut at the last ": " and kept the rest of the path.
+  it.each([
+    ["a gitfile path", "fatal: invalid gitfile format: /Users/x/Client: Work/repo/.git", "fatal: invalid gitfile format: (local path)"],
+    ["a worktree gitdir", "fatal: not a git repository: /Users/x/Client: Work/main/.git/worktrees/w", "fatal: not a git repository: (local path)"],
+    ["a folder name that ends the line", "fatal: invalid gitfile format: /Users/x/Client: Work", "fatal: invalid gitfile format: (local path)"],
+    ["a Windows path", "fatal: not a git repository: C:\\Users\\x\\Client: Work\\repo\\.git", "fatal: not a git repository: (local path)"],
+    ["several colons and spaces", "fatal: invalid gitfile format: /Users/x/A: B: C D/repo/.git", "fatal: invalid gitfile format: (local path)"],
+    ["a colon and a tab", "fatal: invalid gitfile format: /Users/x/Client:\tWork/repo/.git", "fatal: invalid gitfile format: (local path)"],
+  ])("removes an end-of-line path to the end, with ': ' in a folder name: %s", (_where, refusal, summary) => {
+    expect(gitRefusalSummary(refusal, target)).toBe(summary);
+  });
+
+  // The other direction: a reason git prints after the path stays, whatever the folder is called.
+  it.each([
+    ["File exists", "error: could not lock config file /Users/x/Client: Work/.git/config: File exists", "error: could not lock config file (local path): File exists"],
+    ["Permission denied", "error: cannot stat /Users/x/Client Work/main: Permission denied", "error: cannot stat (local path): Permission denied"],
+    ["No such file or directory", "fatal: cannot chdir to /Users/x/Client: Work/main: No such file or directory", "fatal: cannot chdir to (local path): No such file or directory"],
+    ["a reason with a full stop", "error: cannot stat /Users/x/a: Not a directory.", "error: cannot stat (local path): Not a directory."],
+    // 416-R1-1: the wording of each platform's strerror table, which git prints after a failed read (`packed-refs`).
+    ["macOS: Stale NFS file handle", "fatal: couldn't read /Users/x/Client: Work/.git/packed-refs: Stale NFS file handle", "fatal: couldn't read (local path): Stale NFS file handle"],
+    ["macOS: Resource busy", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Resource busy", "fatal: couldn't read (local path): Resource busy"],
+    ["macOS: Disc quota exceeded", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Disc quota exceeded", "fatal: couldn't read (local path): Disc quota exceeded"],
+    ["Cannot allocate memory", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Cannot allocate memory", "fatal: couldn't read (local path): Cannot allocate memory"],
+    ["Linux: Structure needs cleaning", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Structure needs cleaning", "fatal: couldn't read (local path): Structure needs cleaning"],
+    ["Interrupted system call", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Interrupted system call", "fatal: couldn't read (local path): Interrupted system call"],
+  ])("keeps git's reason after a path: %s", (_reason, refusal, summary) => {
+    expect(gitRefusalSummary(refusal, target)).toBe(summary);
+  });
+
+  // The list is exact: a folder name that only starts with, or sits inside, a reason's words is still path.
+  it.each([
+    "fatal: invalid gitfile format: /Users/x/Client: Work: Permission denied y",
+    "fatal: invalid gitfile format: /Users/x/Client: Permission denied/repo/.git",
+    "fatal: invalid gitfile format: /Users/x/Client: Permission denied Work",
+    "fatal: invalid gitfile format: /Users/x/Client: Work: Permission denied/repo",
+  ])("does not read a folder named like a reason as git's reason: %s", (refusal) => {
+    expect(gitRefusalSummary(refusal, target)).not.toMatch(/Users|Client|Work|repo|\.git\b/);
+  });
+
+  // 416-S1-1: a folder name can hold the text "[REDACTED]", which the path rewrite must not take for a redaction it made.
+  it.each([
+    "fatal: not a git repository: /Users/x/Clientzq: Workzq [REDACTED]: Brienzq/.git",
+    "error: /Users/x/Clientzq: Workzq [REDACTED] Brienzq: does not exist and --remove not passed",
+    "fatal: not a git repository: /Users/x/Acme: Q4zq Workzq/repo/[REDACTED]: x",
+  ])("hides a path whose folder name holds [REDACTED]: %s", (refusal) => {
+    expect(gitRefusalSummary(refusal, target)).not.toMatch(/Users|Client|Work|Brien|Acme|Q4|repo/);
+    expect(gitRefusalSummary(refusal, target)).toMatch(/^(?:fatal|error): /);
+  });
+
+  // Several paths in one line, in both orders: the cut for one must not leave another's tail.
+  it.each([
+    "error: could not lock config file /Users/x/Client: Work/a/.git/config: File exists, see /Users/y/Other: Dir/b/.git",
+    "fatal: invalid gitfile format: /Users/x/Client: Work/a/.git and /Users/y/Other: Dir/b/.git: Permission denied",
+    "fatal: invalid gitfile format: /Users/y/Other: Dir/b/.git and /Users/x/Client: Work/a/.git",
+  ])("leaves no part of any of several paths on one line: %s", (refusal) => {
+    expect(gitRefusalSummary(refusal, target)).not.toMatch(/Users|Client|Work|Other|Dir|\/a|\/b|\.git/);
+  });
+
+  // 413 round 3 (GitLab #2461): a quoted path whose folder name holds ": ", closed by a quote that a NEL, vertical tab or
+  // form feed follows. Git prints none of them there itself: a client's configuration value echoed after the quote can.
+  it.each([["NEL", "\u0085"], ["VT", "\u000b"], ["FF", "\u000c"]])("leaves no part of a quoted path with ': ' in a folder name before %s", (_name, mark) => {
+    for (const after of ["", " x", "password=lettersonlypassword"]) {
+      const summary = gitRefusalSummary(`fatal: detected dubious ownership in repository at '/Users/x/Client: Work/main'${mark}${after}`, target);
+      expect(summary).not.toMatch(/Users|Client|Work|main|lettersonlypassword/);
+      expect(summary).toMatch(/^fatal: detected dubious ownership|^fatal: \[REDACTED\]/);
+    }
+  });
+
   // When every reading agrees there is no overlap, and the ordinary rewrite stands; the withheld line is only for overlap.
   it("withholds only a line where a credential and a local path overlap", () => {
     expect(gitRefusalSummary("fatal: detected dubious ownership in repository at '/Users/x/Client Work/main'", target)).toBe("fatal: detected dubious ownership in repository at '(repo-wide)'");

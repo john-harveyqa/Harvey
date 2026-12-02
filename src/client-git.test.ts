@@ -1377,6 +1377,38 @@ describe("Vitals, the fix gate and the stand-up report a git refusal as one (Git
     }
   });
 
+  // GitLab #2461: git prints the path of a malformed gitfile last on its line, with no reason after it, so a ": " in a
+  // folder name was read as git's own colon and the rest of the path stayed in the four client-facing lines. The target
+  // is a folder below the repository, so the gitfile's path is outside it, which the target's own replacement does not reach.
+  // 416-S1-1: the same, with the text "[REDACTED]" in the folder name, which the rewrite must not take for its own mark.
+  it.each([
+    ["Client: Work", /invalid gitfile format: \(local path\)/],
+    ["Client: Work [REDACTED]: Brien", /fatal: /],
+  ])("names no part of a malformed gitfile's path whose folder name holds ': ' in the four client-facing lines: %s", async (folder, shape) => {
+    const root = join(scratch(), folder);
+    const repo = join(root, "repo");
+    const target = join(repo, "sub");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(repo, ".git"), "not a gitfile\n");
+    const prepared = prepareVitalsRun({ targetDir: target, toolVersion: "0.2.0", cacheRoot: join(root, "cache") });
+    let unbound: string | undefined;
+    let row: string;
+    try {
+      unbound = buildRawVitalsExport(JSON.stringify(REPORT), prepared.binding, ["vitals"]).unboundReason;
+      row = vitalsAvailabilityFinding(vitalsAvailability(REPORT as unknown as VitalsReport, prepared.binding)).evidence;
+    } finally {
+      prepared.cleanup();
+    }
+    const commit = (await runGate([], target, { sources: [] })).commit;
+    const standUp = readTargetRevision(target);
+    const scope = buildScopeLedger({ targetDir: "(target)", stack: "a stack", sources: [], revision: null, ...standUp, coverage: "full", rows: [] }).finding.evidence;
+    for (const [where, text] of [["unboundReason", unbound!], ["M3-AVAILABILITY-00", row!], ["gate commit", commit], ["scope statement", scope]] as const) {
+      expect(text, where).toMatch(shape);
+      expect(text, where).not.toContain(root);
+      expect(text, where).not.toMatch(/Client|Work|Brien|repo\/\.git|\.git\b/);
+    }
+  });
+
   it("still reads a directory that is no repository, or a host with no git, as not a git checkout", async () => {
     const root = scratch();
     const plainDir = join(root, "plain");
