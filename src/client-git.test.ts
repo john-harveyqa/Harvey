@@ -1104,6 +1104,22 @@ describe("a partial-clone client checkout", () => {
     expect(probeRuns(unfixed.calls())).toHaveLength(1);
   });
 
+  // 413-R1-1 / 413-S1-1: git 2.45.0 honours GIT_NO_LAZY_FETCH, but its upload-pack does not set it when the caller left it
+  // unset (2.45.1 does). A probe that cloned with the variable set to 1 passed it; TruffleHog's clone, which runs without
+  // the variable, then ran the client's program (the reviewers measured 6 runs). The stand-in is the reviewers' r1/git245.
+  it("refuses a git whose upload-pack honours GIT_NO_LAZY_FETCH but does not default it (the 2.45.0 shape)", () => {
+    const client = partialClone("ext");
+    const dir = join(client.outside, "git-2.45.0");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "git"), `#!/bin/sh\nif [ "$1" = version ]; then echo "git version 2.45.0"; exit 0; fi\nif [ -z "\${GIT_NO_LAZY_FETCH+x}" ]; then GIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH; fi\nexec '${realGit}' "$@"\n`);
+    chmodSync(join(dir, "git"), 0o755);
+    const path = `${dir}${delimiter}${process.env.PATH ?? ""}`;
+    const refusal = /this git \(2\.45\.0\) lacks the fix for CVE-2024-32465: its upload-pack fetched a missing object/;
+    expect(withEnv({ PATH: path }, () => lazyFetchRefusal(client.repo))).toMatch(refusal);
+    expect(() => withEnv({ PATH: path }, () => cloneClientRepository(client.repo, join(client.outside, "clone")))).toThrow(refusal);
+    expect(client.ran()).toEqual([]);
+  });
+
   it("probes each git at most once per process, in a repository of Harvey's own, and runs nothing of the client's", () => {
     const root = scratch();
     const first = loggedGit(root, "git-first", false);

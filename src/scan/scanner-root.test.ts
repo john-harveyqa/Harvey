@@ -425,6 +425,17 @@ describe("TruffleHog and the git it starts see no HARVEY_* variable (GitLab #242
     for (const call of truffle) expect(call.harveyFake).toBeNull();
     expect(client.ran()).toEqual([]);
   });
+
+  // 413-R1-1: TruffleHog's clone (`git: false`, as src/scan/secrets.ts builds it; the ratchet below holds that site to
+  // scannerChildEnv) is the second wall against a git whose upload-pack does not switch lazy fetch off by itself.
+  it("gives every scanner child GIT_NO_LAZY_FETCH=1, whatever the parent's value", async () => {
+    for (const options of [{}, { network: true }, { network: true, git: false as const }]) {
+      for (const parent of [{ GIT_NO_LAZY_FETCH: "0" }, {}]) {
+        const env = await withEnv(parent, () => scannerChildEnv(options));
+        expect(env.GIT_NO_LAZY_FETCH, JSON.stringify([options, parent])).toBe("1");
+      }
+    }
+  });
 });
 
 // ---- Inventory (criterion 1): every scanner Harvey roots at a client path, whether it starts git, and its isolation --

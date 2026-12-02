@@ -245,10 +245,14 @@ const PROBE_TAG = `object 1111111111111111111111111111111111111111\ntype tag\nta
  * GitLab #2441: whether this git's upload-pack lazy-fetches, shown by what it does, so a distribution's backport of the
  * CVE-2024-32465 fix under an older version string is accepted. Harvey builds a repository of its own that names a
  * promisor remote whose upload-pack is a shell command writing a marker, with PROBE_TAG under a ref, and clones it as
- * cloneClientRepository clones a client's. The same clone with GIT_NO_LAZY_FETCH=0 must write the marker (a git with the
- * fix lazy-fetches only then, one without it always), or the probe shows nothing; a clone that did not exit by itself
- * shows nothing either. MEASURED 2026-12-01 on git 2.54.0 with this recipe: the marker ran 0 times with the children's
- * environment and once with GIT_NO_LAZY_FETCH=0. Returns the answer, or why the probe shows nothing; names no path.
+ * cloneClientRepository clones a client's, but with GIT_NO_LAZY_FETCH removed from the clone's environment: the fix is
+ * upload-pack switching lazy fetch off when its caller left the variable unset, and TruffleHog's clone runs without it
+ * (413-R1-1, 413-S1-1: git 2.45.0 honours the variable but has no such default, so a leg run with it set to 1 passed
+ * 2.45.0). The same clone with GIT_NO_LAZY_FETCH=0 must write the marker (a git with the fix lazy-fetches only then,
+ * one without it always), or the probe shows nothing; a clone that did not exit by itself shows nothing either.
+ * MEASURED 2026-12-01 with this recipe: on git 2.54.0 the marker ran 0 times with the variable unset and once with it
+ * set to 0; under a stand-in modelled on 2.45.0 (the variable defaults to 0 when unset) it ran once with the variable
+ * unset. Returns the answer, or why the probe shows nothing; names no path.
  */
 function probeUploadPack(operator: OperatorGit): boolean | string {
   const root = mkdtempSync(join(tmpdir(), "harvey-lazy-fetch-probe-"));
@@ -262,19 +266,21 @@ function probeUploadPack(operator: OperatorGit): boolean | string {
     for (const [key, value] of [["core.repositoryformatversion", "1"], ["extensions.partialClone", "origin"], ["remote.origin.promisor", "true"], ["remote.origin.url", root], ["protocol.file.allow", "always"]] as const) {
       run(["-C", source, "config", key, value], env);
     }
-    const marked = (lazyFetch: "0" | "1"): number | undefined => {
+    const marked = (lazyFetch: "0" | "unset"): number | undefined => {
       const marker = join(root, `marker-${lazyFetch}`);
       writeFileSync(marker, "");
       run(["-C", source, "config", "remote.origin.uploadpack", `echo ran >> ${shellQuoted(marker)}; false`], env);
+      const unset = cloneEnv(operator);
+      delete unset.GIT_NO_LAZY_FETCH;
       try {
-        run(cloneArgv(join(source, ".git"), join(root, `clone-${lazyFetch}`), ["--no-hardlinks", "--no-checkout"]), { ...cloneEnv(operator), GIT_NO_LAZY_FETCH: lazyFetch }, { timeout: 60_000 });
+        run(cloneArgv(join(source, ".git"), join(root, `clone-${lazyFetch}`), ["--no-hardlinks", "--no-checkout"]), lazyFetch === "unset" ? unset : { ...unset, GIT_NO_LAZY_FETCH: lazyFetch }, { timeout: 60_000 });
       } catch (error) {
         // An upload-pack with the fix may fail the clone; a clone killed or never started shows nothing.
         if (typeof (error as { status?: unknown }).status !== "number") return undefined;
       }
       return readFileSync(marker, "utf8").split("\n").filter(Boolean).length;
     };
-    const ran = marked("1");
+    const ran = marked("unset");
     const control = marked("0");
     if (ran === undefined || control === undefined) return "the probe's clone did not finish";
     if (control === 0) return "the probe's own lazy fetch did not run with GIT_NO_LAZY_FETCH=0, so it shows nothing about this git";

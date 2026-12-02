@@ -75,8 +75,15 @@ describe("a git refusal is a disclosed scope condition, not an abort (#1663)", (
 // from source and the real TruffleHog 3.97.0: the planted command ran three times. Here a stand-in git reports 2.39.3 and
 // lets upload-pack lazy-fetch; a stand-in TruffleHog clones as the real one does. The scan runs in live-verification mode,
 // the one that starts TruffleHog.
+// 413-R1-1 / 413-S1-1: the 2.45.0 shape honours GIT_NO_LAZY_FETCH but its upload-pack does not default it (that is
+// 2.45.1, builtin/upload-pack.c), so it lazy-fetches only when the caller left the variable unset, as TruffleHog's clone
+// did. The stand-in models it on the real git by defaulting the variable to 0 when unset (the reviewers' r1/git245).
+const LAZY_GITS: Readonly<Record<string, string>> = {
+  "2.39.3": "GIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH",
+  "2.45.0": 'if [ -z "${GIT_NO_LAZY_FETCH+x}" ]; then GIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH; fi',
+};
 describe("TruffleHog's git-history pass on a partial clone, with a git that would lazy-fetch (GitLab #2421)", () => {
-  it("is not started, and the rendered report names the reason with no machine-local path", async () => {
+  it.each(Object.entries(LAZY_GITS))("with git %s: is not started, and the rendered report names the reason with no machine-local path", async (version, lazyFetch) => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-lazy-fetch-")));
     dirs.push(root);
     const marker = join(root, "marker");
@@ -90,7 +97,7 @@ describe("TruffleHog's git-history pass on a partial clone, with a git that woul
       writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
       chmodSync(join(bin, name), 0o755);
     };
-    script("git", `if [ "$1" = version ]; then echo "git version 2.39.3"; exit 0; fi\nGIT_NO_LAZY_FETCH=0; export GIT_NO_LAZY_FETCH\nexec '${realGit}' "$@"`);
+    script("git", `if [ "$1" = version ]; then echo "git version ${version}"; exit 0; fi\n${lazyFetch}\nexec '${realGit}' "$@"`);
     script("trufflehog", `echo "$2" >> '${calls}'\nif [ "$2" = git ]; then git clone -q --no-checkout "$5" "$(mktemp -d)/clone" > /dev/null 2>&1; fi\nexit 0`);
     script("client-ext", `echo ext >> '${marker}'\nexit 1`);
     const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -136,7 +143,7 @@ describe("TruffleHog's git-history pass on a partial clone, with a git that woul
     expect(readFileSync(marker, "utf8")).toBe("");
     expect(readFileSync(calls, "utf8").split("\n").filter(Boolean)).not.toContain("git");
     const row = findings.find((finding) => finding.id === "SEC-TH-GH-00");
-    expect(row?.evidence).toMatch(/partial clone \(its configuration names a promisor remote\), and this git \(2\.39\.3\) lacks the fix for CVE-2024-32465: .*TruffleHog's clone was not started, so git history was not scanned/);
+    expect(row?.evidence).toMatch(new RegExp(`partial clone \\(its configuration names a promisor remote\\), and this git \\(${version.replaceAll(".", "\\.")}\\) lacks the fix for CVE-2024-32465: .*TruffleHog's clone was not started, so git history was not scanned`));
     expect(row?.evidence).not.toContain(root);
     // Not "run trufflehog git directly": on the same git that would run the client's program.
     expect(row?.fix).toMatch(/^Re-run the scan on a machine whose git carries the CVE-2024-32465 fix/);

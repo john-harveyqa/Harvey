@@ -127,8 +127,8 @@ const PROXIES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_
 const SCANNER_GIT_CONFIG: readonly (readonly [string, string])[] = [["safe.bareRepository", "explicit"], ...OVERRIDES];
 
 /**
- * The whole environment of a scanner child: clientChildEnv's, so no HARVEY_* or engagement variable, and the git
- * configuration of rule 3. `network` adds the operator's proxy settings, for a scanner whose own requests verify what it
+ * The whole environment of a scanner child: clientChildEnv's, so no HARVEY_* or engagement variable, GIT_NO_LAZY_FETCH=1
+ * for any git it starts (`git: false` included), and the git configuration of rule 3. `network` adds the operator's proxy settings, for a scanner whose own requests verify what it
  * found (TruffleHog's --only-verified), so a candidate it reports is one a provider answered for, wherever the operator's
  * network sends those requests. `git: false` leaves the git configuration out, for a scanner whose own git must reach a
  * repository over a transport the overrides refuse (TruffleHog's file:// clone; on a git whose upload-pack would lazy-fetch,
@@ -136,6 +136,10 @@ const SCANNER_GIT_CONFIG: readonly (readonly [string, string])[] = [["safe.bareR
  */
 export function scannerChildEnv(options: { network?: boolean; git?: false } = {}): Record<string, string> {
   const env = clientChildEnv(process.env, options.network ? Object.fromEntries(PROXIES.map((name) => [name, process.env[name]])) : {});
+  // 413-R1-1: a git that honours this variable but whose upload-pack does not default it (2.45.0) would otherwise
+  // lazy-fetch through a partial clone's promisor remote in TruffleHog's clone; src/client-git.ts's probe is the check,
+  // this is the second wall.
+  env.GIT_NO_LAZY_FETCH = "1";
   if (options.git === false) return env;
   SCANNER_GIT_CONFIG.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;
