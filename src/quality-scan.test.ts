@@ -1210,6 +1210,23 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(alone.some((finding) => finding.evidence.includes(`export const k0 = "${MARKER}0";`))).toBe(true);
         });
 
+      // 412-R1-2: the list of skipped credential-named files reads a path as the clone's own path rule does (#2434), so a long
+      // `src/tokenizer.ts` is no credential file there either, and a `src/tokenstore.ts` of the same size still is.
+      it.each<[string, string, boolean]>([
+        ["src/tokenizer.ts", "prints", true],
+        ["compiler/passes/table.ts", "prints", true],
+        ["src/tokenstore.ts", "hides", false],
+      ])("%s, 1,100 lines and skipped: the values two ordinary copies share %s", (skippedPath, _verb, printed) => {
+        const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\nexport const lead = 1;\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+        const { report, runs } = bothOrders([[skippedPath, `${keys}\n${BULK["over 1,000 lines"]}`], ...ordinary]);
+        expect(report.duplicates.some((dup) => names(dup).includes(skippedPath))).toBe(false);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER) && dup.lines >= 10)).toBe(true);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(MARKER))).toBe(printed);
+        }
+      });
+
       // A file over Harvey's own read limit holds values nobody knows, so the quotes of its format lose their literals.
       it("hides every literal of the clone when the credential-named file is too large to read", () => {
         const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
@@ -1481,6 +1498,30 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       ["name in the first copy, indentation differs (M1r)", WIDE, "password", NARROW, "value"],
     ])("hides the later value: %s", (_what, indentA, nameA, indentB, nameB) => {
       const { clones, text } = evidenceOf(java(indentA, nameA), java(indentB, nameB));
+      expect(clones).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(LATER);
+    });
+
+    // 412-S1-3 (real jscpd, MEASURED by the review): jscpd matches Java text blocks whatever their whitespace, so the walk
+    // must not stop at a block that differs in relative indentation, inner spaces or line breaks.
+    const inner = (text: string, id: string): string =>
+      `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${text}\n        """,\n        "${LATER}", 1, 2, 3, "q", "r", "s",\n        4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
+    it.each<[string, string, string]>([
+      ["relative indentation (M2)", "        alpha\n          beta", "        alpha\n            beta"],
+      ["inner spaces (M3)", "        alpha beta", "        alpha    beta"],
+      ["a line break (M4)", "        alpha beta", "        alpha\n        beta"],
+    ])("hides the later value when the text blocks differ in %s", (_what, one, other) => {
+      const { clones, text } = evidenceOf(inner(one, "value"), inner(other, "password"));
+      expect(clones).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(LATER);
+    });
+
+    // S2: the copy starts at a differently indented block, and a second block differs in relative indentation. Main withheld
+    // the quote; the first draft of #2457 printed the later value.
+    const startAtBlock = (indent: string, id: string, op: string, second: string): string =>
+      `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n    """\n${second}\n    """, "${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
+    it("hides the later value when the copy starts at an indented block and a second block differs in relative indentation (S2)", () => {
+      const { clones, text } = evidenceOf(startAtBlock(WIDE, "value", "+", "      one\n        two"), startAtBlock(NARROW, "password", "-", "      one\n          two"));
       expect(clones).toBeGreaterThanOrEqual(1);
       expect(text).not.toContain(LATER);
     });

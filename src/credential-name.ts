@@ -36,17 +36,21 @@ export function credentialName(text: string): boolean {
   return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PREFIX.test(seg));
 }
 
-// A path names a credential as a name in the code does, less what is ordinary in paths: `passes` (compiler passes), a
-// part that only starts with `token` (`tokenizer`), and `token` before a rate-limiter word (`token-bucket`). `token`
-// and `tokens` otherwise count wherever they stand (`tokens.ts`, `api-token.ts`, `token-create-dialog.tsx`), because
-// a design-token file is far rarer than an API-token one. GitLab #2434.
+// A path names a credential as a name in the code does, less the words that are ordinary in paths and that #2434 names:
+// `passes` (compiler passes), tokenize, tokenizer(s), tokenized and tokenizing (and the s spelling), and a `token` part
+// that runs into `bucket` or `limiter` (`token-bucket`, `tokenbucket`), the second word taken inside one path part only.
+// Every other `token` part counts, run together or not (`tokens.ts`, `tokenstore.go`, `tokenization/vault.ts`). GitLab #2434.
+const CREDENTIAL_PATH_PREFIX = /^(?:secret|token(?!(?:iz|is)(?:e|ers?|ed|ing)$|bucket|limiter)|pwd|auth(?!or|ent))/;
 const TOKEN_LIMITER_WORDS = new Set(["bucket", "limiter"]);
-const CREDENTIAL_PATH_PREFIX = /^(?:secret|pwd|auth(?!or|ent))/;
 export function credentialPathName(path: string): boolean {
-  const segments = path.split(/[\\/.]/).flatMap(segmentsOf);
-  return segments.some((seg, j) => {
-    if (seg === "token" || seg === "tokens") return !TOKEN_LIMITER_WORDS.has(segments[j + 1] ?? "");
-    if (seg === "passes") return false;
-    return CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PATH_PREFIX.test(seg);
+  const flat: string[] = [];
+  return path.split(/[\\/]/).map(segmentsOf).some((segments) => {
+    const from = flat.length;
+    flat.push(...segments);
+    return segments.some((seg, k) => {
+      if (seg === "token" || seg === "tokens") return !TOKEN_LIMITER_WORDS.has(segments[k + 1] ?? "");
+      if (seg === "passes") return false;
+      return CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(flat[from + k - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PATH_PREFIX.test(seg);
+    });
   });
 }

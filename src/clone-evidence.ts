@@ -1376,7 +1376,7 @@ function locateFirst(file: FileReading, ref: CloneFileRef, fragment: string): nu
 // A copy's tokens, seven numbers each: its kind with the flag below, a hash of its lower-cased text (a string by its decoded
 // value, see literalHashes), where it starts and ends in the copy, for a string, number or comment the number of its
 // token (TokenIds), -1 for any other token, a second hash (a string by its text as written, delimiters off) and a third
-// (a string read as a Java text block). Line ends are left out. Numbers, not strings, so no copy keeps its file's text alive.
+// (a string with its whitespace removed, as jscpd compares a Java text block). Line ends are left out. Numbers, not strings, so no copy keeps its file's text alive.
 const KIND = 15, LITERAL_PARTIAL = 32, STRIDE = 7;
 
 /**
@@ -1405,10 +1405,10 @@ function disjointSets(size: number): { find: (id: number) => number; unite: (a: 
  * one or three quote marks (Kotlin, Java and Python `"""`), a backtick (Go, JavaScript), and the C++ raw form `R"d(...)d"`.
  * `raw` is the text between the delimiters as written. `decoded` is the body as the language reads it, with nothing
  * taken off its start: escapes decoded except in a raw form (an `r` or `R` prefix, or `#` marks), a C# verbatim string's
- * doubled quote read as one. `block` differs from `decoded` only for a `"""` body that starts with a line break: it is
- * read as a Java text block (that break and the common leading indentation removed, then escapes decoded). Python keeps
- * that break and decodes escapes, so `decoded` is its value; a Kotlin `"""` string is raw, so `raw` is its value; `block`
- * is Java's.
+ * doubled quote read as one. `block` is `decoded` with every whitespace character removed (withoutWhitespace), which is how
+ * jscpd compares a Java text block; the forms read as written (a raw or `@` prefix, `#` marks) keep their one value.
+ * Python keeps a `"""` body's line breaks and decodes escapes, so `decoded` is its value; a Kotlin `"""` string is raw,
+ * so `raw` is its value.
  */
 function stringBodies(text: string): { raw: string; decoded: string; block: string } | undefined {
   const open = /^([A-Za-z0-9@$]{0,3})(#*)("""|'''|"|'|`)/.exec(text);
@@ -1421,46 +1421,28 @@ function stringBodies(text: string): { raw: string; decoded: string; block: stri
   if (prefix.includes("@")) { const value = raw.replaceAll('""', '"'); return { raw, decoded: value, block: value }; }
   if (/[rR]/.test(prefix) || marks !== "") return { raw, decoded: raw, block: raw };
   const decoded = decodeEscapes(raw);
-  return { raw, decoded, block: quote === '"""' ? decodeEscapes(textBlock(raw)) : decoded };
-}
-
-/** A Java text block's content: its first line break and the indentation its lines share removed, and trailing blanks off each line. */
-function textBlock(raw: string): string {
-  const start = /^[ \t]*\r?\n/.exec(raw);
-  if (start === null) return raw;
-  const lines = raw.slice(start[0].length).split(/\r?\n/);
-  // The lines that count for the indentation are the ones with text and the last one, which holds the closing delimiter.
-  // A loop, not Math.min(...lines): a spread of this many arguments throws past about 125,000 lines.
-  let indent = Infinity;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim() === "" && i < lines.length - 1) continue;
-    indent = Math.min(indent, /^[ \t]*/.exec(line)![0].length);
-  }
-  return lines.map((line) => withoutTrailingBlanks(line.slice(Number.isFinite(indent) ? indent : 0))).join("\n");
+  return { raw, decoded, block: withoutWhitespace(decoded) };
 }
 
 /**
- * The line without its trailing spaces and tabs, by a loop from the end. Not `.replace(/[ \t]+$/, "")`: that tries every
- * start of a long run of blanks that text follows, and the work grows with the square of the run (MEASURED in bare node:
- * 10k, 20k and 40k blanks took 461, 1,439 and 6,679 ms).
+ * A `"""` or other string's value with no whitespace at all, which is how jscpd compares a Java text block: two copies
+ * that differ in common or relative indentation, inner spaces or line breaks are one literal (GitLab #2457, 412-S1-3,
+ * MEASURED through real jscpd). Every string gets it, so a text block still matches the single-line string a copy holds
+ * of the same value. Two values that differ only in whitespace join as one, which can only hide more.
  */
-function withoutTrailingBlanks(line: string): string {
-  let end = line.length;
-  while (end > 0 && (line.charCodeAt(end - 1) === 32 || line.charCodeAt(end - 1) === 9)) end--;
-  return line.slice(0, end);
+function withoutWhitespace(decoded: string): string {
+  return decoded.replace(/\s+/g, "");
 }
 
 /**
  * A literal's three hashes, of its lower-cased text, which a copy and a skipped file match on any one of. A string is
  * hashed by its decoded value (without its quote marks or prefix, its escapes read as the language reads them: `\n`,
  * `\/`, `\u0041`, `\x41`), which is what JSON.parse gives for a JSON string; by its text as written between its
- * delimiters; and as a Java text block (stringBodies), which differs from the first only for a `"""` body that starts
- * with a line break. What that covers: quote marks and prefixes, escapes, Go and Kotlin raw strings, Rust `r#"..."#`,
+ * delimiters; and with its whitespace removed (stringBodies), the way jscpd compares a Java text block. What that covers: quote marks and prefixes, escapes, Go and Kotlin raw strings, Rust `r#"..."#`,
  * C++ `R"d(...)d"`, a C# verbatim string with a doubled quote, a Java text block (an escaped line break included), a
  * Python `"""` string. What it does not read: a C# raw string over several lines (`"""` with its own indentation rule), a
  * Rust string with a line continuation. Those, and an interpolated C# `$"..."`, still get all three hashes, but each is
- * computed by the rules above (a C# `"""` body that starts with a line break gets the Java text block reading, which is not
+ * computed by the rules above (a C# `"""` body gets the whitespace-blind reading, which is not
  * C#'s), so they match only a copy that gives one of the same three. Anything that is not a quoted string is hashed by its
  * text, three times.
  */
@@ -1531,7 +1513,7 @@ function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, 
   while (i < first.length && j < second.length) {
     meter.steps++;
     const a = first[i]! & KIND, b = second[j]! & KIND;
-    // A Java text block indented differently in two copies has the same decoded value but another token text (slot 6).
+    // Two Java text blocks jscpd matched may differ in whitespace, so their decoded hashes differ and their slot-6 hashes agree.
     if (a !== b || (first[i + 1] !== second[j + 1] && first[i + 6] !== second[j + 6])) {
       // A comment is the one token two copies may differ in: jscpd's `weak` mode leaves comments out of the comparison.
       if (a === COMMENT) { i += STRIDE; continue; }
@@ -1853,7 +1835,7 @@ function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: n
 // names a credential has every string, number and comment hidden (quoteClones). GitLab #2446 takes a second: a
 // credential-named file that jscpd was asked to consider and did not compare (over its 1,000 lines or 100 kB) hides a
 // clone that copies one of its literals, in any language that reads the copy; a string matches by its decoded value and
-// by its text as written between its delimiters, and (for a """ body that starts with a line break) as a Java text block,
+// by its text as written between its delimiters, and with its whitespace removed (how jscpd compares a Java text block),
 // and a copy matches on any one of its readings (literalHashes says what each covers: quote marks, escapes, Go and Kotlin
 // raw strings, Rust r#"..."#, C++ R"(...)", a C# verbatim doubled quote, a Java text block, a Python """ string). NOT
 // read as a value, so matching only a copy spelled the same: a C# raw string over several lines (follow-up GitLab
