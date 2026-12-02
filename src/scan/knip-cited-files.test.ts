@@ -1,9 +1,9 @@
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { statSafe } from "../fs-walk.js";
-import { boundedTextCache, fileIdentityKey, normalizeKnipReportPaths } from "./knip-cited-files.js";
+import { boundedTextCache, createCitedFileReader, normalizeKnipReportPaths } from "./knip-cited-files.js";
 
 // 414-R4-2, 414-S4-1: what is read and held is counted per file, not per spelling of its name. The measure is work (loads
 // and characters held), not time.
@@ -35,17 +35,15 @@ describe("boundedTextCache, keyed by file identity", () => {
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
-  // What execKnip does for each cited name: stat it, key the text by device and inode, read only on a miss.
+  // The function both CLI sites call: stat, key by device and inode, read only on a miss.
   const reader = (totalLimit: number) => {
-    const cache = boundedTextCache(totalLimit);
+    const cache = createCitedFileReader(totalLimit);
     const read: string[] = [];
-    const text = (path: string): string | undefined => {
-      const info = statSafe(path)!;
-      return cache.get(fileIdentityKey(info), () => {
-        read.push(path);
-        return readFileSync(path, "utf8");
-      });
-    };
+    const text = (path: string): string | undefined =>
+      cache.read(path, 64 * 1024 * 1024, (loaded) => {
+        read.push(loaded);
+        return readFileSync(loaded, "utf8");
+      })?.text;
     return { text, read, cache };
   };
 
@@ -97,6 +95,40 @@ describe("boundedTextCache, keyed by file identity", () => {
     expect([get("a"), get("b"), get("c"), get("d")]).toEqual(["xxxx", "xxxx", undefined, undefined]);
     expect(get("c")).toBeUndefined();
     expect(loads).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("gives two names of one file the same identity, and two files different ones", () => {
+    const dir = temp();
+    writeFileSync(join(dir, "a.yml"), "a\n");
+    writeFileSync(join(dir, "b.yml"), "b\n");
+    symlinkSync(join(dir, "a.yml"), join(dir, "a-link"));
+    const cited = createCitedFileReader(1024);
+    const read = (name: string) => cited.read(join(dir, name), 1024, (path) => readFileSync(path, "utf8"));
+    expect(read("a-link")?.identity).toBe(read("a.yml")?.identity);
+    expect(read("b.yml")?.identity).not.toBe(read("a.yml")?.identity);
+  });
+
+  it("reads nothing for a directory, a missing file or a file over the size limit", () => {
+    const dir = temp();
+    mkdirSync(join(dir, "d"));
+    writeFileSync(join(dir, "big.yml"), "x".repeat(11));
+    const cited = createCitedFileReader(1024);
+    let loads = 0;
+    const read = (name: string) => cited.read(join(dir, name), 10, () => {
+      loads += 1;
+      return "x";
+    });
+    expect([read("d"), read("missing.yml"), read("big.yml")]).toEqual([undefined, undefined, undefined]);
+    expect(loads).toBe(0);
+  });
+
+  // 414-R6-1: the identity logic lives in createCitedFileReader and nowhere else, so these tests run the lines the CLI
+  // runs; what remains to hold is that both CLI sites go through it and neither keys a cache by path again.
+  it("is the only way src/cli/quality-scan.ts keys a cited file's text", () => {
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "cli", "quality-scan.ts"), "utf8");
+    expect(source.match(/createCitedFileReader\(KNIP_SEARCH_LIMIT\)/g)).toHaveLength(2);
+    expect(source.match(/\b(?:texts|cited)\.read\(/g)).toHaveLength(2);
+    expect(source).not.toMatch(/boundedTextCache|fileIdentityKey/);
   });
 
   it("does not load again a file that could not be read", () => {

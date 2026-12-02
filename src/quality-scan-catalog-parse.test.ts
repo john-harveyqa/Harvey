@@ -10,7 +10,7 @@ vi.mock("yaml", async (importOriginal) => {
 });
 const parseSpy = vi.mocked(parse);
 
-const run = (report: KnipReport, files: Record<string, string>): string[] => {
+const run = (report: KnipReport, files: Record<string, string | { identity: string; text: string }>): string[] => {
   parseSpy.mockClear();
   return knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map(Object.entries(files)))
     .filter((f) => f.title.includes("catalog")).map((f) => f.title);
@@ -42,12 +42,38 @@ describe("the YAML a catalog row is placed by", () => {
   // 414-S3-1: a file system that ignores case or Unicode form, and a link inside the target, give one file many names
   // that no rewriting of the written path can join. The CLI reads such a file once (keyed by device and inode) and
   // hands every name the same text, so the parse is keyed by the text.
-  it("parses one text once when four case variants of a path and a link to it all carry it", () => {
+  // The parse cache is keyed by the file's identity, which the CLI computes with the read; the key is not the text, whose
+  // hash V8 takes from the length alone past 16,383 characters (414-R6-3).
+  it("parses one file once when four case variants of a path and a link to it all carry its identity", () => {
     const text = "catalog:\n  a: 1\n";
     const names = ["abcdef/.yarnrc.yml", "ABCdef/.yarnrc.yml", "abcDEF/.yarnrc.yml", "ABCDEF/.yarnrc.yml", "s1/.yarnrc.yml"];
     const report: KnipReport = { files: [], issues: names.map((name) => issueCiting(name, ["a"])) };
-    expect(run(report, Object.fromEntries(names.map((name) => [name, text])))).toHaveLength(5);
+    expect(run(report, Object.fromEntries(names.map((name) => [name, { identity: "16777230:4242", text }])))).toHaveLength(5);
     expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("parses two files of identical text twice, because the key is the file and not the text", () => {
+    const text = "catalog:\n  a: 1\n";
+    const files = { "pnpm-workspace.yaml": { identity: "1:10", text }, "sub/pnpm-workspace.yaml": { identity: "1:11", text } };
+    const report: KnipReport = { files: [], issues: Object.keys(files).map((name) => issueCiting(name, ["a"])) };
+    run(report, files);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  // 414-R6-2: a library warning per unknown tag went to stderr, unredacted and unbounded.
+  it("writes nothing to stderr for a text full of unknown tags", () => {
+    const warned = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+    const written = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const text = `catalog:\n  a: 1\n${Array.from({ length: 500 }, (_, i) => `t${i}: !unknown${i} v\n`).join("")}`;
+      run({ files: [], issues: [issueCiting("pnpm-workspace.yaml", ["a"])] }, { "pnpm-workspace.yaml": text });
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(warned).not.toHaveBeenCalled();
+      expect(written).not.toHaveBeenCalled();
+    } finally {
+      warned.mockRestore();
+      written.mockRestore();
+    }
   });
 
   // 414-S3-1: the parse has its own total budget, whatever the names, links or number of distinct files.
@@ -92,7 +118,7 @@ describe("the YAML a catalog row is placed by", () => {
   it("parses with the quadratic duplicate-key check and the line-position work switched off", () => {
     const text = "catalog:\n  a: 1\n";
     run({ files: [], issues: [issueCiting("pnpm-workspace.yaml", ["a"])] }, { "pnpm-workspace.yaml": text });
-    expect(parseSpy).toHaveBeenCalledWith(text, { uniqueKeys: false, prettyErrors: false });
+    expect(parseSpy).toHaveBeenCalledWith(text, { uniqueKeys: false, prettyErrors: false, logLevel: "error" });
   });
 
   it("places a catalog of 150,000 keys in a text under the size cap, and four forged issues citing it cost one parse", () => {

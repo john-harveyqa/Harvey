@@ -170,8 +170,10 @@ function yamlHoldsCatalog(text: string | undefined): boolean | undefined {
     // uniqueKeys: false drops the check that compares each key with every earlier one, which is quadratic
     // in the number of keys (MEASURED, yaml 2.9.1: 20,000 keys took 9.3 s with it and 0.23 s without); a
     // repeated key does not change whether a section is present. prettyErrors: false skips the
-    // line-position work on a failure. The default alias limit stays.
-    doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false });
+    // line-position work on a failure. logLevel "error" keeps the library from writing a warning to stderr for each
+    // unknown tag in the client's file (MEASURED: one 2 MiB file wrote 169,864 lines, 11.8 MB, which overran the
+    // process runner's 1 MiB output limit); an error still throws. The default alias limit stays.
+    doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false, logLevel: "error" });
   } catch {
     return undefined;
   }
@@ -929,7 +931,9 @@ export function knipToFindings(
   unresolvedUnlistedImportPaths: Set<string> = new Set(),
   // The text of each catalog-citing YAML file, keyed by the path knip cited, so a lineless entry
   // can be placed in that file or in package.json (see catalogHome).
-  catalogFileText: ReadonlyMap<string, string> = new Map(),
+  // Each text comes with its file identity (device and inode), which keys the parse cache; a bare string is keyed by
+  // its cited path.
+  catalogFileText: ReadonlyMap<string, string | { identity: string; text: string }> = new Map(),
 ): Finding[] {
   const findings: Finding[] = [];
   let n = 0;
@@ -1223,19 +1227,22 @@ export function knipToFindings(
     // per entry, not from the file knip cites (see catalogHome).
     if (issue.catalog?.length) {
       const groups = new Map<string, { source: ReturnType<typeof catalogSource>; names: string[] }>();
-      // A text is parsed at most once in this call, however many issues, entries and file names it comes
-      // with (the cache is keyed by the text itself), and the texts parsed in all stay within
-      // CATALOG_PARSE_BUDGET characters: a text past it is not parsed and its rows name no manager.
+      // A file is parsed at most once in this call, however many issues, entries and file names it comes
+      // with (the cache is keyed by the file's identity, not by its text, whose hash V8 computes from the
+      // length alone past 16,383 characters), and the texts parsed in all stay within CATALOG_PARSE_BUDGET
+      // characters: a file past it is not parsed and its rows name no manager.
       let yamlHolds: boolean | undefined;
       const key = catalogFileKey(issue.file);
-      const text = issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(key) ? catalogFileText.get(key) : undefined;
-      if (text !== undefined) {
-        if (!parsedCatalogs.has(text)) {
+      const held = issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(key) ? catalogFileText.get(key) : undefined;
+      if (held !== undefined) {
+        const text = typeof held === "string" ? held : held.text;
+        const identity = typeof held === "string" ? `path:${key}` : held.identity;
+        if (!parsedCatalogs.has(identity)) {
           const withinBudget = parsedChars + text.length <= CATALOG_PARSE_BUDGET;
           if (withinBudget) parsedChars += text.length;
-          parsedCatalogs.set(text, withinBudget ? yamlHoldsCatalog(text) : undefined);
+          parsedCatalogs.set(identity, withinBudget ? yamlHoldsCatalog(text) : undefined);
         }
-        yamlHolds = parsedCatalogs.get(text);
+        yamlHolds = parsedCatalogs.get(identity);
       }
       for (const entry of issue.catalog) {
         const source = catalogSource(catalogHome(issue.file, entry, yamlHolds), issue.file);

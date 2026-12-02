@@ -4,6 +4,7 @@
 // spelling (414-R4-2, 414-S4-1). The paths are rewritten to one written form, and the texts are keyed by file identity.
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { statSafe } from "../fs-walk.js";
 
 /**
  * Rewrites every path of `report` that resolves inside `runDir` to its one canonical spelling: relative to `runDir`,
@@ -26,6 +27,39 @@ export function normalizeKnipReportPaths(report: { files: string[]; issues: Arra
  */
 export function fileIdentityKey(info: { dev: number | bigint; ino: number | bigint }): string {
   return `${info.dev}:${info.ino}`;
+}
+
+/** A cited file's identity (see fileIdentityKey) and its text, which is undefined when it was not kept or could not be read. */
+export interface CitedFile {
+  identity: string;
+  text: string | undefined;
+}
+
+/**
+ * The one place a cited file is statted, keyed by identity and read (414-R6-1): both CLI sites call it, so a test of it
+ * runs the lines production runs. `path` must be a resolved path. A path that is not a regular file, or is larger than
+ * `sizeLimit`, gives undefined without a read. Otherwise the text is loaded by `load(path)` only the first time this
+ * reader meets the file's identity, and no more than `totalLimit` characters are held in all.
+ */
+export function createCitedFileReader(totalLimit: number): {
+  read: (path: string, sizeLimit: number, load: (path: string) => string | undefined) => CitedFile | undefined;
+  loads: () => number;
+} {
+  const cache = boundedTextCache(totalLimit);
+  return {
+    read(path, sizeLimit, load) {
+      let info: ReturnType<typeof statSafe>;
+      try {
+        info = statSafe(path);
+      } catch {
+        return undefined;
+      }
+      if (!info?.isFile() || info.size > sizeLimit) return undefined;
+      const identity = fileIdentityKey(info);
+      return { identity, text: cache.get(identity, () => load(path)) };
+    },
+    loads: cache.loads,
+  };
 }
 
 /**
