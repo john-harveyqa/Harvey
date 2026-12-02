@@ -2026,16 +2026,16 @@ describe("redactConfiguredSecretsKeepingNames (GitLab #2416)", () => {
   // 411-R2-1: a name past NAME_LIMIT is hidden unsearched, so a long run of dots after the held word is never trimmed.
   // Quadratic trimming took 22 s at 80k dots; the bound is far above the linear cost and far below that growth.
   describe("the name walk does not trim a name past NAME_LIMIT (411-R2-1)", () => {
-    const text = `see postgres${".".repeat(200_000)}x here`;
+    const text = `see postgres${".".repeat(80_000)}x here`;
     it.each([
       ["redactConfiguredSecretsKeepingNames", () => redactConfiguredSecretsKeepingNames(text, ["postgres"], () => true)],
       ["redactSecretsKeepingNames", () => redactSecretsKeepingNames(text, ["postgres"], () => true)],
     ])("%s finishes within a generous bound and hides the word", (_name, run) => {
       const started = Date.now();
       const out = run();
-      expect(Date.now() - started).toBeLessThan(15_000);
+      expect(Date.now() - started).toBeLessThan(5_000);
       expect(out.startsWith("see [REDACTED]")).toBe(true);
-    }, 120_000);
+    });
   });
 
   it("equals redactConfiguredSecrets when no held value is ordinary", () => {
