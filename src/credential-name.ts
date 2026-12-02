@@ -37,10 +37,13 @@ export function credentialName(text: string): boolean {
 }
 
 // A path names a credential as a name in the code does, less the words that are ordinary in paths and that #2434 names:
-// `passes` (compiler passes), tokenize, tokenizer(s), tokenized and tokenizing (and the s spelling), and a `token` part
-// that runs into `bucket` or `limiter` (`token-bucket`, `tokenbucket`), the second word taken inside one path part only.
-// Every other `token` part counts, run together or not (`tokens.ts`, `tokenstore.go`, `tokenization/vault.ts`). GitLab #2434.
-const CREDENTIAL_PATH_PREFIX = /^(?:secret|token(?!(?:iz|is)(?:e|ers?|ed|ing)$|bucket|limiter)|pwd|auth(?!or|ent))/;
+// a path part that STARTS with `passes` (compiler passes), tokenize, tokenizer(s), tokenized or tokenizing (and the `s`
+// spelling), or `token` run into `bucket` or `limiter` (`token-bucket`, `tokenbucket`), the second word taken inside
+// that one part. A credential word before them (`api-token-bucket.ts`, `refresh-token-limiter.ts`) keeps the part
+// credential-named, and so does every other `token` part, run together or not (`tokens.ts`, `tokenstore.go`,
+// `tokenization/vault.ts`). GitLab #2434.
+const CREDENTIAL_PATH_PREFIX = /^(?:secret|token|pwd|auth(?!or|ent))/;
+const ORDINARY_TOKEN_START = /^token(?:(?:iz|is)(?:e|ers?|ed|ing)$|bucket|limiter)/;
 const TOKEN_LIMITER_WORDS = new Set(["bucket", "limiter"]);
 export function credentialPathName(path: string): boolean {
   const flat: string[] = [];
@@ -48,8 +51,7 @@ export function credentialPathName(path: string): boolean {
     const from = flat.length;
     flat.push(...segments);
     return segments.some((seg, k) => {
-      if (seg === "token" || seg === "tokens") return !TOKEN_LIMITER_WORDS.has(segments[k + 1] ?? "");
-      if (seg === "passes") return false;
+      if (k === 0 && (seg === "passes" || ORDINARY_TOKEN_START.test(seg) || (seg === "token" && TOKEN_LIMITER_WORDS.has(segments[1] ?? "")))) return false;
       return CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(flat[from + k - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PATH_PREFIX.test(seg);
     });
   });

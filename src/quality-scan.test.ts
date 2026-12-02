@@ -1356,6 +1356,11 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         ["a C++ raw string", "cpp", plainValue, `R"(${plainValue})"`],
         ["a C++ u8R raw string", "cpp", plainValue, `u8R"(${plainValue})"`],
         ["a Java text block", "java", plainValue, `"""\n        ${plainValue}"""`],
+        // 412-R2-1: a value with a line break or a space, whose JSON twin holds it as written.
+        ["a Java text block that holds a line break", "java", `${plainValue}\nAlpha beta\n`, `"""\n        ${plainValue}\n        Alpha beta\n        """`],
+        ["a Java text block that holds a space", "java", `${plainValue} Alpha beta`, `"""\n        ${plainValue} Alpha beta"""`],
+        ["a Kotlin trimIndent string that holds a line break", "kt", `${plainValue}\nAlpha beta\n`, `"""\n        ${plainValue}\n        Alpha beta\n        """.trimIndent()`],
+        ["a Python indented triple-quoted string that holds a line break", "py", `\n${plainValue}\nAlpha beta\n`, `"""\n${plainValue}\n    Alpha beta\n    """`],
         ["a Python triple-quoted string that starts with a line break and holds an escape", "py", `\n${plainValue}\tz`, `"""\n${plainValue}\\tz"""`],
       ])("hides the values two ordinary copies share when a skipped JSON file holds %s's value", (_what, ext, value, literal) => {
         const json = JSON.stringify({ p: value, pad: "x".repeat(110_000) });
@@ -1485,7 +1490,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     const rows = (n: number, f: (i: number) => string): string => Array.from({ length: n }, (_, i) => f(i)).join("\n");
     const java = (indent: string, id: string): string =>
       `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${indent}alpha beta\n${indent}""",\n        "${LATER}", 1, 2, 3, "q", "r", "s",\n        4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
-    const evidenceOf = (first: string, second: string): { clones: number; text: string } => scannedAt([["A.java", first], ["B.java", second]], (report, target) => {
+    const evidenceOf = (first: string, second: string, config?: string): { clones: number; text: string } => scannedAt([["A.java", first], ["B.java", second], ...(config === undefined ? [] : [[".jscpd.json", config] as [string, string]])], (report, target) => {
       const clones = clonesOf(jscpdToFindings(report, cloneSourceIn(target)));
       return { clones: clones.length, text: clones.map((clone) => clone.evidence).join("\n") };
     });
@@ -1522,6 +1527,18 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n    """\n${second}\n    """, "${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
     it("hides the later value when the copy starts at an indented block and a second block differs in relative indentation (S2)", () => {
       const { clones, text } = evidenceOf(startAtBlock(WIDE, "value", "+", "      one\n        two"), startAtBlock(NARROW, "password", "-", "      one\n          two"));
+      expect(clones).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(LATER);
+    });
+
+    // 412-S1-3, round 2: a client's .jscpd.json may set "mode": "weak", where jscpd leaves a comment inside a Java text block out
+    // of the comparison and Harvey reads it as part of the string. The walk then stops on a pair it finds unequal, and every
+    // literal after that point is hidden. W3 (the first block indented the same) printed at main too and is not asserted.
+    it.each<[string, string, string]>([
+      ["W1: a block comment inside the second block", "      select /* idx_a */ id from t", "      select /* idx_b */ id from t"],
+      ["W2: a line comment inside the second block", "      select id from t // by a", "      select id from t // by b"],
+    ])("hides the later value under a client's weak mode when the blocks differ in a comment (%s)", (_what, one, other) => {
+      const { clones, text } = evidenceOf(startAtBlock(WIDE, "value", "+", one), startAtBlock(NARROW, "password", "-", other), '{"mode":"weak"}');
       expect(clones).toBeGreaterThanOrEqual(1);
       expect(text).not.toContain(LATER);
     });

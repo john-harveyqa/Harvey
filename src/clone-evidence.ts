@@ -1506,9 +1506,11 @@ function copyTokens(file: FileReading, from: number, to: number, limit: number, 
 
 /**
  * Says of two copies of one clone that their literals are the same ones, as far as the copies agree from their starts,
- * and answers how many tokens agreed. `first` is the quoted copy's tokens, `second` the other copy's from its start.
+ * and answers how many tokens agreed, and where in `first` the walk stopped on two strings that are not the same
+ * (`stoppedAt`, -1 when it ran to the end of either copy or stopped on any other pair). `first` is the quoted copy's tokens, `second` the other
+ * copy's from its start.
  */
-function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, b: number) => void, meter: { steps: number }): number {
+function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, b: number) => void, meter: { steps: number }): { agreed: number; stoppedAt: number } {
   let i = 0, j = 0, agreed = 0;
   while (i < first.length && j < second.length) {
     meter.steps++;
@@ -1518,14 +1520,15 @@ function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, 
       // A comment is the one token two copies may differ in: jscpd's `weak` mode leaves comments out of the comparison.
       if (a === COMMENT) { i += STRIDE; continue; }
       if (b === COMMENT) { j += STRIDE; continue; }
-      break;
+      // jscpd chains frames, so two copies may part for good on any other pair (see the module); two strings it matched are a reading Harvey lacks.
+      return { agreed, stoppedAt: a === STR && b === STR ? i : -1 };
     }
     if (first[i + 4]! >= 0 && second[j + 4]! >= 0) unite(first[i + 4]!, second[j + 4]!);
     agreed++;
     i += STRIDE;
     j += STRIDE;
   }
-  return agreed;
+  return { agreed, stoppedAt: -1 };
 }
 
 /**
@@ -1710,7 +1713,12 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       let cut = false;
       if (FORMATS[clones[index]!.format]!.lang !== "js") for (let t = 0; t < first.length && !cut; t += STRIDE) cut = (first[t]! & LITERAL_PARTIAL) !== 0;
       // Before either answer: a clone that gets no quote still says which literals of its two files are the same ones.
-      const agreed = sameLiterals(first, second, same.unite, meter);
+      const { agreed, stoppedAt } = sameLiterals(first, second, same.unite, meter);
+      // 412-S1-3: jscpd matched these copies, so two strings that Harvey finds unequal are a difference in how the two read
+      // them (in `weak` mode jscpd leaves a comment inside a Java text block out, and Harvey reads it as part of the
+      // string). Past that point no literal is known to have a twin, so each is hidden: the quote loses text, never the
+      // finding.
+      if (stoppedAt >= 0 && agreed > 0) for (let t = stoppedAt; t < first.length; t += STRIDE) { meter.steps++; if (first[t + 4]! >= 0) ids.named.push(first[t + 4]!); }
       if (cut) quotes[index] = withheld("partial-literal");
       // jscpd matched at least its first frame of tokens from these two starts, so copies that share no token at all
       // were not read here as jscpd read them.
@@ -1804,13 +1812,14 @@ function literalsOfSkippedCredentialFiles(
   return out;
 }
 
-/** Adds the hashes of every string value (decoded, and as written) and number (source text, unsigned) in a JSON text, keys left out; false when it does not parse. */
+/** Adds the hashes of every string value (decoded, with its whitespace removed, and as written) and number (source text, unsigned) in a JSON text, keys left out; false when it does not parse. */
 function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: number }): boolean {
   try {
     JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
       meter.steps++;
       if (typeof value === "string") {
         into.add(hashOf(value.toLowerCase()));
+        into.add(hashOf(withoutWhitespace(value).toLowerCase()));
         if (context?.source !== undefined) into.add(hashOf(context.source.slice(1, -1).toLowerCase()));
       } else if (typeof value === "number" && context?.source !== undefined) {
         // A code literal is a number token after a unary minus, so the sign is no part of the value.
