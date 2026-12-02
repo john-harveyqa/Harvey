@@ -1326,6 +1326,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           case "kt": return `// ${tag}\nfun f${tag}() {\n${rows((i, l) => `    val x${i} = call("${i}", ${l}, ${i})`)}\n}\n`;
           case "cs": return `// ${tag}\nclass C${tag} { void F() {\n${rows((i, l) => `    var x${i} = Call("${i}", ${l}, ${i});`)}\n} }\n`;
           case "java": return `// ${tag}\nclass J${tag} { void f() {\n${rows((i, l) => `    var x${i} = call("${i}", ${l}, ${i});`)}\n} }\n`;
+          case "py": return `# ${tag}\ndef f${tag}():\n${rows((i, l) => `    x${i} = call("${i}", ${l}, ${i})`)}\n`;
           case "rs": return `// ${tag}\nfn f${tag}() {\n${rows((i, l) => `    let x${i} = call("${i}", ${l}, ${i});`)}\n}\n`;
           default: return `// ${tag}\nvoid f${tag}() {\n${rows((i, l) => `    auto x${i} = call("${i}", ${l}, ${i});`)}\n}\n`;
         }
@@ -1338,6 +1339,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         ["a C++ raw string", "cpp", plainValue, `R"(${plainValue})"`],
         ["a C++ u8R raw string", "cpp", plainValue, `u8R"(${plainValue})"`],
         ["a Java text block", "java", plainValue, `"""\n        ${plainValue}"""`],
+        ["a Python triple-quoted string that starts with a line break and holds an escape", "py", `\n${plainValue}\tz`, `"""\n${plainValue}\\tz"""`],
       ])("hides the values two ordinary copies share when a skipped JSON file holds %s's value", (_what, ext, value, literal) => {
         const json = JSON.stringify({ p: value, pad: "x".repeat(110_000) });
         const { report, runs } = bothOrders([["secrets/credentials.json", json], [`a.${ext}`, langBlock(ext, literal, "a")], [`b.${ext}`, langBlock(ext, literal, "b")]]);
@@ -1387,6 +1389,39 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         const without = evidenceWith(false);
         expect(without.some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
         expect(evidenceWith(true)).toEqual(without);
+      });
+
+      // 409-S5-1: a Python `"""` string keeps its leading line break, so a skipped Python file and an escaped copy agree on the value.
+      const pyTriple = (i: number): string => `"""\n${MARKER}${i}\\tX\n"""`;
+      const pySkipped = `${Array.from({ length: 30 }, (_, i) => `k${i} = settings.register(${pyTriple(i)}, timeout=${i}, retries=3)`).join("\n")}\n${Array.from({ length: 1100 }, (_, i) => `f${i} = ${i}`).join("\n")}\n`;
+      it("hides the values two ordinary .ts copies share when a skipped .py file holds a triple-quoted string with a leading break and an escape", () => {
+        const copied = Array.from({ length: 12 }, (_, i) => `export const k${i} = "\\n${MARKER}${i}\\tX\\n";`).join("\n");
+        const { report, runs } = bothOrders([["config/secrets.py", pySkipped], ["lib/a.ts", `// one\n${copied}`], ["lib/b.ts", `// two\nexport const lead = 1;\n${copied}`]]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER))).toBe(true);
+        expect(report.duplicates.some((dup) => names(dup).includes("config/secrets.py"))).toBe(false);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain("that jscpd did not compare, holds a string, number or comment of this copy");
+        }
+        expectNoValue(runs);
+      });
+      it("prints the same Python copies when no skipped file holds the value (the control)", () => {
+        const body = Array.from({ length: 30 }, (_, i) => `k${i} = settings.register(${pyTriple(i)}, timeout=${i}, retries=3)`).join("\n");
+        const { runs } = bothOrders([["lib/a.py", `# one\n${body}`], ["lib/b.py", `# two\nz = 1\n${body}`]]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(MARKER))).toBe(true);
+        }
+      });
+
+      // 409-R5-1: a """ literal that holds 200,000 lines in a skipped credential-named file must not stop the scan (a spread of
+      // that many arguments threw a RangeError).
+      it.each<[string, string, string, string]>([
+        ["Python", "secrets/credentials.py", `TOKEN = """\n${"\n".repeat(200_000)}"""\n`, "py"],
+        ["Java", "config/Secrets.java", `class S { String t = """\n${"\n".repeat(200_000)}"""; }\n`, "java"],
+      ])("finishes the scan when a skipped %s file holds a triple-quoted literal of 200,000 lines", (_what, path, text, ext) => {
+        const { runs } = bothOrders([[path, text], [`a.${ext}`, langBlock(ext, `"${plainValue}"`, "a")], [`b.${ext}`, langBlock(ext, `"${plainValue}"`, "b")]]);
+        for (const findings of runs) expect(clonesOf(findings).some((clone) => clone.evidence.includes("Qm7vRt9xK"))).toBe(true);
       });
 
       it("hides the values two ordinary .ts copies share when a skipped JSON file holds a negative number", () => {
