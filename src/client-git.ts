@@ -30,7 +30,7 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
@@ -118,7 +118,15 @@ function absolutePathEntries(path: string | undefined): string {
   return (path ?? "").split(delimiter).filter((entry) => entry !== "" && isAbsolute(entry)).join(delimiter);
 }
 
-interface OperatorGit { home: string; safeDirectories: readonly string[]; excludesFile?: string; refusal?: string; version?: readonly [number, number, number] }
+interface OperatorGit {
+  home: string;
+  safeDirectories: readonly string[];
+  excludesFile?: string;
+  refusal?: string;
+  version?: readonly [number, number, number];
+  /** Whether its upload-pack lazy-fetches (uploadPackLazyFetch); `fallback` is why the version rule answered instead of the probe. */
+  lazyFetch?: { lazy: boolean; fallback?: string };
+}
 /** What is read from the operator's own git, once for each value of the variables that choose that git and its configuration. */
 const OPERATOR: Record<string, OperatorGit> = {};
 /** Repositories this process cloned from a client checkout: the only ones a writing subcommand may run in. */
@@ -144,11 +152,18 @@ function operatorGit(): OperatorGit {
   const known = OPERATOR[key];
   if (known) return known;
   const safeDirectories = (operatorRead(["config", "--type=path", "--null", "--get-all", "safe.directory"]) ?? "").split("\0").filter(Boolean);
+  // GitLab #2439: callers read ENOENT as "no git installed", so a missing TMPDIR must not reach them as one.
+  let home: string;
+  try {
+    home = mkdtempSync(join(tmpdir(), "harvey-git-home-"));
+  } catch (error) {
+    const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+    throw new Error(`client-git: the empty HOME for git's children was not made (${String(code ?? "error")} from ${String(syscall ?? "mkdtemp")} in the temporary folder); Harvey runs no git command in a client checkout without it`);
+  }
   // One exit handler removes every HOME made here, however many keys the process sees.
   if (Object.keys(OPERATOR).length === 0) process.once("exit", () => {
     for (const { home } of Object.values(OPERATOR)) rmSync(home, { recursive: true, force: true });
   });
-  const home = mkdtempSync(join(tmpdir(), "harvey-git-home-"));
   const configured = operatorRead(["config", "--type=path", "--get", "core.excludesFile"])?.trim();
   const xdg = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? "", ".config"), "git", "ignore");
   const excludesFile = configured || (process.env.HOME && existsSync(xdg) ? xdg : undefined);
@@ -169,7 +184,7 @@ function operatorGit(): OperatorGit {
   return operator;
 }
 
-/** Whether this git's upload-pack refuses to lazy-fetch, judged on its version: a distribution's backport under an older version string is refused too. */
+/** Whether this git's upload-pack refuses to lazy-fetch, judged on its version: the fallback when the probe (uploadPackLazyFetch) shows nothing. */
 function lazyFetchFixed(version: OperatorGit["version"]): boolean {
   if (version === undefined) return false;
   const [major, minor, patch] = version;
@@ -210,10 +225,95 @@ function cloneSourceGitDir(source: string): string {
   return gitDir;
 }
 
+/** The environment and argv of a clone of a repository at `gitDir` (cloneClientRepository's, and the lazy-fetch probe's). */
+function cloneEnv(operator: OperatorGit): Record<string, string> {
+  const env = gitEnv(operator, [], false);
+  const index = Number(env.GIT_CONFIG_COUNT);
+  env[`GIT_CONFIG_KEY_${index}`] = "protocol.file.allow";
+  env[`GIT_CONFIG_VALUE_${index}`] = "always";
+  env.GIT_CONFIG_COUNT = String(index + 1);
+  return env;
+}
+const cloneArgv = (gitDir: string, destination: string, flags: readonly string[]): string[] => ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", gitDir, resolve(destination)];
+
+const shellQuoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+// A tag whose target is another tag that is missing: upload-pack peels it, so it needs the target, and an upload-pack that
+// lazy-fetches asks the promisor remote for it.
+const PROBE_TAG = `object 1111111111111111111111111111111111111111\ntype tag\ntag harvey-lazy-fetch-probe\ntagger harvey <harvey@localhost> 0 +0000\n\nprobe\n`;
+
+/**
+ * GitLab #2441: whether this git's upload-pack lazy-fetches, shown by what it does, so a distribution's backport of the
+ * CVE-2024-32465 fix under an older version string is accepted. Harvey builds a repository of its own that names a
+ * promisor remote whose upload-pack is a shell command writing a marker, with PROBE_TAG under a ref, and clones it as
+ * cloneClientRepository clones a client's, but with GIT_NO_LAZY_FETCH removed from the clone's environment: the fix is
+ * upload-pack switching lazy fetch off when its caller left the variable unset, and TruffleHog's clone runs without it
+ * (413-R1-1, 413-S1-1: git 2.45.0 honours the variable but has no such default, so a leg run with it set to 1 passed
+ * 2.45.0). The same clone with GIT_NO_LAZY_FETCH=0 must write the marker (a git with the fix lazy-fetches only then,
+ * one without it always), or the probe shows nothing; a clone that did not exit by itself shows nothing either.
+ * MEASURED 2026-12-01 with this recipe: on git 2.54.0 the marker ran 0 times with the variable unset and once with it
+ * set to 0; under a stand-in modelled on 2.45.0 (the variable defaults to 0 when unset) it ran once with the variable
+ * unset. Returns the answer, or why the probe shows nothing; names no path.
+ */
+function probeUploadPack(operator: OperatorGit): boolean | string {
+  const root = mkdtempSync(join(tmpdir(), "harvey-lazy-fetch-probe-"));
+  try {
+    const env = gitEnv(operator, [], false);
+    const source = join(root, "source");
+    run(["init", "--quiet", source], env);
+    run(["-C", source, "-c", "user.name=harvey", "-c", "user.email=harvey@localhost", "commit", "--quiet", "--allow-empty", "--message", "probe"], env);
+    const tag = run(["-C", source, "hash-object", "-t", "tag", "--literally", "-w", "--stdin"], env, { input: PROBE_TAG }).trim();
+    run(["-C", source, "update-ref", "refs/tags/harvey-lazy-fetch-probe", tag], env);
+    for (const [key, value] of [["core.repositoryformatversion", "1"], ["extensions.partialClone", "origin"], ["remote.origin.promisor", "true"], ["remote.origin.url", root], ["protocol.file.allow", "always"]] as const) {
+      run(["-C", source, "config", key, value], env);
+    }
+    const marked = (lazyFetch: "0" | "unset"): number | undefined => {
+      const marker = join(root, `marker-${lazyFetch}`);
+      writeFileSync(marker, "");
+      run(["-C", source, "config", "remote.origin.uploadpack", `echo ran >> ${shellQuoted(marker)}; false`], env);
+      const unset = cloneEnv(operator);
+      delete unset.GIT_NO_LAZY_FETCH;
+      try {
+        run(cloneArgv(join(source, ".git"), join(root, `clone-${lazyFetch}`), ["--no-hardlinks", "--no-checkout"]), lazyFetch === "unset" ? unset : { ...unset, GIT_NO_LAZY_FETCH: lazyFetch }, { timeout: 60_000 });
+      } catch (error) {
+        // An upload-pack with the fix may fail the clone; a clone killed or never started shows nothing.
+        if (typeof (error as { status?: unknown }).status !== "number") return undefined;
+      }
+      return readFileSync(marker, "utf8").split("\n").filter(Boolean).length;
+    };
+    const ran = marked("unset");
+    const control = marked("0");
+    if (ran === undefined || control === undefined) return "the probe's clone did not finish";
+    if (control === 0) return "the probe's own lazy fetch did not run with GIT_NO_LAZY_FETCH=0, so it shows nothing about this git";
+    return ran > 0;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Whether this git's upload-pack lazy-fetches: the probe's answer once per git, else the version rule's. */
+function uploadPackLazyFetch(operator: OperatorGit): NonNullable<OperatorGit["lazyFetch"]> {
+  if (operator.lazyFetch === undefined) {
+    let probe: boolean | string;
+    try {
+      probe = probeUploadPack(operator);
+    } catch (error) {
+      const { code, status } = error as { code?: unknown; status?: unknown };
+      probe = `the probe was not built (${typeof status === "number" ? `git exited ${status}` : String(code ?? "error")})`;
+    }
+    operator.lazyFetch = typeof probe === "boolean" ? { lazy: probe } : { lazy: !lazyFetchFixed(operator.version), fallback: probe };
+  }
+  return operator.lazyFetch;
+}
+
 function lazyFetchRefusalAt(gitDir: string, operator: OperatorGit): string | undefined {
-  if (lazyFetchFixed(operator.version) || !namesPromisor(gitDir, operator)) return undefined;
+  if (!namesPromisor(gitDir, operator)) return undefined;
+  const judged = uploadPackLazyFetch(operator);
+  if (!judged.lazy) return undefined;
   const version = operator.version ? operator.version.join(".") : "an unidentified version";
-  return `client-git: the client's repository is a partial clone (its configuration names a promisor remote), and this git (${version}) predates the fix for CVE-2024-32465 (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later): a clone's upload-pack would fetch a missing object through the client's own remote configuration and run the program it names, so Harvey does not clone it with this git`;
+  const why = judged.fallback === undefined
+    ? `lacks the fix for CVE-2024-32465: its upload-pack fetched a missing object from the promisor remote of a repository Harvey built to test it`
+    : `predates the fix for CVE-2024-32465 (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later), judged on its version because ${judged.fallback}`;
+  return `client-git: the client's repository is a partial clone (its configuration names a promisor remote), and this git (${version}) ${why}: a clone's upload-pack would fetch a missing object through the client's own remote configuration and run the program it names, so Harvey does not clone it with this git`;
 }
 
 /**
@@ -224,14 +324,20 @@ function lazyFetchRefusalAt(gitDir: string, operator: OperatorGit): string | und
  */
 export function lazyFetchRefusal(source: string): string | undefined {
   const operator = operatorGit();
-  if (lazyFetchFixed(operator.version)) return undefined;
+  if (!uploadPackLazyFetch(operator).lazy) return undefined;
   return lazyFetchRefusalAt(cloneSourceGitDir(source), operator);
+}
+
+/** Whether `error` is the launch of git itself finding no git on PATH (GitLab #2439): an ENOENT from any other call is not. */
+export function gitNotInstalled(error: unknown): boolean {
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  return code === "ENOENT" && typeof syscall === "string" && /^spawn(?:Sync)? /.test(syscall);
 }
 
 /**
  * Why the git on PATH must not be trusted with OVERRIDES (it is older than 2.31, or did not read the override channel
  * back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
- * git is installed.
+ * git is installed (gitNotInstalled).
  */
 export function overrideChannelRefusal(): string | undefined {
   return operatorGit().refusal;
@@ -404,13 +510,8 @@ export function cloneClientRepository(source: string, destination: string, optio
   const gitDir = cloneSourceGitDir(source);
   const lazyFetch = lazyFetchRefusalAt(gitDir, operator);
   if (lazyFetch) throw new Error(lazyFetch);
-  const env = gitEnv(operator, [], false);
-  const index = Number(env.GIT_CONFIG_COUNT);
-  env[`GIT_CONFIG_KEY_${index}`] = "protocol.file.allow";
-  env[`GIT_CONFIG_VALUE_${index}`] = "always";
-  env.GIT_CONFIG_COUNT = String(index + 1);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
-  execFileSync(GIT, ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", gitDir, resolve(destination)], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(GIT, cloneArgv(gitDir, destination, flags), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   OWN_CLONES.push(real(resolve(destination)));
   return gitDir;
 }
@@ -517,21 +618,23 @@ export function pushClientCommit(repo: string, source: string, branch: string): 
 /**
  * The whole environment of the fix tier's gh child: clientChildEnv's allowlist, the operator's gh and transport
  * variables, and GH_REPO, so gh names the client's repository without reading one. GH_REPO is the operator's own when set,
- * otherwise `<host>/<owner>/<repo>` from the push URL the client checkout's remote "origin" names.
+ * otherwise `<host>/<owner>/<repo>` from the push URL the client checkout's remote "origin" names, with GH_HOST pinned to
+ * the host that URL was checked against.
  */
 export function operatorGhEnv(repo: string): Record<string, string> {
-  let ghRepo = process.env.GH_REPO;
-  if (!ghRepo) {
-    const { host, path } = originPushTarget(repo, operatorGit());
-    // 408-S1-2: `gh api` sends the request to its own host (GH_HOST, else github.com) whatever host GH_REPO names, so a
-    // push URL on any other host would have the draft pull request, finding text and all, posted with the operator's
-    // token to a same-named repository the client never named. GH_HOST is never set from the client's URL: gh would then
-    // send the operator's enterprise token to a host the client chose.
-    const ghHost = (process.env.GH_HOST || "github.com").toLowerCase();
-    if (host.toLowerCase() !== ghHost) throw new Error(`client-git: the checkout's remote "origin" push URL is not on the host gh sends its requests to (${process.env.GH_HOST ? "GH_HOST" : "github.com, as no GH_HOST is set"}), so the draft pull request would go to a repository of the same name there; Harvey does not start gh. Set GH_REPO (and GH_HOST for that host) to open it`);
-    const name = /^\/?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(path);
-    if (!name) throw new Error("client-git: the checkout's remote \"origin\" push URL does not name an <owner>/<repository> pair for gh; set GH_REPO to the repository the draft pull request belongs to");
-    ghRepo = `${host}/${name[1]}/${name[2]}`;
-  }
-  return operatorEnv([...OPERATOR_TRANSPORT, ...OPERATOR_GH], { GH_REPO: ghRepo });
+  if (process.env.GH_REPO) return operatorEnv([...OPERATOR_TRANSPORT, ...OPERATOR_GH], { GH_REPO: process.env.GH_REPO });
+  const { host, path } = originPushTarget(repo, operatorGit());
+  // 408-S1-2: `gh api` sends the request to its own host whatever host GH_REPO names, so a push URL on any other host
+  // would have the draft pull request, finding text and all, posted with the operator's token to a same-named repository
+  // the client never named. GH_HOST is never set from the client's URL: gh would then send the operator's enterprise
+  // token to a host the client chose.
+  const ghHost = process.env.GH_HOST || "github.com";
+  if (host.toLowerCase() !== ghHost.toLowerCase()) throw new Error(`client-git: the checkout's remote "origin" push URL is not on the host gh sends its requests to (${process.env.GH_HOST ? "GH_HOST" : "github.com, as no GH_HOST is set"}), so the draft pull request would go to a repository of the same name there; Harvey does not start gh. Set GH_REPO (and GH_HOST for that host) to open it`);
+  const name = /^\/?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(path);
+  if (!name) throw new Error("client-git: the checkout's remote \"origin\" push URL does not name an <owner>/<repository> pair for gh; set GH_REPO to the repository the draft pull request belongs to");
+  // GitLab #2443: with no GH_HOST, gh uses the only host its own hosts.yml names, not github.com. MEASURED 2026-12-01 (gh
+  // 2.92.0, a logging proxy, the real openDraftPr): an operator signed in only to ghe.corp.example, on a github.com
+  // client, sent `CONNECT ghe.corp.example:443`. So gh is given the host the URL was compared with, which is the
+  // operator's GH_HOST or github.com, never one taken from the client's URL.
+  return operatorEnv([...OPERATOR_TRANSPORT, ...OPERATOR_GH], { GH_REPO: `${host}/${name[1]}/${name[2]}`, GH_HOST: ghHost });
 }

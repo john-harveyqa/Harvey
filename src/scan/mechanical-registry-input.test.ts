@@ -15,7 +15,8 @@ const effects = vi.hoisted(() => ({ onExecution: undefined as (() => void) | und
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn((file: string, args: string[]) => {
-    if (file !== "semgrep") throw Object.assign(new Error("offline fixture"), { code: "ENOENT" });
+    // The shape a real launch of a missing binary throws (GitLab #2439 reads the syscall to tell it from another ENOENT).
+    if (file !== "semgrep") throw Object.assign(new Error("offline fixture"), { code: "ENOENT", syscall: `spawnSync ${file}`, path: file });
     calls.push(args);
     if (args.includes("--time")) effects.onExecution?.();
     if (args.includes("--version")) return "1.173.0";

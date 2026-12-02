@@ -21,14 +21,46 @@ export function gitProbeRefusal(error: unknown): string | undefined {
 // string the caller passed, so every single-quoted absolute path is rewritten, not only `dir`.
 // 408-S1-3: git also prints paths outside the target unquoted (a linked worktree's shared config: "bad config line 8 in
 // file /abs/main/.git/config"), so every remaining absolute path is rewritten too: a run that starts with `/` or a drive
-// letter where no word, URL or relative path continues into it, up to whitespace or a quote, never ending on punctuation.
-const LOCAL_PATH = /(?<![\w.~:/\\)-])(?:\/|[A-Za-z]:[\\/])[^\s'"]*[^\s'".,:;)]/g;
+// letter where no word, URL or relative path continues into it, never ending on punctuation. GitLab #2444: git prints a
+// path raw, and a folder name can hold a space, a quote or a colon and space (413-R1-3, 413-S1-2), so three rules, in
+// order, leave no part of one:
+//   - after git's own `in file ` (a config error, at the end of its line) the path runs to the end of the line;
+//   - a path that opens with a quote ends at the last same quote on the line that is followed by a colon, a space,
+//     punctuation or the end of the line, not at the first quote inside a folder name;
+//   - any other absolute path runs through spaces and quotes to the last colon and space (git's "<path>: <reason>") or
+//     the end of the line.
+// Words after a path on its line can be lost with it. `/dev/null`, which a launcher message names, is not a local path.
+// `[^\n]`, not `.`: a JavaScript `.` also stops at CR, U+2028 and U+2029, which a folder name can hold (413-S2-2).
+const ABSOLUTE = String.raw`(?!\/dev\/null(?![\w/-]|\.\w))(?:\/|[A-Za-z]:[\\/])`;
+const IN_FILE = new RegExp(String.raw`\bin file ${ABSOLUTE}[^\n]*$`);
+const QUOTED_PATH = new RegExp(String.raw`(['"])${ABSOLUTE}[^\n]*\1(?=[:\s,;.)]|$)`, "g");
+// The same, ending at the last same quote whatever follows it: a client's configuration value, echoed by git, can put
+// text right after a quoted path, where QUOTED_PATH finds no closing quote.
+const QUOTED_PATH_TO_LAST_QUOTE = new RegExp(String.raw`(['"])${ABSOLUTE}[^\n]*\1`, "g");
+const LOCAL_PATH = new RegExp(String.raw`(?<![\w.~:/\\)-])${ABSOLUTE}(?:[^\n]*(?=:\s)|[^\n]*[^\s'".,:;)])`, "g");
 
 export function gitRefusalSummary(text: string, dir: string): string {
   const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "no diagnostic";
   const known = [...new Set([dir, statSafe(dir) ? realpathSync(dir) : dir])].sort((a, b) => b.length - a.length);
   const named = known.reduce((line, path) => line.replaceAll(path, "(repo-wide)"), first);
-  return redactSecrets(named.replace(/'(?:\/|[A-Za-z]:[\\/])[^']*'/g, "'(repo-wide)'").replace(LOCAL_PATH, "(local path)"));
+  // No single order of redaction and path rewrite hides everything. Rewriting first can take a credential's key into the
+  // path and leave its value outside, unmarked (413-S2-1). Redacting first can take a path's first chunk as a credential's
+  // value, after which the rest of the path is no longer seen as one (413-R3-1). And a quoted path can end at its closing
+  // quote or at the last quote on the line. Every combination is run: when they all agree, that is the line; when they
+  // differ, a credential, a quote or a local path overlap, and the line is withheld, keeping git's own severity word.
+  const readings = new Set([false, true].flatMap((toLastQuote) => [
+    redactSecrets(rewriteLocalPaths(redactSecrets(named), toLastQuote)),
+    redactSecrets(rewriteLocalPaths(named, toLastQuote)),
+  ]));
+  if (readings.size === 1) return [...readings][0]!;
+  const severity = /^(fatal|error|warning|hint):/i.exec(named)?.[1] ?? "git";
+  return `${severity}: [REDACTED] (git's message named a local path beside a credential, so Harvey withholds it)`;
+}
+
+function rewriteLocalPaths(line: string, toLastQuote: boolean): string {
+  const quoted = (_path: string, quote: string): string => (quote === "'" ? "'(repo-wide)'" : '"(local path)"');
+  const strict = line.replace(IN_FILE, "in file (local path)").replace(QUOTED_PATH, quoted);
+  return (toLastQuote ? strict.replace(QUOTED_PATH_TO_LAST_QUOTE, quoted) : strict).replace(LOCAL_PATH, "(local path)");
 }
 
 // The refusal text for `dir` when git refuses to answer, else undefined (a repository root, or an

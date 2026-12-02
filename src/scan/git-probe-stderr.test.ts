@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { gitProbeRefusal } from "./git-probe.js";
+import { gitProbeRefusal, gitRefusalSummary } from "./git-probe.js";
 
 // GitLab #1663: `git rev-parse` on a non-repository prints "fatal: not a git repository" to its
 // stderr, which a probe that EXPECTS that answer must not forward. But git also fails for reasons
@@ -83,5 +83,91 @@ describe("gitProbeRefusal classifies only the expected failures as expected", ()
     expect(gitProbeRefusal({ status: 128, stderr: "fatal: detected dubious ownership in repository at '/x'\n" })).toMatch(/dubious ownership/);
     expect(gitProbeRefusal({ status: 1, stderr: "fatal: not a git repository\n" })).toMatch(/not a git repository/);
     expect(gitProbeRefusal({ message: "spawnSync git EPERM" })).toBe("spawnSync git EPERM");
+  });
+});
+
+// GitLab #2444: git prints some paths unquoted, and a folder name can hold a space. The scrubber stopped at the first
+// space and left the rest of the path ("(local path) Work/main/.git/config") in client text.
+describe("gitRefusalSummary leaves no part of a local path in the text it returns", () => {
+  const target = "/nonexistent-target-2444";
+  it.each([
+    ["at the end of the line", "fatal: bad config line 8 in file /Users/x/Client Work/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    ["before git's colon and reason", "error: could not lock config file /Users/x/Client Work/.git/config: File exists", "error: could not lock config file (local path): File exists"],
+    ["single-quoted", "fatal: unable to access '/Users/x/Client Work/.config/git/attributes': Permission denied", "fatal: unable to access '(repo-wide)': Permission denied"],
+    ["double-quoted", "fatal: not a git repository: \"/Users/x/Client Work/.git/worktrees/w\"", "fatal: not a git repository: \"(local path)\""],
+    ["as a Windows path", "fatal: bad config line 3 in file C:\\Users\\x\\Client Work\\repo\\.git\\config", "fatal: bad config line 3 in file (local path)"],
+    ["with no space, as before", "fatal: bad config line 8 in file /abs/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    // 413-R1-3, 413-S1-2: a quote or a colon and space inside a folder name, in each form git prints.
+    ["with an apostrophe, after `in file`", "error: bad config line 3 in file /Users/x/John's Work/main/.git/config", "error: bad config line 3 in file (local path)"],
+    ["with an apostrophe, single-quoted", "fatal: '/Users/x/John's Work/repo' does not appear to be a git repository", "fatal: '(repo-wide)' does not appear to be a git repository"],
+    ["with double quotes, after `in file`", "fatal: bad config line 3 in file /Users/x/\"Beta\" Client/main/.git/config", "fatal: bad config line 3 in file (local path)"],
+    ["with double quotes, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/\"Beta\" Client/repo'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
+    ["with O'Brien, after `in file`", "fatal: bad config line 8 in file /Users/x/O'Brien Co/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    ["with O'Brien, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/O'Brien Co/main'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
+    ["with a colon and space, after `in file`", "fatal: bad config line 8 in file /Users/x/Client: Work/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    ["with a colon and space, single-quoted", "warning: unable to access '/Users/x/Client: Work/.config/git/attributes': Permission denied", "warning: unable to access '(repo-wide)': Permission denied"],
+    ["with a colon and space, before git's reason", "error: could not lock config file /Users/x/Client: Work/.git/config: File exists", "error: could not lock config file (local path): File exists"],
+    // 413-S2-2: a JavaScript `.` stops at CR, U+2028 and U+2029; a folder name can hold them.
+    ["with a carriage return, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/Client\rWork/main'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
+    ["with U+2028, single-quoted", "warning: unable to access '/Users/x/Client Work/.config/git/attributes': Permission denied", "warning: unable to access '(repo-wide)': Permission denied"],
+    ["with U+2029, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/Client Work/main'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
+  ])("rewrites a path %s", (_where, refusal, summary) => {
+    expect(gitRefusalSummary(refusal, target)).toBe(summary);
+  });
+
+  it("leaves /dev/null, a URL and a relative path alone", () => {
+    const launcher = "client-git: this git (2.54) did not honour the configuration override channel (core.hooksPath read back as \"\", not /dev/null); Harvey runs no git command in a client checkout with it";
+    expect(gitRefusalSummary(launcher, target)).toBe(launcher);
+    const other = "fatal: unable to access https://example.invalid/acme/app.git/ and src/a b.ts";
+    expect(gitRefusalSummary(other, target)).toBe(other);
+  });
+
+  // The scrubber only ever replaces text, and redaction still runs over what is left.
+  it("still redacts a credential beside a rewritten path", () => {
+    const summary = gitRefusalSummary("fatal: unable to access 'https://user:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/acme/app.git/': token for /Users/x/John's Work", target);
+    expect(summary).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(summary).not.toMatch(/John|Work/);
+  });
+
+  // 413-S2-1: a rewrite that runs to the last `: ` or the last matching quote can take a credential's key into the path
+  // and leave its value outside. A client's own configuration value is echoed in git's first stderr line, so the text
+  // after a path can be the client's. Letters-only values, which no shape rule recognises without their key.
+  it.each([
+    ["after git's `: `", "error: /Users/x/repo: password: lettersonlypassword", "lettersonlypassword"],
+    ["after a double-quoted path", "error: invalid value for 'extensions.objectformat': '\"/srv/a\" password=\" lettersonlypassword'", "lettersonlypassword"],
+    ["after a single-quoted path", "error: '/srv/a' token=' abcdefghijklmnopqrst", "abcdefghijklmnopqrst"],
+    ["as an Authorization header", "error: /Users/x/repo: Authorization: Basic dXNlcjpsZXR0ZXJzb25seXBhc3N3b3Jk", "dXNlcjpsZXR0ZXJzb25seXBhc3N3b3Jk"],
+  ])("redacts a credential whose key sits beside a rewritten path, %s", (_where, refusal, secret) => {
+    const summary = gitRefusalSummary(refusal, target);
+    expect(summary).not.toContain(secret);
+    expect(summary).toContain("[REDACTED]");
+    expect(summary).not.toMatch(/Users|srv/);
+  });
+
+  // 413-R3-1: redacting first can take a path's first chunk as a credential word's value, after which the rest of the
+  // path is no longer seen as one. A client's configuration value, echoed by git, can put the word right before a path.
+  const WORDS = ["token ", "password: ", "secret=", "Bearer "] as const;
+  it.each(WORDS.flatMap((word) => [
+    [`${word}before a quoted path`, `fatal: ${word}'/Users/x/Client Work/main' does not appear to be a git repository`],
+    [`${word}before an unquoted path`, `error: ${word}/Users/x/Client Work/main/.git/config: Permission denied`],
+  ]))("hides every part of a path that follows a credential word: %s", (_where, refusal) => {
+    const summary = gitRefusalSummary(refusal, target);
+    expect(summary).not.toMatch(/Users|Client|Work|main/);
+    expect(summary).toMatch(/^(?:fatal|error): /);
+  });
+
+  // A quoted path holding `: ` with text right after its closing quote (a client's configuration value, echoed by git):
+  // the closing quote has no delimiter after it, so the strict quoted rule finds no end (42 lines of the reviewers'
+  // generated corpus leaked `Work/main` here since round 1, where main hid it).
+  it("hides a quoted path that text follows with no space", () => {
+    for (const refusal of ["fatal: '/Users/x/Client: Work/main'password=lettersonlypassword", "warning: unable to access '/Users/x/Client: Work/main'api_key=abcdefghijklmnopqrst"]) {
+      expect(gitRefusalSummary(refusal, target)).not.toMatch(/Users|Client|Work|main|lettersonlypassword|abcdefghijklmnopqrst/);
+    }
+  });
+
+  // When every reading agrees there is no overlap, and the ordinary rewrite stands; the withheld line is only for overlap.
+  it("withholds only a line where a credential and a local path overlap", () => {
+    expect(gitRefusalSummary("fatal: detected dubious ownership in repository at '/Users/x/Client Work/main'", target)).toBe("fatal: detected dubious ownership in repository at '(repo-wide)'");
+    expect(gitRefusalSummary("fatal: token '/Users/x/Client Work/main' does not appear to be a git repository", target)).toBe("fatal: [REDACTED] (git's message named a local path beside a credential, so Harvey withholds it)");
   });
 });

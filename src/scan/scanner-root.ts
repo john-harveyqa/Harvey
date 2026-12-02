@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
-import { OVERRIDES, overrideChannelRefusal } from "../client-git.js";
+import { gitNotInstalled, OVERRIDES, overrideChannelRefusal } from "../client-git.js";
 import { readBytesInside } from "../fs-walk.js";
 
 /**
@@ -58,14 +58,21 @@ function checkoutOf(path: string): string | undefined {
   }
 }
 
-/** The reason Semgrep is not started under the git on PATH (it ignores rule 3's settings); undefined when it honours them or no git is installed. */
+/**
+ * The reason Semgrep is not started under the git on PATH (it ignores rule 3's settings, or the check could not be
+ * made); undefined when it honours them or no git is installed. Only git's own launch finding no git allows: an ENOENT
+ * from anything else (a missing TMPDIR, GitLab #2439) is a check that was not made, and refuses.
+ */
 function scannerGitRefusal(): string | undefined {
   try {
     const refusal = overrideChannelRefusal();
     return refusal === undefined ? undefined : `semgrep was not started: the git it would start ignores the settings that stop a repository's own configuration from running commands (GitLab #2422): ${refusal}`;
   } catch (error) {
-    if ((error as { code?: unknown }).code === "ENOENT") return undefined;
-    throw error;
+    if (gitNotInstalled(error)) return undefined;
+    const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+    // The error's own message can name a local path, and this reason reaches the client deliverable.
+    const named = error instanceof Error && error.message.startsWith("client-git: ") ? error.message : `${String(code ?? "an error")}${typeof syscall === "string" ? ` from ${syscall.split(" ")[0]}` : ""}`;
+    return `semgrep was not started: whether the git it would start honours the settings that stop a repository's own configuration from running commands could not be checked (GitLab #2439): ${named}`;
   }
 }
 
@@ -120,8 +127,8 @@ const PROXIES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_
 const SCANNER_GIT_CONFIG: readonly (readonly [string, string])[] = [["safe.bareRepository", "explicit"], ...OVERRIDES];
 
 /**
- * The whole environment of a scanner child: clientChildEnv's, so no HARVEY_* or engagement variable, and the git
- * configuration of rule 3. `network` adds the operator's proxy settings, for a scanner whose own requests verify what it
+ * The whole environment of a scanner child: clientChildEnv's, so no HARVEY_* or engagement variable, GIT_NO_LAZY_FETCH=1
+ * for any git it starts (`git: false` included), and the git configuration of rule 3. `network` adds the operator's proxy settings, for a scanner whose own requests verify what it
  * found (TruffleHog's --only-verified), so a candidate it reports is one a provider answered for, wherever the operator's
  * network sends those requests. `git: false` leaves the git configuration out, for a scanner whose own git must reach a
  * repository over a transport the overrides refuse (TruffleHog's file:// clone; on a git whose upload-pack would lazy-fetch,
@@ -129,6 +136,10 @@ const SCANNER_GIT_CONFIG: readonly (readonly [string, string])[] = [["safe.bareR
  */
 export function scannerChildEnv(options: { network?: boolean; git?: false } = {}): Record<string, string> {
   const env = clientChildEnv(process.env, options.network ? Object.fromEntries(PROXIES.map((name) => [name, process.env[name]])) : {});
+  // 413-R1-1: a git that honours this variable but whose upload-pack does not default it (2.45.0) would otherwise
+  // lazy-fetch through a partial clone's promisor remote in TruffleHog's clone; src/client-git.ts's probe is the check,
+  // this is the second wall.
+  env.GIT_NO_LAZY_FETCH = "1";
   if (options.git === false) return env;
   SCANNER_GIT_CONFIG.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;

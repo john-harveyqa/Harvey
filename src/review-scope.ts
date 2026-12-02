@@ -176,19 +176,26 @@ export function importClosure(entry: string, read: (path: string) => string | un
     const source = read(path);
     if (source === undefined) continue;
     seen.add(path);
-    const visit = (n: ts.Node): void => {
-      const specifier =
-        (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) ? n.moduleSpecifier.text
-        : ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0]) ? n.arguments[0].text
-        : ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal) ? n.argument.literal.text
-        : undefined;
-      const target = specifier === undefined ? undefined : resolveSpecifier(path, specifier);
-      if (target) queue.push(target);
-      ts.forEachChild(n, visit);
-    };
-    visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
+    queue.push(...moduleImports(path, source));
   }
   return [...seen].sort();
+}
+
+/** The `src/` modules one file names through a relative import, export-from, dynamic `import()` or type `import()`. */
+function moduleImports(path: string, source: string): string[] {
+  const targets: string[] = [];
+  const visit = (n: ts.Node): void => {
+    const specifier =
+      (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) ? n.moduleSpecifier.text
+      : ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0]) ? n.arguments[0].text
+      : ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal) ? n.argument.literal.text
+      : undefined;
+    const target = specifier === undefined ? undefined : resolveSpecifier(path, specifier);
+    if (target) targets.push(target);
+    ts.forEachChild(n, visit);
+  };
+  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
+  return targets;
 }
 
 /** Every `path` value anywhere in the spawn policy: call sites, their inputs, guards, runtime tests. */
@@ -207,7 +214,19 @@ export function policyPaths(policy: unknown): Set<string> {
   return paths;
 }
 
-type SecurityKind = "guard" | "policy" | "redactor" | "child-process" | "line";
+// GitLab #2436: the modules that bound what a child running client code, or reading a client's checkout, can reach:
+// its environment, its sandbox and the git Harvey starts in a client checkout, each with the refusals that stop such a
+// child. A module that imports one of them builds such a child's environment or holds such a refusal for its caller:
+// src/scan/scanner-root.ts builds every scanner child's environment and refuses a scanner rooted in a client checkout,
+// but starts no child itself, so the spawn policy does not name it. Read from each changed file's head source; a test
+// file is left to the test rules.
+const CLIENT_ISOLATION: ReadonlyMap<string, string> = new Map([
+  ["src/client-child-env.ts", "the environment of every child that runs client code (GitLab #2350)"],
+  ["src/client-git.ts", "the one place Harvey starts git in a client checkout, and its refusals (GitLab #2348)"],
+  ["src/client-sandbox.ts", "the sandbox of a child that runs client code (GitLab #2383)"],
+]);
+
+type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-process" | "line";
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
@@ -217,6 +236,18 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   const guardPath = paths.find((p) => GUARD_PATHS.has(p));
   if (guardPath) reasons.push({ kind: "guard", path: guardPath, reason: GUARD_PATHS.get(guardPath)! });
   if (paths.some((p) => spawnPolicyPaths.has(p))) reasons.push({ kind: "policy", path: file.path, reason: "an input of an audited child-process policy row" });
+  const isolation = paths.find((p) => CLIENT_ISOLATION.has(p));
+  if (isolation) reasons.push({ kind: "isolation", path: isolation, reason: `a client-isolation module: ${CLIENT_ISOLATION.get(isolation)}` });
+  else if (CODE_PATH.test(file.path) && !paths.some(isTestSource)) {
+    // The head source, and the removed lines too (413-R1-2): the edit that drops a file's isolation import and hands its
+    // child another environment is the one this rule exists for, and a deletion has no head source at all. A removed line
+    // is read for any relative module specifier in quotes, so the `} from "..."` line of a multi-line import counts alone.
+    // A removed line is resolved against the path it was removed from, a rename's old path (413-R2-1).
+    const removedSpecifiers = file.removed.flatMap((line) => [...line.matchAll(/["'`](\.\.?\/[^"'`\s]+)["'`]/g)].map((m) => resolveSpecifier(file.oldPath ?? file.path, m[1]!)));
+    const imports = [...(source === undefined ? [] : moduleImports(file.path, source)), ...removedSpecifiers];
+    const imported = imports.find((target) => target !== undefined && CLIENT_ISOLATION.has(target));
+    if (imported) reasons.push({ kind: "isolation", path: file.path, reason: `imports the client-isolation module \`${imported}\`, so it builds the environment of, or holds a refusal for, a child that runs client code or reads a client checkout` });
+  }
   const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
   if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
   SENSITIVE_LINE.forEach(([pattern, label], i) => {
