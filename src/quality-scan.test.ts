@@ -1543,6 +1543,31 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       expect(text).not.toContain(LATER);
     });
 
+    // 412-R3-1, 412-S1-3 (round 3): a clone that begins at a text block indented differently agrees only through the
+    // whitespace-free reading, and then stops early on any pair, not only on two strings. jscpd drops the lines between
+    // `jscpd:ignore-start` and `jscpd:ignore-end` in every mode (GitLab #2464, which would keep the walk in step). Main withheld
+    // the whole quote there; the rest of the copy is hidden, under a note of its own that names no credential.
+    const javaStart = (indent: string, id: string, op: string, between: string): string =>
+      `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n${between}    "${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
+    const ignored = (body: string): string => `    // jscpd:ignore-start\n${body}\n    // jscpd:ignore-end\n`;
+    it.each<[string, string, string]>([
+      ["J1: an ignored line that starts with an identifier, in the first copy", ignored("    trace(1),"), ""],
+      ["J1n: an ignored line that starts with a number, in the first copy", ignored("    42,"), ""],
+      ["J2: an ignored line in the second copy", "", ignored("    trace(1),")],
+      ["J4: an ignored line in both copies, with different content", ignored("    traceA(1),"), ignored("    traceB(2, 3),")],
+    ])("hides the later value after a whitespace-only match and an early stop (%s)", (_what, inA, inB) => {
+      const { clones, text } = evidenceOf(javaStart(WIDE, "value", "+", inA), javaStart(NARROW, "password", "-", inB));
+      expect(clones).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(LATER);
+      // The rest is hidden for a reason of its own (the credential sentence, if present, is for the first block, whose twin is named).
+      expect(text).toContain("after the point where the two copies stop reading alike");
+    });
+    it("keeps the #2400 reading when the copies part with no whitespace-only match before (J3: the first block indented the same)", () => {
+      const { clones, text } = evidenceOf(javaStart(WIDE, "value", "+", ignored("    trace(1),")), javaStart(WIDE, "password", "-", ""));
+      expect(clones).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain("after the point where the two copies stop reading alike");
+    });
+
     it("still prints the value when no statement names a credential, indentation differing", () => {
       const { clones, text } = evidenceOf(java(WIDE, "value"), java(NARROW, "count"));
       expect(clones).toBeGreaterThanOrEqual(1);

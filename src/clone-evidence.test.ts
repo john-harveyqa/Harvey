@@ -1920,6 +1920,7 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
     // 412-R1-1, 412-S1-2: a part that runs `token` into another word still names a credential, tokenization included.
     "pkg/tokenstore.ts", "src/tokencache.ts", "src/tokenprovider.ts", "config/tokenvalues.ts", "internal/tokenstore/memory.ts", "tokenization/vault.ts",
     // 412-S1-1: the bucket and limiter words count inside one path part only, not across a folder.
+    "src/tokenbucketsecret.ts", "src/tokenlimiterpassword.ts", "config/tokenbucketcredentials.ts", "src/tokenbucketapikey.ts", "src/TOKENBUCKETSECRET.ts", "src/tokenbucketsecrets/x.ts", "src/tokenlimitertoken.ts", "src/tokenizersecret.ts",
     "lib/api-token-bucket.ts", "config/github-token-bucket.ts", "src/refresh-token-limiter.ts", "lib/api-tokens/limiter.ts", "github-token/bucket.ts", "token/limiter.ts", "pkg/token/limiter.ts",
   ];
   const NAMES_NONE = [

@@ -111,6 +111,8 @@ interface CloneQuote {
   headless: number;
   /** Offset in `text` of the first placeholder that stands for the part of a literal the copy cuts through; absent when none. */
   partial?: number;
+  /** Offset in `text` of the first placeholder hidden because the two copies stopped reading alike before this literal (412-S1-3); absent when none. */
+  unpaired?: number;
   /** The statements were read from the two files the clone names, not from the copied text alone. */
   inFiles?: true;
   /**
@@ -1506,23 +1508,29 @@ function copyTokens(file: FileReading, from: number, to: number, limit: number, 
 
 /**
  * Says of two copies of one clone that their literals are the same ones, as far as the copies agree from their starts,
- * and answers how many tokens agreed, and where in `first` the walk stopped on two strings that are not the same
- * (`stoppedAt`, -1 when it ran to the end of either copy or stopped on any other pair). `first` is the quoted copy's tokens, `second` the other
- * copy's from its start.
+ * and answers how many tokens agreed, and where in `first` the walk stopped before the end of either copy (`stoppedAt`)
+ * when an earlier pair agreed only through the whitespace-free reading (slot 6), -1 otherwise. `first` is the quoted
+ * copy's tokens, `second` the other copy's from its start.
+ *
+ * 412-R3-1, 412-S1-3: main compares the decoded hash only, so a copy that begins at a text block whose whitespace differs
+ * was withheld (`copies-unmatched`) and one that met such a block later stopped there. Reading the block whitespace-free
+ * lets the walk go on, and jscpd matches copies this report may part from for reasons it does not read (a comment inside
+ * a text block in `weak` mode, a `jscpd:ignore` region, GitLab #2464). After such a pair, a stop is no longer the
+ * ordinary parting of chained frames (#2400), so the caller hides the rest of the copy. The one token jscpd adds past
+ * the last shared one (the last token of `first`) is no stop.
  */
 function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, b: number) => void, meter: { steps: number }): { agreed: number; stoppedAt: number } {
-  let i = 0, j = 0, agreed = 0;
+  let i = 0, j = 0, agreed = 0, throughWhitespace = false;
   while (i < first.length && j < second.length) {
     meter.steps++;
     const a = first[i]! & KIND, b = second[j]! & KIND;
-    // Two Java text blocks jscpd matched may differ in whitespace, so their decoded hashes differ and their slot-6 hashes agree.
     if (a !== b || (first[i + 1] !== second[j + 1] && first[i + 6] !== second[j + 6])) {
       // A comment is the one token two copies may differ in: jscpd's `weak` mode leaves comments out of the comparison.
       if (a === COMMENT) { i += STRIDE; continue; }
       if (b === COMMENT) { j += STRIDE; continue; }
-      // jscpd chains frames, so two copies may part for good on any other pair (see the module); two strings it matched are a reading Harvey lacks.
-      return { agreed, stoppedAt: a === STR && b === STR ? i : -1 };
+      return { agreed, stoppedAt: throughWhitespace && i + STRIDE < first.length ? i : -1 };
     }
+    if (first[i + 1] !== second[j + 1]) throughWhitespace = true;
     if (first[i + 4]! >= 0 && second[j + 4]! >= 0) unite(first[i + 4]!, second[j + 4]!);
     agreed++;
     i += STRIDE;
@@ -1536,27 +1544,28 @@ function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, 
  * says so (a statement names a credential, in a file that holds this literal), when the copy cuts through it, and with
  * `byPath` whatever its statement names.
  */
-function quoteCopy(fragment: string, copy: Int32Array, named: (id: number) => boolean, byPath: boolean, meter: { steps: number }): CloneQuote {
+function quoteCopy(fragment: string, copy: Int32Array, named: (id: number) => boolean, byPath: boolean, unpairedFrom: number, meter: { steps: number }): CloneQuote {
   const parts: string[] = [];
-  let from = 0, length = 0, firstNamed = -1, firstPartial = -1, firstByPath = -1;
+  let from = 0, length = 0, firstNamed = -1, firstPartial = -1, firstByPath = -1, firstUnpaired = -1;
   for (let t = 0; t < copy.length; t += STRIDE) {
     meter.steps++;
     const id = copy[t + 4]!;
     if (id < 0) continue;
     const partial = (copy[t]! & LITERAL_PARTIAL) !== 0;
-    if (!byPath && !partial && !named(id)) continue;
+    const unpaired = t >= unpairedFrom;
+    if (!byPath && !partial && !unpaired && !named(id)) continue;
     const start = copy[t + 2]!, end = copy[t + 3]!;
     parts.push(fragment.slice(from, start), REDACTED);
     length += start - from;
     if (byPath) { if (firstByPath < 0) firstByPath = length; }
-    else if (partial) { if (firstPartial < 0) firstPartial = length; } else if (firstNamed < 0) firstNamed = length;
+    else if (partial) { if (firstPartial < 0) firstPartial = length; } else if (named(id)) { if (firstNamed < 0) firstNamed = length; } else if (firstUnpaired < 0) firstUnpaired = length;
     length += REDACTED.length;
     from = end;
   }
   parts.push(fragment.slice(from));
   return {
     text: parts.join(""), named: firstNamed, headless: -1, inFiles: true,
-    ...(firstPartial >= 0 ? { partial: firstPartial } : {}), ...(firstByPath >= 0 ? { path: firstByPath } : {}),
+    ...(firstPartial >= 0 ? { partial: firstPartial } : {}), ...(firstByPath >= 0 ? { path: firstByPath } : {}), ...(firstUnpaired >= 0 ? { unpaired: firstUnpaired } : {}),
   };
 }
 
@@ -1699,6 +1708,7 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
   const withheld = (why: Withheld): CloneQuote => ({ withheld: why, named: -1, headless: -1 });
   const same = disjointSets(ids.next);
   const quoted: Array<[clone: number, copy: Int32Array]> = [];
+  const unpairedFrom = new Map<number, number>();
   for (const index of planned) {
     const first = firsts[index], second = seconds[index];
     // A file that was read and not understood withholds the quote, whichever copy it holds; only then does a file
@@ -1714,11 +1724,7 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       if (FORMATS[clones[index]!.format]!.lang !== "js") for (let t = 0; t < first.length && !cut; t += STRIDE) cut = (first[t]! & LITERAL_PARTIAL) !== 0;
       // Before either answer: a clone that gets no quote still says which literals of its two files are the same ones.
       const { agreed, stoppedAt } = sameLiterals(first, second, same.unite, meter);
-      // 412-S1-3: jscpd matched these copies, so two strings that Harvey finds unequal are a difference in how the two read
-      // them (in `weak` mode jscpd leaves a comment inside a Java text block out, and Harvey reads it as part of the
-      // string). Past that point no literal is known to have a twin, so each is hidden: the quote loses text, never the
-      // finding.
-      if (stoppedAt >= 0 && agreed > 0) for (let t = stoppedAt; t < first.length; t += STRIDE) { meter.steps++; if (first[t + 4]! >= 0) ids.named.push(first[t + 4]!); }
+      if (stoppedAt >= 0) unpairedFrom.set(index, stoppedAt);
       if (cut) quotes[index] = withheld("partial-literal");
       // jscpd matched at least its first frame of tokens from these two starts, so copies that share no token at all
       // were not read here as jscpd read them.
@@ -1754,7 +1760,7 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       meter.steps++;
       if (copy[t + 4]! >= 0 && (hidden[same.find(copy[t + 4]!)]! & 2) !== 0) byPath[index] = 2;
     }
-    quotes[index] = quoteCopy(clones[index]!.fragment, copy, named, byPath[index] !== 0, meter);
+    quotes[index] = quoteCopy(clones[index]!.fragment, copy, named, byPath[index] !== 0, unpairedFrom.get(index) ?? Infinity, meter);
     if (byFile[index] === 1 && byPath[index] === 2) quotes[index]!.pathFile = true;
   }
 }
@@ -1896,7 +1902,7 @@ function notQuotedEvidence(dup: ClonedCopy, withheld: Withheld | undefined): str
 
 // What this pass hid in the quote, said only for the kinds it hid there (383-R2-1: a placeholder with no explanation
 // reads as "a secret was here"). It describes this pass and makes no claim about a placeholder redactSecrets wrote.
-function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean, pathShared: boolean, pathFile: boolean): string {
+function hiddenNote(named: boolean, headless: boolean, partial: boolean, unpaired: boolean, inFiles: boolean, path: boolean, pathShared: boolean, pathFile: boolean): string {
   // A quote hidden by path has every string, number and comment hidden, so that one reason covers each placeholder.
   if (path) {
     const because = pathFile ? "a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy, or could not be read to tell" : pathShared ? "this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential" : "the path of a file this clone is in names a credential";
@@ -1906,6 +1912,7 @@ function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles
     ...(named ? [`each string, number and comment in a statement that names a credential${inFiles ? " (statements are read whole from the files this text is copied in, so the name can be outside the quoted lines or in another copy)" : ""}`] : []),
     ...(headless ? ["each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text"] : []),
     ...(partial ? ["the part of a string or comment that the copy starts or ends partway through"] : []),
+    ...(unpaired ? ["each string, number and comment after the point where the two copies stop reading alike, because this report has no sure way to tell which literal of the other copy each one is, and so whether a statement there names a credential"] : []),
   ];
   return `(Hidden as ${REDACTED} in this quote: ${hidden.join("; and ")}.)`;
 }
@@ -1930,6 +1937,6 @@ export function cloneEvidence(dup: ClonedCopy, quote: CloneQuote | undefined, pr
   const cut = last >= 0 && last + REDACTED.length > previewLength ? last + REDACTED.length : previewLength;
   const preview = (redacted.length > cut ? `${redacted.slice(0, cut)}…` : redacted).replace(/\n/g, " / ");
   const shown = (at: number): boolean => at >= 0 && at < previewLength && preview.includes(REDACTED);
-  const named = shown(quote.named), headless = shown(quote.headless), partial = shown(quote.partial ?? -1), path = shown(quote.path ?? -1);
-  return named || headless || partial || path ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path, quote.pathShared === true, quote.pathFile === true)}` : preview;
+  const named = shown(quote.named), headless = shown(quote.headless), partial = shown(quote.partial ?? -1), unpaired = shown(quote.unpaired ?? -1), path = shown(quote.path ?? -1);
+  return named || headless || partial || unpaired || path ? `${preview} ${hiddenNote(named, headless, partial, unpaired, quote.inFiles === true, path, quote.pathShared === true, quote.pathFile === true)}` : preview;
 }

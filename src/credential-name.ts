@@ -50,8 +50,15 @@ export function credentialPathName(path: string): boolean {
   return path.split(/[\\/]/).map(segmentsOf).some((segments) => {
     const from = flat.length;
     flat.push(...segments);
-    return segments.some((seg, k) => {
-      if (k === 0 && (seg === "passes" || ORDINARY_TOKEN_START.test(seg) || (seg === "token" && TOKEN_LIMITER_WORDS.has(segments[1] ?? "")))) return false;
+    return segments.some((first, k) => {
+      let seg = first;
+      // The ordinary start is taken off the part's first segment, and what is left of it is read as any segment is, so a
+      // credential word that ends the run-together part (`tokenbucketsecret`, `tokenlimiterpassword`) still counts.
+      if (k === 0) {
+        if (seg === "passes" || (seg === "token" && TOKEN_LIMITER_WORDS.has(segments[1] ?? ""))) return false;
+        const start = ORDINARY_TOKEN_START.exec(seg);
+        if (start !== null) { seg = seg.slice(start[0].length); if (seg === "") return false; }
+      }
       return CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(flat[from + k - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PATH_PREFIX.test(seg);
     });
   });
