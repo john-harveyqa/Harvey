@@ -354,6 +354,9 @@ describe("client-isolation modules and their importers (GitLab #2436)", () => {
       expect(tierWith(NO_POLICY, diffOf(path, ...lines), planted(head)), path).toMatchObject({ tier: "high", paths: [{ reason: expect.stringMatching(/^security pass: imports the client-isolation module /) }] });
     }
     expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", '-import { statSafe } from "../fs-walk.js";'), planted("export const x = 1;\n")).tier).toBe("medium");
+    // 413-R2-1: a move to another folder that drops the import in the same change; the removed line is the old path's.
+    const moved = ["diff --git a/src/scan/planted.ts b/src/planted.ts", "similarity index 90%", "rename from src/scan/planted.ts", "rename to src/planted.ts", "--- a/src/scan/planted.ts", "+++ b/src/planted.ts", "@@ -1 +1 @@", '-import { OVERRIDES } from "../client-git.js";', '+import { statSafe } from "./fs-walk.js";', ""].join("\n");
+    expect(tierWith(NO_POLICY, moved, planted('import { statSafe } from "./fs-walk.js";\n'))).toMatchObject({ tier: "high", paths: [{ path: "src/planted.ts", reason: expect.stringMatching(/imports the client-isolation module `src\/client-git\.ts`/) }, { path: "src/scan/planted.ts" }] });
     // A test file that imports one is left to the test rules.
     expect(tierWith(NO_POLICY, diffOf("src/scan/planted.test.ts", "+x"), planted(importing("../client-child-env.js"))).tier).toBe("medium");
   });

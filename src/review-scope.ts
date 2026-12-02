@@ -242,7 +242,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     // The head source, and the removed lines too (413-R1-2): the edit that drops a file's isolation import and hands its
     // child another environment is the one this rule exists for, and a deletion has no head source at all. A removed line
     // is read for any relative module specifier in quotes, so the `} from "..."` line of a multi-line import counts alone.
-    const removedSpecifiers = file.removed.flatMap((line) => [...line.matchAll(/["'`](\.\.?\/[^"'`\s]+)["'`]/g)].map((m) => resolveSpecifier(file.path, m[1]!)));
+    // A removed line is resolved against the path it was removed from, a rename's old path (413-R2-1).
+    const removedSpecifiers = file.removed.flatMap((line) => [...line.matchAll(/["'`](\.\.?\/[^"'`\s]+)["'`]/g)].map((m) => resolveSpecifier(file.oldPath ?? file.path, m[1]!)));
     const imports = [...(source === undefined ? [] : moduleImports(file.path, source)), ...removedSpecifiers];
     const imported = imports.find((target) => target !== undefined && CLIENT_ISOLATION.has(target));
     if (imported) reasons.push({ kind: "isolation", path: file.path, reason: `imports the client-isolation module \`${imported}\`, so it builds the environment of, or holds a refusal for, a child that runs client code or reads a client checkout` });
