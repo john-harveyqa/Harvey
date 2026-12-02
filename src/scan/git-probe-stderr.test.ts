@@ -97,6 +97,16 @@ describe("gitRefusalSummary leaves no part of a local path in the text it return
     ["double-quoted", "fatal: not a git repository: \"/Users/x/Client Work/.git/worktrees/w\"", "fatal: not a git repository: \"(local path)\""],
     ["as a Windows path", "fatal: bad config line 3 in file C:\\Users\\x\\Client Work\\repo\\.git\\config", "fatal: bad config line 3 in file (local path)"],
     ["with no space, as before", "fatal: bad config line 8 in file /abs/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    // 413-R1-3, 413-S1-2: a quote or a colon and space inside a folder name, in each form git prints.
+    ["with an apostrophe, after `in file`", "error: bad config line 3 in file /Users/x/John's Work/main/.git/config", "error: bad config line 3 in file (local path)"],
+    ["with an apostrophe, single-quoted", "fatal: '/Users/x/John's Work/repo' does not appear to be a git repository", "fatal: '(repo-wide)' does not appear to be a git repository"],
+    ["with double quotes, after `in file`", "fatal: bad config line 3 in file /Users/x/\"Beta\" Client/main/.git/config", "fatal: bad config line 3 in file (local path)"],
+    ["with double quotes, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/\"Beta\" Client/repo'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
+    ["with O'Brien, after `in file`", "fatal: bad config line 8 in file /Users/x/O'Brien Co/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    ["with O'Brien, single-quoted", "fatal: detected dubious ownership in repository at '/Users/x/O'Brien Co/main'", "fatal: detected dubious ownership in repository at '(repo-wide)'"],
+    ["with a colon and space, after `in file`", "fatal: bad config line 8 in file /Users/x/Client: Work/main/.git/config", "fatal: bad config line 8 in file (local path)"],
+    ["with a colon and space, single-quoted", "warning: unable to access '/Users/x/Client: Work/.config/git/attributes': Permission denied", "warning: unable to access '(repo-wide)': Permission denied"],
+    ["with a colon and space, before git's reason", "error: could not lock config file /Users/x/Client: Work/.git/config: File exists", "error: could not lock config file (local path): File exists"],
   ])("rewrites a path %s", (_where, refusal, summary) => {
     expect(gitRefusalSummary(refusal, target)).toBe(summary);
   });
@@ -106,5 +116,12 @@ describe("gitRefusalSummary leaves no part of a local path in the text it return
     expect(gitRefusalSummary(launcher, target)).toBe(launcher);
     const other = "fatal: unable to access https://example.invalid/acme/app.git/ and src/a b.ts";
     expect(gitRefusalSummary(other, target)).toBe(other);
+  });
+
+  // The scrubber only ever replaces text, and redaction still runs over what is left.
+  it("still redacts a credential beside a rewritten path", () => {
+    const summary = gitRefusalSummary("fatal: unable to access 'https://user:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/acme/app.git/': token for /Users/x/John's Work", target);
+    expect(summary).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(summary).not.toMatch(/John|Work/);
   });
 });

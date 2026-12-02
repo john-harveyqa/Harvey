@@ -21,17 +21,29 @@ export function gitProbeRefusal(error: unknown): string | undefined {
 // string the caller passed, so every single-quoted absolute path is rewritten, not only `dir`.
 // 408-S1-3: git also prints paths outside the target unquoted (a linked worktree's shared config: "bad config line 8 in
 // file /abs/main/.git/config"), so every remaining absolute path is rewritten too: a run that starts with `/` or a drive
-// letter where no word, URL or relative path continues into it, never ending on punctuation. GitLab #2444: a folder name
-// can hold a space, and git does not quote it, so the run goes on through spaces up to a quote, a colon and space (git's
-// "<path>: <reason>"), or the end of the line; words after an unquoted path are lost with it, and no part of the path is
-// left. `/dev/null`, which a launcher message names, is not a local path.
-const LOCAL_PATH = /(?<![\w.~:/\\)-])(?!\/dev\/null(?![\w/-]|\.\w))(?:\/|[A-Za-z]:[\\/])(?:(?!:\s)[^'"\n])*[^\s'".,:;)]/g;
+// letter where no word, URL or relative path continues into it, never ending on punctuation. GitLab #2444: git prints a
+// path raw, and a folder name can hold a space, a quote or a colon and space (413-R1-3, 413-S1-2), so three rules, in
+// order, leave no part of one:
+//   - after git's own `in file ` (a config error, at the end of its line) the path runs to the end of the line;
+//   - a path that opens with a quote ends at the last same quote on the line that is followed by a colon, a space,
+//     punctuation or the end of the line, not at the first quote inside a folder name;
+//   - any other absolute path runs through spaces and quotes to the last colon and space (git's "<path>: <reason>") or
+//     the end of the line.
+// Words after a path on its line can be lost with it. `/dev/null`, which a launcher message names, is not a local path.
+const ABSOLUTE = String.raw`(?!\/dev\/null(?![\w/-]|\.\w))(?:\/|[A-Za-z]:[\\/])`;
+const IN_FILE = new RegExp(String.raw`\bin file ${ABSOLUTE}.*$`);
+const QUOTED_PATH = new RegExp(String.raw`(['"])${ABSOLUTE}.*\1(?=[:\s,;.)]|$)`, "g");
+const LOCAL_PATH = new RegExp(String.raw`(?<![\w.~:/\\)-])${ABSOLUTE}(?:.*(?=:\s)|.*[^\s'".,:;)])`, "g");
 
 export function gitRefusalSummary(text: string, dir: string): string {
   const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "no diagnostic";
   const known = [...new Set([dir, statSafe(dir) ? realpathSync(dir) : dir])].sort((a, b) => b.length - a.length);
   const named = known.reduce((line, path) => line.replaceAll(path, "(repo-wide)"), first);
-  return redactSecrets(named.replace(/'(?:\/|[A-Za-z]:[\\/])[^']*'/g, "'(repo-wide)'").replace(LOCAL_PATH, "(local path)"));
+  const scrubbed = named
+    .replace(IN_FILE, "in file (local path)")
+    .replace(QUOTED_PATH, (_path, quote: string) => (quote === "'" ? "'(repo-wide)'" : '"(local path)"'))
+    .replace(LOCAL_PATH, "(local path)");
+  return redactSecrets(scrubbed);
 }
 
 // The refusal text for `dir` when git refuses to answer, else undefined (a repository root, or an
