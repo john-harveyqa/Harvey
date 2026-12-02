@@ -1,7 +1,8 @@
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { statSafe } from "../fs-walk.js";
 import { boundedTextCache, fileIdentityKey, normalizeKnipReportPaths } from "./knip-cited-files.js";
 
 // 414-R4-2, 414-S4-1: what is read and held is counted per file, not per spelling of its name. The measure is work (loads
@@ -39,7 +40,7 @@ describe("boundedTextCache, keyed by file identity", () => {
     const cache = boundedTextCache(totalLimit);
     const read: string[] = [];
     const text = (path: string): string | undefined => {
-      const info = statSync(path);
+      const info = statSafe(path)!;
       return cache.get(fileIdentityKey(info), () => {
         read.push(path);
         return readFileSync(path, "utf8");
