@@ -32,7 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
@@ -129,6 +129,24 @@ export class RefusedTargetFileError extends Error {}
  */
 export function readFileInside(root: string, path: string): string {
   return readBytesInside(root, path).toString("utf8");
+}
+
+/**
+ * Text of a file a tool's own report names (GitLab #2438, 414-S2-1), or undefined. The report is the audited project's
+ * to write, so `relPath` is joined to `root` and judged there the way every other check on that file is: an absolute
+ * path, a path that resolves outside `root`, anything that is not a regular file (a FIFO is not opened) and a file
+ * larger than `limit` bytes all give undefined, as does a file that cannot be read.
+ */
+export function readCitedTextInside(root: string, relPath: string, limit: number): string | undefined {
+  if (isAbsolute(relPath)) return undefined;
+  const path = resolve(root, relPath);
+  try {
+    const info = statSafe(path);
+    if (!info?.isFile() || info.size > limit) return undefined;
+    return readFileInside(root, path);
+  } catch {
+    return undefined;
+  }
 }
 
 /** readFileInside's bytes, for a caller that hashes them. */

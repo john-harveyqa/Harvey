@@ -57,3 +57,17 @@ CAPTURED 2026-12-02, knip 5.88.1, same command and project shape as the catalog 
   still carry no `line`, so a missing `line` alone does not mean "not in this file".
 
 Nothing elided.
+
+## `knip-5.88.1-bun-leftover-pnpm-overrides.json`, `-bun-and-pnpm-named-catalog.json` (#2438, !414 findings 414-R2-1)
+
+CAPTURED 2026-12-02, knip 5.88.1, same command and project shape as above (the bun project, catalog in
+`package.json` `workspaces.catalog`: `left-pad` and `stale-lib`):
+
+- bun-leftover-pnpm-overrides: plus a `pnpm-workspace.yaml` of `packages: []`, a commented-out
+  `# catalog:` / `#   stale-lib: 1.0.0`, and an `overrides:` section pinning `stale-lib`. knip cites
+  `pnpm-workspace.yaml` for `stale-lib`, with no `line`; the YAML holds no catalog.
+- bun-and-pnpm-named-catalog: plus a `pnpm-workspace.yaml` of `packages: []` and
+  `catalogs:` / `legacy:` / `stale-lib: 1.0.0`. knip reports `stale-lib` twice for that file: once with
+  no `line` (the package.json default catalog) and once with `line: 4` (the named YAML catalog).
+
+Nothing elided.

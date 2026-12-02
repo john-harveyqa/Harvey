@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
+import { readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -839,11 +839,8 @@ function runKnipDegraded(
 }
 
 function lineCount(dir: string, relPath: string): number | undefined {
-  try {
-    return readFileSync(join(dir, relPath), "utf8").split("\n").length;
-  } catch {
-    return undefined;
-  }
+  const text = readCitedTextInside(dir, relPath, KNIP_CITED_FILE_LIMIT);
+  return text === undefined ? undefined : text.split("\n").length;
 }
 
 // #360/#399: collect the security-relevant source subset for the diverged-clone pass. Skips the
@@ -1283,11 +1280,8 @@ const catalogFileText = new Map<string, string>();
 if (knipReport) {
   for (const issue of knipReport.issues) {
     if (!issue.catalog?.length || catalogFileText.has(issue.file) || !/\.ya?ml$/.test(issue.file)) continue;
-    try {
-      catalogFileText.set(issue.file, readFileSync(join(targetDir, issue.file), "utf8"));
-    } catch {
-      // Unreadable: the entry is reported with the manager unnamed.
-    }
+    const text = readCitedTextInside(targetDir, issue.file, KNIP_CITED_FILE_LIMIT);
+    if (text !== undefined) catalogFileText.set(issue.file, text);
   }
 }
 
