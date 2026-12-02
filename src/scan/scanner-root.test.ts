@@ -430,7 +430,7 @@ describe("TruffleHog and the git it starts see no HARVEY_* variable (GitLab #242
   // scannerChildEnv) is the second wall against a git whose upload-pack does not switch lazy fetch off by itself.
   it("gives every scanner child GIT_NO_LAZY_FETCH=1, whatever the parent's value", async () => {
     for (const options of [{}, { network: true }, { network: true, git: false as const }]) {
-      for (const parent of [{ GIT_NO_LAZY_FETCH: "0" }, {}]) {
+      for (const parent of [{ GIT_NO_LAZY_FETCH: "0" }, {}] as Record<string, string>[]) {
         const env = await withEnv(parent, () => scannerChildEnv(options));
         expect(env.GIT_NO_LAZY_FETCH, JSON.stringify([options, parent])).toBe("1");
       }
