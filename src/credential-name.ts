@@ -48,9 +48,12 @@ export function credentialName(text: string): boolean {
 // (secretary, secretariat, secretion, secretive, secretly) has that word read as a placeholder, so a credential word beside
 // it still counts (`secretary-secret.ts`, `secretary/api/key.ts`) and a run-together form (`secretarykey`, `secretaryapi_key`)
 // is read as on main. The list is the host dictionary's (`/usr/share/dict/web2`, MEASURED 2026-12-02: 27 `secret…` entries)
-// less `secret` itself and the entries that name a secret in another language or are no ordinary word (`secreta`, `secreto`,
-// `secretum`, `secretmonger`), with the plural and past forms the dictionary lists only as a base.
-const ORDINARY_SECRET_WORD = /^secret(?:agogues?|ar(?:ial|ian|ians|iat|iate|iates|iats|ies|y|yship|yships)|e[ds]?|ing|ins?|ion(?:al|ary|s)?|itious|ive(?:ly|ness)?|ly|ness|omotor|ors?|ory|age)$/;
+// less `secret` itself, the entries that name a secret in another language or are no ordinary word (`secreta`, `secreto`,
+// `secretum`, `secretmonger`), and the entries one letter from a credential spelling, which stay hidden as on main
+// (`secrete`, `secretes`, `secreted`, `secreting`: operator ruling 2026-12-02; `secretin`, `secretins`: `secret` + `in`,
+// security review 415-S1-1). The plural forms the dictionary lists only as a base are added. Every word is pinned by a
+// row in src/clone-evidence.test.ts (ORDINARY_SECRET_WORDS).
+const ORDINARY_SECRET_WORD = /^secret(?:agogues?|ar(?:ial|ian|ians|iat|iate|iates|iats|ies|y|yship|yships)|ion(?:al|ary|s)?|itious|ive(?:ly|ness)?|ly|ness|omotor|ors?|ory|age)$/;
 const ORDINARY_TOKEN_START = /^token(?:(?:iz|is)(?:e|ers?|ed|ing)$|bucket|limiter)/;
 const MOST_PARTS_READ_TWO_WAYS = 6;
 /** The ways a path part reads once its ordinary start is taken off: one, or two for a plural start. */

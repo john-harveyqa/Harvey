@@ -1967,8 +1967,37 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
     // GitLab #2434: a part that only begins with `token`, and compiler passes, name no credential.
     "src/tokenizer.ts", "lib/token-bucket.ts", "lib/token_bucket/refill.ts", "lib/TokenLimiter.ts", "lib/tokenbucket.ts", "src/tokenize.ts", "src/tokenizers/index.ts", "src/Tokenized.ts", "src/tokenizing.ts", "compiler/passes/inline.ts", "src/tokenizer/lexer.ts",
     // GitLab #2459: a part whose first word is an ordinary `secret…` word (the host dictionary's) names no credential.
-    "src/secretary.ts", "lib/secretariat/office.ts", "src/Secretaries.ts", "src/secretion.ts", "src/secretive-mode.ts", "lib/secretly.ts", "src/secretary_key.ts", "src/secretaryOfState/page.ts", "src/secrete.ts", "src/secretory/gland.ts",
+    "src/secretary.ts", "lib/secretariat/office.ts", "src/Secretaries.ts", "src/secretion.ts", "src/secretive-mode.ts", "lib/secretly.ts", "src/secretary_key.ts", "src/secretaryOfState/page.ts", "src/secretory/gland.ts",
   ];
+  // GitLab #2459, 415-S1-1: every word ORDINARY_SECRET_WORD lets through has its own row, quoted as written alone, as a folder, in
+  // a capitalised name and with a suffix word, and hidden once a credential word is run into it or beside it. The words kept hidden
+  // as on main (the operator's ruling of 2026-12-02, and the two that read as `secret` + `in`) have rows in the next test.
+  const ORDINARY_SECRET_WORDS = [
+    "secretage", "secretagogue", "secretagogues", "secretarial", "secretarian", "secretarians", "secretariat", "secretariats", "secretariate", "secretariates",
+    "secretaries", "secretary", "secretaryship", "secretaryships", "secretion", "secretions", "secretional", "secretionary", "secretitious", "secretive",
+    "secretively", "secretiveness", "secretly", "secretness", "secretomotor", "secretor", "secretors", "secretory",
+  ];
+  const KEPT_HIDDEN_SECRET_WORDS = ["secrete", "secretes", "secreted", "secreting", "secretin", "secretins", "secret", "secrets", "secreta", "secreto", "secretum", "secretmonger"];
+  it("quotes each ordinary secret word as written, and hides it once a credential word is with it (GitLab #2459)", () => {
+    for (const word of ORDINARY_SECRET_WORDS) {
+      const cap = word[0]!.toUpperCase() + word.slice(1);
+      for (const name of [`src/${word}.ts`, `lib/${word}/office.ts`, `src/${cap}.ts`, `src/${word}-page.ts`, `src/${word}.config.ts`]) {
+        expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, asWritten(TS)]);
+        expect([name, evidenceIn(at("typescript", "ts", TS, ["src/components/form.ts", name]))]).toEqual([name, asWritten(TS)]);
+        expect([name, credentialPathName(name)]).toEqual([name, false]);
+      }
+      for (const name of [`src/${word}password.ts`, `src/${word}-secret.ts`, `src/${word}_token.ts`, `lib/${word}/secrets.ts`, `src/${word}apikey.ts`, `src/${word}key.ts`]) {
+        expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, TS_HIDDEN]);
+      }
+    }
+  });
+  it("keeps the words one letter from a credential spelling hidden, bare and run into a credential word (GitLab #2459)", () => {
+    for (const word of KEPT_HIDDEN_SECRET_WORDS) {
+      for (const name of [`src/${word}.ts`, `lib/${word}_store.ts`, `${word}.config.ts`, `lib/${word}/office.ts`, `src/${word}password.ts`, `src/${word}-secret.ts`, `src/${word}key.ts`]) {
+        expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, TS_HIDDEN]);
+      }
+    }
+  });
   it("reads the path with the vocabulary a name in the code is read with", () => {
     for (const name of NAMES_A_CREDENTIAL) {
       expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, TS_HIDDEN]);
