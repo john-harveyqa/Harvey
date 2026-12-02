@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
+import { credentialName } from "../credential-name.js";
 import { readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
@@ -190,13 +191,75 @@ const MAX_PATTERN_LENGTH = 512;
 
 type GenerateTasks = (patterns: string[], options: { cwd: string; dot: boolean }) => Array<{ patterns: string[] }>;
 
-/** fast-glob's generateTasks from the copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
-function jscpdGenerateTasks(): GenerateTasks | undefined {
+/** The fast-glob copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
+function jscpdFastGlob(): { generateTasks?: unknown; sync?: unknown } | undefined {
   try {
     const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
     const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
-    const fastGlob = createRequire(finder)("fast-glob") as { generateTasks?: unknown };
-    return typeof fastGlob.generateTasks === "function" ? fastGlob.generateTasks as GenerateTasks : undefined;
+    return createRequire(finder)("fast-glob") as { generateTasks?: unknown; sync?: unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/** fast-glob's generateTasks from the copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
+function jscpdGenerateTasks(): GenerateTasks | undefined {
+  const fastGlob = jscpdFastGlob();
+  return typeof fastGlob?.generateTasks === "function" ? fastGlob.generateTasks as GenerateTasks : undefined;
+}
+
+/** @jscpd/tokenizer's format lookup and format list, from the copy jscpd's own @jscpd/finder loads. */
+function jscpdTokenizer(): { getFormatByFile?: unknown; getSupportedFormats?: unknown } | undefined {
+  try {
+    const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
+    const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
+    return createRequire(finder)("@jscpd/tokenizer") as { getFormatByFile?: unknown; getSupportedFormats?: unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a listed name, links followed, is a file whose real path is inside the scan directory (GitLab #2446: a link out of the target is not read). */
+function insideTarget(scanDir: string, name: string): boolean {
+  try {
+    const inside = relative(scanDir, realpathSync(join(scanDir, name)));
+    return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * GitLab #2446: the credential-named files jscpd was asked to consider, before it drops one for its size or line limit:
+ * the same file list its finder builds (getFilesToDetect in @jscpd/finder 4.3.0, read for this), from the same ignore
+ * entries as they reach it (resolveIgnorePattern in jscpd's options, then the finder's own spellings), the same pattern
+ * and link rule, through the same fast-glob, and its format step (skipNotSupportedFormats: @jscpd/tokenizer's
+ * getFormatByFile with the client's formatsExts and formatsNames, kept when the format is in the client's `format`, every
+ * supported format when it sets none). A file the target's rules, the client's ignore, pattern or format setting, or
+ * Harvey's globs left out is not in it (GitLab #2455 would read those), so "considered and not compared" means over the
+ * limits (or under the minimum), and the listing walks only what jscpd walked; a name whose real path (a link followed) is outside
+ * the target is dropped, since the read refuses it and that must not hide every clone. Undefined when that fast-glob or the
+ * tokenizer fails to load or the listing throws: the caller then has no such list.
+ */
+function credentialFilesInTarget(scanDir: string, configDir: string, honoured: Record<string, unknown>, ignore: readonly string[]): string[] | undefined {
+  const fastGlob = jscpdFastGlob(), tokenizer = jscpdTokenizer();
+  if (typeof fastGlob?.sync !== "function" || typeof tokenizer?.getFormatByFile !== "function" || typeof tokenizer.getSupportedFormats !== "function") return undefined;
+  const resolved = ignore.map((entry) => {
+    if (isAbsolute(entry) || entry.startsWith("**/")) return entry;
+    const absolute = resolve(configDir, entry);
+    const inside = relative(scanDir, absolute);
+    return inside.startsWith("..") ? absolute : inside;
+  });
+  const spellings = resolved.flatMap((entry) => isAbsolute(entry) || entry.startsWith("**/") ? [entry] : [...new Set([entry, join(".", entry), resolve(scanDir, ".", entry)])]);
+  try {
+    const formats = Array.isArray(honoured.format) ? honoured.format as string[] : (tokenizer.getSupportedFormats as () => string[])();
+    const formatOf = tokenizer.getFormatByFile as (name: string, exts: unknown, names: unknown) => string | undefined;
+    const pattern = typeof honoured.pattern === "string" && honoured.pattern !== "" ? honoured.pattern : "**/*";
+    const found = (fastGlob.sync as (patterns: string[], options: object) => string[])(
+      [`./${pattern}`],
+      { ignore: spellings, onlyFiles: true, dot: true, absolute: false, followSymbolicLinks: honoured.noSymlinks !== true, cwd: scanDir },
+    );
+    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "") && insideTarget(scanDir, name)).sort();
   } catch {
     return undefined;
   }
@@ -369,20 +432,21 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     // The client's own `gitignore: false` still turns the target's rules off, as it did in jscpd.
     const targetRules = honoured.gitignore === false ? [] : targetIgnoreRules(scanDir);
     const configPath = join(outDir, "jscpd.harvey.json");
+    // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
+    // temporary report directory, so a target-relative entry is anchored at the scan directory
+    // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
+    // (ignoreRelativeToTemporaryConfig). Absolute and leading-** patterns already carry their own
+    // coordinate/any-depth semantics.
+    const ignoreEntries = [...new Set([
+      ...targetIgnore.map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
+      ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
+      ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
+    ])];
     writeFileSync(configPath, JSON.stringify({
       ...honoured,
       ...JSCPD_HARVEY_VALUES,
       gitignore: false,
-      // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
-      // temporary report directory, so a target-relative entry is anchored at the scan directory
-      // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
-      // (ignoreRelativeToTemporaryConfig). Absolute and leading-** patterns already carry their own
-      // coordinate/any-depth semantics.
-      ignore: [...new Set([
-        ...targetIgnore.map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
-        ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
-        ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
-      ])],
+      ignore: ignoreEntries,
     }));
     // --threshold 100 overrides any client .jscpd.json so the scan never exits
     // non-zero on us — we want the raw report, not jscpd's own pass/fail gate.
@@ -450,7 +514,9 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       dup.firstFile.name = relative(scanDir, resolve(scanDir, dup.firstFile.name));
       dup.secondFile.name = relative(scanDir, resolve(scanDir, dup.secondFile.name));
     }
-    return { ...report, settingsNotApplied: notApplied };
+    // GitLab #2446: the target's credential-named files, listed once jscpd's run is over.
+    const credentialFiles = credentialFilesInTarget(scanDir, outDir, honoured, ignoreEntries);
+    return { ...report, settingsNotApplied: notApplied, ...(credentialFiles !== undefined ? { credentialFilesInTarget: credentialFiles } : {}) };
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
@@ -463,7 +529,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
  * before files were read. A file over CLONE_FILE_LIMIT is reported as too large without being read.
  */
 export function cloneSourceIn(dir: string): CloneSource {
-  return (name) => {
+  const source: CloneSource = (name) => {
     try {
       const path = resolve(dir, name);
       const size = statSafe(path)?.size;
@@ -473,6 +539,7 @@ export function cloneSourceIn(dir: string): CloneSource {
       return undefined;
     }
   };
+  return source;
 }
 
 /**

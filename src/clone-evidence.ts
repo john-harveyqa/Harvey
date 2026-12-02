@@ -120,6 +120,8 @@ interface CloneQuote {
    */
   path?: number;
   pathShared?: true;
+  /** GitLab #2446: `path` holds because a credential-named file that jscpd did not compare holds a value of this copy, or could not be read. */
+  pathFile?: true;
 }
 
 // Token kinds.
@@ -1371,10 +1373,11 @@ function locateFirst(file: FileReading, ref: CloneFileRef, fragment: string): nu
   return again >= 0 && again <= lineEnd ? -1 : at;
 }
 
-// A copy's tokens, five numbers each: its kind with the flag below, a hash of its lower-cased text, where it starts
-// and ends in the copy, and for a string, number or comment the number of its token (TokenIds), -1 for any other
-// token. Line ends are left out. Numbers, not strings, so no copy keeps its file's text alive.
-const KIND = 15, LITERAL_PARTIAL = 32, STRIDE = 5;
+// A copy's tokens, seven numbers each: its kind with the flag below, a hash of its lower-cased text (a string by its decoded
+// value, see literalHashes), where it starts and ends in the copy, for a string, number or comment the number of its
+// token (TokenIds), -1 for any other token, a second hash (a string by its text as written, delimiters off) and a third
+// (a string read as a Java text block). Line ends are left out. Numbers, not strings, so no copy keeps its file's text alive.
+const KIND = 15, LITERAL_PARTIAL = 32, STRIDE = 7;
 
 /**
  * The literal tokens that copies hold, numbered across the files of one run. A token of a file has one number in every
@@ -1393,6 +1396,95 @@ function disjointSets(size: number): { find: (id: number) => number; unite: (a: 
     return id;
   };
   return { find, unite: (a, b) => { parent[find(a)] = find(b); } };
+}
+
+/**
+ * A string literal's text between its delimiters, in the readings a copy may be matched by, or undefined when the text is
+ * not a quoted string. The delimiters are the forms the lexed languages write: a prefix of up to three letters, digits,
+ * `@` or `$` (C# `@"..."` and `$@"..."`, Rust `br"..."`, Python `rb'...'`, C++ `u8R"(...)"`), `#` marks (Rust `r#"..."#`),
+ * one or three quote marks (Kotlin, Java and Python `"""`), a backtick (Go, JavaScript), and the C++ raw form `R"d(...)d"`.
+ * `raw` is the text between the delimiters as written. `decoded` is the body as the language reads it, with nothing
+ * taken off its start: escapes decoded except in a raw form (an `r` or `R` prefix, or `#` marks), a C# verbatim string's
+ * doubled quote read as one. `block` differs from `decoded` only for a `"""` body that starts with a line break: it is
+ * read as a Java text block (that break and the common leading indentation removed, then escapes decoded). Python keeps
+ * that break and decodes escapes, so `decoded` is its value; a Kotlin `"""` string is raw, so `raw` is its value; `block`
+ * is Java's.
+ */
+function stringBodies(text: string): { raw: string; decoded: string; block: string } | undefined {
+  const open = /^([A-Za-z0-9@$]{0,3})(#*)("""|'''|"|'|`)/.exec(text);
+  if (open === null) return undefined;
+  const [, prefix, marks, quote] = open as unknown as [string, string, string, string];
+  const closing = quote + marks;
+  const after = text.slice(open[0].length);
+  let raw = after.endsWith(closing) ? after.slice(0, -closing.length) : after;
+  if (quote === '"' && /R/.test(prefix)) raw = /^([^()\\\s]{0,16})\(([\s\S]*)\)\1$/.exec(raw)?.[2] ?? raw;
+  if (prefix.includes("@")) { const value = raw.replaceAll('""', '"'); return { raw, decoded: value, block: value }; }
+  if (/[rR]/.test(prefix) || marks !== "") return { raw, decoded: raw, block: raw };
+  const decoded = decodeEscapes(raw);
+  return { raw, decoded, block: quote === '"""' ? decodeEscapes(textBlock(raw)) : decoded };
+}
+
+/** A Java text block's content: its first line break and the indentation its lines share removed, and trailing blanks off each line. */
+function textBlock(raw: string): string {
+  const start = /^[ \t]*\r?\n/.exec(raw);
+  if (start === null) return raw;
+  const lines = raw.slice(start[0].length).split(/\r?\n/);
+  // The lines that count for the indentation are the ones with text and the last one, which holds the closing delimiter.
+  // A loop, not Math.min(...lines): a spread of this many arguments throws past about 125,000 lines.
+  let indent = Infinity;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === "" && i < lines.length - 1) continue;
+    indent = Math.min(indent, /^[ \t]*/.exec(line)![0].length);
+  }
+  return lines.map((line) => withoutTrailingBlanks(line.slice(Number.isFinite(indent) ? indent : 0))).join("\n");
+}
+
+/**
+ * The line without its trailing spaces and tabs, by a loop from the end. Not `.replace(/[ \t]+$/, "")`: that tries every
+ * start of a long run of blanks that text follows, and the work grows with the square of the run (MEASURED in bare node:
+ * 10k, 20k and 40k blanks took 461, 1,439 and 6,679 ms).
+ */
+function withoutTrailingBlanks(line: string): string {
+  let end = line.length;
+  while (end > 0 && (line.charCodeAt(end - 1) === 32 || line.charCodeAt(end - 1) === 9)) end--;
+  return line.slice(0, end);
+}
+
+/**
+ * A literal's three hashes, of its lower-cased text, which a copy and a skipped file match on any one of. A string is
+ * hashed by its decoded value (without its quote marks or prefix, its escapes read as the language reads them: `\n`,
+ * `\/`, `\u0041`, `\x41`), which is what JSON.parse gives for a JSON string; by its text as written between its
+ * delimiters; and as a Java text block (stringBodies), which differs from the first only for a `"""` body that starts
+ * with a line break. What that covers: quote marks and prefixes, escapes, Go and Kotlin raw strings, Rust `r#"..."#`,
+ * C++ `R"d(...)d"`, a C# verbatim string with a doubled quote, a Java text block (an escaped line break included), a
+ * Python `"""` string. What it does not read: a C# raw string over several lines (`"""` with its own indentation rule), a
+ * Rust string with a line continuation. Those, and an interpolated C# `$"..."`, still get all three hashes, but each is
+ * computed by the rules above (a C# `"""` body that starts with a line break gets the Java text block reading, which is not
+ * C#'s), so they match only a copy that gives one of the same three. Anything that is not a quoted string is hashed by its
+ * text, three times.
+ */
+function literalHashes(kind: number, text: string): [decoded: number, raw: number, block: number] {
+  const bodies = kind === STR ? stringBodies(text) : undefined;
+  if (bodies === undefined) { const whole = hashOf(text.toLowerCase()); return [whole, whole, whole]; }
+  return [hashOf(bodies.decoded.toLowerCase()), hashOf(bodies.raw.toLowerCase()), hashOf(bodies.block.toLowerCase())];
+}
+
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", a: "\x07" };
+
+/** A string literal's body with its backslash escapes read as the C family, JavaScript, Python, Java and Go read them. */
+function decodeEscapes(body: string): string {
+  if (!body.includes("\\")) return body;
+  return body.replace(/\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-7]{1,3})|(\r\n|[\s\S]))/g, (match, braced: string | undefined, four: string | undefined, two: string | undefined, octal: string | undefined, other: string | undefined) => {
+    const code = braced ?? four ?? two;
+    if (code !== undefined) {
+      const value = Number.parseInt(code, 16);
+      return value <= 0x10ffff ? String.fromCodePoint(value) : match;
+    }
+    if (octal !== undefined) return String.fromCharCode(Number.parseInt(octal, 8));
+    const joined = other!;
+    return joined === "\n" || joined === "\r\n" ? "" : SIMPLE_ESCAPES[joined] ?? joined;
+  });
 }
 
 function hashOf(text: string): number {
@@ -1424,7 +1516,8 @@ function copyTokens(file: FileReading, from: number, to: number, limit: number, 
       }
     }
     const flags = statement >= 0 && (start > s[t]! || end < e[t]!) ? LITERAL_PARTIAL : 0;
-    out.push(k[t]! | flags, hashOf(file.src.slice(start, end).toLowerCase()), start - from, end - from, id);
+    const [decoded, raw, block] = literalHashes(k[t]!, file.src.slice(start, end));
+    out.push(k[t]! | flags, decoded, start - from, end - from, id, raw, block);
   }
   return Int32Array.from(out);
 }
@@ -1553,16 +1646,16 @@ interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRe
  * a 6-line block in `api-keys/stripe.ts` and at the top of two longer files gave a 7-line clone that named the keys
  * file and a 21-line clone between the other two, and with only the longer one given its values printed.
  */
-export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }): Array<CloneQuote | undefined> {
+export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }, skipped?: readonly string[]): Array<CloneQuote | undefined> {
   const byPath = pathVerdicts(clones, meter);
   const quotes = clones.map((clone, index) => quoteCodeClone(clone.fragment, clone.format, byPath[index] !== 0));
-  if (source !== undefined) quoteFromFiles(clones, quotes, byPath, source, meter);
+  if (source !== undefined) quoteFromFiles(clones, quotes, byPath, source, meter, skipped);
   quotes.forEach((quote, index) => { if (quote?.path !== undefined && byPath[index] === 2) quote.pathShared = true; });
   return quotes;
 }
 
 /** Replaces, in `quotes`, the quote of each clone whose two files `source` reads with what the files show. */
-function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }): void {
+function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }, skipped: readonly string[] | undefined): void {
   const uses = new Map<string, Array<{ clone: number; second: boolean }>>();
   const planned: number[] = [];
   clones.forEach((clone, index) => {
@@ -1642,6 +1735,19 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       else quoted.push([index, first]);
     }
   }
+  const fromFile = literalsOfSkippedCredentialFiles(planned.length > 0, skipped, source, meter);
+  const byFile = new Uint8Array(clones.length);
+  if (fromFile.hashes.size > 0 || fromFile.unread) {
+    for (const index of planned) {
+      for (const copy of [firsts[index], seconds[index]]) {
+        if (typeof copy !== "object") continue;
+        for (let t = 0; t < copy.length; t += STRIDE) {
+          meter.steps++;
+          if (copy[t + 4]! >= 0 && (fromFile.unread || fromFile.hashes.has(copy[t + 1]!) || fromFile.hashes.has(copy[t + 5]!) || fromFile.hashes.has(copy[t + 6]!))) { ids.pathed.push(copy[t + 4]!); byFile[index] = 1; }
+        }
+      }
+    }
+  }
   // Every pair has spoken: a literal is hidden when its own file hides it, or the file of any copy it was matched to.
   const hidden = new Uint8Array(ids.next);
   for (const id of ids.named) { meter.steps++; hidden[same.find(id)]! |= 1; }
@@ -1658,6 +1764,80 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       if (copy[t + 4]! >= 0 && (hidden[same.find(copy[t + 4]!)]! & 2) !== 0) byPath[index] = 2;
     }
     quotes[index] = quoteCopy(clones[index]!.fragment, copy, named, byPath[index] !== 0, meter);
+    if (byFile[index] === 1 && byPath[index] === 2) quotes[index]!.pathFile = true;
+  }
+}
+
+/** The most skipped credential-named files read for their values; with more, every literal of every clone is hidden. */
+const SKIPPED_CREDENTIAL_FILE_LIMIT = 100;
+
+/** The jscpd format a file extension is filed under, for the formats this module lexes. */
+const FORMAT_OF_EXTENSION: ReadonlyMap<string, string> = new Map(
+  Object.entries(NATIVE_EXTENSIONS).flatMap(([format, extensions]) => extensions.map((extension): [string, string] => [extension, format])),
+);
+
+/**
+ * GitLab #2446, the path rule for a credential-named file that jscpd did not compare. `skipped` is such a file's name:
+ * one jscpd was asked to consider and left out for its size or line limit (or one under its minimum). runJscpd
+ * lists the credential-named files jscpd was asked to consider, in a format it reads, and the report says which jscpd
+ * compared. No clone names a skipped file, so the clones that carry its values are between two other files, where
+ * nothing above marks them. Each is read here from its start to its end and the hashes of each string (decoded and as
+ * written, see literalHashes), number and comment in it is kept, in one set for every language: a value in one file is
+ * copied into code of any language (a `.ts` secret in a `.py` file, a JSON value in either). A `.json` file's string
+ * values are hashed decoded, as JSON.parse gives them, and its numbers by their source text (the reviver's
+ * `source`), so a number past 2^53 or with trailing zeros is the text the code copy has. A clone that copies one of
+ * them hides every literal, as it does for a file of its own whose path names a credential. A file that is not read
+ * (over the limit, gone, not read through as source, not valid JSON, or past the cap) is `unread`, and every literal of
+ * every clone is hidden, since what the file holds is not known. A hash is the whole match, so a short value shared by
+ * chance hides a quote it need not: the quote loses text, never the finding. Credential-named files jscpd did compare
+ * are not read here: a UI component under `auth/` shares most of its strings with ordinary components, and hiding on
+ * those would blank most previews (MEASURED 2026-12-01 on the pins, see the MR).
+ */
+function literalsOfSkippedCredentialFiles(
+  any: boolean, skipped: readonly string[] | undefined, source: CloneSource, meter: { steps: number },
+): { hashes: Set<number>; unread: boolean } {
+  const out = { hashes: new Set<number>(), unread: false };
+  if (!any || skipped === undefined) return out;
+  let read = 0;
+  for (const name of skipped) {
+    const extension = extensionOf(name), format = FORMAT_OF_EXTENSION.get(extension);
+    if (extension !== "json" && format === undefined) continue;
+    if (read++ >= SKIPPED_CREDENTIAL_FILE_LIMIT) { out.unread = true; break; }
+    const got = source(name);
+    if (got === undefined || "tooLarge" in got) { out.unread = true; continue; }
+    if (extension === "json") {
+      if (!addJsonLiteralHashes(got.text, out.hashes, meter)) out.unread = true;
+      continue;
+    }
+    const file = readWholeFile(got.text, format!, extension, meter);
+    if (typeof file === "string") { out.unread = true; continue; }
+    const { k, s, e } = file.tokens;
+    for (let t = 0; t < k.length; t++) {
+      meter.steps++;
+      if (k[t] === NL || file.segOf[t]! < 0) continue;
+      for (const hash of literalHashes(k[t]!, file.src.slice(s[t], e[t]))) out.hashes.add(hash);
+    }
+  }
+  return out;
+}
+
+/** Adds the hashes of every string value (decoded, and as written) and number (source text, unsigned) in a JSON text, keys left out; false when it does not parse. */
+function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: number }): boolean {
+  try {
+    JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
+      meter.steps++;
+      if (typeof value === "string") {
+        into.add(hashOf(value.toLowerCase()));
+        if (context?.source !== undefined) into.add(hashOf(context.source.slice(1, -1).toLowerCase()));
+      } else if (typeof value === "number" && context?.source !== undefined) {
+        // A code literal is a number token after a unary minus, so the sign is no part of the value.
+        into.add(hashOf(context.source.replace(/^-/, "").toLowerCase()));
+      }
+      return value;
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -1669,7 +1849,25 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
 // a keyless list item). The finding names the two files and line ranges instead. Accepted residual (the operator's
 // ruling): a secret inside an ordinary code string, in a statement that names no credential, is hidden only by
 // redactSecrets. GitLab #2430 (ruling 2026-12-01) takes one case out of that residual: a clone in a file whose path
-// names a credential has every string, number and comment hidden (quoteClones).
+// names a credential has every string, number and comment hidden (quoteClones). GitLab #2446 takes a second: a
+// credential-named file that jscpd was asked to consider and did not compare (over its 1,000 lines or 100 kB) hides a
+// clone that copies one of its literals, in any language that reads the copy; a string matches by its decoded value and
+// by its text as written between its delimiters, and (for a """ body that starts with a line break) as a Java text block,
+// and a copy matches on any one of its readings (literalHashes says what each covers: quote marks, escapes, Go and Kotlin
+// raw strings, Rust r#"..."#, C++ R"(...)", a C# verbatim doubled quote, a Java text block, a Python """ string). NOT
+// read as a value, so matching only a copy spelled the same: a C# raw string over several lines (follow-up GitLab
+// #2455), a Rust string with a line continuation, an interpolated C# $"..."; and NOT read at all, and so printing as on main (follow-up GitLab #2455, operator
+// ruling 2026-12-01): a credential-named file that an ignore rule kept from jscpd (the target's .gitignore or
+// .git/info/exclude, the client's jscpd ignore or pattern, Harvey's own ignore globs, the inventory's excluded
+// directories), one that the client's jscpd format setting left out, and one reached through a symbolic link whose real
+// path is outside the target (it is dropped from the list, not read). Reading them blanked most previews on real
+// working trees (tool sandboxes, agent worktrees, ignored tests) or every preview (a link out of the target). Also in
+// the residual: a credential copy under jscpd's minimum (the client's minLines or minTokens, default 5 lines or 50
+// tokens) in a file jscpd did compare, so that no clone names the file and the clone between two ordinary files that
+// hold the same lines prints them; a secret in a file whose path names nothing, among them an ordinary file that a
+// credential-named symbolic link points at; a skipped credential-named file in a format this module does not lex
+// (YAML, an .env file, a .jsonc or .json5 file) copied into code; and a value written in pieces (`"ab" + "cd"`) in the
+// skipped file and whole in the copy, or a number written in another base.
 // jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
 // data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
@@ -1706,10 +1904,10 @@ function notQuotedEvidence(dup: ClonedCopy, withheld: Withheld | undefined): str
 
 // What this pass hid in the quote, said only for the kinds it hid there (383-R2-1: a placeholder with no explanation
 // reads as "a secret was here"). It describes this pass and makes no claim about a placeholder redactSecrets wrote.
-function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean, pathShared: boolean): string {
+function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean, pathShared: boolean, pathFile: boolean): string {
   // A quote hidden by path has every string, number and comment hidden, so that one reason covers each placeholder.
   if (path) {
-    const because = pathShared ? "this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential" : "the path of a file this clone is in names a credential";
+    const because = pathFile ? "a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy, or could not be read to tell" : pathShared ? "this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential" : "the path of a file this clone is in names a credential";
     return `(Hidden as ${REDACTED} in this quote: each string, number and comment, because ${because}.)`;
   }
   const hidden = [
@@ -1741,5 +1939,5 @@ export function cloneEvidence(dup: ClonedCopy, quote: CloneQuote | undefined, pr
   const preview = (redacted.length > cut ? `${redacted.slice(0, cut)}…` : redacted).replace(/\n/g, " / ");
   const shown = (at: number): boolean => at >= 0 && at < previewLength && preview.includes(REDACTED);
   const named = shown(quote.named), headless = shown(quote.headless), partial = shown(quote.partial ?? -1), path = shown(quote.path ?? -1);
-  return named || headless || partial || path ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path, quote.pathShared === true)}` : preview;
+  return named || headless || partial || path ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path, quote.pathShared === true, quote.pathFile === true)}` : preview;
 }
