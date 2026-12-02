@@ -1915,12 +1915,14 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
   // vocabulary's own ordinary words. Both are pinned so a change to the vocabulary shows here as a change to the rule.
   const NAMES_A_CREDENTIAL = [
     "config/secrets.ts", "auth/keys.ts", "lib/api-keys.ts", "src/api/keys.ts", "src/auth/login-form.ts", "app/(auth)/reset-password/page.ts", "server/tokens.ts",
-    "internal/credentials/store.ts", "src/Passwords.ts", "pkg/apikey/client.ts", "src/privateKey.ts", "lib/oauth/callback.ts", "pages/api/[apiKeyId].ts", "src/tokenizer.ts",
-    "SECRETS/index.ts",
+    "internal/credentials/store.ts", "src/Passwords.ts", "pkg/apikey/client.ts", "src/privateKey.ts", "lib/oauth/callback.ts", "pages/api/[apiKeyId].ts",
+    "SECRETS/index.ts", "theme/tokens.ts", "lib/api-token.ts", "src/auth/token.service.ts", "lib/api-tokens/store.ts", "src/credentials.ts", "src/token.ts", "lib/auth-token-store.ts", "dialogs/token-create-dialog.ts",
   ];
   const NAMES_NONE = [
     "src/components/form.ts", "src/keys.ts", "lib/keyboard.ts", "src/authors/list.ts", "src/authenticated/page.ts", "src/compass.ts", "src/bypass/rules.ts",
     "src/passenger/list.ts", "src/session/store.ts", "lib/crypto/hash.ts",
+    // GitLab #2434: a part that only begins with `token`, and compiler passes, name no credential.
+    "src/tokenizer.ts", "lib/token-bucket.ts", "lib/token_bucket/refill.ts", "lib/TokenLimiter.ts", "compiler/passes/inline.ts", "src/tokenizer/lexer.ts",
   ];
   it("reads the path with the vocabulary a name in the code is read with", () => {
     for (const name of NAMES_A_CREDENTIAL) {

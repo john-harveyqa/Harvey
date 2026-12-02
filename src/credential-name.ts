@@ -35,3 +35,18 @@ export function credentialName(text: string): boolean {
   const segments = segmentsOf(text);
   return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PREFIX.test(seg));
 }
+
+// A path names a credential as a name in the code does, less what is ordinary in paths: `passes` (compiler passes), a
+// part that only starts with `token` (`tokenizer`), and `token` before a rate-limiter word (`token-bucket`). `token`
+// and `tokens` otherwise count wherever they stand (`tokens.ts`, `api-token.ts`, `token-create-dialog.tsx`), because
+// a design-token file is far rarer than an API-token one. GitLab #2434.
+const TOKEN_LIMITER_WORDS = new Set(["bucket", "limiter"]);
+const CREDENTIAL_PATH_PREFIX = /^(?:secret|pwd|auth(?!or|ent))/;
+export function credentialPathName(path: string): boolean {
+  const segments = path.split(/[\\/.]/).flatMap(segmentsOf);
+  return segments.some((seg, j) => {
+    if (seg === "token" || seg === "tokens") return !TOKEN_LIMITER_WORDS.has(segments[j + 1] ?? "");
+    if (seg === "passes") return false;
+    return CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PATH_PREFIX.test(seg);
+  });
+}

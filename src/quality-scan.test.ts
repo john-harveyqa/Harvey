@@ -1459,6 +1459,38 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       });
     });
   });
+
+  // GitLab #2457: jscpd reports one Java clone across two copies whose text-block indentation differs. The copies hold one
+  // value under two token texts, so a literal after the block lost its credential-named twin and printed. MEASURED at
+  // 751690178 by the !409 round-6 review (span6.mts, M1). Real jscpd, both orders of the copies.
+  describe("a Java text block indented differently in two copies (GitLab #2457)", () => {
+    const LATER = "Zk9vQm7RtPw";
+    const rows = (n: number, f: (i: number) => string): string => Array.from({ length: n }, (_, i) => f(i)).join("\n");
+    const java = (indent: string, id: string): string =>
+      `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${indent}alpha beta\n${indent}""",\n        "${LATER}", 1, 2, 3, "q", "r", "s",\n        4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
+    const evidenceOf = (first: string, second: string): { clones: number; text: string } => scannedAt([["A.java", first], ["B.java", second]], (report, target) => {
+      const clones = clonesOf(jscpdToFindings(report, cloneSourceIn(target)));
+      return { clones: clones.length, text: clones.map((clone) => clone.evidence).join("\n") };
+    });
+    const WIDE = "        ", NARROW = "    ";
+
+    it.each<[string, string, string, string, string]>([
+      ["name in the second copy, indentation differs (M1)", WIDE, "value", NARROW, "password"],
+      ["name in the second copy, indentation differs, copies the other way round", NARROW, "password", WIDE, "value"],
+      ["name in the second copy, same indentation (M1c)", WIDE, "value", WIDE, "password"],
+      ["name in the first copy, indentation differs (M1r)", WIDE, "password", NARROW, "value"],
+    ])("hides the later value: %s", (_what, indentA, nameA, indentB, nameB) => {
+      const { clones, text } = evidenceOf(java(indentA, nameA), java(indentB, nameB));
+      expect(clones).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(LATER);
+    });
+
+    it("still prints the value when no statement names a credential, indentation differing", () => {
+      const { clones, text } = evidenceOf(java(WIDE, "value"), java(NARROW, "count"));
+      expect(clones).toBeGreaterThanOrEqual(1);
+      expect(text).toContain(LATER);
+    });
+  });
 });
 
 describe("duplicationSummary", () => {
