@@ -606,13 +606,14 @@ describe("a local binding of a guard call (GitLab #1934)", () => {
   });
 
   // src/audit-runners.ts names itself a spawn-policy path, so the real file is High by that route whatever this
-  // rule says; the same wrapper, copied from it into a file outside every list, is what the rule has to find.
+  // rule says; the same wrapper, copied from it into a file outside every list, is what the rule has to find. The real
+  // trimOut reaches redactSecrets through hideHeldKeepingNames (GitLab #2433), so that one hop is a stand-in here.
   it("puts the removal of a trimOut(...) wrapper, copied from audit-runners.ts:353 into a file outside every list, in the security pass", () => {
     const definition = read("src/audit-runners.ts").split("\n").find((l) => l.startsWith("const trimOut = "))!;
-    expect(definition).toContain("redactSecrets(");
+    expect(definition).toContain("hideHeldKeepingNames(");
     expect(POLICY.has("src/audit-runners.ts")).toBe(true);
     const path = "src/zz-runners.ts";
-    const source = `import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";\nimport { redactSecrets } from "./secret-redact.js";\n${definition}\nexport const excerpt = (output: string) => trimOut(output, 400);\n`;
+    const source = `import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";\nimport { redactSecrets } from "./secret-redact.js";\nconst hideHeldKeepingNames = (text: string, _dir: string) => redactSecrets(text, []);\n${definition}\nexport const excerpt = (output: string) => trimOut(output, 400);\n`;
     const diff = diffOf(path, "-export const excerpt = (output: string) => trimOut(output, 400);", "+export const excerpt = (output: string) => output;");
     expect(POLICY.has(path) || INPUTS.rendererModules.has(path)).toBe(false);
     expect(tierWith(noGuards, diff, () => source).tier).toBe("medium");
