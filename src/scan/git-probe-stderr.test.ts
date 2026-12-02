@@ -143,4 +143,31 @@ describe("gitRefusalSummary leaves no part of a local path in the text it return
     expect(summary).toContain("[REDACTED]");
     expect(summary).not.toMatch(/Users|srv/);
   });
+
+  // 413-R3-1: redacting first can take a path's first chunk as a credential word's value, after which the rest of the
+  // path is no longer seen as one. A client's configuration value, echoed by git, can put the word right before a path.
+  const WORDS = ["token ", "password: ", "secret=", "Bearer "] as const;
+  it.each(WORDS.flatMap((word) => [
+    [`${word}before a quoted path`, `fatal: ${word}'/Users/x/Client Work/main' does not appear to be a git repository`],
+    [`${word}before an unquoted path`, `error: ${word}/Users/x/Client Work/main/.git/config: Permission denied`],
+  ]))("hides every part of a path that follows a credential word: %s", (_where, refusal) => {
+    const summary = gitRefusalSummary(refusal, target);
+    expect(summary).not.toMatch(/Users|Client|Work|main/);
+    expect(summary).toMatch(/^(?:fatal|error): /);
+  });
+
+  // A quoted path holding `: ` with text right after its closing quote (a client's configuration value, echoed by git):
+  // the closing quote has no delimiter after it, so the strict quoted rule finds no end (42 lines of the reviewers'
+  // generated corpus leaked `Work/main` here since round 1, where main hid it).
+  it("hides a quoted path that text follows with no space", () => {
+    for (const refusal of ["fatal: '/Users/x/Client: Work/main'password=lettersonlypassword", "warning: unable to access '/Users/x/Client: Work/main'api_key=abcdefghijklmnopqrst"]) {
+      expect(gitRefusalSummary(refusal, target)).not.toMatch(/Users|Client|Work|main|lettersonlypassword|abcdefghijklmnopqrst/);
+    }
+  });
+
+  // When every reading agrees there is no overlap, and the ordinary rewrite stands; the withheld line is only for overlap.
+  it("withholds only a line where a credential and a local path overlap", () => {
+    expect(gitRefusalSummary("fatal: detected dubious ownership in repository at '/Users/x/Client Work/main'", target)).toBe("fatal: detected dubious ownership in repository at '(repo-wide)'");
+    expect(gitRefusalSummary("fatal: token '/Users/x/Client Work/main' does not appear to be a git repository", target)).toBe("fatal: [REDACTED] (git's message named a local path beside a credential, so Harvey withholds it)");
+  });
 });
