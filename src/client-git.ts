@@ -239,7 +239,7 @@ const cloneArgv = (gitDir: string, destination: string, flags: readonly string[]
 const shellQuoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 // A tag whose target is another tag that is missing: upload-pack peels it, so it needs the target, and an upload-pack that
 // lazy-fetches asks the promisor remote for it.
-const PROBE_TAG = `object ${"1".repeat(40)}\ntype tag\ntag harvey-lazy-fetch-probe\ntagger harvey <harvey@localhost> 0 +0000\n\nprobe\n`;
+const PROBE_TAG = `object 1111111111111111111111111111111111111111\ntype tag\ntag harvey-lazy-fetch-probe\ntagger harvey <harvey@localhost> 0 +0000\n\nprobe\n`;
 
 /**
  * GitLab #2441: whether this git's upload-pack lazy-fetches, shown by what it does, so a distribution's backport of the
