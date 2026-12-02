@@ -44,6 +44,16 @@ export function credentialName(text: string): boolean {
 // `tokenbucketapi_key`) still counts, and so does one before it (`api-token-bucket.ts`). A plural start
 // (`tokenbucketsecrets`, `tokenbucketsapi`) is read both ways, with the `s` taken off and kept. Every other `token` part,
 // run together or not, is read as on main (`tokens.ts`, `tokenstore.go`, `tokenization/vault.ts`). GitLab #2434.
+// GitLab #2459 takes the same step for `secret`: a part whose FIRST word is exactly an ordinary English `secret…` word
+// (secretary, secretariat, secretion, secretive, secretly) has that word read as a placeholder, so a credential word beside
+// it still counts (`secretary-secret.ts`, `secretary/api/key.ts`) and a run-together form (`secretarykey`, `secretaryapi_key`)
+// is read as on main. The list is the host dictionary's (`/usr/share/dict/web2`, MEASURED 2026-12-02: 27 `secret…` entries)
+// less `secret` itself, the entries that name a secret in another language or are no ordinary word (`secreta`, `secreto`,
+// `secretum`, `secretmonger`), and the entries one letter from a credential spelling, which stay hidden as on main
+// (`secrete`, `secretes`, `secreted`, `secreting`: operator ruling 2026-12-02; `secretin`, `secretins`: `secret` + `in`,
+// security review 415-S1-1). The plural forms the dictionary lists only as a base are added. Every word is pinned by a
+// row in src/clone-evidence.test.ts (ORDINARY_SECRET_WORDS).
+const ORDINARY_SECRET_WORD = /^secret(?:agogues?|ar(?:ial|ian|ians|iat|iate|iates|iats|ies|y|yship|yships)|ion(?:al|ary|s)?|itious|ive(?:ly|ness)?|ly|ness|omotor|ors?|ory|age)$/;
 const ORDINARY_TOKEN_START = /^token(?:(?:iz|is)(?:e|ers?|ed|ing)$|bucket|limiter)/;
 const MOST_PARTS_READ_TWO_WAYS = 6;
 /** The ways a path part reads once its ordinary start is taken off: one, or two for a plural start. */
@@ -53,6 +63,7 @@ function readingsOfPart(part: string): string[] {
   const rest = segments.slice(1);
   // A placeholder stands where the start was: a word that is no credential and no qualifier.
   const reading = (head: string): string => [head === "" ? "zz" : head, ...rest].join("-");
+  if (ORDINARY_SECRET_WORD.test(first)) return [reading("")];
   if (first === "passes" || (first === "token" && (rest[0] === "bucket" || rest[0] === "limiter"))) return [reading("")];
   const start = ORDINARY_TOKEN_START.exec(first);
   if (start === null) return [part];
