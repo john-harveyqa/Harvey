@@ -317,6 +317,36 @@ describe("riskTier (GitLab #1921)", () => {
   });
 });
 
+// GitLab #2436: scanner-root.ts builds every scanner child's environment and refuses a scanner rooted in a client
+// checkout, but starts no child, so the spawn policy does not name it; it was Medium. Each row runs with the spawn
+// policy emptied, so the client-isolation rule alone must put it at High.
+describe("client-isolation modules and their importers (GitLab #2436)", () => {
+  const NO_POLICY = { ...INPUTS, spawnPolicyPaths: new Set<string>() };
+  it.each([
+    ["src/scan/scanner-root.ts", /^security pass: imports the client-isolation module `src\/client-child-env\.ts`/],
+    ["src/client-child-env.ts", /^security pass: a client-isolation module: the environment of every child that runs client code/],
+    ["src/client-git.ts", /^security pass: a client-isolation module: the one place Harvey starts git in a client checkout/],
+    ["src/client-sandbox.ts", /^security pass: a client-isolation module: the sandbox of a child that runs client code/],
+    ["tools/pii-classify.mjs", /^security pass: imports the client-isolation module `src\/client-child-env\.ts`/],
+  ])("puts an ordinary edit to %s at High with the security pass, by the client-isolation rule alone", (path, reason) => {
+    const diff = diffOf(path, "+const unrelated = 1;");
+    expect(tierWith(NO_POLICY, diff, checkoutSource)).toMatchObject({ tier: "high", reviews: expect.arrayContaining(["defect", "security", "acceptance"]), paths: [{ path, reason: expect.stringMatching(reason) }] });
+    expect(securityScope(parseUnifiedDiff(diff), new Set(), checkoutSource)).toEqual([{ path, reason: expect.stringMatching(/client-isolation module/) }]);
+  });
+
+  it("reads the import from the head source: a module that builds no client child's environment stays Medium", () => {
+    const importing = (path: string): string => `import { clientChildEnv } from "${path}";\nexport const env = clientChildEnv(process.env, {});\n`;
+    const planted = (text: string) => (): string => text;
+    expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", "+x"), planted(importing("../client-child-env.js"))).tier).toBe("high");
+    expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", "+x"), planted('import { OVERRIDES } from "../client-git.js";\n')).tier).toBe("high");
+    expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", "+x"), planted('import { statSafe } from "../fs-walk.js";\n')).tier).toBe("medium");
+    // A deletion has no head source: the removed lines are read instead.
+    expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", '-import { scannerChildEnv, clientChildEnv } from "../client-child-env.js";')).tier).toBe("high");
+    // A test file that imports one is left to the test rules.
+    expect(tierWith(NO_POLICY, diffOf("src/scan/planted.test.ts", "+x"), planted(importing("../client-child-env.js"))).tier).toBe("medium");
+  });
+});
+
 // GitLab #1929, operator ruling "narrow both" (2026-11-16).
 const sha = (c: string): string => c.repeat(64);
 const restamp = diffOf("src/secret-spawn-policy.json", `-      "reviewedSourceSha256": "${sha("a")}",`, `+      "reviewedSourceSha256": "${sha("b")}",`, `-        "sourceSha256": "${sha("c")}"`, `+        "sourceSha256": "${sha("d")}"`);
