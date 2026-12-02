@@ -86,3 +86,17 @@ In both, knip reports `stale-lib` twice for `pnpm-workspace.yaml`: the default c
 `line`. Both belong to pnpm: package.json's catalog is read only when the YAML has no `catalog:` key.
 
 Nothing elided.
+
+## `knip-5.88.1-pnpm-catalog-and-package-json-named-catalog.json`, `-package-json-catalog-and-pnpm-named-catalog.json` (#2438, !414 finding 414-R4-1)
+
+CAPTURED 2026-12-02, knip 5.88.1, same command and project shape as above. Each mixes a YAML catalog section
+with the other section in `package.json`, which knip resolves by two separate fallback chains:
+
+- pnpm-catalog-and-package-json-named-catalog: `pnpm-workspace.yaml` holds `catalog:` (`left-pad`, used);
+  `package.json` holds `catalogs.legacy.old-lib`, unused. knip reports `old-lib` at `pnpm-workspace.yaml`,
+  with no `line`, although it is not in that file.
+- package-json-catalog-and-pnpm-named-catalog: `package.json` holds `catalog.stale-lib`, unused;
+  `pnpm-workspace.yaml` holds `catalogs.legacy.stale-lib`, used through `catalog:legacy`. knip reports
+  `stale-lib` at `pnpm-workspace.yaml`, with no `line`, and it is package.json's entry.
+
+Nothing elided.

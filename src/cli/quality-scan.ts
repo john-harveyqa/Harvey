@@ -48,7 +48,8 @@ import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJs
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
+import { boundedTextCache, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
 import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -64,6 +65,7 @@ import {
   knipReachFinding,
   knipReducedTierFinding,
   knipSettingsFinding,
+  catalogFileKey,
   isCatalogYamlFile,
   knipToFindings,
   knipUnavailableFinding,
@@ -639,22 +641,22 @@ function execKnip(
       throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: excerpt(out.toString("utf8"), 300) });
     }
     refuseKnipReportOutside(report, dir, boundary);
+    // 414-R4-2, 414-S4-1: one canonical spelling per file, so the text cache below is keyed by the file, not by how
+    // the report wrote its name.
+    normalizeKnipReportPaths(report, dir);
     // GitLab #2371, 396-R1-2: the configuration can write this report itself. Names the project holds are kept as written;
     // any other name is redacted, and a result naming no file in the project is dropped and counted.
-    const reportedFile = (relPath: string): ReturnType<typeof statSafe> => {
+    const statSafeOrUndefined = (path: string): ReturnType<typeof statSafe> => {
       try {
-        return statSafe(resolve(dir, relPath));
+        return statSafe(path);
       } catch {
         return undefined;
       }
     };
-    const texts = new Map<string, string | undefined>();
-    const fileText = (relPath: string): string | undefined => {
-      if (!texts.has(relPath)) {
-        texts.set(relPath, (reportedFile(relPath)?.size ?? Infinity) <= KNIP_CITED_FILE_LIMIT ? readFileInsideOrUndefined(boundary, resolve(dir, relPath)) : undefined);
-      }
-      return texts.get(relPath);
-    };
+    const reportedFile = (relPath: string): ReturnType<typeof statSafe> => statSafeOrUndefined(resolve(dir, relPath));
+    // Each file is read once whatever its spelling, and no more than KNIP_SEARCH_LIMIT characters are held in all.
+    const texts = boundedTextCache(KNIP_SEARCH_LIMIT, (path) => (statSafeOrUndefined(path)?.size ?? Infinity) <= KNIP_CITED_FILE_LIMIT ? readFileInsideOrUndefined(boundary, path) : undefined);
+    const fileText = (relPath: string): string | undefined => texts.get(resolve(dir, relPath));
     const verified = verifiedKnipReport(report, (relPath) => reportedFile(relPath)?.isFile() ?? false, fileText, redactHeld);
     return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.dropped };
   } finally {
@@ -1275,14 +1277,17 @@ if (knipReport) {
   }
 }
 
-// The YAML files knip cited for a catalog entry, read so a lineless entry can be placed in that file
-// or in package.json (catalogHome in src/quality-scan.ts).
+// The YAML files knip cited for a catalog entry, read so a lineless entry can be told from one of a catalog-less YAML
+// (catalogHome in src/quality-scan.ts). Keyed by the file's one spelling and read once; no more than KNIP_SEARCH_LIMIT
+// characters are held in all (a file past that gets no text, and its row names no manager).
 const catalogFileText = new Map<string, string>();
 if (knipReport) {
+  const cited = boundedTextCache(KNIP_SEARCH_LIMIT, (path) => readCitedTextInside(targetDir, path, KNIP_CITED_FILE_LIMIT));
   for (const issue of knipReport.issues) {
-    if (!issue.catalog?.length || catalogFileText.has(issue.file) || !isCatalogYamlFile(issue.file)) continue;
-    const text = readCitedTextInside(targetDir, issue.file, KNIP_CITED_FILE_LIMIT);
-    if (text !== undefined) catalogFileText.set(issue.file, text);
+    if (!issue.catalog?.length || !isCatalogYamlFile(issue.file)) continue;
+    const key = catalogFileKey(issue.file);
+    const text = catalogFileText.has(key) ? undefined : cited.get(key);
+    if (text !== undefined) catalogFileText.set(key, text);
   }
 }
 

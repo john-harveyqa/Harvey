@@ -3206,9 +3206,9 @@ describe("quality-scan CLI — the catalog's package manager (#2438)", () => {
       .toEqual(["Unused bun catalog entry declared in package.json"]);
   }, 240_000);
 
-  it("reports the package.json default entry as bun and a same-named entry of a pnpm named catalog as pnpm", async () => {
+  it("names pnpm for the named pnpm catalog entry and no manager for the package.json default entry of the same name", async () => {
     expect(await catalogRows("packages: []\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n"))
-      .toEqual(["Unused bun catalog entry declared in package.json", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
+      .toEqual(["Unused catalog entry declared in pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
   }, 240_000);
 
   it("names no manager, and does not hang, when the cited pnpm-workspace.yaml is over the size the scan reads", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import { knipToFindings, type KnipReport } from "./quality-scan.js";
+import { catalogFileKey, knipToFindings, type KnipReport } from "./quality-scan.js";
 
 // The real parser, counted. What these rows pin is work (how many times a file is parsed, and with which options),
 // not elapsed time, which measures the host as well as the code (docs/runbooks/flaky-test-policy.md, growth rows).
@@ -25,6 +25,18 @@ describe("the YAML a catalog row is placed by", () => {
     const report: KnipReport = { files: [], issues: [1, 2, 3, 4].map(() => issueCiting("pnpm-workspace.yaml", ["a", "b"])) };
     expect(run(report, { "pnpm-workspace.yaml": text })).toHaveLength(4);
     expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // 414-R4-2: a report names one file many ways. The text map holds the file under every spelling here, which is what a
+  // caller that keys by the string as written builds; one parse is all it costs.
+  it("parses one file once however its path is spelled", () => {
+    const spellings = [".yarnrc.yml", "./.yarnrc.yml", "x/../.yarnrc.yml", "./x/../.yarnrc.yml", "a/b/../../.yarnrc.yml", "././.yarnrc.yml", "y/./../.yarnrc.yml", "z/../x/../.yarnrc.yml", ".//.yarnrc.yml", "q/../.yarnrc.yml"];
+    const text = "catalog:\n  a: 1\n";
+    const files = Object.fromEntries(spellings.map((spelling) => [spelling, text]));
+    const report: KnipReport = { files: [], issues: spellings.map((spelling) => issueCiting(spelling, ["a"])) };
+    expect(run(report, files)).toHaveLength(10);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(new Set(spellings.map(catalogFileKey))).toEqual(new Set([".yarnrc.yml"]));
   });
 
   it("parses each different cited file once, in either order", () => {
@@ -52,7 +64,7 @@ describe("the YAML a catalog row is placed by", () => {
     const text = `catalog:\n${names.map((n) => `  ${n}: 1\n`).join("")}`;
     expect(text.length).toBeLessThan(2 * 1024 * 1024);
     const report: KnipReport = { files: [], issues: [1, 2, 3, 4].map(() => issueCiting("pnpm-workspace.yaml", ["k0", "k149999"])) };
-    expect(run(report, { "pnpm-workspace.yaml": text })).toEqual(Array(4).fill("Unused pnpm catalog entries declared in pnpm-workspace.yaml"));
+    expect(run(report, { "pnpm-workspace.yaml": text })).toEqual(Array(4).fill("Unused catalog entries declared in pnpm-workspace.yaml"));
     expect(parseSpy).toHaveBeenCalledTimes(1);
   });
 });
