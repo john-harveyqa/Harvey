@@ -2092,3 +2092,134 @@ describe("(p) which files are read whole (GitLab #2400)", () => {
     }
   });
 });
+
+// GitLab #2457, #2464: the walk over the tokens jscpd compared. Here the caller's reading of a file is a small stand-in
+// tokenizer (words, numbers, double-quoted strings and single marks, white space left out, as jscpd's default mode does),
+// so each row says exactly which tokens "jscpd" compared; src/quality-scan.test.ts runs the reviews' shapes through real
+// jscpd and its own tokenizer.
+describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457, #2464)", () => {
+  type Compared = NonNullable<CloneSource["compared"]>;
+  type How = Parameters<Compared>[2];
+  const NOTE_UNPAIRED = "(Hidden as [REDACTED] in this quote: each string, number and comment after the point where this report's reading of the two copies stops matching, because this report did not have the duplication engine's own reading of these files to tell which value of the other copy each one stands for (no credential name was found for them).)";
+  const HOW: How = { mode: "mild", ignoreCase: false, minTokens: 3, ignorePattern: [] };
+  /** The stand-in: `numbers` says what becomes of a number ("kept", "dropped" as an ignored token is, or filed under another format). */
+  const tokensOf = (numbers: "kept" | "dropped" | "other-format" = "kept", shift = 0): Compared & { calls: string[] } => {
+    const calls: string[] = [];
+    const read: Compared = (name, text) => {
+      calls.push(name);
+      return [...text.matchAll(/"[^"\n]*"|[A-Za-z_$][\w$]*|\d+|[^\s\w]/g)]
+        .filter((match) => numbers !== "dropped" || !/^\d/.test(match[0]))
+        .map((match) => ({ type: "token", value: match[0], format: numbers === "other-format" && /^\d/.test(match[0]) ? "embedded" : "typescript", range: [match.index + shift, match.index + shift + match[0].length] as const }));
+    };
+    return Object.assign(read, { calls });
+  };
+  const withReading = (files: ReadonlyMap<string, string>, compared?: Compared): CloneSource => Object.assign(reading(files), compared === undefined ? {} : { compared });
+  const comparedAs = (duplicate: Duplicate, how: How | undefined): Duplicate => (how === undefined ? duplicate : { ...duplicate, compared: how });
+  const evidenceWith = (placed: Placed, how: How | undefined, compared?: Compared): string => jscpdToFindings(reportOf([comparedAs(placed.duplicate, how)]), withReading(placed.files, compared))[0]!.evidence;
+  const named = `function getSigningKey() {\n  `, plain = `function getLabel() {\n  `;
+
+  // The two copies differ in a number that the stand-in leaves out, as jscpd leaves out an ignored region: this module's
+  // own walk stops there, and jscpd's does not.
+  const skipped = cloneIn("typescript", "ts", `log(11);\n  const one = "${V}";\n  run(one);\n}`, [plain], [named], `log(98);\n  const one = "${V}";\n  run(one);\n}`);
+  const SHOWN = `log(11); /   const one = "${V}"; /   run(one); / }`;
+  const BY_NAME = `log(11); /   const one = [REDACTED]; /   run(one); / } ${NOTE_IN_FILES}`;
+  const REST_HIDDEN = `log([REDACTED]); /   const one = [REDACTED]; /   run(one); / } ${NOTE_UNPAIRED}`;
+
+  it("carries the other copy's credential name past a token jscpd left out, where this module's own walk stops", () => {
+    // Before: the walk stops at 11 against 98 and the value prints, and so it still does for a clone that names no comparison.
+    expect(evidenceWith(skipped, undefined, tokensOf("dropped"))).toBe(SHOWN);
+    expect(evidenceWith(skipped, HOW, tokensOf("dropped"))).toBe(BY_NAME);
+    // A token jscpd files under another format (code inside markup) is in another comparison, so it is left out too.
+    expect(evidenceWith(skipped, HOW, tokensOf("other-format"))).toBe(BY_NAME);
+  });
+
+  it("compares letter case as the client's ignoreCase says", () => {
+    const cased = cloneIn("typescript", "ts", `log(11);\n  const one = "${V}";\n  run(one);\n}`, [plain], [named], `LOG(98);\n  const one = "${V}";\n  RUN(one);\n}`);
+    expect(evidenceWith(cased, { ...HOW, ignoreCase: true }, tokensOf("dropped"))).toBe(BY_NAME);
+    expect(evidenceWith(cased, HOW, tokensOf("dropped"))).toBe(REST_HIDDEN);
+  });
+
+  it.each<[string, How, Compared | undefined]>([
+    ["the walk agrees on fewer tokens than the frame jscpd found the two starts by", HOW, tokensOf("kept")],
+    ["the caller has no reading of the files", HOW, () => undefined],
+    ["the caller reads no file that way", HOW, undefined],
+    ["no token of the reading starts where the copy starts", HOW, tokensOf("dropped", 1)],
+  ])("hides the rest of the copy, under a sentence that names no credential, when %s", (_what, how, compared) => {
+    expect(evidenceWith(skipped, how, compared)).toBe(REST_HIDDEN);
+  });
+
+  it("hides the rest of the copy when the walk is shorter than the frame jscpd asks for, and keeps the names it did carry", () => {
+    // Every token of the stand-in matches, 13 of them, where jscpd would have matched 500 from these starts: the tokens
+    // are not jscpd's. What the walk joined still hides (it can only add), and the rest is hidden as well.
+    const both = `${NOTE_IN_FILES.slice(0, -2)}; and ${NOTE_UNPAIRED.slice("(Hidden as [REDACTED] in this quote: ".length)}`;
+    expect(evidenceWith(skipped, { ...HOW, minTokens: 500 }, tokensOf("dropped"))).toBe(`log([REDACTED]); /   const one = [REDACTED]; /   run(one); / } ${both}`);
+  });
+
+  it("keeps one reading of a file: a clone compared under other settings has none, and its rest is hidden", () => {
+    const other = cloneIn("typescript", "ts", `note(22);\n  const two = "${V}";\n  halt(two);\n}`, [`${plain}log(11);\n}\nfunction getTitle() {\n  `], [`${named}log(98);\n}\nfunction getSecretKey() {\n  `], `note(77);\n  const two = "${V}";\n  halt(two);\n}`);
+    const at = (name: string, text: string) => { const file = other.files.get(name)!, offset = file.indexOf(text); return { name, start: placeOf(file, offset).line, end: placeOf(file, offset).line + 1, startLoc: placeOf(file, offset) }; };
+    const lead: Duplicate = { format: "typescript", lines: 12, tokens: 90, fragment: "log(11);\n}", firstFile: at("src/a.ts", "log(11);"), secondFile: at("lib/b.ts", "log(98);") };
+    const run = (second: How): { evidence: string[]; calls: string[] } => {
+      const compared = tokensOf("dropped");
+      const evidence = jscpdToFindings(reportOf([{ ...lead, compared: HOW }, { ...other.duplicate, compared: second }]), withReading(other.files, compared)).map((finding) => finding.evidence);
+      return { evidence, calls: compared.calls };
+    };
+    const same = run({ ...HOW });
+    expect(same.calls).toEqual(["src/a.ts", "lib/b.ts"]);
+    expect(same.evidence).toEqual([`log(11); / }`, `note(22); /   const two = [REDACTED]; /   halt(two); / } ${NOTE_IN_FILES}`]);
+    const differing = run({ ...HOW, mode: "weak" });
+    expect(differing.calls).toEqual(["src/a.ts", "lib/b.ts"]);
+    expect(differing.evidence).toEqual([`log(11); / }`, `note([REDACTED]); /   const two = [REDACTED]; /   halt(two); / } ${NOTE_UNPAIRED}`]);
+  });
+
+  it("hides a literal jscpd compared with nothing when its statement is hidden for the other copy's credential name", () => {
+    // The clone ends on the value: the other copy has one more argument before it, so jscpd compared the value with nothing.
+    const copy = `log(stage);\n  const one = join("alpha", "${V}"`;
+    const added = cloneIn("typescript", "ts", copy, [plain, ");\n}\n"], [named, ");\n}\n"], `log(stage);\n  const one = join("alpha", pad, "${V}"`);
+    expect(evidenceWith(added, undefined, tokensOf())).toBe(`log(stage); /   const one = join([REDACTED], "${V}" ${NOTE_IN_FILES}`);
+    expect(evidenceWith(added, HOW, tokensOf())).toBe(`log(stage); /   const one = join([REDACTED], [REDACTED] ${NOTE_IN_FILES}`);
+    // A literal of another statement keeps its own judgement.
+    const next = cloneIn("typescript", "ts", `const one = join("alpha");\n  const two = "${V}"`, [plain, ";\n}\n"], [named, ";\n}\n"], `const one = join("alpha");\n  const two = pad`);
+    expect(evidenceWith(next, HOW, tokensOf())).toBe(`const one = join([REDACTED]); /   const two = "${V}" ${NOTE_IN_FILES}`);
+  });
+
+  // 412-S1-3 (X1, X2): the rest of a copy was hidden in the one clone whose walk stopped, and another clone of the same
+  // lines, whose copies agree throughout, printed the value. Three files, every order of the clones and of their copies.
+  it("hides the rest of a copy in every clone that quotes those lines, in every order", () => {
+    const body = (n: number): string => `log(stage);\n  mark(${n});\n  const one = "${V}";\n  run(one);\n}`;
+    const stopped = cloneIn("typescript", "ts", body(11), [plain], [named], body(98), ["src/a.ts", "lib/b.ts"]);
+    const agreeing = cloneIn("typescript", "ts", body(11), [plain], [`function getTitle() {\n  `], body(11), ["src/a.ts", "lib/c.ts"]);
+    const turned: Duplicate = { ...agreeing.duplicate, firstFile: agreeing.duplicate.secondFile, secondFile: agreeing.duplicate.firstFile };
+    const files = new Map([...stopped.files, ...agreeing.files]);
+    const hiddenRest = `log(stage); /   mark([REDACTED]); /   const one = [REDACTED]; /   run(one); / } ${NOTE_UNPAIRED}`;
+    const shown = `log(stage); /   mark(11); /   const one = "${V}"; /   run(one); / }`;
+    for (const second of [agreeing.duplicate, turned]) {
+      for (const order of [[stopped.duplicate, second], [second, stopped.duplicate]]) {
+        const clones = order.map((duplicate) => comparedAs(duplicate, HOW));
+        expect(jscpdToFindings(reportOf(clones), withReading(files)).map((finding) => finding.evidence)).toEqual([hiddenRest, hiddenRest]);
+        // With jscpd's tokens to walk, 11 and 98 are compared and differ: the copies part there, and the quoted file judges the rest.
+        expect(jscpdToFindings(reportOf(clones), withReading(files, tokensOf())).map((finding) => finding.evidence)).toEqual([shown, shown]);
+      }
+    }
+  });
+
+  describe("the work", () => {
+    const unit = "call([\"a\", { b: 'c' }], `d ${e / 2}`); // f\n", copy = `const password = "${V}";\n  run(one, two, three);`;
+    const stepsFor = (length: number, clones = 1): { steps: number; calls: number } => {
+      const placed = cloneIn("typescript", "ts", copy, [unit.repeat(Math.ceil(length / unit.length))]);
+      const meter = { steps: 0 }, compared = tokensOf();
+      const quotes = quoteClones(Array.from({ length: clones }, () => comparedAs(placed.duplicate, HOW)), withReading(placed.files, compared), meter);
+      for (const quote of quotes) expect(quote!.text).toBe(copy.replace(`"${V}"`, "[REDACTED]"));
+      return { steps: meter.steps, calls: compared.calls.length };
+    };
+    it("grows in step with the files: twice the file is at most twice the work", () => {
+      const small = stepsFor(60_000).steps, large = stepsFor(120_000).steps;
+      expect(large).toBeLessThanOrEqual(2 * small + 64);
+    });
+    it("asks for jscpd's tokens of a file once, however many clones name it", () => {
+      const one = stepsFor(120_000), fifty = stepsFor(120_000, 50);
+      expect([one.calls, fifty.calls]).toEqual([2, 2]);
+      expect(fifty.steps).toBeLessThan(one.steps + 50 * 8 * copy.length);
+    });
+  });
+});

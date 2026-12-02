@@ -3,7 +3,7 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
-import { cloneEvidence, quoteClones, type CloneSource } from "./clone-evidence.js";
+import { cloneEvidence, quoteClones, type CloneComparison, type CloneSource } from "./clone-evidence.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
@@ -59,6 +59,11 @@ export interface JscpdDuplicate {
   fragment: string;
   firstFile: JscpdFileRef;
   secondFile: JscpdFileRef;
+  /**
+   * GitLab #2457: the settings of the run that decide which tokens jscpd compared (runJscpd writes them). Absent from a
+   * report built by hand, whose clones are then quoted as before that issue.
+   */
+  compared?: CloneComparison;
 }
 
 export interface JscpdReport {

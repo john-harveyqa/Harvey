@@ -122,6 +122,11 @@ interface CloneQuote {
   pathShared?: true;
   /** GitLab #2446: `path` holds because a credential-named file that jscpd did not compare holds a value of this copy, or could not be read. */
   pathFile?: true;
+  /**
+   * GitLab #2457: offset in `text` of the first placeholder for a literal past the point where the two copies stop
+   * reading alike, hidden because the tokens jscpd compared were not there to say which literal of the other copy it is.
+   */
+  unpaired?: number;
 }
 
 // Token kinds.
@@ -1121,11 +1126,58 @@ export function readCodeClone(fragment: string, format: string | undefined, mete
 // from their starts. Past that point the quoted text is the first file's alone, and the first file's reading judges it.
 // And what a file says of a literal holds for every clone that copies that literal, through however many pairs
 // (TokenIds, sameLiterals): judged pair by pair, C-B printed a value that A-B hid under the name above A's copy.
+//
+// GitLab #2457, #2464: "as far as the two copies' tokens agree" was decided on this module's own tokens, and jscpd
+// compared other ones. MEASURED 2026-12-02 on @jscpd/tokenizer 4.2.6 (tokenize, dist/index.js:11804-11908) and
+// @jscpd/core 4.2.5 (the modes, dist/index.js:109-117): a Java text block, a Kotlin or C# `"""` string is a run of
+// tokens (its words, and any `/* */` or `//` inside it as a comment), and white space is a token that the default mode
+// leaves out, so two blocks that differ in indentation or line breaks match; every token on the lines from a
+// `jscpd:ignore-start` marker to the end of the `jscpd:ignore-end` line has the type `ignore` and is left out in every
+// mode (findIgnoreRegions, :11780-11797, applied at :11850-11858); `weak` leaves comments out, those inside a text
+// block included. Each is a place where this module's walk stopped and jscpd's went on, and a later value whose twin
+// sits in a statement that names a credential printed. Four rules in a row, each modelling one such difference, each
+// opened a case that printed a value main hid (!412). So the agreement is no longer modelled:
+//   - The caller hands in jscpd's own reading of each file (CloneSource.compared: the pinned tokenizer, the client's
+//     format tables, jscpd's own mode function), and the two copies are walked together over THOSE tokens, from their
+//     starts, for as long as type and text are equal (comparedAlike). Every string, number and comment of this module
+//     that a matched token lies in is the same literal as the one its partner lies in.
+//   - The reading is checked, not trusted: jscpd found the two starts by a frame of `minTokens` equal tokens, so a walk
+//     that agrees on fewer than that many was not made on what jscpd compared. Then, and when the caller has no such
+//     reading (a client `ignorePattern`, whose effect in jscpd depends on the order it read the files in; a tokenizer
+//     that did not load), every literal of the quoted copy from the point where this module's own walk stops is hidden,
+//     under a sentence that names no credential.
+//   - Main's walk (sameLiterals) still runs, unchanged, and what it joins stays joined: the new walk only ever adds
+//     to what is hidden.
+//   - The fragment's last token, and any token jscpd left out, was compared with no token of the other copy, so no
+//     partner carries a credential name to it. This module judges statements, so the name is carried by the statement:
+//     when another literal of its statement is hidden because that one's partner sits in a statement that names a
+//     credential, the two are one statement in two copies, and the literal is hidden too. A literal that has a partner
+//     keeps its partner's answer. MEASURED 2026-12-02 through real jscpd
+//     (412-S1-3, E12n, E13n, E15n): `var value = 1 + """...""" + g(...) + "Zk9..."` against the same under
+//     `var password`, with one more line before the value in the second copy, ended the clone on the value, which
+//     printed. (Tried first and dropped: hiding such a literal when any file read holds its value under a credential
+//     name. On six corpus repositories it changed 60 of 4,400 previews, on values such as `1` and 'dialog'.)
+// A clone that names no way it was compared (a report built by hand) gets neither walk nor the hidden rest.
 
 /** A file of the report as the caller read it: its text, `tooLarge` for one over the caller's limit, undefined when it is not readable inside the target. */
 export type CloneFile = { text: string } | { tooLarge: true } | undefined;
-/** Reads one file of jscpd's report by the name the report gives it. */
-export type CloneSource = (name: string) => CloneFile;
+/** How jscpd compared the copies of a clone: the settings of its run that decide which tokens it compared (runJscpd writes them on every clone). */
+export interface CloneComparison {
+  mode: string;
+  ignoreCase: boolean;
+  /** The length of the frame of equal tokens jscpd found the two starts by. */
+  minTokens: number;
+  ignorePattern: readonly string[];
+  formatsExts?: unknown;
+  formatsNames?: unknown;
+}
+/** One token jscpd compared: its type, its text, the format it is filed under, and where it lies in its file. */
+export interface ComparedToken { type: string; value: string; format: string; range: readonly [number, number] }
+/**
+ * Reads one file of jscpd's report by the name the report gives it. `compared` answers the tokens jscpd compared in
+ * that file under `how`, in file order, or undefined when the caller has no sure way to say.
+ */
+export type CloneSource = ((name: string) => CloneFile) & { compared?: (name: string, text: string, how: CloneComparison) => readonly ComparedToken[] | undefined };
 
 /**
  * The most of one file this module reads, in bytes for a caller that checks before it reads and in UTF-16 units here
@@ -1316,7 +1368,7 @@ function scriptTokens(src: string, extension: string, meter: { steps: number }):
 }
 
 /** One file read from its start to its end. */
-interface FileReading { src: string; tokens: Tokens; segOf: Int32Array; why: (id: number) => number; lineStarts: number[]; /** The number a literal token got when a copy first held it (TokenIds), -1 until then. */ idOf: Int32Array }
+interface FileReading { src: string; tokens: Tokens; segOf: Int32Array; why: (id: number) => number; lineStarts: number[]; /** How many statements the file has, and the number of its first one across the files of a run (TokenIds). */ statements: number; firstStatement: number; /** The number a literal token got when a copy first held it (TokenIds), -1 until then. */ idOf: Int32Array }
 
 function readWholeFile(src: string, format: string, extension: string, meter: { steps: number }): FileReading | Withheld {
   if (src.length > CLONE_FILE_LIMIT) return "file-too-large";
@@ -1339,7 +1391,7 @@ function readWholeFile(src: string, format: string, extension: string, meter: { 
   if (walked.failed) return "file-unpaired";
   const lineStarts = [0];
   for (let at = src.indexOf("\n"); at >= 0; at = src.indexOf("\n", at + 1)) lineStarts.push(at + 1);
-  return { src, tokens, segOf: walked.segOf!, why: reasonsOf(walked, meter), lineStarts, idOf: new Int32Array(tokens.k.length).fill(-1) };
+  return { src, tokens, segOf: walked.segOf!, why: reasonsOf(walked, meter), lineStarts, statements: walked.parent.length, firstStatement: 0, idOf: new Int32Array(tokens.k.length).fill(-1) };
 }
 
 /** The offset of a line and column as jscpd counts them, or -1 when the file has no such place. */
@@ -1383,9 +1435,15 @@ const KIND = 15, LITERAL_PARTIAL = 32, STRIDE = 7;
  * The literal tokens that copies hold, numbered across the files of one run. A token of a file has one number in every
  * copy that holds it, so two clones that copy the same lines of a file speak of the same tokens. `named` lists the
  * tokens that their own file hides: a statement there, or one around it, names a credential. `pathed` lists the tokens
- * read from a file whose path names a credential (GitLab #2430).
+ * read from a file whose path names a credential (GitLab #2430). GitLab #2457: `unpaired` lists the tokens past the
+ * point where a clone's copies stop reading alike when jscpd's own tokens were not there to walk, `unpartnered` the
+ * tokens of a quoted copy that jscpd compared with no token of the other copy, and `statement` says which statement
+ * each token is in, numbered across the files (`statements` so far).
  */
-interface TokenIds { next: number; named: number[]; pathed: number[] }
+interface TokenIds { next: number; named: number[]; pathed: number[]; unpaired: number[]; unpartnered: number[]; statement: number[]; statements: number }
+// Why a literal is hidden, as bits: its statement or its partner's names a credential, its file's path does (or its
+// partner's), it is an `unpaired` token or one's partner.
+const NAMED = 1, PATHED = 2, UNPAIRED = 4;
 
 /** Disjoint sets over the numbers below `size`: `unite` joins two numbers' sets, `find` names a number's set. */
 function disjointSets(size: number): { find: (id: number) => number; unite: (a: number, b: number) => void } {
@@ -1493,6 +1551,19 @@ function hashOf(text: string): number {
   return hash | 0;
 }
 
+/** The number of token `t` of `file` when it is a string, number or comment (given on first use), else -1. */
+function literalId(file: FileReading, t: number, ids: TokenIds): number {
+  const statement = file.segOf[t]!;
+  if (statement < 0) return -1;
+  let id = file.idOf[t]!;
+  if (id < 0) {
+    id = file.idOf[t] = ids.next++;
+    ids.statement.push(file.firstStatement + statement);
+    if (file.why(statement) & 1) ids.named.push(id);
+  }
+  return id;
+}
+
 /** The tokens of `file` from `from` up to `to`, at most `limit` of them, each cut to that range. */
 function copyTokens(file: FileReading, from: number, to: number, limit: number, ids: TokenIds, meter: { steps: number }): Int32Array {
   const { k, s, e } = file.tokens;
@@ -1507,14 +1578,7 @@ function copyTokens(file: FileReading, from: number, to: number, limit: number, 
     if (k[t] === NL) continue;
     const start = Math.max(s[t]!, from), end = Math.min(e[t]!, to);
     const statement = file.segOf[t]!;
-    let id = -1;
-    if (statement >= 0) {
-      id = file.idOf[t]!;
-      if (id < 0) {
-        id = file.idOf[t] = ids.next++;
-        if (file.why(statement) & 1) ids.named.push(id);
-      }
-    }
+    const id = literalId(file, t, ids);
     const flags = statement >= 0 && (start > s[t]! || end < e[t]!) ? LITERAL_PARTIAL : 0;
     const [decoded, raw, block] = literalHashes(k[t]!, file.src.slice(start, end));
     out.push(k[t]! | flags, decoded, start - from, end - from, id, raw, block);
@@ -1524,9 +1588,10 @@ function copyTokens(file: FileReading, from: number, to: number, limit: number, 
 
 /**
  * Says of two copies of one clone that their literals are the same ones, as far as the copies agree from their starts,
- * and answers how many tokens agreed. `first` is the quoted copy's tokens, `second` the other copy's from its start.
+ * and answers how many tokens agreed and where in `first` the walk stopped (`first.length` when it read all of it).
+ * `first` is the quoted copy's tokens, `second` the other copy's from its start.
  */
-function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, b: number) => void, meter: { steps: number }): number {
+function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, b: number) => void, meter: { steps: number }): [agreed: number, stop: number] {
   let i = 0, j = 0, agreed = 0;
   while (i < first.length && j < second.length) {
     meter.steps++;
@@ -1542,28 +1607,108 @@ function sameLiterals(first: Int32Array, second: Int32Array, unite: (a: number, 
     i += STRIDE;
     j += STRIDE;
   }
-  return agreed;
+  return [agreed, i];
+}
+
+// GitLab #2457, #2464: jscpd's own tokens of one file under one format, as numbers: where each starts and ends, and a
+// hash of its type and text (the two things jscpd hashes, @jscpd/tokenizer createTokenHash), the text lower-cased when
+// the client set `ignoreCase` (TokensMap does the same before it hashes).
+interface ComparedIndex { start: Int32Array; end: Int32Array; hash: Int32Array }
+
+function comparedIndex(tokens: readonly ComparedToken[], format: string, ignoreCase: boolean, meter: { steps: number }): ComparedIndex {
+  const start: number[] = [], end: number[] = [], hash: number[] = [];
+  for (const token of tokens) {
+    meter.steps++;
+    if (token.format !== format) continue;
+    start.push(token.range[0]);
+    end.push(token.range[1]);
+    hash.push(hashOf(`${token.type}\0${ignoreCase ? token.value.toLocaleLowerCase() : token.value}`));
+  }
+  return { start: Int32Array.from(start), end: Int32Array.from(end), hash: Int32Array.from(hash) };
+}
+
+// A copy as jscpd compared it, four numbers a token: its hash, where it starts in the copy, and the range of `literals`
+// that holds the numbers (TokenIds) of the strings, numbers and comments of this module that the token lies in or over.
+const COMPARED = 4;
+interface ComparedCopy { tokens: Int32Array; literals: Int32Array }
+
+/**
+ * jscpd's tokens of `file` from `from` up to `to`, at most `limit` of them, or undefined when none of them starts at
+ * `from`: jscpd reports a copy's start as the start of a token it compared, so the tokens are then not the ones it read.
+ */
+function comparedCopy(file: FileReading, index: ComparedIndex, from: number, to: number, limit: number, ids: TokenIds, meter: { steps: number }): ComparedCopy | undefined {
+  let low = 0, high = index.start.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (index.start[middle]! < from) low = middle + 1; else high = middle;
+  }
+  if (index.start[low] !== from) return undefined;
+  const { s, e } = file.tokens;
+  let t = 0, last = s.length;
+  while (t < last) {
+    const middle = (t + last) >> 1;
+    if (e[middle]! <= from) t = middle + 1; else last = middle;
+  }
+  const tokens: number[] = [], literals: number[] = [];
+  for (let c = low; c < index.start.length && index.start[c]! < to && tokens.length < COMPARED * limit; c++) {
+    meter.steps++;
+    const begin = index.start[c]!, stop = index.end[c]!;
+    while (t < s.length && e[t]! <= begin) { meter.steps++; t++; }
+    const literalsFrom = literals.length;
+    // The last of this module's tokens that the compared token lies in can hold the next compared token too, so `t`
+    // stays on it: each of this module's tokens is passed once, and looked at once more for each compared token in it.
+    for (let u = t; u < s.length && s[u]! < stop; u++) {
+      meter.steps++;
+      const id = literalId(file, u, ids);
+      if (id >= 0) literals.push(id);
+      if (e[u]! <= stop) t = u + 1;
+    }
+    tokens.push(index.hash[c]!, begin - from, literalsFrom, literals.length);
+  }
+  return { tokens: Int32Array.from(tokens), literals: Int32Array.from(literals) };
 }
 
 /**
- * The quote of a clone whose two files were read, from the quoted copy's tokens. A literal is hidden when `named`
- * says so (a statement names a credential, in a file that holds this literal), when the copy cuts through it, and with
- * `byPath` whatever its statement names.
+ * Walks two copies over the tokens jscpd compared, from their starts, while type and text are equal, says of the
+ * literals the matched tokens lie in that they are the same ones, and answers how many tokens matched.
  */
-function quoteCopy(fragment: string, copy: Int32Array, named: (id: number) => boolean, byPath: boolean, meter: { steps: number }): CloneQuote {
+function comparedAlike(first: ComparedCopy, second: ComparedCopy, unite: (a: number, b: number) => void, meter: { steps: number }): number {
+  const count = Math.min(first.tokens.length, second.tokens.length);
+  let at = 0;
+  for (; at < count && first.tokens[at] === second.tokens[at]; at += COMPARED) {
+    meter.steps++;
+    const end = first.tokens[at + 3]!, otherEnd = second.tokens[at + 3]!;
+    for (let i = first.tokens[at + 2]!, j = second.tokens[at + 2]!; i < end && j < otherEnd; i++, j++) {
+      meter.steps++;
+      unite(first.literals[i]!, second.literals[j]!);
+    }
+  }
+  return at / COMPARED;
+}
+
+/**
+ * The quote of a clone whose two files were read, from the quoted copy's tokens. A literal is hidden when `why`
+ * gives a reason for it (NAMED: a statement names a credential, in a file that holds this literal; UNPAIRED), when the
+ * copy cuts through it, and with `byPath` whatever its statement names. One reason is recorded for each hidden
+ * literal, the first that holds of: the path, the cut, the name, the unpaired rest.
+ */
+function quoteCopy(fragment: string, copy: Int32Array, why: (id: number) => number, byPath: boolean, meter: { steps: number }): CloneQuote {
   const parts: string[] = [];
-  let from = 0, length = 0, firstNamed = -1, firstPartial = -1, firstByPath = -1;
+  let from = 0, length = 0, firstNamed = -1, firstPartial = -1, firstByPath = -1, firstUnpaired = -1;
   for (let t = 0; t < copy.length; t += STRIDE) {
     meter.steps++;
     const id = copy[t + 4]!;
     if (id < 0) continue;
     const partial = (copy[t]! & LITERAL_PARTIAL) !== 0;
-    if (!byPath && !partial && !named(id)) continue;
+    const reasons = why(id) & (NAMED | UNPAIRED);
+    if (!byPath && !partial && reasons === 0) continue;
     const start = copy[t + 2]!, end = copy[t + 3]!;
     parts.push(fragment.slice(from, start), REDACTED);
     length += start - from;
     if (byPath) { if (firstByPath < 0) firstByPath = length; }
-    else if (partial) { if (firstPartial < 0) firstPartial = length; } else if (firstNamed < 0) firstNamed = length;
+    else if (partial) { if (firstPartial < 0) firstPartial = length; }
+    else if (reasons & NAMED) { if (firstNamed < 0) firstNamed = length; }
+    else if (firstUnpaired < 0) firstUnpaired = length;
     length += REDACTED.length;
     from = end;
   }
@@ -1571,6 +1716,7 @@ function quoteCopy(fragment: string, copy: Int32Array, named: (id: number) => bo
   return {
     text: parts.join(""), named: firstNamed, headless: -1, inFiles: true,
     ...(firstPartial >= 0 ? { partial: firstPartial } : {}), ...(firstByPath >= 0 ? { path: firstByPath } : {}),
+    ...(firstUnpaired >= 0 ? { unpaired: firstUnpaired } : {}),
   };
 }
 
@@ -1622,7 +1768,7 @@ function pathVerdicts(clones: readonly QuotedClone[], meter: { steps: number }):
 }
 
 /** What the quote needs of jscpd's record of one clone. */
-interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRef; secondFile: CloneFileRef }
+interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRef; secondFile: CloneFileRef; compared?: CloneComparison }
 
 /**
  * What each clone's finding may quote, in the order given. With `source`, a clone whose two files are both readable
@@ -1672,26 +1818,50 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
   });
   // Per clone: its copy's tokens, why its file was not read through, or undefined when the file or the copy is not there.
   const firsts: Array<Int32Array | Withheld | undefined> = [], seconds: Array<Int32Array | Withheld | undefined> = [];
-  const ids: TokenIds = { next: 0, named: [], pathed: [] };
+  // GitLab #2457, per clone: its copy as jscpd compared it, undefined when the caller has no such reading of the file
+  // or the copy does not start at one of its tokens.
+  const firstsCompared: Array<ComparedCopy | undefined> = [], secondsCompared: Array<ComparedCopy | undefined> = [];
+  const comparisonKeys = new Map<CloneComparison, string>();
+  const keyOf = (how: CloneComparison): string => {
+    let key = comparisonKeys.get(how);
+    if (key === undefined) comparisonKeys.set(how, key = JSON.stringify([how.mode, how.ignoreCase, how.ignorePattern, how.formatsExts, how.formatsNames]));
+    return key;
+  };
+  const ids: TokenIds = { next: 0, named: [], pathed: [], unpaired: [], unpartnered: [], statement: [], statements: 0 };
   for (const [name, list] of uses) {
     const got = source(name);
     const before = ids.next;
     // An extension belongs to one format, so every clone that names this file names it under the same one.
     const file = got === undefined ? undefined
       : "tooLarge" in got ? "file-too-large" : readWholeFile(got.text, clones[list[0]!.clone]!.format, extensionOf(name), meter);
+    if (typeof file === "object") { file.firstStatement = ids.statements; ids.statements += file.statements; }
+    // jscpd's tokens of this file, asked for once, under the settings of the first clone that names how it was compared.
+    let compared: { key: string; index: ComparedIndex | undefined } | undefined;
     for (const use of list) {
       const clone = clones[use.clone]!;
       let copy: Int32Array | Withheld | undefined;
+      let alike: ComparedCopy | undefined;
       if (typeof file !== "object") copy = file;
-      else if (use.second) {
-        const at = offsetOf(file, clone.secondFile.startLoc?.line, clone.secondFile.startLoc?.column);
-        // No more tokens than the fragment has characters: the second copy's own end is not known.
-        if (at >= 0) copy = copyTokens(file, at, file.src.length, clone.fragment.length, ids, meter);
-      } else {
-        const at = locateFirst(file, clone.firstFile, clone.fragment);
-        if (at >= 0) copy = copyTokens(file, at, at + clone.fragment.length, Infinity, ids, meter);
+      else {
+        const at = use.second ? offsetOf(file, clone.secondFile.startLoc?.line, clone.secondFile.startLoc?.column) : locateFirst(file, clone.firstFile, clone.fragment);
+        if (at >= 0) {
+          // No more tokens of the second copy than the fragment has characters: its own end is not known.
+          const to = use.second ? file.src.length : at + clone.fragment.length, limit = use.second ? clone.fragment.length : Infinity;
+          copy = copyTokens(file, at, to, limit, ids, meter);
+          const how = clone.compared;
+          if (how !== undefined && source.compared !== undefined) {
+            const key = keyOf(how);
+            if (compared === undefined) {
+              const tokens = source.compared(name, file.src, how);
+              compared = { key, index: tokens === undefined ? undefined : comparedIndex(tokens, clone.format, how.ignoreCase, meter) };
+            }
+            // A clone of another run, compared under other settings, has no reading here: one is kept for a file.
+            if (compared.index !== undefined && compared.key === key) alike = comparedCopy(file, compared.index, at, to, limit, ids, meter);
+          }
+        }
       }
       (use.second ? seconds : firsts)[use.clone] = copy;
+      (use.second ? secondsCompared : firstsCompared)[use.clone] = alike;
     }
     // A token gets its number in the file that holds it, so every number given since `before` is this file's.
     if (credentialPathName(name)) for (let id = before; id < ids.next; id++) { meter.steps++; ids.pathed.push(id); }
@@ -1713,6 +1883,8 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
   const withheld = (why: Withheld): CloneQuote => ({ withheld: why, named: -1, headless: -1 });
   const same = disjointSets(ids.next);
   const quoted: Array<[clone: number, copy: Int32Array]> = [];
+  // GitLab #2457: the clone whose walks last gave each literal of a quoted copy a partner, as its index plus one.
+  const partnered = new Int32Array(ids.next);
   for (const index of planned) {
     const first = firsts[index], second = seconds[index];
     // A file that was read and not understood withholds the quote, whichever copy it holds; only then does a file
@@ -1727,7 +1899,24 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       let cut = false;
       if (FORMATS[clones[index]!.format]!.lang !== "js") for (let t = 0; t < first.length && !cut; t += STRIDE) cut = (first[t]! & LITERAL_PARTIAL) !== 0;
       // Before either answer: a clone that gets no quote still says which literals of its two files are the same ones.
-      const agreed = sameLiterals(first, second, same.unite, meter);
+      const unite = (mine: number, other: number): void => { partnered[mine] = index + 1; same.unite(mine, other); };
+      const [agreed, stop] = sameLiterals(first, second, unite, meter);
+      const how = clones[index]!.compared;
+      if (how !== undefined) {
+        // GitLab #2457, #2464: the same question over the tokens jscpd compared. It adds to what sameLiterals joined.
+        const one = firstsCompared[index], other = secondsCompared[index];
+        const matched = one !== undefined && other !== undefined ? comparedAlike(one, other, unite, meter) : 0;
+        for (let t = matched >= how.minTokens ? 0 : stop; t < first.length; t += STRIDE) {
+          meter.steps++;
+          const id = first[t + 4]!;
+          if (id < 0) continue;
+          // The tokens walked were jscpd's: a literal neither walk gave a partner was compared with nothing.
+          if (matched >= how.minTokens) { if (partnered[id] !== index + 1) ids.unpartnered.push(id); }
+          // They were not (jscpd matched a frame of `minTokens` from these two starts), or there were none to walk.
+          // Where this module's own walk stops is then no evidence of where the copies part, so nothing after it is shown.
+          else ids.unpaired.push(id);
+        }
+      }
       if (cut) quotes[index] = withheld("partial-literal");
       // jscpd matched at least its first frame of tokens from these two starts, so copies that share no token at all
       // were not read here as jscpd read them.
@@ -1750,20 +1939,32 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
   }
   // Every pair has spoken: a literal is hidden when its own file hides it, or the file of any copy it was matched to.
   const hidden = new Uint8Array(ids.next);
-  for (const id of ids.named) { meter.steps++; hidden[same.find(id)]! |= 1; }
+  for (const id of ids.named) { meter.steps++; hidden[same.find(id)]! |= NAMED; }
   // 404-S3-1, the path verdict on the tokens: a literal read from a file whose path names a credential is that file's
   // value in every copy it was matched to, through however many pairs, wherever jscpd says a copy ends and however
   // its lines are broken. MEASURED by the review through real jscpd: 12 lines in `zz/secrets.ts`, and in two files
   // under a preamble on 1 line in one and over 25 in the other, gave `lib/a.ts:2-14 <-> lib/b.ts:2-13` for a copy
   // that ends on line 38; no line of it met the clone that named the secrets file, and its values printed.
-  for (const id of ids.pathed) { meter.steps++; hidden[same.find(id)]! |= 2; }
-  const named = (id: number): boolean => (hidden[same.find(id)]! & 1) !== 0;
+  for (const id of ids.pathed) { meter.steps++; hidden[same.find(id)]! |= PATHED; }
+  // GitLab #2457: like a name, this holds for a literal in every clone that copies it and for every copy matched to it.
+  // 412-S1-3 (X1, X2): hidden in the one clone whose walk stopped, a value printed in another clone of the same lines.
+  for (const id of ids.unpaired) { meter.steps++; hidden[same.find(id)]! |= UNPAIRED; }
+  // The statement rule (see the module): a literal that was compared with nothing is hidden when another literal of its
+  // statement is hidden for a credential name, which then came through that one's partner (a name in the literal's own
+  // file hides its whole statement already). One round: a statement counts as named by what the walks joined, not by
+  // what this rule adds.
+  if (ids.unpartnered.length > 0) {
+    const namedStatement = new Uint8Array(ids.statements);
+    for (let id = 0; id < ids.next; id++) { meter.steps++; if ((hidden[same.find(id)]! & NAMED) !== 0) namedStatement[ids.statement[id]!] = 1; }
+    for (const id of ids.unpartnered) { meter.steps++; if (namedStatement[ids.statement[id]!] === 1) hidden[same.find(id)]! |= NAMED; }
+  }
+  const why = (id: number): number => hidden[same.find(id)]!;
   for (const [index, copy] of quoted) {
     for (let t = 0; t < copy.length && byPath[index] === 0; t += STRIDE) {
       meter.steps++;
-      if (copy[t + 4]! >= 0 && (hidden[same.find(copy[t + 4]!)]! & 2) !== 0) byPath[index] = 2;
+      if (copy[t + 4]! >= 0 && (hidden[same.find(copy[t + 4]!)]! & PATHED) !== 0) byPath[index] = 2;
     }
-    quotes[index] = quoteCopy(clones[index]!.fragment, copy, named, byPath[index] !== 0, meter);
+    quotes[index] = quoteCopy(clones[index]!.fragment, copy, why, byPath[index] !== 0, meter);
     if (byFile[index] === 1 && byPath[index] === 2) quotes[index]!.pathFile = true;
   }
 }
@@ -1904,7 +2105,7 @@ function notQuotedEvidence(dup: ClonedCopy, withheld: Withheld | undefined): str
 
 // What this pass hid in the quote, said only for the kinds it hid there (383-R2-1: a placeholder with no explanation
 // reads as "a secret was here"). It describes this pass and makes no claim about a placeholder redactSecrets wrote.
-function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean, pathShared: boolean, pathFile: boolean): string {
+function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles: boolean, path: boolean, pathShared: boolean, pathFile: boolean, unpaired: boolean): string {
   // A quote hidden by path has every string, number and comment hidden, so that one reason covers each placeholder.
   if (path) {
     const because = pathFile ? "a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy, or could not be read to tell" : pathShared ? "this clone shares copied lines, directly or through other clones, with a clone in a file whose path names a credential" : "the path of a file this clone is in names a credential";
@@ -1914,6 +2115,8 @@ function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles
     ...(named ? [`each string, number and comment in a statement that names a credential${inFiles ? " (statements are read whole from the files this text is copied in, so the name can be outside the quoted lines or in another copy)" : ""}`] : []),
     ...(headless ? ["each string, number and comment in the statement the copy opens partway through, whose name is outside the copied text"] : []),
     ...(partial ? ["the part of a string or comment that the copy starts or ends partway through"] : []),
+    // GitLab #2457: this one names no credential, as none was found.
+    ...(unpaired ? ["each string, number and comment after the point where this report's reading of the two copies stops matching, because this report did not have the duplication engine's own reading of these files to tell which value of the other copy each one stands for (no credential name was found for them)"] : []),
   ];
   return `(Hidden as ${REDACTED} in this quote: ${hidden.join("; and ")}.)`;
 }
@@ -1939,5 +2142,6 @@ export function cloneEvidence(dup: ClonedCopy, quote: CloneQuote | undefined, pr
   const preview = (redacted.length > cut ? `${redacted.slice(0, cut)}…` : redacted).replace(/\n/g, " / ");
   const shown = (at: number): boolean => at >= 0 && at < previewLength && preview.includes(REDACTED);
   const named = shown(quote.named), headless = shown(quote.headless), partial = shown(quote.partial ?? -1), path = shown(quote.path ?? -1);
-  return named || headless || partial || path ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path, quote.pathShared === true, quote.pathFile === true)}` : preview;
+  const unpaired = shown(quote.unpaired ?? -1);
+  return named || headless || partial || path || unpaired ? `${preview} ${hiddenNote(named, headless, partial, quote.inFiles === true, path, quote.pathShared === true, quote.pathFile === true, unpaired)}` : preview;
 }
