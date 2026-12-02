@@ -439,9 +439,9 @@ const INVENTORY: readonly { scanner: string; site: string; root: string; startsG
   { scanner: "Semgrep, the fix gate's registry replay", site: "src/scan/semgrep.ts#execSemgrepAsync", root: "singleFileScanRoot's copy of the file in --target and in --baseline (runRegistrySnapshotOnFile); before this change both checkouts", startsGit: "yes", isolation: "as above" },
   { scanner: "TruffleHog, git pass", site: "src/scan/secrets.ts#runTruffleHogJson", root: "file://<the client checkout>, by design: history needs its .git", startsGit: "yes: a clone, whose upload-pack runs in the client repository; on git 2.54.0 it ran nothing planted", isolation: "scannerChildEnv({ network: true }); a client protocol.<name>.allow on a git older than 2.45.1 is GitLab #2421" },
   { scanner: "TruffleHog, filesystem pass", site: "src/scan/secrets.ts#runTruffleHogJson", root: "resolveScanScope's copy, and the built bundle directory (which may sit in the checkout)", startsGit: "no (measured)", isolation: "scannerChildEnv({ network: true })" },
-  { scanner: "gitleaks", site: "src/scan/secrets.ts#runGitleaks", root: "the same two roots, with --no-git", startsGit: "no (measured)", isolation: "none needed: no git child; reads files as data" },
+  { scanner: "gitleaks", site: "src/scan/secrets.ts#runGitleaks", root: "the same two roots, with --no-git", startsGit: "no with --no-git (measured); without it `gitleaks detect` walks the history with git, and a client diff driver's textconv ran once (MEASURED 2026-12-01, gitleaks 8.30.1, git 2.54.0)", isolation: "--no-git, which the discovery ratchet below requires of every gitleaks spawn (GitLab #2440)" },
   { scanner: "osv-scanner", site: "src/scan/dependencies.ts#runOsvScanner", root: "--lockfile <a lockfile of the target>", startsGit: "no (measured, working directory the client checkout)", isolation: "none needed: no git child" },
-  { scanner: "jscpd", site: "src/scan/duplication.ts#runJscpd", root: "working directory the target (quality-scan, quick-scan)", startsGit: "no (measured)", isolation: "none needed: no git child; client configuration is GitLab #2316" },
+  { scanner: "jscpd", site: "src/scan/duplication.ts#runJscpd", root: "working directory the target (quality-scan, quick-scan)", startsGit: "no (measured); its `blame` setting would run git blame over every clone's files", isolation: "JSCPD_HARVEY_VALUES writes blame: false over a client .jscpd.json, held by src/scan/duplication.test.ts's setting table; client configuration is GitLab #2316" },
   { scanner: "knip", site: "src/cli/quality-scan.ts#execKnip", root: "the target checkout", startsGit: "no planted command ran through the real quality-scan", isolation: "knipChildEnv and the knip sandbox (GitLab #2349)" },
   { scanner: "gofmt, rustfmt (fix-tier syntax check)", site: "src/fix/syntax-checkers.ts#runChecker", root: "one client file, working directory a scratch directory", startsGit: "not measured: neither is installed on the measuring host; a formatter reading one file", isolation: "PATH-only environment" },
 ];
@@ -454,15 +454,17 @@ it("the inventory names spawn sites the audited spawn policy still records", () 
 });
 
 // ---- The discovery ratchet (criterion 4) ---------------------------------------------------------------------------
-// Semgrep and TruffleHog are the scanners measured to start git (above). Every first-party spawn of either is found by
-// its command (a string `semgrep` or `trufflehog`, a path ending in one, a const holding one, or a join() whose last
-// part is one) as the first argument of a child_process call, and reviewed by `<file>#<function>` with a count. A
-// reviewed site that may be handed a client path must hold the isolation, checked in its source: `refuse` sites call
-// scannerPathRefusal before the spawn, and `client` and `refuse` sites build the child's environment with
-// scannerChildEnv. Bound, stated so it is explicit: a command assembled from pieces, a binary found through a variable
-// the file does not bind to a literal, a spawn through a runner exported from another file, and a scanner other than
-// these two (the inventory above records those as starting no git) are not seen here.
-type Kind = "refuse" | "client" | "harvey" | "version";
+// Semgrep and TruffleHog are the scanners measured to start git (above), and gitleaks starts it unless told not to
+// (GitLab #2440). Every first-party spawn of any of them is found by its command (a string `semgrep`, `trufflehog` or
+// `gitleaks`, a path ending in one, a const holding one, or a join() whose last part is one) as the first argument of a
+// child_process call, and reviewed by `<file>#<function>` with a count. A reviewed site that may be handed a client path
+// must hold the isolation, checked in its source: `refuse` sites call scannerPathRefusal before the spawn, `client` and
+// `refuse` sites build the child's environment with scannerChildEnv, and `no-git` sites (gitleaks) pass `--no-git` or
+// name a subcommand that reads no repository, or else hold the `refuse` isolation. Bound, stated so it is explicit: a
+// command assembled from pieces, a binary found through a variable the file does not bind to a literal, a spawn through
+// a runner exported from another file, and a scanner other than these three (the inventory above records those as
+// starting no git) are not seen here.
+type Kind = "refuse" | "client" | "no-git" | "harvey" | "version";
 const REVIEWED: Record<string, { count: number; kind: Kind; reason: string }> = {
   "src/scan/semgrep.ts#execSemgrep": { count: 1, kind: "refuse", reason: "every main-scan, secbench and calibration Semgrep run" },
   "src/scan/semgrep.ts#execSemgrepAsync": { count: 1, kind: "refuse", reason: "the fix gate's replays, rooted at singleFileScanRoot's copy" },
@@ -470,13 +472,17 @@ const REVIEWED: Record<string, { count: number; kind: Kind; reason: string }> = 
   "src/scan/semgrep-pin.ts#semgrepEngineMismatch": { count: 1, kind: "version", reason: "--version" },
   "src/scan/semgrep-pin.ts#venvVersion": { count: 1, kind: "version", reason: "--version of a pinned venv's semgrep" },
   "src/scan/secrets.ts#runTruffleHogJson": { count: 1, kind: "client", reason: "the git pass clones the client checkout by design, over the file transport the scanner git configuration refuses, so it takes the built environment without it; its old-git exposure is GitLab #2421" },
+  "src/scan/secrets.ts#runGitleaks": { count: 1, kind: "no-git", reason: "the filesystem and built-bundle passes, rooted at resolveScanScope's copy or a bundle directory that can sit in the client checkout; --no-git keeps gitleaks from walking that repository's history with git (GitLab #2440)" },
   "src/scan/git-history-secret-gate.ts#runTruffleHogGitJson": { count: 1, kind: "harvey", reason: "the throwaway history Harvey builds for the TruffleHog gate" },
   "src/cli/fixture-drift.ts#trufflehogDrift": { count: 1, kind: "version", reason: "--version" },
   "src/cli/fixture-drift.ts#semgrepDrift": { count: 1, kind: "version", reason: "--version" },
+  "src/cli/fixture-drift.ts#gitleaksDrift": { count: 1, kind: "version", reason: "version" },
   "src/cli/recapture-trufflehog-fixtures.ts#<module>": { count: 1, kind: "version", reason: "--version" },
 };
 
-const SCANNER = /^(?:.*\/)?(?:semgrep|trufflehog)$/;
+const SCANNER = /^(?:.*\/)?(?:semgrep|trufflehog|gitleaks)$/;
+/** gitleaks subcommands that read no repository: a directory, or standard input. */
+const GITLEAKS_NO_REPOSITORY = new Set(["dir", "directory", "stdin", "version"]);
 const PRIMITIVES = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]);
 const unwrap = (node: ts.Expression): ts.Expression => {
   while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
@@ -536,6 +542,12 @@ function isolationProblems(spawn: Spawn, kind: Kind): string[] {
     // 403-S1-1: a Semgrep child keeps the git configuration that refuses a bare-shaped copy.
     if (env && ts.isPropertyAssignment(env) && /git:\s*false/.test(env.initializer.getText())) problems.push(`${spawn.key}: the child's env leaves out the scanner git configuration`);
   }
+  if (kind === "no-git") {
+    const argv = spawn.call.arguments[1] === undefined ? undefined : unwrap(spawn.call.arguments[1]);
+    const words = argv && ts.isArrayLiteralExpression(argv) ? argv.elements.filter(ts.isStringLiteralLike).map((word) => word.text) : [];
+    const noGit = words.includes("--no-git") || GITLEAKS_NO_REPOSITORY.has(words[0] ?? "");
+    if (!noGit && isolationProblems(spawn, "refuse").length > 0) problems.push(`${spawn.key}: gitleaks is given neither --no-git nor a subcommand that reads no repository, and is not isolated as a refuse site`);
+  }
   return problems;
 }
 
@@ -562,6 +574,7 @@ describe("every spawn of a scanner that starts git is reviewed and isolated (Git
     "a const command": 'const S = "semgrep"; execFile(S, ["--json", target], () => {});',
     "an absolute path": 'execFileSync("/opt/homebrew/bin/trufflehog", ["filesystem", dir]);',
     "a joined path": 'execFileSync(join(venvBin, "semgrep"), ["--json", target]);',
+    "a gitleaks spawn": 'execFileSync("gitleaks", ["detect", "-s", dir]);',
   };
   it.each(Object.entries(SAMPLES))("fails on: %s", (_name, sample) => {
     expect(mismatch(discoverScannerSpawns("src/fixture.ts", IMPORTS + sample)).unreviewed).not.toEqual([]);
@@ -576,6 +589,17 @@ describe("every spawn of a scanner that starts git is reviewed and isolated (Git
     expect(isolationProblems(optedOut!, "refuse")).toEqual(["src/scan/semgrep.ts#execSemgrep: the child's env leaves out the scanner git configuration"]);
     const [client] = discoverScannerSpawns("src/scan/secrets.ts", `${IMPORTS}function runTruffleHogJson(args) { return spawnSync("trufflehog", args, { env: process.env }); }`);
     expect(isolationProblems(client!, "client")).toHaveLength(1);
+  });
+
+  // GitLab #2440: without --no-git, `gitleaks detect` walks the history of the repository its root sits in with git.
+  it("fails a gitleaks site that loses --no-git, and passes one held out of git mode another way", () => {
+    const site = (argv: string, options = "{ encoding: \"utf8\" }") => discoverScannerSpawns("src/scan/secrets.ts", `${IMPORTS}function runGitleaks(dir) { return execFileSync("gitleaks", ${argv}, ${options}); }`)[0]!;
+    expect(isolationProblems(site('["detect", "-s", dir, "--report-format", "json"]'), "no-git")).toEqual(["src/scan/secrets.ts#runGitleaks: gitleaks is given neither --no-git nor a subcommand that reads no repository, and is not isolated as a refuse site"]);
+    expect(isolationProblems(site('["detect", "--no-git", "-s", dir]'), "no-git")).toEqual([]);
+    expect(isolationProblems(site('["dir", dir]'), "no-git")).toEqual([]);
+    expect(isolationProblems(site('["stdin", "--config", rules]'), "no-git")).toEqual([]);
+    const refused = discoverScannerSpawns("src/scan/secrets.ts", `${IMPORTS}function runGitleaks(dir) { scannerPathRefusal([dir]); return execFileSync("gitleaks", ["detect", "-s", dir], { env: scannerChildEnv() }); }`)[0]!;
+    expect(isolationProblems(refused, "no-git")).toEqual([]);
   });
 
   it("passes what starts no scanner: a comparison, data and prose", () => {
