@@ -184,8 +184,35 @@ describe("gitRefusalSummary leaves no part of a local path in the text it return
     ["Permission denied", "error: cannot stat /Users/x/Client Work/main: Permission denied", "error: cannot stat (local path): Permission denied"],
     ["No such file or directory", "fatal: cannot chdir to /Users/x/Client: Work/main: No such file or directory", "fatal: cannot chdir to (local path): No such file or directory"],
     ["a reason with a full stop", "error: cannot stat /Users/x/a: Not a directory.", "error: cannot stat (local path): Not a directory."],
+    // 416-R1-1: the wording of each platform's strerror table, which git prints after a failed read (`packed-refs`).
+    ["macOS: Stale NFS file handle", "fatal: couldn't read /Users/x/Client: Work/.git/packed-refs: Stale NFS file handle", "fatal: couldn't read (local path): Stale NFS file handle"],
+    ["macOS: Resource busy", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Resource busy", "fatal: couldn't read (local path): Resource busy"],
+    ["macOS: Disc quota exceeded", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Disc quota exceeded", "fatal: couldn't read (local path): Disc quota exceeded"],
+    ["Cannot allocate memory", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Cannot allocate memory", "fatal: couldn't read (local path): Cannot allocate memory"],
+    ["Linux: Structure needs cleaning", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Structure needs cleaning", "fatal: couldn't read (local path): Structure needs cleaning"],
+    ["Interrupted system call", "fatal: couldn't read /Users/x/Client Work/.git/packed-refs: Interrupted system call", "fatal: couldn't read (local path): Interrupted system call"],
   ])("keeps git's reason after a path: %s", (_reason, refusal, summary) => {
     expect(gitRefusalSummary(refusal, target)).toBe(summary);
+  });
+
+  // The list is exact: a folder name that only starts with, or sits inside, a reason's words is still path.
+  it.each([
+    "fatal: invalid gitfile format: /Users/x/Client: Work: Permission denied y",
+    "fatal: invalid gitfile format: /Users/x/Client: Permission denied/repo/.git",
+    "fatal: invalid gitfile format: /Users/x/Client: Permission denied Work",
+    "fatal: invalid gitfile format: /Users/x/Client: Work: Permission denied/repo",
+  ])("does not read a folder named like a reason as git's reason: %s", (refusal) => {
+    expect(gitRefusalSummary(refusal, target)).not.toMatch(/Users|Client|Work|repo|\.git\b/);
+  });
+
+  // 416-S1-1: a folder name can hold the text "[REDACTED]", which the path rewrite must not take for a redaction it made.
+  it.each([
+    "fatal: not a git repository: /Users/x/Clientzq: Workzq [REDACTED]: Brienzq/.git",
+    "error: /Users/x/Clientzq: Workzq [REDACTED] Brienzq: does not exist and --remove not passed",
+    "fatal: not a git repository: /Users/x/Acme: Q4zq Workzq/repo/[REDACTED]: x",
+  ])("hides a path whose folder name holds [REDACTED]: %s", (refusal) => {
+    expect(gitRefusalSummary(refusal, target)).not.toMatch(/Users|Client|Work|Brien|Acme|Q4|repo/);
+    expect(gitRefusalSummary(refusal, target)).toMatch(/^(?:fatal|error): /);
   });
 
   // Several paths in one line, in both orders: the cut for one must not leave another's tail.
