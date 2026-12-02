@@ -239,8 +239,12 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   const isolation = paths.find((p) => CLIENT_ISOLATION.has(p));
   if (isolation) reasons.push({ kind: "isolation", path: isolation, reason: `a client-isolation module: ${CLIENT_ISOLATION.get(isolation)}` });
   else if (CODE_PATH.test(file.path) && !paths.some(isTestSource)) {
-    // A deletion has no head source; its removed lines are the file it was.
-    const imported = moduleImports(file.path, source ?? file.removed.join("\n")).find((target) => CLIENT_ISOLATION.has(target));
+    // The head source, and the removed lines too (413-R1-2): the edit that drops a file's isolation import and hands its
+    // child another environment is the one this rule exists for, and a deletion has no head source at all. A removed line
+    // is read for any relative module specifier in quotes, so the `} from "..."` line of a multi-line import counts alone.
+    const removedSpecifiers = file.removed.flatMap((line) => [...line.matchAll(/["'`](\.\.?\/[^"'`\s]+)["'`]/g)].map((m) => resolveSpecifier(file.path, m[1]!)));
+    const imports = [...(source === undefined ? [] : moduleImports(file.path, source)), ...removedSpecifiers];
+    const imported = imports.find((target) => target !== undefined && CLIENT_ISOLATION.has(target));
     if (imported) reasons.push({ kind: "isolation", path: file.path, reason: `imports the client-isolation module \`${imported}\`, so it builds the environment of, or holds a refusal for, a child that runs client code or reads a client checkout` });
   }
   const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);

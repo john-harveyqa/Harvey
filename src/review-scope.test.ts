@@ -342,6 +342,18 @@ describe("client-isolation modules and their importers (GitLab #2436)", () => {
     expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", "+x"), planted('import { statSafe } from "../fs-walk.js";\n')).tier).toBe("medium");
     // A deletion has no head source: the removed lines are read instead.
     expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", '-import { scannerChildEnv, clientChildEnv } from "../client-child-env.js";')).tier).toBe("high");
+    // 413-R1-2: the edit that drops the isolation import, read against a head source that no longer has it.
+    const without = (text: string, specifier: string): string => text.split("\n").filter((line) => !line.includes(specifier)).join("\n");
+    const dropped = [
+      ["tools/pii-classify.mjs", ['-import { clientChildEnv } from "../src/client-child-env.js";', "-const env = clientChildEnv(process.env);", "+const env = process.env;"], without(read("tools/pii-classify.mjs"), "client-child-env.js")],
+      ["src/scan/scanner-root.ts", ['-import { clientChildEnv } from "../client-child-env.js";', '-import { gitNotInstalled, OVERRIDES, overrideChannelRefusal } from "../client-git.js";'], without(without(read("src/scan/scanner-root.ts"), "client-child-env.js"), "client-git.js")],
+      ["src/scan/planted.ts", ["-} from \"../client-git.js\";", '+} from "../fs-walk.js";'], 'import {\n  statSafe,\n} from "../fs-walk.js";\n'],
+    ] as const;
+    for (const [path, lines, head] of dropped) {
+      expect(head, path).not.toMatch(/client-(?:child-env|git)\.js/);
+      expect(tierWith(NO_POLICY, diffOf(path, ...lines), planted(head)), path).toMatchObject({ tier: "high", paths: [{ reason: expect.stringMatching(/^security pass: imports the client-isolation module /) }] });
+    }
+    expect(tierWith(NO_POLICY, diffOf("src/scan/planted.ts", '-import { statSafe } from "../fs-walk.js";'), planted("export const x = 1;\n")).tier).toBe("medium");
     // A test file that imports one is left to the test rules.
     expect(tierWith(NO_POLICY, diffOf("src/scan/planted.test.ts", "+x"), planted(importing("../client-child-env.js"))).tier).toBe("medium");
   });
