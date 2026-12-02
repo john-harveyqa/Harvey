@@ -1414,6 +1414,17 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         }
       });
 
+      // The Java text block reading drops trailing spaces and tabs of each line (and only those, by a loop: the regular
+      // expression this replaced took time with the square of a long run of blanks, which no assertion here times).
+      it("hides the values two ordinary .ts copies share when a skipped .py file holds a triple-quoted string with trailing blanks", () => {
+        const skipped = `${Array.from({ length: 30 }, (_, i) => `k${i} = settings.register("""\n    ${MARKER}${i}  \t  \n    """, timeout=${i}, retries=3)`).join("\n")}\n${Array.from({ length: 1100 }, (_, i) => `f${i} = ${i}`).join("\n")}\n`;
+        const copied = Array.from({ length: 12 }, (_, i) => `export const k${i} = "${MARKER}${i}\\n";`).join("\n");
+        const { report, runs } = bothOrders([["config/secrets.py", skipped], ["lib/a.ts", `// one\n${copied}`], ["lib/b.ts", `// two\nexport const lead = 1;\n${copied}`]]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER))).toBe(true);
+        for (const findings of runs) expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+        expectNoValue(runs);
+      });
+
       // 409-R5-1: a """ literal that holds 200,000 lines in a skipped credential-named file must not stop the scan (a spread of
       // that many arguments threw a RangeError).
       it.each<[string, string, string, string]>([

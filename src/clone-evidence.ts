@@ -1406,8 +1406,9 @@ function disjointSets(size: number): { find: (id: number) => number; unite: (a: 
  * `raw` is the text between the delimiters as written. `decoded` is the body as the language reads it, with nothing
  * taken off its start: escapes decoded except in a raw form (an `r` or `R` prefix, or `#` marks), a C# verbatim string's
  * doubled quote read as one. `block` differs from `decoded` only for a `"""` body that starts with a line break: it is
- * read as a Java text block (that break and the common leading indentation removed, then escapes decoded). Python, Kotlin
- * and Groovy keep that break, so `decoded` is their value and `block` is Java's.
+ * read as a Java text block (that break and the common leading indentation removed, then escapes decoded). Python keeps
+ * that break and decodes escapes, so `decoded` is its value; a Kotlin `"""` string is raw, so `raw` is its value; `block`
+ * is Java's.
  */
 function stringBodies(text: string): { raw: string; decoded: string; block: string } | undefined {
   const open = /^([A-Za-z0-9@$]{0,3})(#*)("""|'''|"|'|`)/.exec(text);
@@ -1436,7 +1437,18 @@ function textBlock(raw: string): string {
     if (line.trim() === "" && i < lines.length - 1) continue;
     indent = Math.min(indent, /^[ \t]*/.exec(line)![0].length);
   }
-  return lines.map((line) => line.slice(Number.isFinite(indent) ? indent : 0).replace(/[ \t]+$/, "")).join("\n");
+  return lines.map((line) => withoutTrailingBlanks(line.slice(Number.isFinite(indent) ? indent : 0))).join("\n");
+}
+
+/**
+ * The line without its trailing spaces and tabs, by a loop from the end. Not `.replace(/[ \t]+$/, "")`: that tries every
+ * start of a long run of blanks that text follows, and the work grows with the square of the run (MEASURED in bare node:
+ * 10k, 20k and 40k blanks took 461, 1,439 and 6,679 ms).
+ */
+function withoutTrailingBlanks(line: string): string {
+  let end = line.length;
+  while (end > 0 && (line.charCodeAt(end - 1) === 32 || line.charCodeAt(end - 1) === 9)) end--;
+  return line.slice(0, end);
 }
 
 /**
@@ -1447,8 +1459,10 @@ function textBlock(raw: string): string {
  * with a line break. What that covers: quote marks and prefixes, escapes, Go and Kotlin raw strings, Rust `r#"..."#`,
  * C++ `R"d(...)d"`, a C# verbatim string with a doubled quote, a Java text block (an escaped line break included), a
  * Python `"""` string. What it does not read: a C# raw string over several lines (`"""` with its own indentation rule), a
- * Rust string with a line continuation. Those, and an interpolated C# `$"..."`, are hashed as the first two readings
- * give them and match only a copy spelled the same. Anything that is not a quoted string is hashed by its text, three times.
+ * Rust string with a line continuation. Those, and an interpolated C# `$"..."`, still get all three hashes, but each is
+ * computed by the rules above (a C# `"""` body that starts with a line break gets the Java text block reading, which is not
+ * C#'s), so they match only a copy that gives one of the same three. Anything that is not a quoted string is hashed by its
+ * text, three times.
  */
 function literalHashes(kind: number, text: string): [decoded: number, raw: number, block: number] {
   const bodies = kind === STR ? stringBodies(text) : undefined;
