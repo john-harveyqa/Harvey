@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource } from "./clone-evidence.js";
+import { credentialName, credentialPathName } from "./credential-name.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
 // GitLab #2330, the quoted text of an M4 code clone (383-S3-1, 383-R4-1). Every row goes through jscpdToFindings, the
@@ -1915,12 +1916,25 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
   // vocabulary's own ordinary words. Both are pinned so a change to the vocabulary shows here as a change to the rule.
   const NAMES_A_CREDENTIAL = [
     "config/secrets.ts", "auth/keys.ts", "lib/api-keys.ts", "src/api/keys.ts", "src/auth/login-form.ts", "app/(auth)/reset-password/page.ts", "server/tokens.ts",
-    "internal/credentials/store.ts", "src/Passwords.ts", "pkg/apikey/client.ts", "src/privateKey.ts", "lib/oauth/callback.ts", "pages/api/[apiKeyId].ts", "src/tokenizer.ts",
-    "SECRETS/index.ts",
+    "internal/credentials/store.ts", "src/Passwords.ts", "pkg/apikey/client.ts", "src/privateKey.ts", "lib/oauth/callback.ts", "pages/api/[apiKeyId].ts",
+    "SECRETS/index.ts", "theme/tokens.ts", "lib/api-token.ts", "src/auth/token.service.ts", "lib/api-tokens/store.ts", "src/credentials.ts", "src/token.ts", "lib/auth-token-store.ts", "dialogs/token-create-dialog.ts",
+    // 412-R1-1, 412-S1-2: a part that runs `token` into another word still names a credential, tokenization included.
+    "pkg/tokenstore.ts", "src/tokencache.ts", "src/tokenprovider.ts", "config/tokenvalues.ts", "internal/tokenstore/memory.ts", "tokenization/vault.ts",
+    // 412-S1-1: the bucket and limiter words count inside one path part only, not across a folder.
+    "src/tokenbucketsecret.ts", "src/tokenlimiterpassword.ts", "config/tokenbucketcredentials.ts", "src/tokenbucketapikey.ts", "src/TOKENBUCKETSECRET.ts", "src/tokenbucketsecrets/x.ts", "src/tokenlimitertoken.ts", "src/tokenizersecret.ts",
+    // 412-R4-1, 412-S4-1: the key qualifier reads what is left of the part's first word, and the plural bucket and limiter words strip too.
+    "src/tokenbucketapi_key.ts", "src/tokenlimiterclient-key.ts", "src/tokenbucketsigning_key.ts", "src/tokenbucketprivate.key.ts", "src/tokenbucketaccess_keys.ts",
+    "src/tokenbucketssecretvalue.ts", "src/tokenlimitersauthcode.ts", "src/tokenbucketstokenvalue/x.ts",
+    // 412-R5-1, 412-S5-1: a `key` reads its qualifier across a part that holds no word, and across a plural start read both ways.
+    "client/_/keys.ts", "api/./key.ts", "src/api/_/keys.ts", "config/private/-/key.ts", "api/@/keys.ts", "api//key.ts", "api/(..)/keys.ts",
+    "tokenbucketsapi/key.ts", "tokenbucketsprivate/key.ts", "tokenbucketsclient/keys.ts", "tokenlimiterssigning/key.ts", "tokenbucketsaccess/key.ts",
+    "lib/api-token-bucket.ts", "config/github-token-bucket.ts", "src/refresh-token-limiter.ts", "lib/api-tokens/limiter.ts", "github-token/bucket.ts", "token/limiter.ts", "pkg/token/limiter.ts",
   ];
   const NAMES_NONE = [
     "src/components/form.ts", "src/keys.ts", "lib/keyboard.ts", "src/authors/list.ts", "src/authenticated/page.ts", "src/compass.ts", "src/bypass/rules.ts",
     "src/passenger/list.ts", "src/session/store.ts", "lib/crypto/hash.ts",
+    // GitLab #2434: a part that only begins with `token`, and compiler passes, name no credential.
+    "src/tokenizer.ts", "lib/token-bucket.ts", "lib/token_bucket/refill.ts", "lib/TokenLimiter.ts", "lib/tokenbucket.ts", "src/tokenize.ts", "src/tokenizers/index.ts", "src/Tokenized.ts", "src/tokenizing.ts", "compiler/passes/inline.ts", "src/tokenizer/lexer.ts",
   ];
   it("reads the path with the vocabulary a name in the code is read with", () => {
     for (const name of NAMES_A_CREDENTIAL) {
@@ -1928,6 +1942,25 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
       expect([name, evidenceIn(at("typescript", "ts", TS, ["src/components/form.ts", name]))]).toEqual([name, TS_HIDDEN]);
     }
     for (const name of NAMES_NONE) expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, asWritten(TS)]);
+  });
+
+  // 412-R6-1: a path of thousands of parts is legal on Linux. The rule used to recurse once per part and throw at about 2,500, and
+  // a throw in credentialFilesInTarget turned the skipped-file hiding off for the whole target. It must give main's answer, and its
+  // work is counted (parts read plus readings tested), not timed (GitLab #1715).
+  it.each<[string, string, boolean]>([
+    ["about 4,000 backslash parts, with a key's qualifier before and the key after", `api${"\\".repeat(4000)}key.ts`, true],
+    ["about 4,000 backslash parts and no credential word", `a${"\\".repeat(4000)}b.ts`, false],
+    ["six plural token-bucket parts above about 2,000 one-letter parts, with a key's qualifier and key at the end", `${"tokenbucketsx/".repeat(6)}${"a/".repeat(2000)}api/key.ts`, true],
+    // Main hides every `token` prefix, so this is the one row where the #2434 words print and main's answer is true.
+    ["six plural token-bucket parts above about 2,000 one-letter parts and no credential word", `${"tokenbucketsx/".repeat(6)}${"a/".repeat(2000)}b.ts`, false],
+    ["seven plural token-bucket parts, read as main reads the path", `${"tokenbucketsx/".repeat(7)}api/key.ts`, true],
+  ])("answers main's answer for %s, without recursion", (_what, path, expected) => {
+    const meter = { steps: 0 };
+    expect(credentialPathName(path, meter)).toBe(expected);
+    expect(credentialName(path)).toBe(expected || path.startsWith("tokenbucketsx/"));
+    // Parts read once each, and at most 2^6 readings tested.
+    expect(meter.steps).toBeGreaterThan(0);
+    expect(meter.steps).toBeLessThanOrEqual(path.split(/[\\/]/).length + 64);
   });
 
   it("hides every literal for the path alone, and says so once, whatever the statements name", () => {

@@ -22,7 +22,7 @@
 // the file of another clone of the same text (quoteClones, below). When a file is not readable the copied text is
 // judged alone, as before.
 import ts from "typescript";
-import { credentialName } from "./credential-name.js";
+import { credentialName, credentialPathName } from "./credential-name.js";
 import { isStackOverflow } from "./json-nesting.js";
 import { redactSecrets } from "./secret-redact.js";
 
@@ -1590,7 +1590,7 @@ function quoteCopy(fragment: string, copy: Int32Array, named: (id: number) => bo
  * lines here are what is left for a clone whose files are not read. The two only ever add to each other.
  */
 function pathVerdicts(clones: readonly QuotedClone[], meter: { steps: number }): Uint8Array {
-  const own = clones.map((clone) => credentialName(clone.firstFile.name) || credentialName(clone.secondFile.name));
+  const own = clones.map((clone) => credentialPathName(clone.firstFile.name) || credentialPathName(clone.secondFile.name));
   const verdicts = Uint8Array.from(own, (named) => (named ? 1 : 0));
   if (!own.includes(true)) return verdicts;
   const regions = new Map<string, Array<[from: number, to: number, clone: number]>>();
@@ -1635,7 +1635,7 @@ interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRe
  * (`config/secrets.ts`, `auth/keys.js`, `lib/api-keys.py`) has every string, number and comment of its quote hidden,
  * in every format and whether or not its files were read. Such a file holds values by design, under names that say
  * nothing (`stripe`, `primary`), which no statement rule sees. The path is read with the same vocabulary as a name in
- * the code (credentialName), over the whole path the report gives, so a folder counts as its file name does. Either
+ * the code, less a few words that are ordinary in paths (credentialPathName), over the whole path the report gives, so a folder counts as its file name does. Either
  * file's path is enough: the quoted text is the first file's, and the second copy holds the same values. So does every
  * other copy of that text, which the report gives as further clones: the verdict is one for the whole group of clones
  * that share copied lines (pathVerdicts) or, where the files are read, copied tokens (quoteFromFiles). The words and
@@ -1694,7 +1694,7 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       (use.second ? seconds : firsts)[use.clone] = copy;
     }
     // A token gets its number in the file that holds it, so every number given since `before` is this file's.
-    if (credentialName(name)) for (let id = before; id < ids.next; id++) { meter.steps++; ids.pathed.push(id); }
+    if (credentialPathName(name)) for (let id = before; id < ids.next; id++) { meter.steps++; ids.pathed.push(id); }
   }
   // 404-S3-1: a credential-path file that was not read through (a syntax error, too large, nested too deep) numbers no
   // token, so the copy in the other file of its clone carries the mark, and sameLiterals takes it to every copy matched

@@ -1210,6 +1210,23 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(alone.some((finding) => finding.evidence.includes(`export const k0 = "${MARKER}0";`))).toBe(true);
         });
 
+      // 412-R1-2: the list of skipped credential-named files reads a path as the clone's own path rule does (#2434), so a long
+      // `src/tokenizer.ts` is no credential file there either, and a `src/tokenstore.ts` of the same size still is.
+      it.each<[string, string, boolean]>([
+        ["src/tokenizer.ts", "prints", true],
+        ["compiler/passes/table.ts", "prints", true],
+        ["src/tokenstore.ts", "hides", false],
+      ])("%s, 1,100 lines and skipped: the values two ordinary copies share %s", (skippedPath, _verb, printed) => {
+        const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\nexport const lead = 1;\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+        const { report, runs } = bothOrders([[skippedPath, `${keys}\n${BULK["over 1,000 lines"]}`], ...ordinary]);
+        expect(report.duplicates.some((dup) => names(dup).includes(skippedPath))).toBe(false);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER) && dup.lines >= 10)).toBe(true);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(MARKER))).toBe(printed);
+        }
+      });
+
       // A file over Harvey's own read limit holds values nobody knows, so the quotes of its format lose their literals.
       it("hides every literal of the clone when the credential-named file is too large to read", () => {
         const ordinary: Array<[string, string]> = [["lib/a.ts", `// one\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];

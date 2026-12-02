@@ -13,7 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
-import { credentialName } from "../credential-name.js";
+import { credentialPathName } from "../credential-name.js";
 import { readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
@@ -259,7 +259,7 @@ function credentialFilesInTarget(scanDir: string, configDir: string, honoured: R
       [`./${pattern}`],
       { ignore: spellings, onlyFiles: true, dot: true, absolute: false, followSymbolicLinks: honoured.noSymlinks !== true, cwd: scanDir },
     );
-    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "") && insideTarget(scanDir, name)).sort();
+    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialPathName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "") && insideTarget(scanDir, name)).sort();
   } catch {
     return undefined;
   }

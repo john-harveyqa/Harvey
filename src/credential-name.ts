@@ -35,3 +35,47 @@ export function credentialName(text: string): boolean {
   const segments = segmentsOf(text);
   return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PREFIX.test(seg));
 }
+
+// A path names a credential as a name in the code does (credentialName over the whole path, so a `key` still counts beside
+// its qualifier across a `/`, a `_` or an empty part), less the words that are ordinary in paths and that #2434 names:
+// a path part that STARTS with `passes` (compiler passes), tokenize, tokenizer(s), tokenized or tokenizing (and the `s`
+// spelling), or `token` run into `bucket` or `limiter` (`token-bucket`, `tokenbucket`). That start is taken off the part
+// and the rest is read as it would be on main, so a credential word that ends or qualifies it (`tokenbucketsecret`,
+// `tokenbucketapi_key`) still counts, and so does one before it (`api-token-bucket.ts`). A plural start
+// (`tokenbucketsecrets`, `tokenbucketsapi`) is read both ways, with the `s` taken off and kept. Every other `token` part,
+// run together or not, is read as on main (`tokens.ts`, `tokenstore.go`, `tokenization/vault.ts`). GitLab #2434.
+const ORDINARY_TOKEN_START = /^token(?:(?:iz|is)(?:e|ers?|ed|ing)$|bucket|limiter)/;
+const MOST_PARTS_READ_TWO_WAYS = 6;
+/** The ways a path part reads once its ordinary start is taken off: one, or two for a plural start. */
+function readingsOfPart(part: string): string[] {
+  const segments = segmentsOf(part);
+  const first = segments[0] ?? "";
+  const rest = segments.slice(1);
+  // A placeholder stands where the start was: a word that is no credential and no qualifier.
+  const reading = (head: string): string => [head === "" ? "zz" : head, ...rest].join("-");
+  if (first === "passes" || (first === "token" && (rest[0] === "bucket" || rest[0] === "limiter"))) return [reading("")];
+  const start = ORDINARY_TOKEN_START.exec(first);
+  if (start === null) return [part];
+  const left = first.slice(start[0].length);
+  return left.startsWith("s") && /^token(?:bucket|limiter)$/.test(start[0]) ? [reading(left), reading(left.slice(1))] : [reading(left)];
+}
+/**
+ * Whether a path names a credential, by the rule above. The work is the path's length times at most 2^MOST_PARTS_READ_TWO_WAYS
+ * readings, with no recursion (a path of thousands of parts is a legal path on Linux, GitLab #2434 412-R6-1), and a path with
+ * more parts read two ways than that is read by `credentialName` as written, which hides at least what this does. `meter`
+ * counts the parts read and the readings tested.
+ */
+export function credentialPathName(path: string, meter?: { steps: number }): boolean {
+  const readings = path.split(/[\\/]/).map(readingsOfPart);
+  const twoWays: number[] = [];
+  readings.forEach((ways, at) => { if (ways.length > 1) twoWays.push(at); });
+  if (meter !== undefined) meter.steps += readings.length;
+  if (twoWays.length > MOST_PARTS_READ_TWO_WAYS) return credentialName(path);
+  const chosen = readings.map((ways) => ways[0]!);
+  for (let mask = 0; mask < 2 ** twoWays.length; mask++) {
+    twoWays.forEach((at, bit) => { chosen[at] = readings[at]![(mask >> bit) & 1]!; });
+    if (meter !== undefined) meter.steps++;
+    if (credentialName(chosen.join("/"))) return true;
+  }
+  return false;
+}
