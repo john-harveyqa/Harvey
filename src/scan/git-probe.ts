@@ -96,12 +96,12 @@ const GIT_REASONS = new Set([
   "Transport endpoint is already connected", "Transport endpoint is not connected",
   "Value too large for defined data type", "Value too large to be stored in data type", "Wrong medium type",
   "You really blew it this time",
-].map((reason) => reason.toLowerCase()));
+]);
 const LONGEST_REASON = 64;
 
 function isGitReason(line: string, from: number): boolean {
   if (line.length - from > LONGEST_REASON) return false;
-  const tail = line.slice(from).toLowerCase();
+  const tail = line.slice(from);
   return GIT_REASONS.has(tail.endsWith(".") ? tail.slice(0, -1) : tail);
 }
 
