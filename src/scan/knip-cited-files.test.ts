@@ -1,6 +1,8 @@
-import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { boundedTextCache, normalizeKnipReportPaths } from "./knip-cited-files.js";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { boundedTextCache, fileIdentityKey, normalizeKnipReportPaths } from "./knip-cited-files.js";
 
 // 414-R4-2, 414-S4-1: what is read and held is counted per file, not per spelling of its name. The measure is work (loads
 // and characters held), not time.
@@ -22,30 +24,63 @@ describe("normalizeKnipReportPaths", () => {
   });
 });
 
-describe("boundedTextCache", () => {
-  const dir = "/work/target";
-  const load = (texts: Record<string, string>) => {
+describe("boundedTextCache, keyed by file identity", () => {
+  const dirs: string[] = [];
+  const temp = (): string => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-cited-identity-")));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  // What execKnip does for each cited name: stat it, key the text by device and inode, read only on a miss.
+  const reader = (totalLimit: number) => {
+    const cache = boundedTextCache(totalLimit);
     const read: string[] = [];
-    const cache = boundedTextCache(64 * 1024 * 1024, (path) => {
-      read.push(path);
-      return texts[path];
-    });
-    return { cache, read };
+    const text = (path: string): string | undefined => {
+      const info = statSync(path);
+      return cache.get(fileIdentityKey(info), () => {
+        read.push(path);
+        return readFileSync(path, "utf8");
+      });
+    };
+    return { text, read, cache };
   };
 
-  it("loads a file once however it is spelled, when the key is the resolved path", () => {
-    const { cache, read } = load({ [resolve(dir, ".yarnrc.yml")]: "catalog:\n" });
-    const spellings = [".yarnrc.yml", "./.yarnrc.yml", "x/../.yarnrc.yml", "a/b/../../.yarnrc.yml", "./x/./../.yarnrc.yml", "q//../.yarnrc.yml", "z/../x/../.yarnrc.yml", ".//.yarnrc.yml", "y/./../.yarnrc.yml", "w/../.yarnrc.yml"];
-    for (const spelling of spellings) expect(cache.get(resolve(dir, spelling))).toBe("catalog:\n");
+  it("loads one file once whether it is named by a link, a hard link or a path written another way", () => {
+    const dir = temp();
+    writeFileSync(join(dir, "abcdef.yml"), "catalog:\n");
+    symlinkSync(join(dir, "abcdef.yml"), join(dir, "s1"));
+    linkSync(join(dir, "abcdef.yml"), join(dir, "hard"));
+    mkdirSync(join(dir, "x"));
+    const { text, read, cache } = reader(64 * 1024 * 1024);
+    for (const name of ["abcdef.yml", "s1", "hard", "./abcdef.yml", "x/../abcdef.yml", "x/../s1"]) expect(text(join(dir, name))).toBe("catalog:\n");
     expect(read).toHaveLength(1);
     expect(cache.loads()).toBe(1);
   });
 
+  // A file system that ignores case (APFS, the default) gives the variants of a name one identity. On one that does not,
+  // the variants are not files and the row is skipped, so this asserts only what the host can show.
+  it("loads one file once whatever case it is named in, where the file system ignores case", () => {
+    const dir = temp();
+    mkdirSync(join(dir, "abcdef"));
+    writeFileSync(join(dir, "abcdef", ".yarnrc.yml"), "catalog:\n");
+    const variants = ["ABCdef", "abcDEF", "AbCdEf", "ABCDEF"].map((name) => join(dir, name, ".yarnrc.yml"));
+    const exists = variants.filter((path) => existsSync(path));
+    const { text, read } = reader(64 * 1024 * 1024);
+    for (const path of [join(dir, "abcdef", ".yarnrc.yml"), ...exists]) text(path);
+    expect(read).toHaveLength(1);
+  });
+
   it("holds one copy of a 2 MiB text named 100 ways", () => {
+    const dir = temp();
     const big = "x".repeat(2 * 1024 * 1024);
-    const { cache, read } = load({ [resolve(dir, "pnpm-workspace.yaml")]: big });
-    const held = new Set<string | undefined>();
-    for (let i = 0; i < 100; i += 1) held.add(cache.get(resolve(dir, `${"d/../".repeat(i % 7)}${"./".repeat(i % 5)}pnpm-workspace.yaml`)));
+    writeFileSync(join(dir, "pnpm-workspace.yaml"), big);
+    for (let i = 0; i < 99; i += 1) symlinkSync(join(dir, "pnpm-workspace.yaml"), join(dir, `link-${i}`));
+    const { text, read } = reader(64 * 1024 * 1024);
+    const held = new Set<string | undefined>([text(join(dir, "pnpm-workspace.yaml"))]);
+    for (let i = 0; i < 99; i += 1) held.add(text(join(dir, `link-${i}`)));
     expect(read).toHaveLength(1);
     expect(held.size).toBe(1);
     expect([...held][0]).toBe(big);
@@ -53,18 +88,24 @@ describe("boundedTextCache", () => {
 
   it("stops holding text past the total limit, and a file past it reads as undefined", () => {
     const loads: string[] = [];
-    const cache = boundedTextCache(10, (key) => {
+    const cache = boundedTextCache(10);
+    const get = (key: string) => cache.get(key, () => {
       loads.push(key);
       return "x".repeat(4);
     });
-    expect([cache.get("a"), cache.get("b"), cache.get("c"), cache.get("d")]).toEqual(["xxxx", "xxxx", undefined, undefined]);
-    expect(cache.get("c")).toBeUndefined();
+    expect([get("a"), get("b"), get("c"), get("d")]).toEqual(["xxxx", "xxxx", undefined, undefined]);
+    expect(get("c")).toBeUndefined();
     expect(loads).toEqual(["a", "b", "c", "d"]);
   });
 
   it("does not load again a file that could not be read", () => {
-    const { cache, read } = load({});
-    expect([cache.get("/x"), cache.get("/x")]).toEqual([undefined, undefined]);
-    expect(read).toHaveLength(1);
+    const cache = boundedTextCache(10);
+    let loads = 0;
+    const get = () => cache.get("/x", () => {
+      loads += 1;
+      return undefined;
+    });
+    expect([get(), get()]).toEqual([undefined, undefined]);
+    expect(loads).toBe(1);
   });
 });

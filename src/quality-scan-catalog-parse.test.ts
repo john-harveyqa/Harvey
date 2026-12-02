@@ -29,7 +29,7 @@ describe("the YAML a catalog row is placed by", () => {
 
   // 414-R4-2: a report names one file many ways. The text map holds the file under every spelling here, which is what a
   // caller that keys by the string as written builds; one parse is all it costs.
-  it("parses one file once however its path is spelled", () => {
+  it("parses one file once however its path is written", () => {
     const spellings = [".yarnrc.yml", "./.yarnrc.yml", "x/../.yarnrc.yml", "./x/../.yarnrc.yml", "a/b/../../.yarnrc.yml", "././.yarnrc.yml", "y/./../.yarnrc.yml", "z/../x/../.yarnrc.yml", ".//.yarnrc.yml", "q/../.yarnrc.yml"];
     const text = "catalog:\n  a: 1\n";
     const files = Object.fromEntries(spellings.map((spelling) => [spelling, text]));
@@ -39,8 +39,44 @@ describe("the YAML a catalog row is placed by", () => {
     expect(new Set(spellings.map(catalogFileKey))).toEqual(new Set([".yarnrc.yml"]));
   });
 
+  // 414-S3-1: a file system that ignores case or Unicode form, and a link inside the target, give one file many names
+  // that no rewriting of the written path can join. The CLI reads such a file once (keyed by device and inode) and
+  // hands every name the same text, so the parse is keyed by the text.
+  it("parses one text once when four case variants of a path and a link to it all carry it", () => {
+    const text = "catalog:\n  a: 1\n";
+    const names = ["abcdef/.yarnrc.yml", "ABCdef/.yarnrc.yml", "abcDEF/.yarnrc.yml", "ABCDEF/.yarnrc.yml", "s1/.yarnrc.yml"];
+    const report: KnipReport = { files: [], issues: names.map((name) => issueCiting(name, ["a"])) };
+    expect(run(report, Object.fromEntries(names.map((name) => [name, text])))).toHaveLength(5);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // 414-S3-1: the parse has its own total budget, whatever the names, links or number of distinct files.
+  it("parses no more than the budget of characters over 40 distinct near-cap files", () => {
+    const filler = `# ${"x".repeat(1022)}\n`.repeat(2044);
+    const texts = Array.from({ length: 40 }, (_, i) => `${filler}overrides:\n  a${i}: 1\n`);
+    for (const text of texts) expect(text.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(texts[0]!.length).toBeGreaterThan(2 * 1024 * 1024 - 4096);
+    const names = texts.map((_, i) => `pkg${i}/pnpm-workspace.yaml`);
+    const report: KnipReport = { files: [], issues: names.map((name, i) => issueCiting(name, [`a${i}`])) };
+    const titles = run(report, Object.fromEntries(names.map((name, i) => [name, texts[i]!])));
+    const parsedCharacters = parseSpy.mock.calls.reduce((sum, call) => sum + String(call[0]).length, 0);
+    expect(parsedCharacters).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(parseSpy.mock.calls.length).toBeGreaterThan(0);
+    // A text with no catalog is the package.json catalog's (bun) when it was parsed; every file past the budget is not
+    // parsed, and its row names no package manager.
+    expect(titles).toHaveLength(40);
+    expect(titles.filter((title) => title.includes("bun catalog"))).toHaveLength(parseSpy.mock.calls.length);
+  });
+
+  it("does not parse a text with more anchor and alias marks than the limit", () => {
+    const text = `catalog:\n  a: 1\n${"x: &a [1]\ny: *a\n".repeat(600)}`;
+    const found = run({ files: [], issues: [issueCiting("pnpm-workspace.yaml", ["a"])] }, { "pnpm-workspace.yaml": text });
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(found).toEqual(["Unused catalog entry declared in pnpm-workspace.yaml"]);
+  });
+
   it("parses each different cited file once, in either order", () => {
-    const files = { "pnpm-workspace.yaml": "catalog:\n  a: 1\n", ".yarnrc.yml": "catalog:\n  a: 1\n" };
+    const files = { "pnpm-workspace.yaml": "catalog:\n  a: 1\n", ".yarnrc.yml": "catalog:\n  a: 2\n" };
     for (const order of [["pnpm-workspace.yaml", ".yarnrc.yml"], [".yarnrc.yml", "pnpm-workspace.yaml"]]) {
       const report: KnipReport = { files: [], issues: [...order, ...order].map((file) => issueCiting(file, ["a"])) };
       run(report, files);

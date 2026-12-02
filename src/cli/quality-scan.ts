@@ -48,7 +48,7 @@ import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJs
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { boundedTextCache, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
+import { boundedTextCache, fileIdentityKey, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
 import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
 import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
@@ -654,9 +654,16 @@ function execKnip(
       }
     };
     const reportedFile = (relPath: string): ReturnType<typeof statSafe> => statSafeOrUndefined(resolve(dir, relPath));
-    // Each file is read once whatever its spelling, and no more than KNIP_SEARCH_LIMIT characters are held in all.
-    const texts = boundedTextCache(KNIP_SEARCH_LIMIT, (path) => (statSafeOrUndefined(path)?.size ?? Infinity) <= KNIP_CITED_FILE_LIMIT ? readFileInsideOrUndefined(boundary, path) : undefined);
-    const fileText = (relPath: string): string | undefined => texts.get(resolve(dir, relPath));
+    // Each file is read once however it is named, keyed by its device and inode (a link, or a name differing only in case
+    // or Unicode form on a file system that ignores them, is the same file), and no more than KNIP_SEARCH_LIMIT
+    // characters are held in all.
+    const texts = boundedTextCache(KNIP_SEARCH_LIMIT);
+    const fileText = (relPath: string): string | undefined => {
+      const path = resolve(dir, relPath);
+      const info = statSafeOrUndefined(path);
+      if (!info?.isFile() || info.size > KNIP_CITED_FILE_LIMIT) return undefined;
+      return texts.get(fileIdentityKey(info), () => readFileInsideOrUndefined(boundary, path));
+    };
     const verified = verifiedKnipReport(report, (relPath) => reportedFile(relPath)?.isFile() ?? false, fileText, redactHeld);
     return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.dropped };
   } finally {
@@ -1278,15 +1285,24 @@ if (knipReport) {
 }
 
 // The YAML files knip cited for a catalog entry, read so a lineless entry can be told from one of a catalog-less YAML
-// (catalogHome in src/quality-scan.ts). Keyed by the file's one spelling and read once; no more than KNIP_SEARCH_LIMIT
-// characters are held in all (a file past that gets no text, and its row names no manager).
+// (catalogHome in src/quality-scan.ts). Read once per file (keyed by device and inode, so a link or a name that differs
+// only in case or Unicode form is the same file); no more than KNIP_SEARCH_LIMIT characters are held in all (a file past
+// that gets no text, and its row names no manager).
 const catalogFileText = new Map<string, string>();
 if (knipReport) {
-  const cited = boundedTextCache(KNIP_SEARCH_LIMIT, (path) => readCitedTextInside(targetDir, path, KNIP_CITED_FILE_LIMIT));
+  const cited = boundedTextCache(KNIP_SEARCH_LIMIT);
   for (const issue of knipReport.issues) {
     if (!issue.catalog?.length || !isCatalogYamlFile(issue.file)) continue;
     const key = catalogFileKey(issue.file);
-    const text = catalogFileText.has(key) ? undefined : cited.get(key);
+    if (catalogFileText.has(key)) continue;
+    let info: ReturnType<typeof statSafe>;
+    try {
+      info = statSafe(resolve(targetDir, key));
+    } catch {
+      continue;
+    }
+    if (!info?.isFile()) continue;
+    const text = cited.get(fileIdentityKey(info), () => readCitedTextInside(targetDir, key, KNIP_CITED_FILE_LIMIT));
     if (text !== undefined) catalogFileText.set(key, text);
   }
 }

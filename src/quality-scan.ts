@@ -135,6 +135,14 @@ type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
 // a text longer than that is treated as absent here too, which keeps the parse bounded for any caller.
 const CATALOG_TEXT_LIMIT = 2 * 1024 * 1024;
 
+// The YAML of one report is parsed within this many characters in all, and a text with more anchor or alias marks than
+// CATALOG_YAML_MARK_LIMIT is not parsed. MEASURED on this host (Apple silicon, load average 6-8, yaml 2.9.1, a 2 MiB
+// text, uniqueKeys false): block, flow or short keys 1.7 s, 4-space sequences 2.5 s, nested flow 3.2 s, quoted keys 1.1 s,
+// a text of parse errors 5.1 s, and a text of 107,000 anchor and alias marks 90 s (so those marks are bounded, not timed).
+// Two 2 MiB texts are the budget; two of the error text above took 10.1 s through knipToFindings, and 40 of them 11.5 s.
+const CATALOG_PARSE_BUDGET = 4 * 1024 * 1024;
+const CATALOG_YAML_MARK_LIMIT = 1000;
+
 // The only two files knip reads a catalog from besides package.json (util/catalog.js; `.yarnrc.yaml`
 // is not one). Any other cited file is neither read nor parsed.
 const CATALOG_YAML_HOME: Record<string, CatalogHome> = { "pnpm-workspace.yaml": "pnpm", ".yarnrc.yml": "yarn" };
@@ -152,6 +160,11 @@ export function catalogFileKey(file: string): string {
 // over the cap or not YAML.
 function yamlHoldsCatalog(text: string | undefined): boolean | undefined {
   if (text === undefined || text.length > CATALOG_TEXT_LIMIT) return undefined;
+  let marks = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if ((code === 38 || code === 42) && (marks += 1) > CATALOG_YAML_MARK_LIMIT) return undefined;
+  }
   let doc: unknown;
   try {
     // uniqueKeys: false drops the check that compares each key with every earlier one, which is quadratic
@@ -967,6 +980,7 @@ export function knipToFindings(
   }
 
   const parsedCatalogs = new Map<string, boolean | undefined>();
+  let parsedChars = 0;
   for (const issue of sortedIssues) {
     const securityPath = touchesSecurityPath(issue.file);
     // #1080: knip's CODEOWNERS enrichment on this row (present only when the target ships a
@@ -1209,13 +1223,20 @@ export function knipToFindings(
     // per entry, not from the file knip cites (see catalogHome).
     if (issue.catalog?.length) {
       const groups = new Map<string, { source: ReturnType<typeof catalogSource>; names: string[] }>();
-      // Parsed at most once per cited file in this call, however many issues and entries cite it and
-      // however the path was spelled.
+      // A text is parsed at most once in this call, however many issues, entries and file names it comes
+      // with (the cache is keyed by the text itself), and the texts parsed in all stay within
+      // CATALOG_PARSE_BUDGET characters: a text past it is not parsed and its rows name no manager.
+      let yamlHolds: boolean | undefined;
       const key = catalogFileKey(issue.file);
-      if (!parsedCatalogs.has(key) && issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(key)) {
-        parsedCatalogs.set(key, yamlHoldsCatalog(catalogFileText.get(key)));
+      const text = issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(key) ? catalogFileText.get(key) : undefined;
+      if (text !== undefined) {
+        if (!parsedCatalogs.has(text)) {
+          const withinBudget = parsedChars + text.length <= CATALOG_PARSE_BUDGET;
+          if (withinBudget) parsedChars += text.length;
+          parsedCatalogs.set(text, withinBudget ? yamlHoldsCatalog(text) : undefined);
+        }
+        yamlHolds = parsedCatalogs.get(text);
       }
-      const yamlHolds = parsedCatalogs.get(key);
       for (const entry of issue.catalog) {
         const source = catalogSource(catalogHome(issue.file, entry, yamlHolds), issue.file);
         const group = groups.get(source.label) ?? { source, names: [] };
