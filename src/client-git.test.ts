@@ -941,6 +941,35 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     }
   });
 
+  // GitLab #2443: with no GH_HOST, gh talks to the only host its hosts.yml names, not github.com. MEASURED 2026-12-01 with
+  // the real gh 2.92.0 behind a logging proxy, through openDraftPr: an operator signed in only to ghe.corp.example, on a
+  // github.com client, sent `CONNECT ghe.corp.example:443` before this change and `CONNECT api.github.com:443` after it.
+  // The stand-in resolves its host as gh does (GH_HOST, else a hosts.yml naming one host, else github.com) and logs it.
+  it("pins gh to the host the push URL was checked against, never one the client's URL names", () => {
+    const ghStandIn = (dir: string, marker: string): void => {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "gh"), `#!/bin/sh\nhost="$GH_HOST"\nif [ -z "$host" ]; then\n  hosts=$(grep -v '^[[:space:]#]' "$GH_CONFIG_DIR/hosts.yml" | sed 's/:.*//')\n  if [ "$(printf '%s\\n' "$hosts" | grep -c .)" = 1 ]; then host="$hosts"; else host=github.com; fi\nfi\necho "gh host=$host repo=$GH_REPO" >> '${marker}'\ncat > /dev/null\necho '{"url":"https://github.com/acme/app/pull/10","draft":true}'\n`);
+      chmodSync(join(dir, "gh"), 0o755);
+    };
+    for (const [origin, operatorHost, expected] of [
+      ["https://github.com/acme/app.git", undefined, "gh host=github.com repo=github.com/acme/app"],
+      ["git@GitHub.com:acme/app.git", undefined, "gh host=github.com repo=GitHub.com/acme/app"],
+      ["https://ghe.corp.example/acme/app.git", "GHE.Corp.Example", "gh host=GHE.Corp.Example repo=ghe.corp.example/acme/app"],
+    ] as const) {
+      const client = plantClient();
+      setup(client.repo, "config", "remote.origin.url", origin);
+      const bin = join(client.outside, "gh-bin");
+      ghStandIn(bin, client.marker);
+      const ghConfig = join(client.outside, "gh-config");
+      mkdirSync(ghConfig);
+      writeFileSync(join(ghConfig, "hosts.yml"), "ghe.corp.example:\n    oauth_token: fake-enterprise-token-2443\n    user: operator\n");
+      const opened = withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, GH_REPO: undefined, GH_HOST: operatorHost, GH_CONFIG_DIR: ghConfig }, () => openDraftPr(createClient({ targetDir: client.repo, dryRun: false }), { base: "main", head: "harvey/fix/F-2443", title: "t", body: "b" }));
+      expect(opened.opened, origin).toBe(true);
+      // The host gh is given is the operator's GH_HOST or github.com, spelled as the operator spelled it, never the URL's.
+      expect(client.ran(), origin).toEqual([expected]);
+    }
+  });
+
   it("delivers a verified fix end to end through the default runner: push, then the draft pull request", () => {
     const client = pushClient(sshUrl);
     const bin = join(dirname(client.repo), "gh-bin");

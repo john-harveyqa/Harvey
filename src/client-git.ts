@@ -612,21 +612,23 @@ export function pushClientCommit(repo: string, source: string, branch: string): 
 /**
  * The whole environment of the fix tier's gh child: clientChildEnv's allowlist, the operator's gh and transport
  * variables, and GH_REPO, so gh names the client's repository without reading one. GH_REPO is the operator's own when set,
- * otherwise `<host>/<owner>/<repo>` from the push URL the client checkout's remote "origin" names.
+ * otherwise `<host>/<owner>/<repo>` from the push URL the client checkout's remote "origin" names, with GH_HOST pinned to
+ * the host that URL was checked against.
  */
 export function operatorGhEnv(repo: string): Record<string, string> {
-  let ghRepo = process.env.GH_REPO;
-  if (!ghRepo) {
-    const { host, path } = originPushTarget(repo, operatorGit());
-    // 408-S1-2: `gh api` sends the request to its own host (GH_HOST, else github.com) whatever host GH_REPO names, so a
-    // push URL on any other host would have the draft pull request, finding text and all, posted with the operator's
-    // token to a same-named repository the client never named. GH_HOST is never set from the client's URL: gh would then
-    // send the operator's enterprise token to a host the client chose.
-    const ghHost = (process.env.GH_HOST || "github.com").toLowerCase();
-    if (host.toLowerCase() !== ghHost) throw new Error(`client-git: the checkout's remote "origin" push URL is not on the host gh sends its requests to (${process.env.GH_HOST ? "GH_HOST" : "github.com, as no GH_HOST is set"}), so the draft pull request would go to a repository of the same name there; Harvey does not start gh. Set GH_REPO (and GH_HOST for that host) to open it`);
-    const name = /^\/?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(path);
-    if (!name) throw new Error("client-git: the checkout's remote \"origin\" push URL does not name an <owner>/<repository> pair for gh; set GH_REPO to the repository the draft pull request belongs to");
-    ghRepo = `${host}/${name[1]}/${name[2]}`;
-  }
-  return operatorEnv([...OPERATOR_TRANSPORT, ...OPERATOR_GH], { GH_REPO: ghRepo });
+  if (process.env.GH_REPO) return operatorEnv([...OPERATOR_TRANSPORT, ...OPERATOR_GH], { GH_REPO: process.env.GH_REPO });
+  const { host, path } = originPushTarget(repo, operatorGit());
+  // 408-S1-2: `gh api` sends the request to its own host whatever host GH_REPO names, so a push URL on any other host
+  // would have the draft pull request, finding text and all, posted with the operator's token to a same-named repository
+  // the client never named. GH_HOST is never set from the client's URL: gh would then send the operator's enterprise
+  // token to a host the client chose.
+  const ghHost = process.env.GH_HOST || "github.com";
+  if (host.toLowerCase() !== ghHost.toLowerCase()) throw new Error(`client-git: the checkout's remote "origin" push URL is not on the host gh sends its requests to (${process.env.GH_HOST ? "GH_HOST" : "github.com, as no GH_HOST is set"}), so the draft pull request would go to a repository of the same name there; Harvey does not start gh. Set GH_REPO (and GH_HOST for that host) to open it`);
+  const name = /^\/?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(path);
+  if (!name) throw new Error("client-git: the checkout's remote \"origin\" push URL does not name an <owner>/<repository> pair for gh; set GH_REPO to the repository the draft pull request belongs to");
+  // GitLab #2443: with no GH_HOST, gh uses the only host its own hosts.yml names, not github.com. MEASURED 2026-12-01 (gh
+  // 2.92.0, a logging proxy, the real openDraftPr): an operator signed in only to ghe.corp.example, on a github.com
+  // client, sent `CONNECT ghe.corp.example:443`. So gh is given the host the URL was compared with, which is the
+  // operator's GH_HOST or github.com, never one taken from the client's URL.
+  return operatorEnv([...OPERATOR_TRANSPORT, ...OPERATOR_GH], { GH_REPO: `${host}/${name[1]}/${name[2]}`, GH_HOST: ghHost });
 }
