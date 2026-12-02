@@ -71,3 +71,18 @@ CAPTURED 2026-12-02, knip 5.88.1, same command and project shape as above (the b
   no `line` (the package.json default catalog) and once with `line: 4` (the named YAML catalog).
 
 Nothing elided.
+
+## `knip-5.88.1-pnpm-blank-line-and-named-catalog.json`, `-pnpm-four-space-and-named-catalog.json` (#2438, !414 finding 414-R3-1)
+
+CAPTURED 2026-12-02, knip 5.88.1, same command and project shape as above (a pnpm project whose
+`package.json` has `left-pad: "catalog:"`, no catalog of its own). `pnpm-workspace.yaml` holds a default
+`catalog:` of `left-pad` and `stale-lib`, and `catalogs:` / `legacy:` / `stale-lib`:
+
+- pnpm-blank-line-and-named-catalog: a blank line before `stale-lib` in `catalog:`.
+- pnpm-four-space-and-named-catalog: `catalog:` entries indented four spaces.
+
+In both, knip reports `stale-lib` twice for `pnpm-workspace.yaml`: the default catalog's entry with no
+`line` (knip's line finder stops at the blank line or the deeper indent) and the named catalog's with a
+`line`. Both belong to pnpm: package.json's catalog is read only when the YAML has no `catalog:` key.
+
+Nothing elided.

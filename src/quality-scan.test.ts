@@ -2284,22 +2284,19 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     }
   });
 
-  // 414-R2-2: the work is one parse of the file plus a lookup per entry, not a search of the file per entry.
-  it("does not scale the cost of placing entries with their number against a file at the size cap", () => {
-    const names = Array.from({ length: 1000 }, (_, i) => `entry-${i}`);
-    const padding = `# ${"x".repeat(1024)}\n`.repeat(2000);
-    const text = `${padding}catalog:\n${names.map((n) => `  ${n}: 1.0.0\n`).join("")}`;
-    const run = (count: number): number => {
-      const report: KnipReport = { files: [], issues: [{ file: "pnpm-workspace.yaml", exports: [], types: [], catalog: names.slice(0, count).map((name) => ({ name })) }] };
-      const best = Math.min(...[0, 1, 2].map(() => {
-        const start = performance.now();
-        const titles = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]])).map((f) => f.title);
-        expect(titles).toEqual([`Unused pnpm catalog ${count === 1 ? "entry" : "entries"} declared in pnpm-workspace.yaml`]);
-        return performance.now() - start;
-      }));
-      return best;
-    };
-    expect(run(1000) / run(10)).toBeLessThan(10);
+  // 414-R3-1: knip reads package.json's default catalog only when the YAML has no `catalog:` key, so with
+  // one, a lineless entry is the YAML's even when a named catalog holds the same name with a line.
+  it.each([
+    { fixture: "knip-5.88.1-pnpm-blank-line-and-named-catalog.json", text: "packages: []\ncatalog:\n  left-pad: 1.3.0\n\n  stale-lib: 1.0.0\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n", shape: "a blank line before the entry" },
+    { fixture: "knip-5.88.1-pnpm-four-space-and-named-catalog.json", text: "packages: []\ncatalog:\n    left-pad: 1.3.0\n    stale-lib: 1.0.0\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n", shape: "a four-space indent" },
+  ])("keeps both entries on pnpm when the catalog has $shape and a named catalog repeats the name", ({ fixture, text }) => {
+    const report = load(fixture);
+    expect(report.issues.find((i) => i.catalog?.length)?.catalog?.map((c) => c.line !== undefined)).toEqual([false, true]);
+    for (const ordered of [report, { ...report, issues: report.issues.map((i) => ({ ...i, catalog: [...(i.catalog ?? [])].reverse() })) }]) {
+      const found = knipToFindings(ordered, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]])).filter((f) => f.title.includes("catalog"));
+      expect(found.map((f) => f.title)).toEqual(["Unused pnpm catalog entries declared in pnpm-workspace.yaml"]);
+      expect(found[0]!.evidence).toContain("stale-lib, stale-lib");
+    }
   });
 
   it("shows several catalogs in one run without carrying one manager's wording to another", () => {

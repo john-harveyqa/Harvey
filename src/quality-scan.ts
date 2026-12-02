@@ -119,23 +119,46 @@ export interface KnipIssue {
 // it read lives. A Bun project whose catalog is in package.json but that also has a catalog-less
 // pnpm-workspace.yaml or a leftover .yarnrc.yml is cited at that YAML file (MEASURED, knip 5.88.1).
 // So the cited file alone does not decide the manager; each entry does. An entry knip found in a
-// YAML catalog usually carries a line, a misattributed one carries none, but a flow-style YAML
-// catalog (`catalog: {a: 1}`) also carries none (MEASURED). A lineless entry is therefore looked up
-// among the names the cited file's `catalog` and `catalogs.<name>` sections hold, the two sections
-// knip reads; a name in a comment, `overrides:`, a list or any other section does not count. An
-// entry in neither is a package.json (Bun) entry, and with no usable text (absent, over the cap, not
-// YAML) the manager is left unnamed instead of guessed.
+// YAML catalog usually carries a line, a misattributed one carries none, but a lineless entry also
+// comes from a flow-style catalog, from a blank line or column-0 comment before it, or from a 4-space
+// indent (MEASURED). A lineless entry is therefore looked up among the names the cited file's
+// `catalog` and `catalogs.<name>` sections hold, the two sections knip reads; a name in a comment,
+// `overrides:`, a list or any other section does not count.
+//
+// knip takes the default catalog as `pnpm-workspace.yaml's ?? .yarnrc.yml's ?? package.json's`
+// (util/catalog.js), so package.json's catalog is in play only when the cited YAML has no `catalog`
+// key. With one, every entry is the YAML's. Without one, a lineless name that is not in the YAML, or
+// that the same issue also reports with a line (a named YAML entry of the same name), is a
+// package.json (Bun) entry. With no usable text (absent, over the cap, not YAML) the manager is left
+// unnamed instead of guessed.
 type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
 
 // The CLI reads a cited file only up to this size (KNIP_CITED_FILE_LIMIT in src/cli/quality-scan.ts);
 // a text longer than that is treated as absent here too, which keeps the parse bounded for any caller.
 const CATALOG_TEXT_LIMIT = 2 * 1024 * 1024;
 
-function yamlCatalogNames(text: string | undefined): Set<string> | undefined {
+// The only two files knip reads a catalog from besides package.json (util/catalog.js; `.yarnrc.yaml`
+// is not one). Any other cited file is neither read nor parsed.
+const CATALOG_YAML_HOME: Record<string, CatalogHome> = { "pnpm-workspace.yaml": "pnpm", ".yarnrc.yml": "yarn" };
+
+export function isCatalogYamlFile(file: string): boolean {
+  return Object.hasOwn(CATALOG_YAML_HOME, file.split("/").pop() ?? file);
+}
+
+interface YamlCatalog {
+  names: Set<string>;
+  hasCatalog: boolean;
+}
+
+function parseYamlCatalog(text: string | undefined): YamlCatalog | undefined {
   if (text === undefined || text.length > CATALOG_TEXT_LIMIT) return undefined;
   let doc: unknown;
   try {
-    doc = parseYaml(text);
+    // uniqueKeys: false drops the check that compares each key with every earlier one, which is quadratic
+    // in the number of keys (MEASURED, yaml 2.9.1: 20,000 keys took 9.3 s with it and 0.23 s without); a
+    // repeated key does not change which names are present. prettyErrors: false skips the line-position
+    // work on a failure. The default alias limit stays.
+    doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false });
   } catch {
     return undefined;
   }
@@ -143,25 +166,26 @@ function yamlCatalogNames(text: string | undefined): Set<string> | undefined {
   const keysOf = (section: unknown): void => {
     if (section && typeof section === "object" && !Array.isArray(section)) for (const key of Object.keys(section)) names.add(key);
   };
+  let hasCatalog = false;
   if (doc && typeof doc === "object" && !Array.isArray(doc)) {
     const { catalog, catalogs } = doc as { catalog?: unknown; catalogs?: unknown };
+    hasCatalog = catalog !== undefined && catalog !== null;
     keysOf(catalog);
     if (catalogs && typeof catalogs === "object" && !Array.isArray(catalogs)) for (const named of Object.values(catalogs)) keysOf(named);
   }
-  return names;
+  return { names, hasCatalog };
 }
 
-// `locatedNames` holds the names knip reported WITH a line in the same issue. A lineless entry of one
-// of those names is the package.json catalog's twin of a named YAML entry (MEASURED, knip 5.88.1:
-// `catalogs.legacy.stale-lib` in the YAML and a default `stale-lib` in package.json give both).
-function catalogHome(file: string, entry: { name: string; line?: number }, yamlNames: Set<string> | undefined, locatedNames: ReadonlySet<string>): CatalogHome {
+// `locatedNames` holds the names knip reported WITH a line in the same issue.
+function catalogHome(file: string, entry: { name: string; line?: number }, yaml: YamlCatalog | undefined, locatedNames: ReadonlySet<string>): CatalogHome {
   const base = file.split("/").pop() ?? file;
   if (base === "package.json") return "bun";
-  const yaml: CatalogHome | undefined = base === "pnpm-workspace.yaml" ? "pnpm" : base === ".yarnrc.yml" ? "yarn" : undefined;
+  const home = isCatalogYamlFile(file) ? CATALOG_YAML_HOME[base] : undefined;
+  if (home === undefined) return "unknown";
+  if (entry.line !== undefined) return home;
   if (yaml === undefined) return "unknown";
-  if (entry.line !== undefined) return yaml;
-  if (yamlNames === undefined) return "unknown";
-  return yamlNames.has(entry.name) && !locatedNames.has(entry.name) ? yaml : "bun";
+  if (yaml.hasCatalog) return home;
+  return yaml.names.has(entry.name) && !locatedNames.has(entry.name) ? home : "bun";
 }
 
 function catalogSource(home: CatalogHome, citedFile: string): { label: string; file: string; where: string } {
@@ -954,6 +978,7 @@ export function knipToFindings(
     });
   }
 
+  const parsedCatalogs = new Map<string, YamlCatalog | undefined>();
   for (const issue of sortedIssues) {
     const securityPath = touchesSecurityPath(issue.file);
     // #1080: knip's CODEOWNERS enrichment on this row (present only when the target ships a
@@ -1196,11 +1221,14 @@ export function knipToFindings(
     // per entry, not from the file knip cites (see catalogHome).
     if (issue.catalog?.length) {
       const groups = new Map<string, { source: ReturnType<typeof catalogSource>; names: string[] }>();
-      // Parsed once per cited file, however many entries follow.
-      const yamlNames = issue.catalog.some((entry) => entry.line === undefined) ? yamlCatalogNames(catalogFileText.get(issue.file)) : undefined;
+      // Parsed at most once per cited file in this call, however many issues and entries cite it.
+      if (!parsedCatalogs.has(issue.file) && issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(issue.file)) {
+        parsedCatalogs.set(issue.file, parseYamlCatalog(catalogFileText.get(issue.file)));
+      }
+      const yaml = parsedCatalogs.get(issue.file);
       const locatedNames = new Set(issue.catalog.filter((entry) => entry.line !== undefined).map((entry) => entry.name));
       for (const entry of issue.catalog) {
-        const source = catalogSource(catalogHome(issue.file, entry, yamlNames, locatedNames), issue.file);
+        const source = catalogSource(catalogHome(issue.file, entry, yaml, locatedNames), issue.file);
         const group = groups.get(source.label) ?? { source, names: [] };
         group.names.push(entry.name);
         groups.set(source.label, group);

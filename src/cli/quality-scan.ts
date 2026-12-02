@@ -64,6 +64,7 @@ import {
   knipReachFinding,
   knipReducedTierFinding,
   knipSettingsFinding,
+  isCatalogYamlFile,
   knipToFindings,
   knipUnavailableFinding,
   matchesGlob,
@@ -1279,7 +1280,7 @@ if (knipReport) {
 const catalogFileText = new Map<string, string>();
 if (knipReport) {
   for (const issue of knipReport.issues) {
-    if (!issue.catalog?.length || catalogFileText.has(issue.file) || !/\.ya?ml$/.test(issue.file)) continue;
+    if (!issue.catalog?.length || catalogFileText.has(issue.file) || !isCatalogYamlFile(issue.file)) continue;
     const text = readCitedTextInside(targetDir, issue.file, KNIP_CITED_FILE_LIMIT);
     if (text !== undefined) catalogFileText.set(issue.file, text);
   }
