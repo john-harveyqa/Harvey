@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource } from "./clone-evidence.js";
+import { credentialName, credentialPathName } from "./credential-name.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
 // GitLab #2330, the quoted text of an M4 code clone (383-S3-1, 383-R4-1). Every row goes through jscpdToFindings, the
@@ -1941,6 +1942,25 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
       expect([name, evidenceIn(at("typescript", "ts", TS, ["src/components/form.ts", name]))]).toEqual([name, TS_HIDDEN]);
     }
     for (const name of NAMES_NONE) expect([name, evidenceIn(at("typescript", "ts", TS, [name, "src/components/form.ts"]))]).toEqual([name, asWritten(TS)]);
+  });
+
+  // 412-R6-1: a path of thousands of parts is legal on Linux. The rule used to recurse once per part and throw at about 2,500, and
+  // a throw in credentialFilesInTarget turned the skipped-file hiding off for the whole target. It must give main's answer, and its
+  // work is counted (parts read plus readings tested), not timed (GitLab #1715).
+  it.each<[string, string, boolean]>([
+    ["about 4,000 backslash parts, with a key's qualifier before and the key after", `api${"\\".repeat(4000)}key.ts`, true],
+    ["about 4,000 backslash parts and no credential word", `a${"\\".repeat(4000)}b.ts`, false],
+    ["six plural token-bucket parts above about 2,000 one-letter parts, with a key's qualifier and key at the end", `${"tokenbucketsx/".repeat(6)}${"a/".repeat(2000)}api/key.ts`, true],
+    // Main hides every `token` prefix, so this is the one row where the #2434 words print and main's answer is true.
+    ["six plural token-bucket parts above about 2,000 one-letter parts and no credential word", `${"tokenbucketsx/".repeat(6)}${"a/".repeat(2000)}b.ts`, false],
+    ["seven plural token-bucket parts, read as main reads the path", `${"tokenbucketsx/".repeat(7)}api/key.ts`, true],
+  ])("answers main's answer for %s, without recursion", (_what, path, expected) => {
+    const meter = { steps: 0 };
+    expect(credentialPathName(path, meter)).toBe(expected);
+    expect(credentialName(path)).toBe(expected || path.startsWith("tokenbucketsx/"));
+    // Parts read once each, and at most 2^6 readings tested.
+    expect(meter.steps).toBeGreaterThan(0);
+    expect(meter.steps).toBeLessThanOrEqual(path.split(/[\\/]/).length + 64);
   });
 
   it("hides every literal for the path alone, and says so once, whatever the statements name", () => {

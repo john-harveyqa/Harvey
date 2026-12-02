@@ -59,11 +59,23 @@ function readingsOfPart(part: string): string[] {
   const left = first.slice(start[0].length);
   return left.startsWith("s") && /^token(?:bucket|limiter)$/.test(start[0]) ? [reading(left), reading(left.slice(1))] : [reading(left)];
 }
-export function credentialPathName(path: string): boolean {
+/**
+ * Whether a path names a credential, by the rule above. The work is the path's length times at most 2^MOST_PARTS_READ_TWO_WAYS
+ * readings, with no recursion (a path of thousands of parts is a legal path on Linux, GitLab #2434 412-R6-1), and a path with
+ * more parts read two ways than that is read by `credentialName` as written, which hides at least what this does. `meter`
+ * counts the parts read and the readings tested.
+ */
+export function credentialPathName(path: string, meter?: { steps: number }): boolean {
   const readings = path.split(/[\\/]/).map(readingsOfPart);
-  if (readings.filter((ways) => ways.length > 1).length > MOST_PARTS_READ_TWO_WAYS) return credentialName(path);
-  const reads = (at: number, chosen: string[]): boolean => at === readings.length
-    ? credentialName(chosen.join("/"))
-    : readings[at]!.some((way) => reads(at + 1, [...chosen, way]));
-  return reads(0, []);
+  const twoWays: number[] = [];
+  readings.forEach((ways, at) => { if (ways.length > 1) twoWays.push(at); });
+  if (meter !== undefined) meter.steps += readings.length;
+  if (twoWays.length > MOST_PARTS_READ_TWO_WAYS) return credentialName(path);
+  const chosen = readings.map((ways) => ways[0]!);
+  for (let mask = 0; mask < 2 ** twoWays.length; mask++) {
+    twoWays.forEach((at, bit) => { chosen[at] = readings[at]![(mask >> bit) & 1]!; });
+    if (meter !== undefined) meter.steps++;
+    if (credentialName(chosen.join("/"))) return true;
+  }
+  return false;
 }
