@@ -544,8 +544,11 @@ function ordinaryHidden(text: string, soft: Uint8Array, isOwnName: (name: string
     while (end < text.length && !NAME_BREAK.test(text[end]!)) end++;
     // An occurrence that is itself a separator has no name to vouch for: it is hidden (fail closed, GitLab #2435).
     const stop = Math.max(end, i + 1);
-    const name = text.slice(start, end).replace(/[.-]+$/, "");
-    const kept = end > i && end - start <= NAME_LIMIT
+    // The name is cut and trimmed only when it is short enough to be searched (NAME_LIMIT), so a long run of `.` or `-`
+    // is never trimmed (411-R2-1).
+    const searched = end > i && end - start <= NAME_LIMIT;
+    const name = searched ? text.slice(start, end).replace(/[.-]+$/, "") : "";
+    const kept = searched
       && unfinishedCredentialLabel(text.slice(Math.max(0, start - 64), start)) < 0
       && !bareHidden?.has(name)
       && isOwnName(name);

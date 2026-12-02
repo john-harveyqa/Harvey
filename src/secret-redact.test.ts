@@ -2007,6 +2007,37 @@ describe("redactConfiguredSecretsKeepingNames (GitLab #2416)", () => {
     });
   });
 
+  // 411-R2-2: rows whose kept run sits inside a longer, vouched name that a pattern or a non-ordinary held value also
+  // covers. They assert the exact output, so each fails when the `alone` check that restores a run is removed.
+  describe("redactSecretsKeepingNames puts a run back only where the ordinary value alone hid it (411-R2-2)", () => {
+    const always = () => true;
+    it("hides a pattern token that holds the held word, with every name vouched", () => {
+      const text = "tok.ts:1 sk_live_postgresAbCdEf1234567890ab";
+      const out = redactSecretsKeepingNames(text, held, always);
+      expect(out).not.toContain("postgres");
+      expect(out).toBe(redactSecrets(text, held));
+    });
+
+    it("hides the whole run when a non-ordinary held value overlaps it", () => {
+      expect(redactSecretsKeepingNames("src/lib/postgres.ts:1 postgresCli9ent", [...held, "gresCli9"], always)).toBe("src/lib/postgres.ts:1 [REDACTED]ent");
+    });
+  });
+
+  // 411-R2-1: a name past NAME_LIMIT is hidden unsearched, so a long run of dots after the held word is never trimmed.
+  // Quadratic trimming took 22 s at 80k dots; the bound is far above the linear cost and far below that growth.
+  describe("the name walk does not trim a name past NAME_LIMIT (411-R2-1)", () => {
+    const text = `see postgres${".".repeat(200_000)}x here`;
+    it.each([
+      ["redactConfiguredSecretsKeepingNames", () => redactConfiguredSecretsKeepingNames(text, ["postgres"], () => true)],
+      ["redactSecretsKeepingNames", () => redactSecretsKeepingNames(text, ["postgres"], () => true)],
+    ])("%s finishes within a generous bound and hides the word", (_name, run) => {
+      const started = Date.now();
+      const out = run();
+      expect(Date.now() - started).toBeLessThan(15_000);
+      expect(out.startsWith("see [REDACTED]")).toBe(true);
+    }, 120_000);
+  });
+
   it("equals redactConfiguredSecrets when no held value is ordinary", () => {
     const keys = ["Zq9generated2416Key", "https://user:Zq9pass2416@host.example/db"];
     for (const text of ["x Zq9generated2416Key y", "dial https://user:Zq9pass2416@host.example/db now", "nothing held here"]) {

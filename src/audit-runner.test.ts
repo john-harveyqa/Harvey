@@ -2751,6 +2751,14 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       for (const reason of root) expect(reason).toContain("value was [REDACTED]");
     });
 
+    // 411-R2-2: the one case the dependency filter decides is a longer name that only a dependency file holds.
+    it("hides a longer name that only a dependency file holds", async () => {
+      const dir = withFiles({ "node_modules/pg/lib/client.js": "export const postgresPool = 1;\n" });
+      for (const reason of await both(dir, "at Client (node_modules/pg/lib/client.js:12) postgresPool", { SUPABASE_DB_URL: LOCAL_URL })) {
+        expect(reason).toContain("[REDACTED]Pool");
+      }
+    });
+
     it("hides, in both functions, a value that is not ordinary, a word after a credential label, and a word no file of the target holds", async () => {
       const dir = target();
       vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
