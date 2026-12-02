@@ -636,7 +636,6 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
     // GitLab #2387: five more axios advisories published 2026-11-28 (fixed 1.21.0), all with 1.8.2 inside a 1.x range.
     expect(findings.filter((f) => f.location.startsWith(patchedLabel)).map((f) => f.id).sort()).toEqual([
       "DEP-GHSA-2m9r-3c99-8x45#fixtures/b10-patched-deps/package.json",
-      "DEP-GHSA-37g9-w4hg-h9qr#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-6746-99mh-37fc#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-96x6-9jq2-jqcp#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-g987-ghpm-49w8#fixtures/b10-patched-deps/package.json",

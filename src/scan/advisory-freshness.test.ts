@@ -111,12 +111,11 @@ describe("idConventionDrift (#1527)", () => {
     expect(idConventionDrift({}, record)).toBeUndefined();
   });
 
-  // GitLab #1944: ws GHSA-37g9-w4hg-h9qr has no CVE id yet (its repository advisory's cve_id is null), so it
-  // is the one claim keyed by its GHSA; osv-staleness fails it the day OSV carries it (keptReasonDrift),
-  // and then idConventionDrift names the CVE alias.
+  // GitLab #1944 / #2462: ws GHSA-37g9-w4hg-h9qr was keyed by its GHSA until OSV carried it (alias CVE-2026-140009);
+  // osv-staleness failed it (keptReasonDrift) and the rows were retired, so no claim of it remains.
   it("reads the production claims' id, which is CVE-keyed today except osv-missing advisories with no CVE yet", () => {
     const ghsaKeyed = CURATED_CLAIMS.filter((c) => c.id?.startsWith("GHSA-"));
-    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-2m9r-3c99-8x45", "GHSA-37g9-w4hg-h9qr", "GHSA-37m8-qm4g-gxcg", "GHSA-6746-99mh-37fc", "GHSA-96x6-9jq2-jqcp", "GHSA-g987-ghpm-49w8", "GHSA-hxh7-q3v4-r388", "GHSA-r7r7-378m-mqq3", "GHSA-wwgw-vggh-5g74"]);
+    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-2m9r-3c99-8x45", "GHSA-37m8-qm4g-gxcg", "GHSA-6746-99mh-37fc", "GHSA-96x6-9jq2-jqcp", "GHSA-g987-ghpm-49w8", "GHSA-hxh7-q3v4-r388", "GHSA-r7r7-378m-mqq3", "GHSA-wwgw-vggh-5g74"]);
     expect(ghsaKeyed.every((c) => c.kept === "osv-missing")).toBe(true);
     expect(CURATED_CLAIMS.every((c) => c.id !== undefined)).toBe(true);
   });
@@ -142,9 +141,10 @@ describe("repoAdvisoryDrift on a repository advisory that states several release
   // The vulnerabilities entry exactly as api.github.com/repos/websockets/ws/security-advisories/GHSA-37g9-w4hg-h9qr
   // returned it on 2026-11-18.
   const wsAdvisory = { vulnerabilities: [{ package: { ecosystem: "npm", name: "ws" }, vulnerable_version_range: "< 5.2.8, >= 6.0.0 < 6.2.7, >= 7.0.0 < 7.5.14, >= 8.0.0 < 8.23.0", patched_versions: "5.2.8, 6.2.7, 7.5.14, 8.23.0" }] };
-  const wsClaims = CURATED_CLAIMS.filter((c) => c.advisory === "GHSA-37g9-w4hg-h9qr");
+  // The four claims the table held until GitLab #2462 retired them, restated here as the parser's fixture.
+  const wsClaims: CuratedClaim[] = ([["0", "5.2.8"], ["6.0.0", "6.2.7"], ["7.0.0", "7.5.14"], ["8.0.0", "8.23.0"]] as const).map(([introduced, fixed]) => ({ advisory: "GHSA-37g9-w4hg-h9qr", pkg: "ws", introduced, fixed, note: `ws ${introduced} to ${fixed}`, kept: "osv-missing" }));
 
-  it("accepts each of the four production claims against its own release line", () => {
+  it("accepts each of the four release-line claims against its own line", () => {
     expect(wsClaims.map((c) => c.fixed)).toEqual(["5.2.8", "6.2.7", "7.5.14", "8.23.0"]);
     for (const c of wsClaims) expect(repoAdvisoryDrift(c, wsAdvisory), c.note).toBeUndefined();
   });

@@ -69,9 +69,9 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
   it("keeps only the entries with a live reason: none of the retired free-tier or OSV-ingested advisories", async () => {
     expect(CURATED_CLAIMS.filter((claim) => RETIRED_FREE_TIER.includes(claim.advisory) || OSV_INGESTED.includes(claim.advisory))).toEqual([]);
     // GitLab #1776 added the first live osv-missing entry: undici GHSA-mqg3-3v4r-cm32, which OSV lists under no package.
-    // GitLab #1944 added the second: ws GHSA-37g9-w4hg-h9qr, which OSV did not carry at all on 2026-11-18.
+    // GitLab #1944 added the second, ws GHSA-37g9-w4hg-h9qr; GitLab #2462 retired it once OSV carried it.
     // GitLab #2248 added the third package: three axios advisories OSV did not carry on 2026-11-27.
-    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing", "ws osv-missing", "axios osv-missing"]));
+    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing", "axios osv-missing"]));
     expect(CURATED_CLAIMS.some((claim) => claim.advisory === "GHSA-qwph-4952-7xr6")).toBe(true);
   });
 
@@ -198,29 +198,14 @@ describe("undici GHSA-mqg3-3v4r-cm32 (CVE-2026-116592), curated while OSV lists 
   });
 });
 
-// GitLab #1944: ws GHSA-37g9-w4hg-h9qr (published 2026-11-12), a High denial of service OSV had no record of.
-// Without this entry no target's OSV pass reports it and a client on an old ws is told nothing.
-describe("ws GHSA-37g9-w4hg-h9qr, curated while OSV carries no record of it", () => {
-  const flagged = (v: string) => checkKnownDependencyCVEs({ ws: v }).some((f) => f.id === "DEP-GHSA-37g9-w4hg-h9qr");
-
-  it.each([
-    ["5.2.7", true], ["5.2.8", false], ["6.0.0", true], ["6.2.6", true], ["6.2.7", false],
-    ["7.4.6", true], ["7.5.13", true], ["7.5.14", false], ["8.22.9", true], ["8.23.0", false],
-  ])("ws@%s flagged: %s", async (version, expected) => {
-    expect(flagged(version)).toBe(expected);
-  });
-
-  it("reaches the report at high tier with the advisory's own fix text", () => {
-    const row = checkKnownDependencyCVEs({ ws: "7.4.6" }).find((f) => f.id === "DEP-GHSA-37g9-w4hg-h9qr");
-    expect(row?.precisionTier).toBe("high");
-    expect(row?.severity).toBe("High");
-    expect(row?.fix).toContain("8.23.0");
-  });
-
-  it("restates all four release lines as claims against the repository advisory", () => {
-    const claims = CURATED_CLAIMS.filter((claim) => claim.advisory === "GHSA-37g9-w4hg-h9qr");
-    expect(claims.map((claim) => [claim.introduced, claim.fixed])).toEqual([["0", "5.2.8"], ["6.0.0", "6.2.7"], ["7.0.0", "7.5.14"], ["8.0.0", "8.23.0"]]);
-    expect(claims.every((claim) => claim.kept === "osv-missing" && claim.repoAdvisory?.endsWith("/GHSA-37g9-w4hg-h9qr"))).toBe(true);
+// GitLab #2462: OSV now serves ws GHSA-37g9-w4hg-h9qr (alias CVE-2026-140009), so the four curated rows were
+// retired under the #1509 rule; the lockfile OSV pass delivers it. A curated row would double-report it.
+describe("ws GHSA-37g9-w4hg-h9qr, retired from the curated table once OSV carried it", () => {
+  it("curates no row for it, on any release line", () => {
+    expect(CURATED_CLAIMS.filter((claim) => claim.advisory === "GHSA-37g9-w4hg-h9qr" || claim.id === "GHSA-37g9-w4hg-h9qr")).toEqual([]);
+    for (const version of ["5.2.7", "6.2.6", "7.4.6", "7.5.13", "8.22.9"]) {
+      expect(checkKnownDependencyCVEs({ ws: version }).map((f) => f.id), version).toEqual([]);
+    }
   });
 });
 
@@ -299,9 +284,9 @@ describe("checkKnownDependencyCVEs", () => {
     expect(checkKnownDependencyCVEs({ [name]: version }).map((f) => f.id).sort()).toEqual(expected);
   });
 
-  // ws@7.4.5 drew the retired CVE-2021-32640 row; since GitLab #1944 it draws only the newer, uncovered-by-OSV advisory.
-  it("curates for ws@7.4.5 only the 2026 memory-exhaustion advisory, not the retired CVE-2021-32640", async () => {
-    expect(checkKnownDependencyCVEs({ ws: "7.4.5" }).map((f) => f.id)).toEqual(["DEP-GHSA-37g9-w4hg-h9qr"]);
+  // ws@7.4.5 drew the retired CVE-2021-32640 row; GitLab #2462 retired the 2026 memory-exhaustion row too.
+  it("curates nothing for ws@7.4.5, neither the retired CVE-2021-32640 nor the OSV-served 2026 advisory", async () => {
+    expect(checkKnownDependencyCVEs({ ws: "7.4.5" }).map((f) => f.id)).toEqual([]);
   });
 
   it("strips a caret/tilde range prefix before matching", async () => {
