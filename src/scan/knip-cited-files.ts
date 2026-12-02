@@ -25,12 +25,12 @@ export function normalizeKnipReportPaths(report: { files: string[]; issues: Arra
  * The key of a file's identity: its device and inode. A file system that ignores case or Unicode form (APFS), a link
  * inside the target, a hard link and a path written another way all stat to the same pair, which no spelling can fake.
  */
-export function fileIdentityKey(info: { dev: number | bigint; ino: number | bigint }): string {
+function fileIdentityKey(info: { dev: number | bigint; ino: number | bigint }): string {
   return `${info.dev}:${info.ino}`;
 }
 
 /** A cited file's identity (see fileIdentityKey) and its text, which is undefined when it was not kept or could not be read. */
-export interface CitedFile {
+interface CitedFile {
   identity: string;
   text: string | undefined;
 }
