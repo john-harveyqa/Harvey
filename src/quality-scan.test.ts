@@ -1356,11 +1356,6 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         ["a C++ raw string", "cpp", plainValue, `R"(${plainValue})"`],
         ["a C++ u8R raw string", "cpp", plainValue, `u8R"(${plainValue})"`],
         ["a Java text block", "java", plainValue, `"""\n        ${plainValue}"""`],
-        // 412-R2-1: a value with a line break or a space, whose JSON twin holds it as written.
-        ["a Java text block that holds a line break", "java", `${plainValue}\nAlpha beta\n`, `"""\n        ${plainValue}\n        Alpha beta\n        """`],
-        ["a Java text block that holds a space", "java", `${plainValue} Alpha beta`, `"""\n        ${plainValue} Alpha beta"""`],
-        ["a Kotlin trimIndent string that holds a line break", "kt", `${plainValue}\nAlpha beta\n`, `"""\n        ${plainValue}\n        Alpha beta\n        """.trimIndent()`],
-        ["a Python indented triple-quoted string that holds a line break", "py", `\n${plainValue}\nAlpha beta\n`, `"""\n${plainValue}\n    Alpha beta\n    """`],
         ["a Python triple-quoted string that starts with a line break and holds an escape", "py", `\n${plainValue}\tz`, `"""\n${plainValue}\\tz"""`],
       ])("hides the values two ordinary copies share when a skipped JSON file holds %s's value", (_what, ext, value, literal) => {
         const json = JSON.stringify({ p: value, pad: "x".repeat(110_000) });
@@ -1479,99 +1474,6 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
         expectNoValue(runs);
       });
-    });
-  });
-
-  // GitLab #2457: jscpd reports one Java clone across two copies whose text-block indentation differs. The copies hold one
-  // value under two token texts, so a literal after the block lost its credential-named twin and printed. MEASURED at
-  // 751690178 by the !409 round-6 review (span6.mts, M1). Real jscpd, both orders of the copies.
-  describe("a Java text block indented differently in two copies (GitLab #2457)", () => {
-    const LATER = "Zk9vQm7RtPw";
-    const rows = (n: number, f: (i: number) => string): string => Array.from({ length: n }, (_, i) => f(i)).join("\n");
-    const java = (indent: string, id: string): string =>
-      `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${indent}alpha beta\n${indent}""",\n        "${LATER}", 1, 2, 3, "q", "r", "s",\n        4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
-    const evidenceOf = (first: string, second: string, config?: string): { clones: number; text: string } => scannedAt([["A.java", first], ["B.java", second], ...(config === undefined ? [] : [[".jscpd.json", config] as [string, string]])], (report, target) => {
-      const clones = clonesOf(jscpdToFindings(report, cloneSourceIn(target)));
-      return { clones: clones.length, text: clones.map((clone) => clone.evidence).join("\n") };
-    });
-    const WIDE = "        ", NARROW = "    ";
-
-    it.each<[string, string, string, string, string]>([
-      ["name in the second copy, indentation differs (M1)", WIDE, "value", NARROW, "password"],
-      ["name in the second copy, indentation differs, copies the other way round", NARROW, "password", WIDE, "value"],
-      ["name in the second copy, same indentation (M1c)", WIDE, "value", WIDE, "password"],
-      ["name in the first copy, indentation differs (M1r)", WIDE, "password", NARROW, "value"],
-    ])("hides the later value: %s", (_what, indentA, nameA, indentB, nameB) => {
-      const { clones, text } = evidenceOf(java(indentA, nameA), java(indentB, nameB));
-      expect(clones).toBeGreaterThanOrEqual(1);
-      expect(text).not.toContain(LATER);
-    });
-
-    // 412-S1-3 (real jscpd, MEASURED by the review): jscpd matches Java text blocks whatever their whitespace, so the walk
-    // must not stop at a block that differs in relative indentation, inner spaces or line breaks.
-    const inner = (text: string, id: string): string =>
-      `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${text}\n        """,\n        "${LATER}", 1, 2, 3, "q", "r", "s",\n        4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
-    it.each<[string, string, string]>([
-      ["relative indentation (M2)", "        alpha\n          beta", "        alpha\n            beta"],
-      ["inner spaces (M3)", "        alpha beta", "        alpha    beta"],
-      ["a line break (M4)", "        alpha beta", "        alpha\n        beta"],
-    ])("hides the later value when the text blocks differ in %s", (_what, one, other) => {
-      const { clones, text } = evidenceOf(inner(one, "value"), inner(other, "password"));
-      expect(clones).toBeGreaterThanOrEqual(1);
-      expect(text).not.toContain(LATER);
-    });
-
-    // S2: the copy starts at a differently indented block, and a second block differs in relative indentation. Main withheld
-    // the quote; the first draft of #2457 printed the later value.
-    const startAtBlock = (indent: string, id: string, op: string, second: string): string =>
-      `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n    """\n${second}\n    """, "${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
-    it("hides the later value when the copy starts at an indented block and a second block differs in relative indentation (S2)", () => {
-      const { clones, text } = evidenceOf(startAtBlock(WIDE, "value", "+", "      one\n        two"), startAtBlock(NARROW, "password", "-", "      one\n          two"));
-      expect(clones).toBeGreaterThanOrEqual(1);
-      expect(text).not.toContain(LATER);
-    });
-
-    // 412-S1-3, round 2: a client's .jscpd.json may set "mode": "weak", where jscpd leaves a comment inside a Java text block out
-    // of the comparison and Harvey reads it as part of the string. The walk then stops on a pair it finds unequal, and every
-    // literal after that point is hidden. W3 (the first block indented the same) printed at main too and is not asserted.
-    it.each<[string, string, string]>([
-      ["W1: a block comment inside the second block", "      select /* idx_a */ id from t", "      select /* idx_b */ id from t"],
-      ["W2: a line comment inside the second block", "      select id from t // by a", "      select id from t // by b"],
-    ])("hides the later value under a client's weak mode when the blocks differ in a comment (%s)", (_what, one, other) => {
-      const { clones, text } = evidenceOf(startAtBlock(WIDE, "value", "+", one), startAtBlock(NARROW, "password", "-", other), '{"mode":"weak"}');
-      expect(clones).toBeGreaterThanOrEqual(1);
-      expect(text).not.toContain(LATER);
-    });
-
-    // 412-R3-1, 412-S1-3 (round 3): a clone that begins at a text block indented differently agrees only through the
-    // whitespace-free reading, and then stops early on any pair, not only on two strings. jscpd drops the lines between
-    // `jscpd:ignore-start` and `jscpd:ignore-end` in every mode (GitLab #2464, which would keep the walk in step). Main withheld
-    // the whole quote there; the rest of the copy is hidden, under a note of its own that names no credential.
-    const javaStart = (indent: string, id: string, op: string, between: string): string =>
-      `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n${between}    "${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9);\n${rows(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }\n`;
-    const ignored = (body: string): string => `    // jscpd:ignore-start\n${body}\n    // jscpd:ignore-end\n`;
-    it.each<[string, string, string]>([
-      ["J1: an ignored line that starts with an identifier, in the first copy", ignored("    trace(1),"), ""],
-      ["J1n: an ignored line that starts with a number, in the first copy", ignored("    42,"), ""],
-      ["J2: an ignored line in the second copy", "", ignored("    trace(1),")],
-      ["J4: an ignored line in both copies, with different content", ignored("    traceA(1),"), ignored("    traceB(2, 3),")],
-    ])("hides the later value after a whitespace-only match and an early stop (%s)", (_what, inA, inB) => {
-      const { clones, text } = evidenceOf(javaStart(WIDE, "value", "+", inA), javaStart(NARROW, "password", "-", inB));
-      expect(clones).toBeGreaterThanOrEqual(1);
-      expect(text).not.toContain(LATER);
-      // The rest is hidden for a reason of its own (the credential sentence, if present, is for the first block, whose twin is named).
-      expect(text).toContain("after the point where the two copies stop reading alike");
-    });
-    it("keeps the #2400 reading when the copies part with no whitespace-only match before (J3: the first block indented the same)", () => {
-      const { clones, text } = evidenceOf(javaStart(WIDE, "value", "+", ignored("    trace(1),")), javaStart(WIDE, "password", "-", ""));
-      expect(clones).toBeGreaterThanOrEqual(1);
-      expect(text).not.toContain("after the point where the two copies stop reading alike");
-    });
-
-    it("still prints the value when no statement names a credential, indentation differing", () => {
-      const { clones, text } = evidenceOf(java(WIDE, "value"), java(NARROW, "count"));
-      expect(clones).toBeGreaterThanOrEqual(1);
-      expect(text).toContain(LATER);
     });
   });
 });

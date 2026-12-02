@@ -49,17 +49,25 @@ export function credentialPathName(path: string): boolean {
   const flat: string[] = [];
   return path.split(/[\\/]/).map(segmentsOf).some((segments) => {
     const from = flat.length;
-    flat.push(...segments);
-    return segments.some((first, k) => {
-      let seg = first;
-      // The ordinary start is taken off the part's first segment, and what is left of it is read as any segment is, so a
-      // credential word that ends the run-together part (`tokenbucketsecret`, `tokenlimiterpassword`) still counts.
-      if (k === 0) {
-        if (seg === "passes" || (seg === "token" && TOKEN_LIMITER_WORDS.has(segments[1] ?? ""))) return false;
-        const start = ORDINARY_TOKEN_START.exec(seg);
-        if (start !== null) { seg = seg.slice(start[0].length); if (seg === "") return false; }
+    // The ordinary start is taken off the part's first segment, and what is left of it is read as any segment is, so a
+    // credential word that ends the run-together part (`tokenbucketsecret`) or qualifies the next one (`tokenbucketapi_key`)
+    // still counts. A plural start (`tokenbucketsecrets`, `tokenbuckets`) is read both ways: with its `s` taken off too,
+    // and as the singular start followed by a word that begins with `s`.
+    const firsts: string[] = [segments[0] ?? ""];
+    const first = segments[0] ?? "";
+    if (first === "passes" || (first === "token" && TOKEN_LIMITER_WORDS.has(segments[1] ?? ""))) firsts[0] = "";
+    else {
+      const start = ORDINARY_TOKEN_START.exec(first);
+      if (start !== null) {
+        const rest = first.slice(start[0].length);
+        firsts[0] = rest;
+        if (rest.startsWith("s") && /^token(?:bucket|limiter)$/.test(start[0])) firsts.push(rest.slice(1));
       }
-      return CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(flat[from + k - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PATH_PREFIX.test(seg);
+    }
+    flat.push(firsts[0]!, ...segments.slice(1));
+    return firsts.some((head) => {
+      const read = [head, ...segments.slice(1)];
+      return read.some((seg, k) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has((k === 0 ? flat[from - 1] : read[k - 1]) ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PATH_PREFIX.test(seg));
     });
   });
 }
