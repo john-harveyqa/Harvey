@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
-import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
+import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken } from "../clone-evidence.js";
 import { credentialPathName } from "../credential-name.js";
 import { readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
@@ -208,12 +208,59 @@ function jscpdGenerateTasks(): GenerateTasks | undefined {
   return typeof fastGlob?.generateTasks === "function" ? fastGlob.generateTasks as GenerateTasks : undefined;
 }
 
-/** @jscpd/tokenizer's format lookup and format list, from the copy jscpd's own @jscpd/finder loads. */
-function jscpdTokenizer(): { getFormatByFile?: unknown; getSupportedFormats?: unknown } | undefined {
+/**
+ * @jscpd/tokenizer (its format lookup, format list and tokenizer) and @jscpd/core (its mode functions), from the copies
+ * jscpd's own @jscpd/finder loads, each undefined when resolving it fails. Resolved once: comparedTokens asks for both
+ * for every file a clone names.
+ */
+function jscpdOwn(): { tokenizer?: Record<string, unknown>; core?: Record<string, unknown> } {
+  if (jscpdOwnModules === undefined) {
+    jscpdOwnModules = {};
+    try {
+      const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
+      const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
+      jscpdOwnModules.tokenizer = createRequire(finder)("@jscpd/tokenizer") as Record<string, unknown>;
+      jscpdOwnModules.core = createRequire(finder)("@jscpd/core") as Record<string, unknown>;
+    } catch {
+      // What did not load stays undefined, and each caller answers for that.
+    }
+  }
+  return jscpdOwnModules;
+}
+let jscpdOwnModules: { tokenizer?: Record<string, unknown>; core?: Record<string, unknown> } | undefined;
+
+function jscpdTokenizer(): { getFormatByFile?: unknown; getSupportedFormats?: unknown; tokenize?: unknown } | undefined {
+  return jscpdOwn().tokenizer;
+}
+
+// Formats @jscpd/tokenizer 4.2.6 reads with a tokenizer of its own before it reaches `tokenize` (createTokenMapBasedOnCode,
+// dist/index.js:11920-11932): their tokens are not the ones `tokenize` gives.
+const JSCPD_OWN_TOKENIZER: ReadonlySet<string> = new Set(["vue", "astro", "svelte", "markdown"]);
+
+/**
+ * GitLab #2457, #2464: the tokens jscpd compared in one file, for the clone quote's walk of two copies (CloneSource.compared).
+ * They are jscpd's own: @jscpd/tokenizer's `tokenize` over the text under the format its getFormatByFile gives the name with
+ * the client's tables, less the tokens @jscpd/core's own mode function leaves out, as createTokenMapBasedOnCode does
+ * (dist/index.js:11934). Undefined, so that the quote hides what it has no partner for, when:
+ *   - the client set an `ignorePattern`. MEASURED 2026-12-02 on @jscpd/tokenizer 4.2.6: createTokenMapBasedOnCode adds the
+ *     patterns to the language's grammar AFTER it tokenizes (:11934-11935), so the first file of a language in a run is read
+ *     without them and every later one with them, and which file was first is not in the report. Adding them here would
+ *     also change the grammar for every later scan in this process.
+ *   - the format has a tokenizer of its own, the modules did not load, tokenizing throws, or a token does not lie where it
+ *     says (each token's text is checked against the file at its range).
+ * The cost is what jscpd already spent: the same tokenizer over the same text, inside the run this process waited for.
+ */
+function comparedTokens(name: string, text: string, how: CloneComparison): readonly ComparedToken[] | undefined {
+  if (how.ignorePattern.length > 0) return undefined;
+  const { tokenizer, core } = jscpdOwn();
+  if (typeof tokenizer?.getFormatByFile !== "function" || typeof tokenizer.tokenize !== "function" || typeof core?.getModeHandler !== "function") return undefined;
   try {
-    const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
-    const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
-    return createRequire(finder)("@jscpd/tokenizer") as { getFormatByFile?: unknown; getSupportedFormats?: unknown };
+    const format = (tokenizer.getFormatByFile as (name: string, exts: unknown, names: unknown) => string | undefined)(name, how.formatsExts, how.formatsNames);
+    if (format === undefined || JSCPD_OWN_TOKENIZER.has(format)) return undefined;
+    const keeps = (core.getModeHandler as (mode: string) => (token: ComparedToken) => boolean)(how.mode);
+    const tokens = (tokenizer.tokenize as (code: string, format: string) => ComparedToken[])(text, format);
+    if (!tokens.every((token) => typeof token.value === "string" && text.startsWith(token.value, token.range[0]) && token.range[1] === token.range[0] + token.value.length)) return undefined;
+    return tokens.filter((token) => keeps(token));
   } catch {
     return undefined;
   }
@@ -514,6 +561,18 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       dup.firstFile.name = relative(scanDir, resolve(scanDir, dup.firstFile.name));
       dup.secondFile.name = relative(scanDir, resolve(scanDir, dup.secondFile.name));
     }
+    // GitLab #2457, #2464: how this run compared its clones, on each of them, so a merge of runs keeps each run's own.
+    // The values are the ones written to jscpd above, with its defaults where the client set none (@jscpd/core
+    // getDefaultOptions; Detector reads `minTokens || 50`).
+    const compared: CloneComparison = {
+      mode: typeof honoured.mode === "string" ? honoured.mode : "mild",
+      ignoreCase: honoured.ignoreCase === true,
+      minTokens: typeof honoured.minTokens === "number" && honoured.minTokens > 0 ? honoured.minTokens : 50,
+      ignorePattern: Array.isArray(honoured.ignorePattern) ? honoured.ignorePattern as string[] : [],
+      formatsExts: honoured.formatsExts,
+      formatsNames: honoured.formatsNames,
+    };
+    for (const dup of report.duplicates) dup.compared = compared;
     // GitLab #2446: the target's credential-named files, listed once jscpd's run is over.
     const credentialFiles = credentialFilesInTarget(scanDir, outDir, honoured, ignoreEntries);
     return { ...report, settingsNotApplied: notApplied, ...(credentialFiles !== undefined ? { credentialFilesInTarget: credentialFiles } : {}) };
@@ -539,6 +598,7 @@ export function cloneSourceIn(dir: string): CloneSource {
       return undefined;
     }
   };
+  source.compared = comparedTokens;
   return source;
 }
 

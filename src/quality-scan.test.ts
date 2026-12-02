@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { cloneEvidence, quoteClones } from "./clone-evidence.js";
 import { divergedCloneFindings, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
 import {
   duplicationSummary,
@@ -1474,6 +1475,137 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
         expectNoValue(runs);
       });
+    });
+  });
+
+  // GitLab #2457, #2464: the walk that says which literals of two copies are the same ones read this module's own tokens,
+  // and jscpd compared other ones (a text block is a run of tokens to it, white space and `jscpd:ignore` regions are left
+  // out, `weak` leaves out a comment inside a text block). Where the two readings parted, a later value whose partner sits
+  // in a statement that names a credential printed. Every shape below is one the !409 and !412 reviews MEASURED through real
+  // jscpd; each runs here through runJscpd with the client's own .jscpd.json, with its two files both ways round, and with
+  // the report's clones in both orders. A value is looked for in every clone's WHOLE quote, not only in a finding's preview.
+  describe("two copies are matched on the tokens jscpd compared (GitLab #2457, #2464)", () => {
+    const LATER = "Zk9vQm7RtPw";
+    const NOT_QUOTED = "The cloned text is not quoted";
+    const NOTE_UNPAIRED = "this report did not have the duplication engine's own reading of these files";
+    const lines = (n: number, f: (i: number) => string): string => Array.from({ length: n }, (_, i) => f(i)).join("\n");
+    const WIDE = "        ", NARROW = "    ", MIDDLE = "      ";
+    const calls = lines(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`);
+    const tail = `"${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9);\n${calls}\n} }\n`;
+    const pascal = (text: string): string => text.replaceAll("void f()", "void F()").replaceAll("call(", "Call(").replaceAll("g(", "G(").replaceAll("aa(", "Aa(").replaceAll("trace(", "Trace(");
+    // #2457's own shape (review-409 r6, span6.mts): one statement holds a text block and then the value.
+    const held = (indent: string, id: string): string =>
+      `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${indent}alpha beta\n${indent}""",\n        "${LATER}", 1, 2, 3, "q", "r", "s",\n        4, 5, 6, "t", "u", "v", 7, 8, 9);\n${calls}\n} }\n`;
+    const inner = (text: string, id: string): string =>
+      `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${text}\n        """,\n        "${LATER}", 1, 2, 3, "q", "r", "s",\n        4, 5, 6, "t", "u", "v", 7, 8, 9);\n${calls}\n} }\n`;
+    // The copy starts at a text block (the token before it differs), then holds a second block, `mid`, and the value.
+    const twoBlocks = (indent: string, id: string, op: string, second: string, mid = ""): string =>
+      `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n    """\n${second}\n    """,${mid} ${tail}`;
+    // The copy starts at a text block, then `between` on lines of its own, then the value.
+    const oneBlock = (indent: string, id: string, op: string, between: string): string =>
+      `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n${between}    ${tail}`;
+    const csBlocks = (indent: string, id: string, op: string, between: string): string =>
+      pascal(`class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" + g(\n    """\n      select id from t\n    """,\n${between}    ${tail}`);
+    const ignoredLines = (body: string): string => `    // jscpd:ignore-start\n${body}\n    // jscpd:ignore-end\n`;
+    const ignoredMid = (body: string): string => `\n    // jscpd:ignore-start\n    ${body},\n    // jscpd:ignore-end\n   `;
+    // The value is the last token of the quoted copy: the other copy has one more line just before it.
+    const tall = (indent: string, id: string, op: string): string =>
+      `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}a b\n${indent}""" + g(a,\n${lines(9, (i) => `  a${i}, b, c, d,`)}\n  z) +\n`;
+    const sums = lines(10, (i) => `    call("${i}", "y${i}", ${i}) +`);
+    const summed = (indent: string, id: string, op: string): string => `class C { void f() {\n    var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" +\n${sums}\n`;
+    const csTop = (indent: string, id: string, op: string): string => pascal(`var ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""" +\n${sums}\n`);
+    const kotlin = (indent: string, id: string, op: string, second: string): string =>
+      `fun f() {\n    val ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""".trimIndent() + g(\n    """\n${second}\n    """, "${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9)\n${lines(12, (i) => `    val x${i} = call("${i}", "y${i}", ${i})`)}\n}\n`;
+    const SQL_A = "      select /* idx_a */ id from t", SQL_B = "      select /* idx_b */ id from t";
+    const WEAK = { mode: "weak" };
+
+    /**
+     * Every clone's whole evidence and every finding's preview, for the files as given and with the first two swapped
+     * (so each copy is the quoted one in turn), and for the report's clones in both orders.
+     */
+    function evidenceOf(texts: string[], extension: string, config?: Record<string, unknown>): { clones: number; whole: string[]; previews: string[]; documents: string[] } {
+      const out = { clones: Infinity, whole: [] as string[], previews: [] as string[], documents: [] as string[] };
+      for (const order of [texts, [texts[1]!, texts[0]!, ...texts.slice(2)]]) {
+        const files: Array<[string, string]> = order.map((text, i) => [`${"ABC"[i]}.${extension}`, text]);
+        if (config !== undefined) files.push([".jscpd.json", JSON.stringify(config)]);
+        scannedAt(files, (report, target) => {
+          out.clones = Math.min(out.clones, report.duplicates.length);
+          for (const duplicates of [report.duplicates, [...report.duplicates].reverse()]) {
+            const quotes = quoteClones(duplicates, cloneSourceIn(target));
+            out.whole.push(...duplicates.map((dup, i) => cloneEvidence(dup, quotes[i], 100_000)));
+            const findings = jscpdToFindings({ ...report, duplicates }, cloneSourceIn(target));
+            out.previews.push(...clonesOf(findings).map((finding) => finding.evidence));
+            // What the client is handed: the findings file, the rendered report and the SARIF.
+            if (duplicates === report.duplicates) out.documents.push(...documentsOf(findings));
+          }
+        });
+      }
+      return out;
+    }
+
+    // "name": the value is hidden in a quote that is shown, for the credential name its partner's statement holds, and jscpd's
+    // own tokens were the ones walked (no clone carries the other sentence). These printed on main 864062916.
+    // "kept": main gave no quote (the copies begin at text blocks indented differently, which its walk could not match) or
+    // hid the value already, and the value stays out of every quote.
+    // "unpaired": jscpd's tokens are not to be had, and the rest of the copy is hidden under a sentence that names no credential.
+    // "prints": no statement names a credential, so nothing is hidden.
+    type Outcome = "name" | "kept" | "unpaired" | "prints";
+    const CASES: Array<[string, Outcome, string, string[], Record<string, unknown>?]> = [
+      ["#2457 M1: a text block indented differently, the name in the other copy", "name", "java", [held(WIDE, "value"), held(NARROW, "password")]],
+      ["#2457 M1c: the same indentation", "kept", "java", [held(WIDE, "value"), held(WIDE, "password")]],
+      // The same two files as M1, the other way round first: each of the two rows quotes each copy in turn.
+      ["#2457 M1r: the name in the quoted copy", "name", "java", [held(WIDE, "password"), held(NARROW, "value")]],
+      ["#2457: no statement names a credential, indentation differing", "prints", "java", [held(WIDE, "value"), held(NARROW, "count")]],
+      ["M2: the blocks differ in relative indentation", "name", "java", [inner("        alpha\n          beta", "value"), inner("        alpha\n            beta", "password")]],
+      ["M3: the blocks differ in inner spaces", "name", "java", [inner("        alpha beta", "value"), inner("        alpha    beta", "password")]],
+      ["M4: the blocks differ in a line break", "name", "java", [inner("        alpha beta", "value"), inner("        alpha\n        beta", "password")]],
+      ["S2: the copy starts at an indented block and a second block differs in relative indentation", "kept", "java", [twoBlocks(WIDE, "value", "+", "      one\n        two"), twoBlocks(NARROW, "password", "-", "      one\n          two")]],
+      ["W1: weak mode, a block comment inside the second block differs", "kept", "java", [twoBlocks(WIDE, "value", "+", SQL_A), twoBlocks(NARROW, "password", "-", SQL_B)], WEAK],
+      ["W2: weak mode, a line comment inside the second block differs", "kept", "java", [twoBlocks(WIDE, "value", "+", "      select id from t // by a"), twoBlocks(NARROW, "password", "-", "      select id from t // by b")], WEAK],
+      ["W3: weak mode, the first block indented the same, a comment inside the second differs", "name", "java", [twoBlocks(WIDE, "value", "+", SQL_A), twoBlocks(WIDE, "password", "-", SQL_B)], WEAK],
+      ["K1: Kotlin, weak mode, a comment inside a raw string differs", "name", "kt", [kotlin(WIDE, "value", "+", SQL_A), kotlin(NARROW, "password", "-", SQL_B)], WEAK],
+      ["J1: an ignored line that starts with an identifier, in one copy", "kept", "java", [oneBlock(WIDE, "value", "+", ignoredLines("    trace(1),")), oneBlock(NARROW, "password", "-", "")]],
+      ["J1n: an ignored line that starts with a number, in one copy", "kept", "java", [oneBlock(WIDE, "value", "+", ignoredLines("    42,")), oneBlock(NARROW, "password", "-", "")]],
+      ["J2: the ignored line in the credential-named copy", "kept", "java", [oneBlock(WIDE, "value", "+", ""), oneBlock(NARROW, "password", "-", ignoredLines("    trace(1),"))]],
+      ["J3: an ignored line in one copy, the first block indented the same", "name", "java", [oneBlock(WIDE, "value", "+", ignoredLines("    trace(1),")), oneBlock(WIDE, "password", "-", "")]],
+      ["J4: an ignored line in both copies, with different content", "kept", "java", [oneBlock(WIDE, "value", "+", ignoredLines("    traceA(1),")), oneBlock(NARROW, "password", "-", ignoredLines("    traceB(2, 3),"))]],
+      ["CS-J1: C#, an ignored line in one copy", "kept", "cs", [csBlocks(WIDE, "value", "+", ignoredLines("    Trace(1),")), csBlocks(NARROW, "password", "-", "")]],
+      ["NS:I1: ignored numbers that differ", "kept", "java", [twoBlocks(WIDE, "value", "+", "      one", ignoredMid("11, 12")), twoBlocks(NARROW, "password", "-", "      one", ignoredMid("98, 99"))]],
+      ["NS:I2: ignored identifiers that differ", "kept", "java", [twoBlocks(WIDE, "value", "+", "      one", ignoredMid("alpha, beta")), twoBlocks(NARROW, "password", "-", "      one", ignoredMid("gamma, delta"))]],
+      ["NS:I4 (#2464): ignored numbers that differ, the first block indented the same", "name", "java", [twoBlocks(WIDE, "value", "+", "      one", ignoredMid("11, 12")), twoBlocks(WIDE, "password", "-", "      one", ignoredMid("98, 99"))]],
+      ["NS:I5: ignored numbers that differ, weak mode", "kept", "java", [twoBlocks(WIDE, "value", "+", "      one", ignoredMid("11, 12")), twoBlocks(NARROW, "password", "-", "      one", ignoredMid("98, 99"))], WEAK],
+      ["CS-E8: C#, only the credential-named copy ends at the end of its file, after an ignored line", "kept", "cs", [`${csTop(WIDE, "value", "+")}    "${LATER}";\nConsole.WriteLine(1);`, `${csTop(NARROW, "password", "-")}${ignoredLines("    Trace(1) +")}    "${LATER}"`]],
+      ["E15: the value is the copy's last token, one more line before it in the other copy", "kept", "java", [`${tall(WIDE, "value", "+")}  "${LATER}" + aa(1);\n} }`, `${tall(NARROW, "password", "-")}  trace(1) +\n  "${LATER}" + aa(1);\n} }`]],
+      ["E15n: the same, the first block indented the same", "name", "java", [`${tall(WIDE, "value", "+")}  "${LATER}" + aa(1);\n} }`, `${tall(WIDE, "password", "-")}  trace(1) +\n  "${LATER}" + aa(1);\n} }`]],
+      ["CS-E15: C#, the value is the copy's last token", "kept", "cs", [pascal(`${tall(WIDE, "value", "+")}  "${LATER}" + aa(1);\n} }`), pascal(`${tall(NARROW, "password", "-")}  trace(1) +\n  "${LATER}" + aa(1);\n} }`)]],
+      ["E15d: the value is the copy's last token and the other copy holds another value there", "kept", "java", [`${tall(WIDE, "value", "+")}  "${LATER}" + aa(1);\n} }`, `${tall(NARROW, "password", "-")}  "OtherValue99" - bb(2);\n} }`]],
+      ["X1: three files, an ignored line in the credential-named one", "kept", "java", [oneBlock(WIDE, "value", "+", ""), oneBlock(NARROW, "password", "-", ignoredLines("    trace(1),")), oneBlock(MIDDLE, "other", "*", "")]],
+      ["X1n: three files, the first blocks indented the same", "name", "java", [oneBlock(WIDE, "value", "+", ""), oneBlock(WIDE, "password", "-", ignoredLines("    trace(1),")), oneBlock(WIDE, "other", "*", "")]],
+      ["X2: three files, weak mode, a comment inside the second block differs in the credential-named one", "kept", "java", [twoBlocks(WIDE, "value", "+", SQL_A), twoBlocks(NARROW, "password", "-", SQL_B), twoBlocks(MIDDLE, "other", "*", SQL_A)], WEAK],
+      ["IP1 (#2464): a client ignorePattern, one more line before the value in the credential-named copy", "unpaired", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["trace\\(\\d\\) \\+"] }],
+    ];
+    it.each(CASES)("%s: %s", (_what, outcome, extension, texts, config) => {
+      const { clones, whole, previews, documents } = evidenceOf(texts, extension, config);
+      expect(clones).toBeGreaterThanOrEqual(1);
+      const all = [...whole, ...previews];
+      if (outcome === "prints") {
+        expect(whole.some((evidence) => evidence.includes(LATER))).toBe(true);
+        expect(documents.some((document) => document.includes(LATER))).toBe(true);
+        expect(all.some((evidence) => evidence.includes(NOTE_UNPAIRED))).toBe(false);
+        return;
+      }
+      for (const evidence of all) expect(evidence).not.toContain(LATER);
+      for (const document of documents) expect(document).not.toContain(LATER);
+      // A quote is shown with the value hidden in it: the row does not pass because nothing was quoted.
+      if (outcome !== "kept") expect(whole.some((evidence) => !evidence.startsWith(NOT_QUOTED) && evidence.includes("[REDACTED]"))).toBe(true);
+      expect(all.some((evidence) => evidence.includes(NOTE_UNPAIRED))).toBe(outcome === "unpaired");
+    });
+
+    it("writes on every clone of a run how jscpd compared it, from the client's settings and jscpd's defaults", () => {
+      const texts: Array<[string, string]> = [["A.java", held(WIDE, "value")], ["B.java", held(WIDE, "password")]];
+      expect(scannedAt(texts, (report) => report.duplicates.map((dup) => dup.compared))).toEqual([{ mode: "mild", ignoreCase: false, minTokens: 50, ignorePattern: [], formatsExts: undefined, formatsNames: undefined }]);
+      const client = { mode: "weak", ignoreCase: true, minTokens: 30, ignorePattern: ["zz+"], formatsExts: { java: ["java", "jav"] } };
+      expect(scannedAt([...texts, [".jscpd.json", JSON.stringify(client)]], (report) => report.duplicates[0]!.compared)).toEqual({ ...client, formatsNames: undefined });
     });
   });
 });

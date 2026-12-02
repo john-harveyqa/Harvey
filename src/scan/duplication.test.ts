@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
-import { CLONE_FILE_LIMIT } from "../clone-evidence.js";
+import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
 import { cloneSourceIn, isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
 
 const dirs: string[] = [];
@@ -260,7 +260,8 @@ if(mode==='timeout')setInterval(()=>{},1000);
   it("normalizes the actual child report's clone identity and cleans its output", () => {
     const { result, error, root } = invocation("valid");
     expect(error).toBeUndefined();
-    expect(result?.duplicates).toEqual([{ format: "typescript", lines: 12, tokens: 80, fragment: "planted clone", firstFile: { name: "0.ts", start: 1, end: 12 }, secondFile: { name: "1.ts", start: 1, end: 12 } }]);
+    // GitLab #2457: each clone also says how its run compared it (jscpd's defaults here: the target sets nothing).
+    expect(result?.duplicates).toEqual([{ format: "typescript", lines: 12, tokens: 80, fragment: "planted clone", firstFile: { name: "0.ts", start: 1, end: 12 }, secondFile: { name: "1.ts", start: 1, end: 12 }, compared: { mode: "mild", ignoreCase: false, minTokens: 50, ignorePattern: [] } }]);
     expect(JSON.stringify(result)).not.toContain(root);
   });
 
@@ -1293,5 +1294,88 @@ describe("cloneSourceIn reads a clone's files inside the target only (GitLab #24
     const edge = read("src/edge.ts");
     expect(edge !== undefined && "text" in edge && edge.text.length).toBe(CLONE_FILE_LIMIT);
     expect(read("src/over.ts")).toEqual({ tooLarge: true });
+  });
+});
+
+// GitLab #2457, #2464: the clone quote walks two copies over the tokens jscpd compared, which cloneSourceIn's `compared`
+// hands it. They are held here to what jscpd's own createTokenMapBasedOnCode keeps for a file (the tokens of its token
+// maps), so a jscpd upgrade that compares other tokens fails here first.
+describe("cloneSourceIn hands over the tokens jscpd compared (GitLab #2457, #2464)", () => {
+  type How = Parameters<NonNullable<CloneSource["compared"]>>[2];
+  const HOW: How = { mode: "mild", ignoreCase: false, minTokens: 50, ignorePattern: [] };
+  const compared = (name: string, text: string, how: How = HOW) => cloneSourceIn(tmpdir()).compared!(name, text, how);
+  const finder = createRequire(realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", "jscpd", "package.json"))).resolve("@jscpd/finder");
+  const tokenizer = createRequire(finder)("@jscpd/tokenizer") as { createTokenMapBasedOnCode: (id: string, text: string, format: string, options: object) => Array<{ tokens: Array<{ type: string; value: string; format: string; range: [number, number] }> }> };
+  const core = createRequire(finder)("@jscpd/core") as { getModeHandler: (mode: string) => unknown };
+  const SAMPLES: Array<[string, string, string]> = [
+    ["A.java", "java", 'class C { void f() {\n    var v = 1 + """\n        alpha /* c */ beta // d\n        """ + trace(1) +\n  // jscpd:ignore-start\n  11, "x"\n  // jscpd:ignore-end\n  "Zk9" + 0x1F; /* e */ } }\n'],
+    ["a.kt", "kotlin", 'fun f() {\n    val v = """\n      select /* a */ id ${x} from t\n    """.trimIndent() // c\n    val w = "s$v"\n}\n'],
+    ["A.cs", "csharp", 'class C { void F() { var v = """\n    alpha\n    """ + $"a{b}" + @"c""d"; /* e */ } }\n'],
+    ["a.py", "python", 'def f():\n    v = """\n    alpha\n    """  # c\n    return f"{v}: {1 / 3}"\n'],
+    ["a.tsx", "tsx", 'export const row = <li key={id} className="row">item {id / 2}</li>; // c\nconst t = `x ${a + "s"} y`;\n'],
+    ["a.ts", "typescript", 'const re = /[/"\']/g; /* c */ const half = total / 2;\n// jscpd:ignore-start\nconst a = "x";\n// jscpd:ignore-end\nconst b = "y";\n'],
+  ];
+  const MODES = ["strict", "mild", "weak"];
+
+  it.each(SAMPLES.flatMap(([name, format, text]) => MODES.map((mode): [string, string, string, string] => [name, mode, format, text])))("%s, %s mode: the same tokens as jscpd's own token maps", (name, mode, format, text) => {
+    const own = tokenizer.createTokenMapBasedOnCode(name, text, format, { mode: core.getModeHandler(mode), minTokens: 5 })
+      .flatMap((map) => map.tokens).sort((a, b) => a.range[0] - b.range[0]).map(({ type, value, format: filed, range }) => ({ type, value, format: filed, range }));
+    expect(own.length).toBeGreaterThan(10);
+    const mine = compared(name, text, { ...HOW, mode })!.map(({ type, value, format: filed, range }) => ({ type, value, format: filed, range: [...range] }));
+    expect(mine).toEqual(own);
+    for (const token of mine) expect(text.slice(token.range[0], token.range[1])).toBe(token.value);
+  });
+
+  it("leaves out what jscpd leaves out: ignored lines in every mode, white space outside strict, comments in weak", () => {
+    const [name, , text] = SAMPLES[0]!;
+    const values = (mode: string): string[] => compared(name, text, { ...HOW, mode })!.map((token) => token.value);
+    for (const mode of MODES) {
+      expect(values(mode)).toContain('"Zk9"');
+      expect(values(mode)).not.toContain("11");
+      expect(values(mode)).not.toContain("// jscpd:ignore-start");
+    }
+    expect(values("strict")).toContain("\n");
+    expect(values("mild")).not.toContain("\n");
+    // The text block is a run of tokens, and a comment inside it is one of them.
+    expect(values("mild")).toEqual(expect.arrayContaining(["alpha", "/* c */", "beta", "/* e */"]));
+    expect(values("weak")).toEqual(expect.arrayContaining(["alpha", "beta"]));
+    expect(values("weak")).not.toContain("/* c */");
+    expect(values("weak")).not.toContain("/* e */");
+  });
+
+  it("files a name under the client's own format tables, as jscpd does", () => {
+    const [, , text] = SAMPLES[0]!;
+    expect(compared("A.jav", text)).toBeUndefined();
+    expect(compared("A.jav", text, { ...HOW, formatsExts: { java: ["jav"] } })!.map((token) => token.value)).toContain('"Zk9"');
+    // With a table, jscpd files only the extensions it lists.
+    expect(compared("a.py", SAMPLES[3]![2], { ...HOW, formatsExts: { java: ["jav"] } })).toBeUndefined();
+    expect(compared("Build", text, { ...HOW, formatsNames: { java: ["Build"] } })!.length).toBeGreaterThan(10);
+  });
+
+  it("has no reading under a client ignorePattern, nor for a format jscpd tokenizes another way", () => {
+    const [name, , text] = SAMPLES[0]!;
+    expect(compared(name, text, { ...HOW, ignorePattern: ["trace\\(\\d\\)"] })).toBeUndefined();
+    for (const other of ["a.vue", "a.astro", "a.svelte", "a.md"]) expect(compared(other, "<script>\nconst a = 1;\n</script>\n")).toBeUndefined();
+    expect(compared("a.unknown-extension", text)).toBeUndefined();
+  });
+
+  // The reason there is no reading under an ignorePattern, MEASURED 2026-12-02 on @jscpd/tokenizer 4.2.6: it adds the
+  // patterns to the language's grammar after it has tokenized a file, so one text reads differently as the first file of
+  // a run and as a later one. Asked of jscpd in a child process, as the patterns stay in the grammar of the process that
+  // asked. When this row fails because the two readings are equal, jscpd's order no longer matters and comparedTokens can
+  // read the patterns.
+  it("jscpd itself reads one text two ways under an ignorePattern: as the first file of a run, and as a later one", () => {
+    const script = `
+      const { createRequire } = require("node:module");
+      const tokenizer = createRequire(process.argv[1])("@jscpd/tokenizer"), core = createRequire(process.argv[1])("@jscpd/core");
+      const options = { mode: core.getModeHandler("mild"), minTokens: 5, ignorePattern: ["trace\\\\(\\\\d\\\\) \\\\+"] };
+      const read = (id) => tokenizer.createTokenMapBasedOnCode(id, 'class C { void f() { var v = trace(1) + "x"; } }', "java", options).flatMap((map) => map.tokens).map((token) => token.type + ":" + token.value);
+      process.stdout.write(JSON.stringify([read("first"), read("second")]));`;
+    const child = spawnSync(process.execPath, ["-e", script, finder], { encoding: "utf8", timeout: 60_000 });
+    expect(child.status).toBe(0);
+    const [first, second] = JSON.parse(child.stdout) as [string[], string[]];
+    expect(first).toEqual(expect.arrayContaining(["function:trace", "number:1"]));
+    expect(second).toContain("ignore_pattern_0:trace(1) +");
+    expect(second).not.toContain("function:trace");
   });
 });
