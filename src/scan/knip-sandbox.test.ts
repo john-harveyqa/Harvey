@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, verifiedKnipReport } from "./knip-sandbox.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, verifiedKnipReport } from "./knip-sandbox.js";
 import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
 import { knipReachFinding } from "../quality-scan.js";
@@ -439,6 +439,121 @@ describe("verifiedKnipReport (396-R1-2)", () => {
       expect(dropped).toBe(0);
       expect(report.issues).toEqual([{ file: "big.ts", exports: longNames.map(() => ({ name: "[a name of 600 characters, withheld]" })) }]);
     });
+  });
+});
+
+// GitLab #2452 (operator ruling 2026-12-02: redact the machine values): the knip child knows its folder, the Node path,
+// its HOME and TMPDIR and the host name without reading a file, and could write them into knip's report.
+describe("machineValueMatcher and verifiedKnipReport's machine values (GitLab #2452)", () => {
+  const WITHHELD = "[a value of the audit machine, withheld]";
+
+  it("finds a path as given, by its real path, in another case, in compatibility forms and with invisible characters", () => {
+    const real = fresh("harvey-knip-2452-");
+    mkdirSync(join(real, "Zoë Checkout"));
+    symlinkSync(join(real, "Zoë Checkout"), join(real, "link"));
+    const machine = machineValueMatcher([join(real, "link")], []);
+    const checkout = join(real, "Zoë Checkout");
+    for (const name of [
+      join(real, "link"),
+      `prefix:${checkout}/src`,
+      checkout.toUpperCase(),
+      checkout.normalize("NFD"),
+      checkout.replaceAll("/", "\uFF0F"),
+      `${checkout.slice(0, 6)}\u200B${checkout.slice(6)}`,
+      `x${checkout}`,
+    ]) expect(machine(name), name).toBe("path");
+    expect(machine("Zoë Checkout")).toBeUndefined();
+    expect(machine(checkout.slice(0, -1))).toBeUndefined();
+  });
+
+  it("finds a short value only where it stands apart, and skips the filesystem root", () => {
+    const machine = machineValueMatcher(["/tmp", "/app", "/", ""], ["mbp"]);
+    for (const name of ["/tmp", "/TMP/x", "x /tmp/harvey", "file:///tmp/y", "(/app)", "host mbp", "MBP", "mbp-2"]) expect(machine(name), name).not.toBeUndefined();
+    for (const name of ["src/tmp/x", "./tmp/x", "../tmp", "@/app/page", "~/app", "/apple", "/tmp_x", "mbpro", "x.mbp", "a", "/"]) expect(machine(name), name).toBeUndefined();
+  });
+
+  it("finds the host name whole and by its first label, anywhere when it is long", () => {
+    const machine = machineValueMatcher([], ["Operators-MacBook-Air.local"]);
+    for (const name of ["operators-macbook-air.local", "zqOPERATORS-MACBOOK-AIRzq", "Operators-MacBook-Air"]) expect(machine(name), name).toBe("host");
+    expect(machine("MacBook-Air")).toBeUndefined();
+  });
+
+  it("answers path when a name spells both a path and the host name", () => {
+    expect(machineValueMatcher(["/Users/operator"], ["operator-host"])("operator-host:/Users/operator")).toBe("path");
+  });
+
+  // Several issues, citing different files, in one report and in both orders: each name is judged on its own file.
+  it("withholds a path whatever the file holds, keeps the host name only where the cited file holds it, and still redacts held credentials", () => {
+    const files: Record<string, string> = {
+      "build/out.js": "const root = \"/Users/operator/client\"; const host = \"operator-host\";\n",
+      "src/index.ts": "export const a = 1;\n",
+    };
+    const machine = machineValueMatcher(["/Users/operator/client"], ["operator-host"]);
+    const redact = (name: string): string => name.replaceAll("zqHeldSecret", "[REDACTED]");
+    const built = { file: "build/out.js", exports: [{ name: "/Users/operator/client" }, { name: "operator-host" }, { name: "built" }] };
+    const source = { file: "src/index.ts", exports: [{ name: "operator-host" }, { name: "/USERS/OPERATOR/CLIENT/src" }, { name: "x_zqHeldSecret" }, { name: "a" }] };
+    const expected = {
+      "build/out.js": { file: "build/out.js", exports: [{ name: WITHHELD }, { name: "operator-host" }, { name: "built" }] },
+      "src/index.ts": { file: "src/index.ts", exports: [{ name: WITHHELD }, { name: WITHHELD }, { name: "x_[REDACTED]" }, { name: "a" }] },
+    };
+    for (const issues of [[built, source], [source, built]]) {
+      const { report, dropped } = verifiedKnipReport({ files: [], issues: structuredClone(issues) }, (path) => path in files, (path) => files[path], redact, machine);
+      expect(dropped).toBe(0);
+      expect(report.issues).toEqual(issues.map((issue) => expected[issue.file as keyof typeof expected]));
+    }
+  });
+
+  it("withholds a host-name spelling when the cited file was not read", () => {
+    const { report } = verifiedKnipReport({ files: [], issues: [{ file: "big.ts", exports: [{ name: "operator-host" }] }] }, () => true, () => undefined, (name) => name, machineValueMatcher([], ["operator-host"]));
+    expect(report.issues).toEqual([{ file: "big.ts", exports: [{ name: WITHHELD }] }]);
+  });
+
+  // 423-S1-2: the operator's home folder written as an equivalent path got through whole.
+  it.each([
+    ["a doubled slash", "/Users//operator"],
+    ["a `.` part", "/Users/./operator"],
+    ["a `name/..` pair", "/Users/x/../operator"],
+    ["nested pairs", "/Users/a/b/../../operator/client"],
+    ["backslashes", "\\Users\\operator"],
+    ["mixed separators after text", "home: \\\\Users\\./operator\\"],
+    ["a pair before it, as written", "a/../Users/operator"],
+    ["a trailing slash", "/USERS/OPERATOR/"],
+  ])("finds a path written with %s", (_form, name) => {
+    expect(machineValueMatcher(["/Users/operator"], [])(name)).toBe("path");
+  });
+
+  it("keeps the client's relative imports and route folders that a short machine path's letters occur in", () => {
+    const machine = machineValueMatcher(["/app", "/tmp", "/Users/operator"], []);
+    for (const name of ["../x", "./x", "../../packages/ui/x", "../app/x", "./app/x", "src/./app/x", "src/a/../app/x", "../tmp", "./operator", "users/operator-like"]) {
+      expect(machine(name), name).toBeUndefined();
+    }
+  });
+
+  // 423 round 1 (b): Next.js route groups, dynamic segments and other folder characters before a short machine path.
+  it("keeps a short machine path that follows a folder character", () => {
+    const machine = machineValueMatcher(["/app"], []);
+    for (const name of ["(marketing)/app/page", "[id]/app", "{a}/app", "#/app", "+/app", "$/app", "%/app", "!/app", "&/app", "*/app"]) expect(machine(name), name).toBeUndefined();
+    for (const name of ["(/app)", "x /app/page", "=/app", ":/app"]) expect(machine(name), name).toBe("path");
+  });
+
+  // 423 round 1 (a): a long machine path matched only up to a folder boundary.
+  it("finds a long machine path only where it ends at a folder boundary", () => {
+    const machine = machineValueMatcher(["/Users/dev"], []);
+    for (const name of ["/api/users/developer", "../users/devices", "/Users/dev_x"]) expect(machine(name), name).toBeUndefined();
+    for (const name of ["/Users/dev", "/Users/dev/x", "x/Users/dev.bak", "/Users/dev-old", "@/Users/dev"]) expect(machine(name), name).toBe("path");
+  });
+
+  // 423-S1-1, 423-R1-1: the report's file fields went through no check, so a project file named by the run folder's
+  // real path, left absolute, became an M5 row's title and location.
+  it("drops and counts a file entry or issue whose path is absolute or spells a machine path, and keeps the client's own", () => {
+    const files = new Set(["src/a.ts", "../packages/ui/x.ts", "/private/work/target/src/a.ts", "../../../private/work/target/src/a.ts"]);
+    const machine = machineValueMatcher(["/private/work/target"], []);
+    const { report, dropped } = verifiedKnipReport({
+      files: ["src/a.ts", "/private/work/target/src/a.ts", "../packages/ui/x.ts", "../../../private/work/target/src/a.ts"],
+      issues: [{ file: "/private/work/target/src/a.ts", exports: [] }, { file: "src/a.ts", exports: [{ name: "a" }] }, { file: "../../../private/work/target/src/a.ts", exports: [] }],
+    }, (path) => files.has(path), () => "export const a = 1;\n", (name) => name, machine);
+    expect(report).toEqual({ files: ["src/a.ts", "../packages/ui/x.ts"], issues: [{ file: "src/a.ts", exports: [{ name: "a" }] }] });
+    expect(dropped).toBe(4);
   });
 });
 

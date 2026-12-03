@@ -18,10 +18,21 @@ describe("normalizeKnipReportPaths", () => {
     expect(new Set(report.issues.map((issue) => issue.file))).toEqual(new Set(["a/b.yml"]));
   });
 
-  it("leaves a path that resolves outside the run folder as written, for the refusal that runs first", () => {
-    const report = { files: ["../out.yml", "/etc/hosts", "..dots/x.yml"], issues: [] };
+  // A path outside the run folder reaches here only inside the boundary (refuseKnipReportOutside runs first): a member's
+  // run reports a sibling member as `../../packages/ui/x.ts`. It is written relative too, climbing as little as it can.
+  it("writes a path outside the run folder relative to it, in its shortest form", () => {
+    const report = { files: ["../out.yml", "/work/packages/ui/x.ts", "../target/../../work/packages/ui/x.ts", "..dots/x.yml"], issues: [] };
     normalizeKnipReportPaths(report, dir);
-    expect(report.files).toEqual(["../out.yml", "/etc/hosts", "..dots/x.yml"]);
+    expect(report.files).toEqual(["../out.yml", "../packages/ui/x.ts", "../packages/ui/x.ts", "..dots/x.yml"]);
+  });
+
+  // 423-S1-1, 423-R1-1: the run folder given through a link (any macOS target under /tmp or /var/folders), and the
+  // report naming a project file by its real path. It stayed absolute and became an M5 row's title.
+  it("writes a path that names the run folder by its real path relative to it", () => {
+    const report = { files: ["/private/work/target/src/a.ts", "/work/target/src/b.ts", "/private/work/packages/ui/x.ts"], issues: [{ file: "/private/work/target/src/a.ts" }] };
+    normalizeKnipReportPaths(report, dir, "/private/work/target");
+    expect(report.files).toEqual(["src/a.ts", "src/b.ts", "../packages/ui/x.ts"]);
+    expect(report.issues).toEqual([{ file: "src/a.ts" }]);
   });
 });
 
