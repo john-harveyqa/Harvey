@@ -99,7 +99,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /74 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /98 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
   // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
@@ -219,9 +219,9 @@ mutation("outside-rules manual deployment implicitly allows failure", (c) => { c
 mutation("any schedule admitted alongside freshness", (c) => { c.workflow.rules[1].if = '$CI_PIPELINE_SOURCE == "schedule"'; }, /workflow rules must exactly preserve/);
 // GitLab #1740: auto-cancel is read per source, so the effective-pipeline scenarios (not only the ordered rule list) must catch each of these.
 mutation("schedule pipelines lose the auto-cancel exemption (#1740)", (c) => { for (const rule of c.workflow.rules) if (rule.if?.includes('"schedule"')) delete rule.auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("api pipelines lose the auto-cancel exemption (#1740)", (c) => { delete c.workflow.rules[6].auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("api rule moved behind the default-branch rule (#1740)", (c) => { const [api] = c.workflow.rules.splice(6, 1); c.workflow.rules.splice(8, 0, api); }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("merge-request pipelines stop auto-cancelling (#1740)", (c) => { c.workflow.rules[7].auto_cancel = { on_new_commit: "none" }; }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("api pipelines lose the auto-cancel exemption (#1740)", (c) => { delete c.workflow.rules[7].auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("api rule moved behind the default-branch rule (#1740)", (c) => { const [api] = c.workflow.rules.splice(7, 1); c.workflow.rules.splice(9, 0, api); }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("merge-request pipelines stop auto-cancelling (#1740)", (c) => { c.workflow.rules[8].auto_cancel = { on_new_commit: "none" }; }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("auto-cancel weakened to interruptible-only (#1740)", (c) => { c.workflow.rules[0].auto_cancel = { on_new_commit: "interruptible" }; }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("freshness job runs on merge requests", (c) => { c["schedule:freshness"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /schedule:freshness first-match/);
 mutation("freshness job leaves the default branch", (c) => { c["schedule:freshness"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'; }, /schedule:freshness first-match/);
@@ -251,6 +251,14 @@ mutation("connected job runs from any schedule kind (#887)", (c) => { c["heavy:c
 mutation("connected schedule leaves the default branch (#887)", (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; }, /heavy:connected first-match/);
 // GitLab #1613: the weekly full light suite. Each mutation removes or widens the one rule that makes light:verify run on the light kind.
 mutation("light schedule kind dropped from the workflow (#1613)", (c) => { c.workflow.rules.splice(4, 1); }, /workflow rules must exactly preserve/);
+mutation("macos-sandbox schedule kind dropped from the workflow (#2456)", (c) => { c.workflow.rules.splice(5, 1); }, /workflow rules must exactly preserve/);
+mutation("macos sandbox tests run from any schedule kind (#2456)", (c) => { c["macos:sandbox-tests"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /macos:sandbox-tests/);
+mutation("macos sandbox tests run on merge requests (#2456)", (c) => { c["macos:sandbox-tests"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /macos:sandbox-tests/);
+mutation("macos sandbox tests allowed to fail (#2456)", (c) => { c["macos:sandbox-tests"].allow_failure = true; }, /macos:sandbox-tests/);
+mutation("macos sandbox tests stop running the checker (#2456)", (c) => { c["macos:sandbox-tests"].script = [c["macos:sandbox-tests"].script[0], "true"]; }, /macos:sandbox-tests/);
+mutation("macos sandbox install loses its process-local credential helper (430-S1-2)", (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace(/ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\S+ GIT_CONFIG_VALUE_0='[^']*'/, ""); }, /macos:sandbox-tests/);
+mutation("macos sandbox install writes the global git configuration (430-S1-2)", (c) => { c["macos:sandbox-tests"].script.unshift("git config --global url.x.insteadOf y"); }, /macos:sandbox-tests/);
+mutation("macos sandbox install runs from the inherited environment (430-S1-1)", (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace("env -i ", "env "); }, /macos:sandbox-tests/);
 mutation("light:verify stops running on the light schedule (#1613)", (c) => { c["light:verify"].rules.shift(); }, /light:verify first-match/);
 mutation("light:verify runs from any schedule kind (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /light:verify first-match/);
 mutation("light schedule leaves the default branch (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; }, /light:verify first-match/);

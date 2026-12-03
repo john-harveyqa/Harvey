@@ -388,7 +388,27 @@ The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify, schedule:semgr
 full light collection under coverage (pnpm coverage:light), its CoverageReceiptV1, the measured ratchet
 against coverage.baseline.json and two seeded controls, keeping coverage/ (raw map, summary, LCOV, HTML,
 receipt, ratchet report) for 30 days; HARVEY_RUN_JOB=coverage-light runs it on demand. It is never in a
-merge-request pipeline (docs/design/coverage-ratchets.md). The dependencies and freshness
+merge-request pipeline (docs/design/coverage-ratchets.md).
+The weekly night HARVEY_SCHEDULE_KIND=macos-sandbox schedule runs macos:sandbox-tests (#2456) on the macOS
+ARM64 shell runner tagged harvey-macos-arm64. It runs every test file under src/ that imports a sandbox module or
+calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile), which
+the script finds from the source, so a new Seatbelt test file needs no edit here (today src/client-sandbox.test.ts,
+src/scan/knip-sandbox.test.ts, src/fix/verify.test.ts, src/fix/verify-harness.test.ts, src/fix/interactive.test.ts,
+src/sandbox-denials.test.ts and src/pentest/next-auth-session.test.ts); two test files that name no gate and are listed
+in the script, src/pentest/next-auth-session.integration.test.ts and the heavy src/cli/fix-execute.test.ts;
+and the sandboxed describes of src/cli/quality-scan.test.ts (#2324, #2349, #2383, !373 round 3, !396 round 1), all of
+which hosted Linux skips or runs without the sandbox. The one reviewed exclusion is src/client-child-env.test.ts, a
+static check. ci/gitlab/run-macos-sandbox-tests.sh fails the job when the host does not start a sandbox, when discovery
+errors, finds nothing or misses src/client-sandbox.test.ts or src/scan/knip-sandbox.test.ts, when a file it
+expects has no report entry or has a skipped, todo or failed test, when a quality-scan describe has no passing test or
+a skipped one, or when the process-listing test of #2383 did not pass. What it cannot see: a sandbox test that neither
+imports a module nor calls a gate and is not named in the script is not run; the validator pins how the script finds
+its files, not that every sandbox test is found. Every Node step runs from an allowlisted environment at background
+priority, and the install gets a process-local CI_JOB_TOKEN credential helper (430-S1-1, 430-S1-2). It keeps
+.macos-sandbox-tests/ (the vitest reports) for 30 days;
+HARVEY_RUN_JOB=macos-sandbox runs it on demand from a web or API pipeline on main. It is never in a merge-request
+pipeline. If no runner carries the tag, its pipeline stays pending, so the sweep reads the schedule's last run
+(docs/runbooks/sweep-supervisor-checks.md, "At sweep start"). The dependencies and freshness
 schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
 stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
 changes the runtime table or that check, so the table's age never blocks an unrelated one. Scheduled and
@@ -417,8 +437,25 @@ Runner and project setup
       without this runner those jobs, and therefore the validate stage and everything gated behind
       it, sit pending forever. It needs the same outbound HTTPS and image access as owned-linux, runs
       2 jobs at a time at 1 CPU / 1200m each with no swap, and allows no job services.
-2. Register a protected macOS ARM64 runner tagged harvey-macos-arm64 before using the capability
-   preflight. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
+2. Register a protected macOS ARM64 shell runner tagged harvey-macos-arm64 before using the capability
+   preflight or macos:sandbox-tests (#2456). A shell executor runs a job as the user who started the runner and
+   hands it that runner's environment, so these are prerequisites, not suggestions (430-S1-1):
+   a. The runner runs under a dedicated macOS account that holds no credential (no glab, git, cloud or registry
+      login, no keychain item, none of the operator's files), never the operator's own account.
+   b. It runs as a launchd service with a minimal environment, never from an interactive shell. The service's PATH
+      holds no relative entry and no directory the runner account can write (so not its home folder, a Homebrew prefix
+      the account owns or /tmp): a planted shim named pnpm, jq or node there would run in a later job with that job's
+      CI_JOB_TOKEN. A job token can call the job-token APIs for the job's lifetime and read projects whose inbound
+      allowlist admits Harvey; it cannot push to this repository.
+   c. Registration sets access_level=ref_protected, run_untagged=false AND locked=true, and is followed by a
+      verification call that shows all three: `glab api runners/<id> | jq '{access_level,run_untagged,locked}'`.
+   d. Before registering, the operator (a decision this repository does not make) sets RENOVATE_TOKEN's
+      environment scope to dependency-maintenance, the environment dependency:renovate declares. Its scope is `*`
+      today, and a protected variable with that scope reaches every job on a protected branch, this one included;
+      no CI file can take it back, because project variables outrank YAML variables.
+   Only default-branch pipelines from a schedule, web or API source select these two jobs. Then create the weekly
+   night schedule on main with HARVEY_SCHEDULE_KIND=macos-sandbox, outside the 06:00-10:30Z window in which the
+   hosted daily and weekly schedules run. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
    census; it does not claim the GitHub identity-envelope publisher was ported.
 3. Register a protected deployment runner tagged harvey-production and protect the production
    environment. Limit Allowed to deploy to release operators. The job is manual, default-branch

@@ -1,6 +1,6 @@
 workflow:
   rules:
-    # The migration does not install unattended schedules. Five reviewed kinds are admitted, each
+    # The migration does not install unattended schedules. Six reviewed kinds are admitted, each
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
     # daily advisory-freshness check (#1503), and schedule:dry-run-advisory, the daily live-OSV
@@ -9,8 +9,9 @@ workflow:
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
     # schedule:coverage-light, the same collection under coverage with its ratchet (#1121), and
-    # schedule:semgrep-fixture-drift, the pinned Semgrep corpus rebuild compared in full (#1676). Any
-    # other schedule is inert.
+    # schedule:semgrep-fixture-drift, the pinned Semgrep corpus rebuild compared in full (#1676), and
+    # HARVEY_SCHEDULE_KIND=macos-sandbox runs macos:sandbox-tests, the client-code sandbox tests that hosted
+    # Linux skips, weekly on this Mac's runner (#2456). Any other schedule is inert.
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
     # project setting auto_cancel_pending_pipelines is disabled since 2026-11-29 (operator ruling,
@@ -35,6 +36,9 @@ workflow:
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
+      auto_cancel:
+        on_new_commit: none
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"'
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
@@ -833,6 +837,45 @@ macos:arm64-capability-preflight:
     - ci/gitlab/macos-arm64-preflight.sh
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "macos-arm64-preflight"'
+
+# GitLab #2456: the tests that enforce the macOS client-code sandbox skip themselves on hosted Linux, so a regression in
+# `seatbeltProfile` was red only when someone ran them on a Mac. This job runs them on a macOS ARM64 shell runner tagged
+# harvey-macos-arm64 (ci/gitlab/run-macos-sandbox-tests.sh): every test file under src/ that imports a sandbox module or
+# calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile, an import
+# of client-sandbox or knip-sandbox), found by the script from the source, except the one exclusion it lists
+# (src/client-child-env.test.ts, a static check); the mint's integration test and src/cli/fix-execute.test.ts, which the script names because they hold sandbox arms without a gate import; and the sandboxed
+# describes of src/cli/quality-scan.test.ts. It fails when the host starts no sandbox, when discovery finds nothing or
+# misses src/client-sandbox.test.ts or src/scan/knip-sandbox.test.ts, or when any such file is missing from the run or has
+# a skipped, todo or failed test. It rides its own weekly HARVEY_SCHEDULE_KIND=macos-sandbox
+# schedule on main, at night, and on demand (HARVEY_RUN_JOB=macos-sandbox). It is never in a merge-request pipeline, so it
+# blocks no merge; GitLab's pipeline-failure email to the schedule owner is the alert, and the sweep reads the schedule's
+# last run at its start (docs/runbooks/sweep-supervisor-checks.md). 430-S1-1 and 430-S1-2: the probe, the vitest runs and
+# the tests run from an allowlisted environment, and only the install gets a process-local credential helper that reads
+# CI_JOB_TOKEN from its environment: no `git config --global`, no token in a file or in the argument list of any git
+# process. The token is briefly an argument of /usr/bin/env (`CI_JOB_TOKEN="$CI_JOB_TOKEN"`, as the shell expands it)
+# until env execs pnpm, and the install's own lifecycle scripts inherit it.
+macos:sandbox-tests:
+  stage: campaign
+  interruptible: false
+  inherit:
+    default: false
+  tags:
+    - harvey-macos-arm64
+  timeout: 45m
+  before_script: []
+  cache: []
+  script:
+    - |-
+      env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-en_US.UTF-8}" CI_JOB_TOKEN="$CI_JOB_TOKEN" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.https://gitlab.com.helper GIT_CONFIG_VALUE_0='!f() { test "$1" = get && printf "username=gitlab-ci-token\npassword=%s\n" "$CI_JOB_TOKEN"; }; f' /usr/sbin/taskpolicy -b pnpm install --frozen-lockfile --prefer-offline
+    - ci/gitlab/run-macos-sandbox-tests.sh
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .macos-sandbox-tests/
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "macos-sandbox"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"'
 
 deploy:production:
   stage: deploy

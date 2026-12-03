@@ -39,6 +39,7 @@ const GITLAB_VENUES = [
   "ci/gitlab/replay-before-script.mjs",
   "ci/gitlab/run-connected-gate.sh",
   "ci/gitlab/run-heavy-shard.sh",
+  "ci/gitlab/run-macos-sandbox-tests.sh",
   "ci/gitlab/run-scored-source-gates.sh",
   "ci/gitlab/run-unprivileged.sh",
   "ci/gitlab/semantic-freshness-negative-control.sh",
@@ -48,7 +49,8 @@ const GITLAB_VENUES = [
 
 // database: heavy:prisma-cli-e2e stands up Postgres inside its dind service (#1416).
 // mutable-data: schedule:freshness checks live OSV and the vendors' release feeds (#1503).
-const GITLAB_CI_CLASSES = ["clock", "database", "mutable-data", "package-manager", "runtime", "shell", "tool", "unresolved"];
+// locale: macos:sandbox-tests starts its install from an allowlisted environment that names LANG (#2456).
+const GITLAB_CI_CLASSES = ["clock", "database", "locale", "mutable-data", "package-manager", "runtime", "shell", "tool", "unresolved"];
 
 function same(actual: readonly string[], expected: readonly string[]): boolean {
   return actual.length === expected.length && actual.every((value, index) => value === expected[index]);
