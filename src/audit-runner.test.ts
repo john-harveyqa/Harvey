@@ -2765,7 +2765,6 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       const DEPENDENCY = "export const postgresClient = 1, postgresPool = 2;\n";
       const dependencyTarget = (): string => {
         const dir = withFiles({
-          "Node_Modules/pg/lib/client.js": DEPENDENCY,
           "node_modules/pg/lib/client.js": DEPENDENCY,
           "node_modules/pg/lib/postgres-pool.js": DEPENDENCY,
           ".yarn/cache/pg/lib/client.js": DEPENDENCY,
@@ -2787,7 +2786,9 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
         ["a file in a virtual environment named env", "at Client (env/lib/pgdriver/client.py:12) postgresClient"],
         ["a node_modules file, for a longer name than the held word", "at Client (node_modules/pg/lib/client.js:12) postgresClient"],
       ])("hides the name when only %s holds it, through trimOut and recordedReason", async (_case, text) => {
-        for (const reason of await both(dependencyTarget(), text, { SUPABASE_DB_URL: LOCAL_URL })) expect(reason).toContain(") [REDACTED]Client");
+        // Its own target: on a case-insensitive filesystem `Node_Modules` and `node_modules` are one folder.
+        const dir = text.includes("Node_Modules") ? withFiles({ "Node_Modules/pg/lib/client.js": DEPENDENCY }) : dependencyTarget();
+        for (const reason of await both(dir, text, { SUPABASE_DB_URL: LOCAL_URL })) expect(reason).toContain(") [REDACTED]Client");
       });
       it("hides a name that is a path through a folder link into node_modules", async () => {
         for (const reason of await both(dependencyTarget(), "failed at pglink/lib/postgres-pool.js:3", { SUPABASE_DB_URL: LOCAL_URL })) {
