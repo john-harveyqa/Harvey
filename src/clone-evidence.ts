@@ -2017,8 +2017,8 @@ function literalsOfSkippedCredentialFiles(
   if (!any || skipped === undefined) return out;
   let read = 0;
   for (const [name, isIgnored] of [...skipped.map((name) => [name, false] as const), ...ignored.map((name) => [name, true] as const)]) {
+    if (!readForValues(name)) continue;
     const extension = extensionOf(name), format = FORMAT_OF_EXTENSION.get(extension);
-    if (extension !== "json" && format === undefined) continue;
     if (read++ >= SKIPPED_CREDENTIAL_FILE_LIMIT) { out.unread = true; break; }
     const got = source(name);
     if (got === undefined || "tooLarge" in got) { out.unread = true; continue; }
@@ -2046,9 +2046,15 @@ function literalsOfSkippedCredentialFiles(
  * short literal: such a file is often a copy of a compared one (AoP's gitignored supabase/functions/_vendor/shared/secrets.ts
  * is packages/shared/src/secrets.ts), and its `0`, `2` and `''` hid every literal of 110 of AoP's 258 previews (MEASURED
  * 2026-12-02 through runJscpd at cbb790b94 plus this change, before this rule). A credential value is longer than that;
- * a shorter one copied from such a file prints, as on main.
+ * a shorter one copied from such a file prints, as on main, and M4-CRED-00 says so in the report (426-R1-1).
  */
-const IGNORED_VALUE_LENGTH = 8;
+export const IGNORED_VALUE_LENGTH = 8;
+
+/** Whether a skipped or gitignored credential-named file is read for its values: a JSON file, or one in a format this module lexes. */
+export function readForValues(name: string): boolean {
+  const extension = extensionOf(name);
+  return extension === "json" || FORMAT_OF_EXTENSION.has(extension);
+}
 function isIgnoredFileValue(kind: number, text: string): boolean {
   if (kind === NUM) return text.replace(/^-/, "").length >= IGNORED_VALUE_LENGTH;
   if (kind !== STR) return false;

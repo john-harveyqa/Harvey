@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { cloneEvidence, quoteClones } from "./clone-evidence.js";
+import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones } from "./clone-evidence.js";
 import { divergedCloneFindings, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
 import {
   duplicationSummary,
@@ -1499,6 +1499,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       const pair = (tag: string): Array<[string, string]> => [[`lib/a${tag}.ts`, `// one ${tag}\nexport const lead = 1;\n${keysOf(tag)}`], [`lib/b${tag}.ts`, `// two ${tag}\n${keysOf(tag)}`]];
       const FROM_FILE = "a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy";
       const CRED_ROW = "M4-CRED-00";
+      const SHORT_LIMIT = `strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters count as values: a shorter value, a comment or any other text copied from`;
       /**
        * Real jscpd over the files, after `setup` (links, modes) and with `options` for runJscpd; the report (after `edit`) and
        * its findings with the clones in both orders, built while the target is on disk. `cleanup` runs before the removal.
@@ -1532,7 +1533,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) {
           expect(clonesOf(findings).length).toBe(1);
           for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
-          expect(credRow(findings)).toBeUndefined();
+          expect(credRow(findings)?.evidence).toContain(`${SHORT_LIMIT}`);
         }
         expectNoValue(runs);
         // Without the ignored file the same two files print, so the hiding is that file's doing.
@@ -1565,6 +1566,25 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         const without = evidenceOf(scanWith(files).runs);
         expect(without.flat().some((evidence) => evidence.includes('"v0"'))).toBe(true);
         expect(evidenceOf(scanWith([[".gitignore", "_vendor/"], ["_vendor/secrets.ts", `${short}\n// 0`], ...files]).runs)).toEqual(without);
+      });
+
+      // 426-R1-1: a value under the length a gitignored file's values must have prints, as on main, and the report says so
+      // in every document; at that length it is hidden. Without the sentence the 7-character report claimed it was hidden.
+      it.each<[string, number, boolean]>([["7", 7, true], ["8", 8, false]])("says in every document that a %s-character value of a gitignored credential file prints when it does", (_what, length, prints) => {
+        const values = Array.from({ length: 12 }, (_, i) => `Q${String(i).padStart(2, "0")}${"z".repeat(length - 3)}`);
+        const keys = values.map((value, i) => `export const k${i} = "${value}";`).join("\n");
+        const files: Array<[string, string]> = [
+          [".gitignore", "local/"], ["local/secrets.json", JSON.stringify(Object.fromEntries(values.map((value, i) => [`k${i}`, value])))],
+          ["lib/a.ts", `// one\nexport const lead = 1;\n${keys}`], ["lib/b.ts", `// two\n${keys}`],
+        ];
+        const { report, runs } = scanWith(files);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual(["local/secrets.json"]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(1);
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(values[0]!))).toBe(prints);
+          expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out was read for its values ("local/secrets.json")`);
+          for (const document of documentsOf(findings)) expect(document).toContain(SHORT_LIMIT);
+        }
       });
 
       // Tool copies and nested checkouts are not read: each of these holds the clone's values and leaves its quote as written.
