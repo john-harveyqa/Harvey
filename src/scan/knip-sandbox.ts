@@ -569,8 +569,9 @@ const namedEntries = (value: unknown): boolean => Array.isArray(value) && value.
  * when every part it reads is. The configuration can write the report (GitLab #2371), so a part that is missing or of
  * another kind is refused here, once, as a failed report; it used to reach `issue.exports.length` and end the process with
  * a stack trace that names Harvey's install folder. Only a field's name is returned, never a value the report holds.
- * `exports` and `types` are required (knip always writes them); the other lists are optional, as the reader treats them,
- * and refused only when present and not a list of the kind they are.
+ * Every list is optional, as the reader treats them: knip's json reporter writes `exports` and `types` only when the client
+ * has not turned that type off (rules, include or exclude), so an honest report can lack them. A list is refused only when
+ * present and not a list of the kind it is.
  */
 export function knipReportShapeProblem(report: unknown): string | undefined {
   if (!isRecord(report)) return "the report is not an object";
@@ -578,10 +579,7 @@ export function knipReportShapeProblem(report: unknown): string | undefined {
   if (!Array.isArray(report.issues) || !report.issues.every(isRecord)) return "`issues` is missing or not a list of objects";
   for (const issue of report.issues as Array<Record<string, unknown>>) {
     if (typeof issue.file !== "string") return "an issue's `file` is missing or not a file name";
-    for (const field of ["exports", "types"] as const) {
-      if (!namedEntries(issue[field])) return `an issue's \`${field}\` is missing or not a list of named entries`;
-    }
-    for (const field of ["owners", "dependencies", "devDependencies", "optionalPeerDependencies", "unlisted", "unresolved", "binaries", "catalog"] as const) {
+    for (const field of ["exports", "types", "owners", "dependencies", "devDependencies", "optionalPeerDependencies", "unlisted", "unresolved", "binaries", "catalog"] as const) {
       if (issue[field] !== undefined && !namedEntries(issue[field])) return `an issue's \`${field}\` is not a list of named entries`;
     }
     if (issue.catalog !== undefined && !(issue.catalog as Array<Record<string, unknown>>).every((entry) => entry.line === undefined || typeof entry.line === "number")) return "an issue's `catalog` has a line that is not a number";

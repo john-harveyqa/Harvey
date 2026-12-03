@@ -130,8 +130,9 @@ interface KnipExportIssue {
 export interface KnipIssue {
   file: string;
   owners?: { name: string }[];
-  exports: KnipExportIssue[];
-  types: KnipExportIssue[];
+  // Absent when the client turned the type off (rules, include, exclude): knip's json reporter adds each only when included.
+  exports?: KnipExportIssue[];
+  types?: KnipExportIssue[];
   dependencies?: KnipExportIssue[];
   devDependencies?: KnipExportIssue[];
   optionalPeerDependencies?: KnipExportIssue[];
@@ -1149,8 +1150,8 @@ export function knipToFindings(
 
     // Unused VALUE exports — genuine dead code once entry config is set (#72): confirmed and
     // grade-counted, "delete or inline".
-    if (issue.exports.length > 0) {
-      const names = issue.exports.map((e) => e.name);
+    if (issue.exports?.length) {
+      const names = issue.exports!.map((e) => e.name);
       n += 1;
       const partialImpact = `${names.length} unused export${names.length === 1 ? "" : "s"} — exact line reduction needs a manual look (knip reports the declaration, not its body size).`;
       findings.push({
@@ -1181,8 +1182,8 @@ export function knipToFindings(
     // options interface is normally used in-file (annotating its own component) and exported by
     // convention; knip flags the redundant `export`, not an unused type. Report as a review-tier
     // triage item — never a grade-counted "delete this".
-    if (issue.types.length > 0) {
-      const names = issue.types.map((t) => t.name);
+    if (issue.types?.length) {
+      const names = issue.types!.map((t) => t.name);
       n += 1;
       findings.push({
         id: positionalId("M5", n),

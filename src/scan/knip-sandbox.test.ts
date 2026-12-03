@@ -597,6 +597,13 @@ describe("knipReportShapeProblem (GitLab #2473)", () => {
   const issue = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ file: "src/a.ts", exports: [{ name: "a" }], types: [], ...extra });
   const report = (...issues: Array<Record<string, unknown>>): unknown => ({ files: ["src/b.ts"], issues });
 
+  // 436-R1-1: knip's json reporter adds `exports` and `types` to a row only when the client has not turned that type off.
+  it("accepts an issue with no exports or no types, which is what knip writes when the client turns that type off", () => {
+    expect(knipReportShapeProblem({ files: [], issues: [{ file: "a", types: [] }] })).toBeUndefined();
+    expect(knipReportShapeProblem({ files: [], issues: [{ file: "a", exports: [] }] })).toBeUndefined();
+    expect(knipReportShapeProblem({ files: [], issues: [{ file: "a", dependencies: [] }] })).toBeUndefined();
+  });
+
   it("accepts the real knip shape, with and without the optional lists", () => {
     expect(knipReportShapeProblem(report(issue()))).toBeUndefined();
     expect(knipReportShapeProblem(report(issue({
@@ -614,15 +621,13 @@ describe("knipReportShapeProblem (GitLab #2473)", () => {
     ["no issues", { files: [] }, "`issues`"],
     ["an issue that is not an object", { files: [], issues: [null] }, "`issues`"],
     ["an issue with no file", { files: [], issues: [{ exports: [], types: [] }] }, "`file`"],
-    ["an issue with no exports", { files: [], issues: [{ file: "a", types: [] }] }, "`exports`"],
-    ["an issue with no types", { files: [], issues: [{ file: "a", exports: [] }] }, "`types`"],
     ["exports that are not named", { files: [], issues: [{ file: "a", exports: [null], types: [] }] }, "`exports`"],
     ["a type with no name", { files: [], issues: [{ file: "a", exports: [], types: [{}] }] }, "`types`"],
   ])("refuses %s", (_what, value, part) => {
     expect(knipReportShapeProblem(value)).toContain(part);
   });
 
-  it.each(["owners", "dependencies", "devDependencies", "optionalPeerDependencies", "unlisted", "unresolved", "binaries", "catalog"])("refuses %s that is present and not a list of named entries", (field) => {
+  it.each(["exports", "types", "owners", "dependencies", "devDependencies", "optionalPeerDependencies", "unlisted", "unresolved", "binaries", "catalog"])("refuses %s that is present and not a list of named entries", (field) => {
     for (const bad of ["x", {}, [null], [{ name: 1 }]]) expect(knipReportShapeProblem(report(issue({ [field]: bad }))), `${field} ${JSON.stringify(bad)}`).toContain(`\`${field}\``);
   });
 
@@ -634,7 +639,7 @@ describe("knipReportShapeProblem (GitLab #2473)", () => {
   });
 
   it("names a part of the second issue as well, and quotes no value", () => {
-    const problem = knipReportShapeProblem(report(issue(), { file: "SECRET-VALUE", types: [] }));
+    const problem = knipReportShapeProblem(report(issue(), { file: "SECRET-VALUE", exports: [{ name: 1 }] }));
     expect(problem).toContain("`exports`");
     expect(problem).not.toContain("SECRET-VALUE");
   });

@@ -137,8 +137,8 @@ describe("boundedTextCache, keyed by file identity", () => {
   // runs; what remains to hold is that both CLI sites go through it and neither keys a cache by path again.
   it("is the only way src/cli/quality-scan.ts keys a cited file's text", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "cli", "quality-scan.ts"), "utf8");
-    expect(source.match(/createCitedFileReader\(KNIP_SEARCH_LIMIT\)/g)).toHaveLength(2);
-    expect(source.match(/\b(?:texts|cited)\.read\(/g)).toHaveLength(2);
+    expect(source.match(/createCitedFileReader\(KNIP_SEARCH_LIMIT\)/g)).toHaveLength(3);
+    expect(source.match(/\b(?:texts|cited|runTexts)\.read\(/g)).toHaveLength(3);
     expect(source).not.toMatch(/boundedTextCache|fileIdentityKey/);
   });
 
@@ -189,6 +189,19 @@ describe("declaresUninstalledDependency", () => {
     for (const name of ["left", "@scope/tool", "typescript"]) install(run, name);
     expect(declaresUninstalledDependency(manifest, workspace, run)).toBe(false);
     expect(declaresUninstalledDependency(manifest, workspace, workspace)).toBe(true);
+  });
+
+  // 436-S1-1: the stats of a run are capped; a manifest past the cap reads as not installed (a Review row), and the
+  // count is shared across manifests.
+  it("answers not installed once the run's stat budget is spent, and spends it across manifests", () => {
+    const dir = temp();
+    for (const name of ["left", "@scope/tool", "typescript"]) install(dir, name);
+    expect(declaresUninstalledDependency(manifest, dir, dir, { left: 100 })).toBe(false);
+    const budget = { left: 4 };
+    expect(declaresUninstalledDependency(manifest, dir, dir, budget)).toBe(false);
+    expect(budget.left).toBe(1);
+    expect(declaresUninstalledDependency(manifest, dir, dir, budget)).toBe(true);
+    expect(declaresUninstalledDependency(manifest, dir, dir, { left: 0 })).toBe(true);
   });
 
   it("does not count optional or peer dependencies, a name that is not a package name, or a manifest it cannot read", () => {

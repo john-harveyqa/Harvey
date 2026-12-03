@@ -116,9 +116,10 @@ const PACKAGE_NAME = /^(?:@[\w.-]+\/)?[\w.-]+$/;
  * it, which is `node_modules/<name>/package.json` in the workspace folder and, when that is another folder, in the run
  * folder (knip's loadPackageManifest). Knip learns which program a package provides from that installed manifest, so with a
  * declared package missing it reports a program that package provides as one no dependency provides. A manifest that is
- * not a JSON object, and a name that is not a package name, give false: nothing is known to be missing.
+ * not a JSON object, and a name that is not a package name, give false: nothing is known to be missing. `budget.left` counts the
+ * stats still allowed in the run; past it a name reads as not installed.
  */
-export function declaresUninstalledDependency(manifestText: string, workspaceDir: string, runDir: string = workspaceDir): boolean {
+export function declaresUninstalledDependency(manifestText: string, workspaceDir: string, runDir: string = workspaceDir, budget: { left: number } = { left: Infinity }): boolean {
   let manifest: unknown;
   try {
     manifest = JSON.parse(manifestText);
@@ -126,7 +127,9 @@ export function declaresUninstalledDependency(manifestText: string, workspaceDir
     return false;
   }
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return false;
+  // A manifest that would take more stats than the run has left answers "not installed", the conservative tier (Review), never a hang.
   const installed = (name: string): boolean => [workspaceDir, runDir].some((base) => {
+    if ((budget.left -= 1) < 0) return false;
     try {
       return statSafe(resolve(base, "node_modules", name, "package.json"))?.isFile() === true;
     } catch {

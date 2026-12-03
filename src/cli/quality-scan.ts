@@ -241,6 +241,10 @@ const excerpt = (text: string, keep: number): string => redactedExcerpt(text, ke
 // A cited file larger than this is not read to check report names against, so its names are redacted (396-R1-2).
 const KNIP_CITED_FILE_LIMIT = 2 * 1024 * 1024;
 
+// The node_modules lookups one knip run may make to tell whether a manifest's dependencies are installed. A manifest past
+// it answers "not installed", which makes its binaries rows Review (the conservative tier) and costs no more time.
+const KNIP_INSTALL_STAT_LIMIT = 20_000;
+
 function readFileInsideOrUndefined(root: string, path: string): string | undefined {
   try {
     return readFileInside(root, path);
@@ -1136,25 +1140,40 @@ for (const run of knipRuns) {
     };
     report.files = report.files.filter(ownedByRun);
     report.issues = report.issues.filter((issue) => ownedByRun(issue.file));
+    // 436-S1-1: the report is the configuration's to size, so each file its issues cite is read once however many issues
+    // name it (the reader keys by device and inode and holds no more than KNIP_SEARCH_LIMIT characters), and each manifest
+    // is judged once per run (`manifestAnswers`) within a fixed number of node_modules stats.
+    const runTexts = createCitedFileReader(KNIP_SEARCH_LIMIT);
+    const runText = (relPath: string): string | undefined =>
+      runTexts.read(resolve(run.dir, relPath), KNIP_CITED_FILE_LIMIT, (path) => readFileInsideOrUndefined(boundary, path))?.text;
     if (pluginsDisabled) {
       for (const issue of report.issues) {
-        let source: string | undefined;
-        try {
-          source = readFileSync(join(run.dir, issue.file), "utf8");
-        } catch {
-          // A source read failure leaves the narrow boundary unclassified.
-        }
-        if (unlistedImportNeedsResolvedConfig(issue, source, workspacePackageNames)) {
+        // A source read failure leaves the narrow boundary unclassified.
+        if (unlistedImportNeedsResolvedConfig(issue, runText(issue.file), workspacePackageNames)) {
           unresolvedUnlistedImportPaths.add(targetRelativePath(issue.file));
         }
       }
     }
-    for (const issue of report.issues) {
-      if (!issue.binaries?.length) continue;
-      const manifestText = readCitedTextInside(run.dir, issue.file, KNIP_CITED_FILE_LIMIT);
-      if (manifestText !== undefined && declaresUninstalledDependency(manifestText, resolve(run.dir, dirname(issue.file)), run.dir)) {
-        uninstalledDependencyPaths.add(targetRelativePath(issue.file));
+    // 436-R1-2: knip cites a binary at the file that runs it (a workflow, a config), so "declared but not installed" is
+    // decided by the manifest of the deepest folder at or above the cited file that has one, not by the cited file.
+    const manifestAnswers = new Map<string, boolean | "none">();
+    const installStats = { left: KNIP_INSTALL_STAT_LIMIT };
+    const scopeDeclaresUninstalled = (file: string): boolean => {
+      for (let dir = posix.dirname(catalogFileKey(file)); dir !== ".." && !dir.startsWith("../");) {
+        let answer = manifestAnswers.get(dir);
+        if (answer === undefined) {
+          const text = runText(posix.join(dir, "package.json"));
+          answer = text === undefined ? "none" : declaresUninstalledDependency(text, resolve(run.dir, dir), run.dir, installStats);
+          manifestAnswers.set(dir, answer);
+        }
+        if (answer !== "none") return answer;
+        if (dir === ".") return false;
+        dir = posix.dirname(dir);
       }
+      return false;
+    };
+    for (const issue of report.issues) {
+      if (issue.binaries?.length && scopeDeclaresUninstalled(issue.file)) uninstalledDependencyPaths.add(targetRelativePath(issue.file));
     }
     // #810: a scope that only ran after the degraded retry is disclosed as a reduced-mode partial
     // (M5-98). Its file findings are already review-tier via entriesInferred below. The #580
@@ -1391,7 +1410,7 @@ if (knipReport) {
   console.error(
     // #1109: the scope count leads the line because it is M5's unit of examination — the audit
     // orchestrator reads it off stderr to say what knip actually looked at (src/audit-runners.ts).
-    `M5 dead code across ${scopes.length} scope(s): ${knipReport.files.length} unused file(s), ${knipReport.issues.filter((i) => i.exports.length + i.types.length > 0).length} file(s) with unused exports, ` +
+    `M5 dead code across ${scopes.length} scope(s): ${knipReport.files.length} unused file(s), ${knipReport.issues.filter((i) => (i.exports?.length ?? 0) + (i.types?.length ?? 0) > 0).length} file(s) with unused exports, ` +
       `${knipReport.issues.reduce((sum, i) => sum + (i.dependencies?.length ?? 0) + (i.devDependencies?.length ?? 0), 0)} unused dependenc(ies) (#1050)` +
       (knipIncompleteScopeLabels.length ? `, ${knipIncompleteScopeLabels.length}/${scopes.length} scope(s) incomplete (#505, see M5-00)` : "") +
       (knipReducedScopeLabels.length ? `, ${knipReducedScopeLabels.length}/${scopes.length} scope(s) ran in reduced no-deps mode (#810, see M5-98)` : "") +

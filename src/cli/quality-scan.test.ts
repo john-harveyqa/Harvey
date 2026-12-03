@@ -3334,6 +3334,74 @@ describe("quality-scan CLI — M5 row wording and a report that cannot be read (
     expect(kept.evidence).not.toContain("tsc");
   }, 240_000);
 
+  // 436-R1-2: knip cites a binary at the file that runs it, here a workflow, so the install state is the owning
+  // package.json's, as for a binary cited at package.json itself.
+  it("makes a binary run from a workflow a review row naming the missing install, like the package.json-cited row", async () => {
+    const { fixture, repo } = project({ scripts: { build: "tsc -p ." }, devDependencies: { typescript: "5.6.0" } },
+      { ".github/workflows/ci.yml": "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tsc -p .\n" });
+    const { findings } = await scan(repo, fixture);
+    const rows = findings.filter((finding) => finding.title.startsWith("Unlisted binary/binaries invoked from"));
+    expect(rows.map((row) => row.location).sort()).toEqual([".github/workflows/ci.yml", "package.json"]);
+    for (const row of rows) {
+      expect(row, row.location).toMatchObject({ confidence: "Review", severity: "Info" });
+      expect(row.evidence).toContain("provided by no installed dependency in package.json: tsc");
+    }
+  }, 240_000);
+
+  // 436-R1-1: knip's json reporter leaves `exports` or `types` out of a row when the client turned that type off. The
+  // client's own configuration is used, nothing says the report had the wrong shape, and the file its `ignore` names is
+  // not reported. Main ended the process on this input.
+  it.each([
+    { how: "rules: { types: off }", knip: { rules: { types: "off" }, ignore: ["src/ignored.ts"] }, lib: "export const used = 1;\nexport const unusedValue = 2;\nexport type UnusedType = 3;\n" },
+    { how: "exclude: [exports]", knip: { exclude: ["exports"], ignore: ["src/ignored.ts"] }, lib: "export const used = 1;\nexport type UnusedType = 3;\n" },
+  ])("uses the client's configuration when it turns a type off ($how)", async ({ knip, lib }) => {
+    const { fixture, repo } = project({}, {
+      "knip.json": JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"], ...knip }),
+      "src/index.ts": 'import "yaml";\nimport { used } from "./lib";\nexport const x = used;\n',
+      "src/lib.ts": lib,
+      "src/ignored.ts": "export const ignored = 1;\n",
+      "src/dead.ts": "export const dead = 1;\n",
+    });
+    const { findings, client } = await scan(repo, fixture);
+    expect(client).not.toContain("did not have the shape Harvey reads");
+    expect(findings.some((finding) => finding.id === "M5-98")).toBe(false);
+    expect(findings.find((finding) => finding.title === "Unused file: src/dead.ts")).toMatchObject({ confidence: "Confirmed" });
+    expect(findings.some((finding) => finding.title.includes("src/ignored.ts"))).toBe(false);
+    expect(findings.some((finding) => finding.title.includes("src/lib.ts"))).toBe(true);
+  }, 240_000);
+
+  // 436-S1-1: the report is the configuration's to size. Many binaries issues at one manifest read and parse it once; the
+  // count of opens of the manifest from the CLI (the stack names src/cli/quality-scan.ts) does not grow with the number of issues.
+  describe("a forged report with many binaries issues at one manifest", () => {
+    function opensOfManifest(issues: number): Promise<string[]> {
+      const made = project({ devDependencies: { vitest: "1.0.0", typescript: "5.6.0" } });
+      const log = join(made.fixture, "opens.log");
+      const preload = join(made.fixture, "count-opens.cjs");
+      writeFileSync(preload, `const fs = require("node:fs"); const { syncBuiltinESMExports } = require("node:module");
+const manifest = ${JSON.stringify(join(made.repo, "package.json"))}; const original = fs.openSync;
+fs.openSync = function (path, ...rest) { if (path === manifest) fs.appendFileSync(${JSON.stringify(log)}, (Error.stackTraceLimit = 30, new Error().stack).split("\\n").filter((line) => !/fs-walk|node:|\\n?Error/.test(line)).slice(0, 2).map((line) => line.trim().replace(/^at /, "").replace(/\\(.*[\\/]/, "(")).join(" < ") + "\\n"); return original.call(this, path, ...rest); };
+syncBuiltinESMExports();
+`);
+      write(made.repo, "vitest.config.mjs", `const issue = { file: "package.json", binaries: [{ name: "a" }] };
+process.stdout.write(JSON.stringify({ files: [], issues: Array.from({ length: ${issues} }, () => issue) }), () => process.exit(0));
+`);
+      const output = join(made.fixture, "findings.json");
+      return spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, made.repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env: UNSANDBOXED })
+        .then(() => {
+          // The forged report itself must have been used: a fallback to the real report would read other files.
+          expect((JSON.parse(readFileSync(output, "utf8")) as Finding[]).some((finding) => finding.id === "M5-98")).toBe(false);
+          return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((line) => /quality-scan\.ts:/.test(line)) : [];
+        });
+    }
+
+    it("opens the manifest as often for 3,000 issues as for one", async () => {
+      const one = await opensOfManifest(1);
+      const many = await opensOfManifest(3000);
+      expect(one.length).toBeGreaterThan(0);
+      expect(many.length, `with one issue:\n${one.join("\n")}\nwith 3,000:\n${many.join("\n")}`).toBe(one.length);
+    }, 240_000);
+  });
+
   // #2479: the pnpm shapes knip reports with no line are the YAML's when package.json holds no catalog; a mixed project
   // says where knip reported the entry and names no manager.
   describe("catalogs", () => {
@@ -3374,8 +3442,6 @@ describe("quality-scan CLI — M5 row wording and a report that cannot be read (
       { part: "files", report: "{ issues: [] }", names: "`files`" },
       { part: "issues", report: "{ files: [] }", names: "`issues`" },
       { part: "an issue's file", report: '{ files: [], issues: [{ exports: [], types: [] }] }', names: "`file`" },
-      { part: "an issue's exports", report: '{ files: [], issues: [{ file: "src/index.ts", types: [] }] }', names: "`exports`" },
-      { part: "an issue's types", report: '{ files: [], issues: [{ file: "src/index.ts", exports: [] }] }', names: "`types`" },
       { part: "an export's name", report: '{ files: [], issues: [{ file: "src/index.ts", exports: [{}], types: [] }] }', names: "`exports`" },
       { part: "a dependency list of the wrong kind", report: `{ files: [], issues: [${issue(', dependencies: "x"')}] }`, names: "`dependencies`" },
       { part: "a binary with no name", report: `{ files: [], issues: [${issue(", binaries: [null]")}] }`, names: "`binaries`" },
