@@ -2867,7 +2867,7 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     // One run, two manifests, each package.json judged by its own text and in either order: a verdict for `yaml` in one
     // file does not carry to the other, and a double-listed name beside an unused one yields both rows.
     it("judges each package.json by its own text, in either order, and keeps an unused devDependency beside a duplicated one", () => {
-      const issue = (file: string, names: string[]): KnipReport["issues"][number] => ({ file, exports: [], types: [], devDependencies: names.map((name) => ({ name })) });
+      const issue = (file: string, names: string[]): KnipReport["issues"][number] => ({ file, exports: [], types: [], devDependencies: names.map((name) => ({ name, line: 1 })) });
       const texts = held({
         "a/package.json": BOTH,
         "b/package.json": JSON.stringify({ name: "b", devDependencies: { yaml: "2.9.1", rimraf: "5.0.0" } }),
