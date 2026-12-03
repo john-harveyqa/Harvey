@@ -291,38 +291,49 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
   return m;
 }
 
-/** The shell a control run's runner starts the package script with: it ignores the script and starts a Node that does nothing. */
-const CONTROL_SHELL = "#!/bin/sh\nexec node -e 0\n";
+/**
+ * The shell a control run's runner starts the package script with: it ignores the script, prints `proof` (424-R2-1: the
+ * one-time sign that the runner used this shell and not the client's script) and starts a Node that does nothing.
+ */
+const controlShell = (proof: string): string => `#!/bin/sh\necho ${proof}\nexec node -e 0\n`;
 const CONTROL_RUNS = 2;
 
 /**
  * Control runs for a check that failed inside the sandbox: the same command in the same checkout and folder, with the
- * runner told to start the package script with CONTROL_SHELL, so the runner's own denials (its configuration, its
+ * runner told to start the package script with controlShell, so the runner's own denials (its configuration, its
  * lookups, starting a shell and Node) are drawn again and only the check's script differs. 424-S1-1: no file the client
  * committed is opened or changed (an earlier swap of the script in package.json wrote through a link the client
  * committed); the shell is a new file in Harvey's own clone root, created exclusively (an existing name or link is
  * refused) and removed afterwards. npm and pnpm read `script-shell` from the environment (MEASURED 2026-12-02 inside the
  * client profile: npm 11 and pnpm 11 ran the shell instead of the script); yarn and bun have no such setting, so a check
  * they run, like one that is not a package script, has no control run.
+ *
+ * 424-R2-1: a runner can still ignore `script-shell` and run the client's script: MEASURED by the round-2 review, pnpm
+ * 11.1.3 did with `shellEmulator: true` in the client's pnpm-workspace.yaml (and used the shell again with
+ * pnpm_config_shell_emulator=false, which sandboxedClientRun now sets). So each control prints a one-time proof from its
+ * shell, and a control whose output lacks it ran something else: there is then no control, and the cause is unknown.
+ * The proof is in no evidence: a control's output is read here and dropped.
  */
 async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<{ exitCode: number; observation: DenialObservation }[] | string> {
   if (!c.source.startsWith("package.json") || !/^(?:pnpm|npm) run \S+$/.test(c.command)) return "the check is not an npm or pnpm package script, so no control run of its runner exists to compare its denials with";
-  const shell = join(baselineRoot, `.harvey-control-shell-${randomUUID()}`);
-  try {
-    writeFileSync(shell, CONTROL_SHELL, { mode: 0o755, flag: "wx" });
-  } catch {
-    return "Harvey's control-run shell was not written into its clone";
-  }
-  try {
-    const controls: { exitCode: number; observation: DenialObservation }[] = [];
-    for (let i = 0; i < CONTROL_RUNS; i++) {
-      const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true, scriptShell: shell });
-      controls.push({ exitCode: control.exitCode, observation: control.denials ?? { unobserved: "the control run was not watched for what the sandbox denied it" } });
+  const controls: { exitCode: number; observation: DenialObservation }[] = [];
+  for (let i = 0; i < CONTROL_RUNS; i++) {
+    const proof = `harvey-control-${randomUUID()}`;
+    const shell = join(baselineRoot, `.harvey-control-shell-${randomUUID()}`);
+    try {
+      writeFileSync(shell, controlShell(proof), { mode: 0o755, flag: "wx" });
+    } catch {
+      return "Harvey's control-run shell was not written into its clone";
     }
-    return controls;
-  } finally {
-    rmSync(shell, { force: true });
+    try {
+      const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true, scriptShell: shell });
+      if (!control.outputTail.includes(proof)) return "the runner did not start the package script with Harvey's control shell (a setting of the project's, such as pnpm's shellEmulator, can override it), so the control run ran something else and nothing compares the check's denials with a no-op";
+      controls.push({ exitCode: control.exitCode, observation: control.denials ?? { unobserved: "the control run was not watched for what the sandbox denied it" } });
+    } finally {
+      rmSync(shell, { force: true });
+    }
   }
+  return controls;
 }
 
 // A freshly-cut worktree has no node_modules, so every discovered `pnpm run <script>` would fail

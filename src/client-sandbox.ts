@@ -335,7 +335,8 @@ interface ClientRunRequest {
   denialMessage?: string;
   /**
    * GitLab #2454 (424-S1-1): a file in `checkout` Harvey wrote, which npm and pnpm start the package script with
-   * instead of /bin/sh (`script-shell`), so a control run swaps no file of the client's. Only under the sandbox.
+   * instead of /bin/sh (`script-shell`), so a control run swaps no file of the client's. Only under the sandbox. Granted
+   * as npm_config_script_shell, pnpm_config_script_shell and pnpm_config_shell_emulator=false (424-R2-1).
    */
   scriptShell?: string;
 }
@@ -431,7 +432,8 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
     }));
     const corepack = toolchain.find((path) => path.endsWith(join("node", "corepack")));
     const command = seatbeltCommand(profilePath, file, args);
-    const shell: Record<string, string> = request.scriptShell === undefined ? {} : { npm_config_script_shell: request.scriptShell, pnpm_config_script_shell: request.scriptShell };
+    // 424-R2-1: pnpm's shell emulator ignores script-shell (a client's pnpm-workspace.yaml can turn it on), so it is off.
+    const shell: Record<string, string> = request.scriptShell === undefined ? {} : { npm_config_script_shell: request.scriptShell, pnpm_config_script_shell: request.scriptShell, pnpm_config_shell_emulator: "false" };
     return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}), ...shell }, sandboxed: true, cleanup };
   } catch (error) {
     cleanup();

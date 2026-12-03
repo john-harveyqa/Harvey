@@ -286,6 +286,8 @@ describe("fix-verify never scores an unexamined file resolved", () => {
       const row = report.results.find((r) => r.findingId === f.id);
       expect(row?.status, `${f.id} ${f.taxonomy}: ${row?.detail}`).toBe("unverifiable");
       expect(row?.detail, f.id).toMatch(reason);
+      // 424-S2-1: the reason reaches the client handoff, so it names no local path of the checkout.
+      expect(row?.detail, f.id).not.toContain(resolve(target));
       expect(out).not.toContain(`close  ticket of ${f.id}`);
     }
   };
@@ -296,11 +298,11 @@ describe("fix-verify never scores an unexamined file resolved", () => {
   it("an empty target is unverifiable for every row, with no close planned", async () => {
     const empty = planted("empty", {});
     mkdirSync(empty, { recursive: true });
-    await expectNothingClosed(empty, reproduced, /does not exist under/);
+    await expectNothingClosed(empty, reproduced, /does not exist in the checkout/);
   });
 
   it("a target rooted one directory too deep is unverifiable for every row, with no close planned", async () => {
-    await expectNothingClosed(join(unfixed, "src"), reproduced, /does not exist under/);
+    await expectNothingClosed(join(unfixed, "src"), reproduced, /does not exist in the checkout/);
   });
 
   it("an unfixed file that carries one very long data line (skipped as generated) is unverifiable, not resolved", async () => {
@@ -434,7 +436,7 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     const findings = detectSlopFindings(loadSources(original)).filter((f) => f.taxonomy === "M5 — Unused parameter");
     expect(findings.length).toBeGreaterThan(0);
     const wrongRoot = planted("slop-target", { "elsewhere/handler.ts": "export async function GET() {\n  return new Response('x');\n}\n" });
-    await expectNothingClosed(wrongRoot, findings, /does not exist under/);
+    await expectNothingClosed(wrongRoot, findings, /does not exist in the checkout/);
     // Control: where the file IS present and fixed, the same engine path still resolves it.
     const fixedTarget = planted("slop-fixed", { "src/handler.ts": "export async function GET() {\n  return new Response('x');\n}\n" });
     const { report } = await verify(fixedTarget, write("slop-fixed", findings));

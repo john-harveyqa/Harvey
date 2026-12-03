@@ -72,6 +72,15 @@ export function resolvesToDetector(taxonomy: string): boolean {
 
 // GitLab #1620 ruling (c) is not yet applied to the two Semgrep replays (GitLab #1953): they read one
 // file, so a clean verdict says so in the row the client reads instead of implying the tree was checked.
+// 424-S2-1: a re-run's reasons reach the client handoff, and targetDir is Harvey's clone in the operator's temporary folder,
+// so a reason names a file by its path in the checkout and the checkout as "the checkout", never by a local path.
+const shownFile = (file: string, targetDir: string): string => {
+  if (!isAbsolute(file)) return file;
+  const inside = relative(resolve(targetDir), resolve(file));
+  return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) ? inside : "(a path outside the checkout)";
+};
+const withoutCheckout = (text: string, targetDir: string): string => text.split(resolve(targetDir)).join("<checkout>");
+
 const fileScopedBound = (file: string): string =>
   `this replay reads only ${file}, so the same defect moved to another file would also read clean here (GitLab #1953)`;
 
@@ -83,7 +92,7 @@ async function rerunSemgrep(finding: Finding, ruleId: string, targetDir: string)
   const notRun = (reason: string): DetectorRun => ({ detectorId: finding.taxonomy, fired: false, output: "", notRun: reason });
   const file = fileOfLocation(finding.location);
   const abs = isAbsolute(file) ? file : join(targetDir, file);
-  if (!existsSync(abs)) return notRun(`semgrep rule ${ruleId} could not be re-run: ${file} does not exist under ${targetDir}`);
+  if (!existsSync(abs)) return notRun(`semgrep rule ${ruleId} could not be re-run: ${shownFile(file, targetDir)} does not exist in the checkout`);
 
   const { result, failure } = await runSemgrepOnFile(abs, targetDir);
   if (failure !== undefined) return notRun(`semgrep rule ${ruleId} could not be re-run: ${failure}`);
@@ -213,11 +222,11 @@ async function rerunRegistryPack(finding: Finding, targetDir: string, replay: Re
   }
   if ("unavailable" in replay) return notRun(replay.unavailable);
   const file = fileOfLocation(finding.location);
-  if (isAbsolute(file)) return notRun(`${file} is not a target-relative location`);
+  if (isAbsolute(file)) return notRun(`${shownFile(file, targetDir)} is not a target-relative location`);
   const after = join(targetDir, file);
   const before = join(replay.baselineDir, file);
-  if (!existsSync(after)) return notRun(`${file} does not exist under ${targetDir}`);
-  if (!existsSync(before)) return notRun(`${file} does not exist in the pre-fix baseline ${replay.baselineDir}`);
+  if (!existsSync(after)) return notRun(`${file} does not exist in the checkout`);
+  if (!existsSync(before)) return notRun(`${file} does not exist in the pre-fix baseline`);
 
   let execution: { files: readonly string[]; cleanup: () => void };
   try {
@@ -344,7 +353,7 @@ function syntaxProblem(file: string, text: string, abs: string): SyntaxVerdict {
 // client-legible reason the file was not examined, or undefined when it was.
 function notExaminedReason(file: string, targetDir: string, examined: ReadonlySet<string>, unexamined: ReadonlyMap<string, string>, scope: string, verdicts?: Map<string, SyntaxVerdict>): string | undefined {
   const abs = isAbsolute(file) ? file : join(targetDir, file);
-  if (!existsSync(abs)) return `${file} does not exist under ${targetDir}, so no detector could have examined it`;
+  if (!existsSync(abs)) return `${shownFile(file, targetDir)} does not exist in the checkout, so no detector could have examined it`;
   const swallowed = unexamined.get(file);
   if (swallowed !== undefined) return `${file} was not examined: ${swallowed}`;
   if (examined.has(file)) {
@@ -359,13 +368,13 @@ function notExaminedReason(file: string, targetDir: string, examined: ReadonlySe
       ? `${file} could not be confirmed to parse (${problem.unconfirmed}), so ${scope}'s silence is not evidence of a fix; an unconfirmed file is not a fixed file`
       : `${file} no longer parses (${problem.invalid}), so ${scope} read a partial or empty file and its silence is not evidence of a fix; an unparseable file is not a fixed file`;
   }
-  let why = `${file} is outside the files ${scope} examines under ${targetDir}`;
+  let why = `${shownFile(file, targetDir)} is outside the files ${scope} examines in the checkout`;
   try {
     const text = readFileSync(abs, "utf8");
     if (isGeneratedSource(file, text)) why = `${file} was skipped as generated or minified source (a file that is mostly very long lines or named .min.js is not examined by ${scope})`;
     else if (NON_PRODUCT.test(file)) why = `${file} is a test, story or fixture file, which ${scope} does not examine`;
   } catch {
-    why = `${file} could not be read under ${targetDir}`;
+    why = `${shownFile(file, targetDir)} could not be read in the checkout`;
   }
   return `${why}; an unexamined file is not a fixed file`;
 }
@@ -403,9 +412,9 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
       const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding], m1);
       if (moved.length > 0) return unverifiable(movedReason(finding, file, `producer ${owner.producer.id}`, moved, m1));
-      return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over ${targetDir})` };
+      return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over the checkout)` };
     } catch (error) {
-      return unverifiable(`${finding.taxonomy} cannot be scored fixed: producer ${owner.producer.id} could not be re-run over ${targetDir}: ${error instanceof Error ? error.message : String(error)}`);
+      return unverifiable(`${finding.taxonomy} cannot be scored fixed: producer ${owner.producer.id} could not be re-run over the checkout: ${withoutCheckout(error instanceof Error ? error.message : String(error), targetDir)}`);
     } finally {
       if (options.replay === undefined) replay.dispose();
     }

@@ -21,6 +21,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
+import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
 import { detectorBefore, rerunDetector, type RegistryReplay } from "./detector-rerun.js";
 import { executeFixDiff, type FixExecution } from "./execute.js";
 import { fileOfLocation } from "./produce-plan.js";
@@ -312,7 +313,8 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
     evidence: { ...evidence, green },
     green,
     rejected: !green,
-    rejectReason,
+    // 424-S2-1: the reason reaches the client handoff (fix-handoff.json), so it goes through the shared redaction.
+    ...(rejectReason === undefined ? {} : { rejectReason: redactSecrets(rejectReason, environmentCredentialValues(process.env)) }),
     // Zeroes here mean the baseline was never REACHED (a rails-blocked or non-applying diff), which
     // is a different fact from "it ran and cost nothing".
     baseline: {

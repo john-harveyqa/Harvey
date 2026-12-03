@@ -168,6 +168,19 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     expect(calls.some((x) => x.file === "gh")).toBe(false); // no PR command issued at all
   });
 
+  // 424-S2-1: the reject reason reaches the client handoff, so it names no local path and goes through the shared
+  // redaction: here a credential-shaped baseline name the operator mistyped, which the abort reason quotes.
+  it("a reject reason names no checkout path and shows no credential-shaped text", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus(clientRepo(src, "ok"));
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    const ingest = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: credential, allowlist: ["app/**"], runner: NPM });
+    expect(ingest.rejected).toBe(true);
+    expect(ingest.rejectReason).toContain("not found in the target checkout");
+    expect(ingest.rejectReason).not.toContain(credential);
+    expect(ingest.rejectReason).not.toContain(c.dir);
+  });
+
   it("a diff touching a denylisted path is rails-blocked, the detector is never re-run, and the result is rejected", async () => {
     const src = readCalibration(M5_FILE);
     const c = corpus({ [M5_FILE]: src, ".env": "SECRET=1\n" });
@@ -256,6 +269,20 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
       expect(check.outputTail).toContain("client suite was already failing");
       expect(check.outputTail).toContain("the client's code already failed it, so it is not held against the fix");
       expect(sandboxed.green).toBe(true);
+      // 424-R2-1: the same red suite under pnpm, with the client's pnpm-workspace.yaml turning on pnpm's shell emulator,
+      // which runs the client's script instead of the control shell unless Harvey turns it off for the controls. Then
+      // the controls ran Harvey's shell (its proof arrived), so the cause is a comparison, not "no control". This fixture
+      // has no installed dependencies, so pnpm's first run (the check) also runs its own install, which the controls
+      // after it skip; that difference is held strict (GitLab #2489), so the verdict itself is not asserted here.
+      const p = corpus({ ...clientRepo(src, "red"), "pnpm-workspace.yaml": "shellEmulator: true\n" });
+      const viaPnpm = await ingestFixDiff({ finding, diff: capturePatch(p, M5_FILE, dropParam(src)), targetDir: p.dir, baselineCommit: p.commit, allowlist: ["app/**"], runner: "pnpm" });
+      const pnpmCheck = viaPnpm.evidence.clientChecks[0]!;
+      expect(pnpmCheck.command).toBe("pnpm run test");
+      expect(pnpmCheck.outputTail).toContain("client suite was already failing");
+      expect(pnpmCheck.sandboxCause, pnpmCheck.outputTail).toBeDefined();
+      expect(pnpmCheck.sandboxCause?.cause === "unknown" ? pnpmCheck.sandboxCause.reason : "").not.toContain("did not start the package script with Harvey's control shell");
+      expect(pnpmCheck.sandboxCause).not.toHaveProperty("runnerFailed");
+      expect(JSON.stringify(viaPnpm)).not.toMatch(/harvey-control-[0-9a-f]/);
       vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
     }
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});

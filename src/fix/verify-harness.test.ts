@@ -278,13 +278,15 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
    * A runner that answers as the sandbox did: a control (started with a script shell) passes with `control`, the check
    * fails with `check`. Each call records the bytes of `watched` at that moment, the file a manifest link leads to.
    */
-  function sandboxRunner(root: string, check: CommandRun["denials"], control: { exitCode: number; denials?: CommandRun["denials"] } = { exitCode: 0, denials: { denials: noise(1) } }, watched = join(root, "package.json")) {
+  function sandboxRunner(root: string, check: CommandRun["denials"], control: { exitCode: number; denials?: CommandRun["denials"]; ignoresShell?: true } = { exitCode: 0, denials: { denials: noise(1) } }, watched = join(root, "package.json")) {
     const calls: Call[] = [];
     const run = async (command: string, cwd: string, _runCopy: string, options?: { observeDenials?: boolean; scriptShell?: string }): Promise<CommandRun> => {
       const isControl = options?.scriptShell !== undefined;
       calls.push({ control: isControl, observeDenials: options?.observeDenials, manifest: readFileSync(watched, "utf8"), ...(isControl ? { shell: readFileSync(options.scriptShell!, "utf8") } : {}) });
+      // A runner that used the control shell printed its proof; one that ignores it (424-R2-1) ran the client script.
+      const proof = isControl && control.ignoresShell !== true ? /^echo (\S+)$/m.exec(readFileSync(options.scriptShell!, "utf8"))?.[1] ?? "" : "suite output";
       return isControl
-        ? { command, cwd, exitCode: control.exitCode, durationMs: 1, outputTail: "", sandboxed: true, ...(control.denials ? { denials: control.denials } : {}) }
+        ? { command, cwd, exitCode: control.exitCode, durationMs: 1, outputTail: `> verify\n${proof}\n`, sandboxed: true, ...(control.denials ? { denials: control.denials } : {}) }
         : { command, cwd, exitCode: 1, durationMs: 1, outputTail: "suite failed", sandboxed: true, ...(check ? { denials: check } : {}) };
     };
     return { calls, run };
@@ -301,13 +303,16 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
     const root = scratch({ "package.json": MANIFEST });
     const { calls, run } = sandboxRunner(root, { denials: noise(100) });
     const baseline = await runBaseline(packageCheck, root, run);
-    const control = { control: true, observeDenials: true, manifest: MANIFEST, shell: "#!/bin/sh\nexec node -e 0\n" };
+    const control = { control: true, observeDenials: true, manifest: MANIFEST, shell: expect.stringMatching(/^#!\/bin\/sh\necho harvey-control-[0-9a-f-]{36}\nexec node -e 0\n$/) };
     expect(calls).toEqual([{ control: false, observeDenials: true, manifest: MANIFEST }, control, control]);
+    // Each control has its own one-time proof.
+    expect(calls[1]!.shell).not.toBe(calls[2]!.shell);
     expect(harveyFiles(root)).toEqual([]);
     const ev = await evidence(packageCheck, baseline);
     expect(ev.clientChecks[0]).toMatchObject({ skipped: "pre-existing-failure-on-baseline", sandboxCause: { cause: "client-code" } });
     expect(ev.clientChecks[0]!.outputTail).toContain("the client's code already failed it, so it is not held against the fix");
     expect(ev.clientChecks[0]).not.toHaveProperty("denials");
+    expect(JSON.stringify(ev)).not.toMatch(/harvey-control-[0-9a-f]/);
     expect(ev.green).toBe(true);
   });
 
@@ -376,6 +381,23 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
     ev = await evidence(packageCheck, await runBaseline(packageCheck, unwatched, sandboxRunner(unwatched, undefined).run));
     expect(ev.clientChecks[0]!.outputTail).toContain("(the run was not watched for what the sandbox denied it)");
     expect(ev.green).toBe(false);
+  });
+
+  // 424-R2-1: MEASURED by the round-2 review, pnpm 11.1.3 with `shellEmulator: true` ran the client's script instead of the
+  // control shell, so the "control" was the check again: red controls read as "even a no-op failed", and passing ones
+  // could have read as the client's own failure. A control without its shell's proof is no control.
+  it("keeps the strict outcome when a control's output lacks its shell's proof, whether the control failed or passed", async () => {
+    for (const exitCode of [1, 0]) {
+      const root = scratch({ "package.json": MANIFEST });
+      const { calls, run } = sandboxRunner(root, { denials: noise(100) }, { exitCode, denials: { denials: noise(1) }, ignoresShell: true });
+      const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+      const check = ev.clientChecks[0]!;
+      expect(check, String(exitCode)).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown", reason: expect.stringContaining("the runner did not start the package script with Harvey's control shell") } });
+      expect(check.outputTail).not.toContain("also failed inside the sandbox");
+      expect(check.outputTail).not.toMatch(/harvey-control-[0-9a-f]/);
+      expect(calls.filter((call) => call.control)).toHaveLength(1);
+      expect(ev.green).toBe(false);
+    }
   });
 
   it("holds back a failure whose runner also fails inside the sandbox with a no-op script", async () => {
