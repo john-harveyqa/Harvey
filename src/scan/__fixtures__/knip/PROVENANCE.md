@@ -100,3 +100,12 @@ with the other section in `package.json`, which knip resolves by two separate fa
   `stale-lib` at `pnpm-workspace.yaml`, with no `line`, and it is package.json's entry.
 
 Nothing elided.
+
+## `knip-5.88.1-dev-dependency-also-dependency.json`, `-unlisted-binary-declared-not-installed.json` (#2480, #2463)
+
+CAPTURED 2026-12-03, knip 5.88.1, `knip --reporter json --no-exit-code` (re-indented by `jq`), one tiny project each, no `node_modules`, no knip configuration:
+
+- dev-dependency-also-dependency: `package.json` lists `yaml` under both `dependencies` and `devDependencies`, and `index.js` (the `main` entry) does `require("yaml")`. knip reports `yaml` under `devDependencies` although code imports it (`DependencyDeputy.settleDependencyIssues` reports a devDependency that is also a dependency whether or not it is used).
+- unlisted-binary-declared-not-installed: `package.json` has script `build` = `tsc -p .` and `typescript` in `devDependencies`, which is not installed. knip reports `tsc` under `binaries`, because it learns a package's programs from the installed package (`manifest/index.js`).
+
+Nothing elided.

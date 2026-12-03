@@ -2242,7 +2242,7 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     const watch = watchedKnip(fixture, sibling, JSON.stringify({ files: ["src/zq-never-there.ts"], issues: [] }));
     const { findings, report } = await scan(repo, fixture, watch.preload);
     expect(findings.some((finding) => finding.title === "Unused file: src/zq-never-there.ts")).toBe(false);
-    const sentence = "1 result(s) in the dead-code engine's report named no file in the project, or needed more checking against the project's files than Harvey does for one report, so they were not used; the project's configuration code runs inside the engine and can write that report";
+    const sentence = "1 result(s) in the dead-code engine's report named no file in the project, so they were not used; the project's configuration code runs inside the engine and can write that report";
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(sentence);
     expect(report).toContain(sentence);
   }, 180_000);
@@ -3265,11 +3265,262 @@ describe("quality-scan CLI — the catalog's package manager (#2438)", () => {
 
   it("names pnpm for the named pnpm catalog entry and no manager for the package.json default entry of the same name", async () => {
     expect(await catalogRows("packages: []\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n"))
-      .toEqual(["Unused catalog entry declared in pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
+      .toEqual(["Unused catalog entry reported at pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
   }, 240_000);
 
   it("names no manager, and does not hang, when the cited pnpm-workspace.yaml is over the size the scan reads", async () => {
     expect(await catalogRows(`packages: []\n# ${"x".repeat(3 * 1024 * 1024)}\n`))
-      .toEqual(["Unused catalog entry declared in pnpm-workspace.yaml"]);
+      .toEqual(["Unused catalog entry reported at pnpm-workspace.yaml"]);
   }, 240_000);
+});
+
+// GitLab #2463, #2473, #2478, #2479, #2480, #2490: the M5 rows and refusals a client reads, through real knip and the real
+// CLI, followed to the findings file and the rendered report.
+describe("quality-scan CLI — M5 row wording and a report that cannot be read (#2463, #2473, #2479, #2480, #2490)", () => {
+  /** One scan of a fixture folder; `env` UNSANDBOXED for a forged report, whose configuration the host would not otherwise run. */
+  async function scan(repo: string, fixture: string, env?: NodeJS.ProcessEnv): Promise<{ findings: Finding[]; text: string; client: string; html: string; sarif: string }> {
+    const output = join(fixture, `findings-${Math.random().toString(36).slice(2)}.json`);
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, ...(env ? { env } : {}) });
+    const text = readFileSync(output, "utf8");
+    const findings = JSON.parse(text) as Finding[];
+    // The findings file, the report document and the SARIF a client can be given.
+    const [html, sarif] = [rendered(findings), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+    return { findings, text, client: `${text}\n${html}\n${sarif}`, html, sarif };
+  }
+  function project(packageJson: Record<string, unknown>, files: Record<string, string> = {}): { fixture: string; repo: string } {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-m5-rows-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "m5-rows", private: true, version: "1.0.0", ...packageJson }));
+    write(repo, "knip.json", JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"] }));
+    write(repo, "src/index.ts", 'import "yaml";\nexport const x = 1;\n');
+    for (const [name, text] of Object.entries(files)) write(repo, name, text);
+    return { fixture, repo };
+  }
+
+  // #2480: real knip reports `yaml` under devDependencies because it is also a dependency, though the entry file imports it.
+  it("says a package listed in both dependencies and devDependencies is listed twice, not that it is never imported", async () => {
+    const { fixture, repo } = project({ dependencies: { yaml: "2.9.1" }, devDependencies: { yaml: "2.9.1", rimraf: "5.0.0" } });
+    const { findings, client } = await scan(repo, fixture);
+    expect(findings.map((finding) => finding.title).filter((title) => /dependenc/i.test(title)).sort()).toEqual([
+      "Package(s) listed in both dependencies and devDependencies in package.json",
+      "Unused devDependencies declared in package.json",
+    ]);
+    const twice = findings.find((finding) => finding.title.startsWith("Package(s) listed in both"))!;
+    expect(twice.evidence).toContain("listed in both dependencies and devDependencies of package.json: yaml");
+    expect(findings.find((finding) => finding.title === "Unused devDependencies declared in package.json")?.evidence).toContain("never imported: rimraf");
+    expect(client).toContain(twice.evidence);
+    expect(client).not.toMatch(/never imported: (rimraf, yaml|yaml)/);
+  }, 240_000);
+
+  // #2463: `typescript` is declared and not installed, so real knip reports `tsc` as a program no dependency provides.
+  it("makes an unlisted binary a review row naming the missing install when a declared dependency is not installed, and keeps it Confirmed when all are installed", async () => {
+    const declared = { scripts: { build: "tsc -p ." }, devDependencies: { typescript: "5.6.0" } };
+    const bare = project(declared);
+    const missing = await scan(bare.repo, bare.fixture);
+    const row = missing.findings.find((finding) => finding.title === "Unlisted binary/binaries invoked from package.json")!;
+    expect(row).toMatchObject({ confidence: "Review", severity: "Info" });
+    expect(row.evidence).toContain("provided by no installed dependency in package.json: tsc");
+    expect(row.fix).toContain("Install the target's dependencies and re-run");
+    expect(missing.client).toContain(row.evidence);
+    expect(missing.client).not.toContain("provided by no dependency in package.json: tsc");
+
+    const installed = project({ scripts: { build: "tsc -p . && nodemon" }, devDependencies: { typescript: "5.6.0" } },
+      { "node_modules/typescript/package.json": JSON.stringify({ name: "typescript", version: "5.6.0", bin: { tsc: "bin/tsc" } }) });
+    const full = await scan(installed.repo, installed.fixture);
+    const kept = full.findings.find((finding) => finding.title === "Unlisted binary/binaries invoked from package.json")!;
+    expect(kept).toMatchObject({ confidence: "Confirmed", severity: "Low" });
+    expect(kept.evidence).toContain("provided by no dependency in package.json: nodemon.");
+    expect(kept.evidence).not.toContain("tsc");
+  }, 240_000);
+
+  // 436-R1-2: knip cites a binary at the file that runs it, here a workflow, so the install state is the owning
+  // package.json's, as for a binary cited at package.json itself.
+  it("makes a binary run from a workflow a review row naming the missing install, like the package.json-cited row", async () => {
+    const { fixture, repo } = project({ scripts: { build: "tsc -p ." }, devDependencies: { typescript: "5.6.0" } },
+      { ".github/workflows/ci.yml": "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tsc -p .\n" });
+    const { findings } = await scan(repo, fixture);
+    const rows = findings.filter((finding) => finding.title.startsWith("Unlisted binary/binaries invoked from"));
+    expect(rows.map((row) => row.location).sort()).toEqual([".github/workflows/ci.yml", "package.json"]);
+    for (const row of rows) {
+      expect(row, row.location).toMatchObject({ confidence: "Review", severity: "Info" });
+      expect(row.evidence).toContain("provided by no installed dependency in package.json: tsc");
+    }
+  }, 240_000);
+
+  // 436-R2-1: knip judges a binary against the workspace that owns the cited file and then its ancestor workspaces. A
+  // package.json in a folder that is not a workspace decides nothing, in either direction.
+  describe("which workspace's install state decides a binary row (436-R2-1)", () => {
+    const BUILD = 'import { $ } from "bun";\nawait $`tsc -p .`;\n';
+    const SCRIPTS = { entry: ["src/index.ts", "scripts/build.mjs"], project: ["src/**/*.ts", "scripts/**/*.mjs"] };
+    const binaryRows = (findings: Finding[]) => findings.filter((finding) => finding.title.startsWith("Unlisted binary/binaries invoked from"))
+      .map((row) => `${row.location} ${row.confidence}/${row.severity}`).sort();
+
+    it("demotes a binary cited under a folder whose package.json is not a workspace when the root declares an uninstalled package", async () => {
+      const { fixture, repo } = project({ devDependencies: { typescript: "5.6.0" } },
+        { "knip.json": JSON.stringify(SCRIPTS), "scripts/package.json": JSON.stringify({ type: "module" }), "scripts/build.mjs": BUILD });
+      expect(binaryRows((await scan(repo, fixture)).findings)).toEqual(["scripts/build.mjs Review/Info"]);
+    }, 240_000);
+
+    it("demotes a workspace member's binary when the root workspace declares an uninstalled package", async () => {
+      const { fixture, repo } = project({ workspaces: ["packages/*"], devDependencies: { typescript: "5.6.0" } }, {
+        "knip.json": JSON.stringify({ workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "packages/*": { entry: ["src/index.ts"], project: ["src/**/*.ts"] } } }),
+        "packages/utils/package.json": JSON.stringify({ name: "@x/utils", version: "1.0.0", private: true, scripts: { build: "tsc -p ." } }),
+        "packages/utils/src/index.ts": "export const y = 1;\n",
+      });
+      expect(binaryRows((await scan(repo, fixture)).findings)).toEqual(["packages/utils/package.json Review/Info"]);
+    }, 240_000);
+
+    // 436-R3-1: an executable knip.ts may add workspaces, so the set is unknown; the run folder is still a workspace and an
+    // ancestor of every file, so its uninstalled dependency demotes the row.
+    it("judges a run with an executable configuration on the run folder alone", async () => {
+      const { fixture, repo } = project({ scripts: { build: "tsc -p ." }, devDependencies: { typescript: "5.6.0" } },
+        { "knip.ts": 'export default { entry: ["src/index.ts"], project: ["src/**/*.ts"] };\n' });
+      rmSync(join(repo, "knip.json"));
+      const { findings } = await scan(repo, fixture, UNSANDBOXED);
+      expect(binaryRows(findings)).toEqual(["package.json Review/Info"]);
+      expect(findings.find((finding) => finding.title.startsWith("Unlisted binary/binaries"))?.evidence).toContain("provided by no installed dependency in package.json: tsc");
+    }, 240_000);
+
+    it("keeps a binary Confirmed, as main prints it, when only a non-workspace package.json declares an uninstalled package", async () => {
+      const { fixture, repo } = project({}, {
+        "knip.json": JSON.stringify(SCRIPTS), "scripts/package.json": JSON.stringify({ type: "module", dependencies: { zx: "8.0.0" } }), "scripts/build.mjs": BUILD,
+      });
+      expect(binaryRows((await scan(repo, fixture)).findings)).toEqual(["scripts/build.mjs Confirmed/Low"]);
+    }, 240_000);
+  });
+
+  // 436-R1-1: knip's json reporter leaves `exports` or `types` out of a row when the client turned that type off. The
+  // client's own configuration is used, nothing says the report had the wrong shape, and the file its `ignore` names is
+  // not reported. Main ended the process on this input.
+  it.each([
+    { how: "rules: { types: off }", knip: { rules: { types: "off" }, ignore: ["src/ignored.ts"] }, lib: "export const used = 1;\nexport const unusedValue = 2;\nexport type UnusedType = 3;\n" },
+    { how: "exclude: [exports]", knip: { exclude: ["exports"], ignore: ["src/ignored.ts"] }, lib: "export const used = 1;\nexport type UnusedType = 3;\n" },
+  ])("uses the client's configuration when it turns a type off ($how)", async ({ knip, lib }) => {
+    const { fixture, repo } = project({}, {
+      "knip.json": JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"], ...knip }),
+      "src/index.ts": 'import "yaml";\nimport { used } from "./lib";\nexport const x = used;\n',
+      "src/lib.ts": lib,
+      "src/ignored.ts": "export const ignored = 1;\n",
+      "src/dead.ts": "export const dead = 1;\n",
+    });
+    const { findings, client } = await scan(repo, fixture);
+    expect(client).not.toContain("did not have the shape Harvey reads");
+    expect(findings.some((finding) => finding.id === "M5-98")).toBe(false);
+    expect(findings.find((finding) => finding.title === "Unused file: src/dead.ts")).toMatchObject({ confidence: "Confirmed" });
+    expect(findings.some((finding) => finding.title.includes("src/ignored.ts"))).toBe(false);
+    expect(findings.some((finding) => finding.title.includes("src/lib.ts"))).toBe(true);
+  }, 240_000);
+
+  // 436-S1-1: the report is the configuration's to size. Many binaries issues at one manifest read and parse it once; the
+  // count of opens of the manifest from the CLI (the stack names src/cli/quality-scan.ts) does not grow with the number of issues.
+  describe("a forged report with many binaries issues at one manifest", () => {
+    function opensOfManifest(issues: number, spellings = 1): Promise<string[]> {
+      const made = project({ devDependencies: { vitest: "1.0.0", typescript: "5.6.0" } });
+      const log = join(made.fixture, "opens.log");
+      const preload = join(made.fixture, "count-opens.cjs");
+      writeFileSync(preload, `const fs = require("node:fs"); const { syncBuiltinESMExports } = require("node:module");
+const manifest = ${JSON.stringify(join(made.repo, "package.json"))}; const original = fs.openSync;
+fs.openSync = function (path, ...rest) { if (path === manifest) fs.appendFileSync(${JSON.stringify(log)}, (Error.stackTraceLimit = 30, new Error().stack).split("\\n").filter((line) => !/fs-walk|node:|\\n?Error/.test(line)).slice(0, 2).map((line) => line.trim().replace(/^at /, "").replace(/\\(.*[\\/]/, "(")).join(" < ") + "\\n"); return original.call(this, path, ...rest); };
+syncBuiltinESMExports();
+`);
+      for (let i = 0; spellings > 1 && i < spellings; i += 1) symlinkSync("src", join(made.repo, `l${i}`), "dir");
+      write(made.repo, "vitest.config.mjs", `const spellings = ${spellings}; const issues = Array.from({ length: ${issues} }, (_, i) => ({ file: spellings > 1 ? "l" + (i % spellings) + "/index.ts" : "package.json", binaries: [{ name: "a" }] }));
+process.stdout.write(JSON.stringify({ files: [], issues }), () => process.exit(0));
+`);
+      const output = join(made.fixture, "findings.json");
+      return spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, made.repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env: UNSANDBOXED })
+        .then(() => {
+          // The forged report itself must have been used: a fallback to the real report would read other files.
+          expect((JSON.parse(readFileSync(output, "utf8")) as Finding[]).some((finding) => finding.id === "M5-98")).toBe(false);
+          return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((line) => /quality-scan\.ts:/.test(line)) : [];
+        });
+    }
+
+    it("opens the manifest as often for 3,000 issues as for one", async () => {
+      const one = await opensOfManifest(1);
+      const many = await opensOfManifest(3000);
+      expect(one.length).toBeGreaterThan(0);
+      expect(many.length, `with one issue:\n${one.join("\n")}\nwith 3,000:\n${many.join("\n")}`).toBe(one.length);
+    }, 240_000);
+
+    // 436-S1-1: links inside the target (l0..l9 -> src) give the files that cite the one manifest's workspace ten spellings; it is read once, not once per spelling. (A link to the folder itself makes the project's own walkers loop.)
+    // (The unit row `parses one manifest once when links give its folder many spellings` is the one that fails on a per-spelling parse.)
+    it("opens the manifest no more often under ten link spellings than under one", async () => {
+      const one = await opensOfManifest(1);
+      const spelt = await opensOfManifest(3000, 10);
+      expect(spelt.length, `with one issue:\n${one.join("\n")}\nunder ten spellings:\n${spelt.join("\n")}`).toBeLessThanOrEqual(one.length);
+    }, 240_000);
+  });
+
+  // #2479: the pnpm shapes knip reports with no line are the YAML's when package.json holds no catalog; a mixed project
+  // says where knip reported the entry and names no manager.
+  describe("catalogs", () => {
+    const REFERENCING = { dependencies: { "left-pad": "catalog:" } };
+    async function catalogTitles(packageJson: Record<string, unknown>, yaml: string): Promise<string[]> {
+      const { fixture, repo } = project(packageJson, { "pnpm-workspace.yaml": yaml });
+      const { findings } = await scan(repo, fixture);
+      return findings.filter((finding) => finding.title.includes("catalog")).map((finding) => finding.title).sort();
+    }
+    it.each([
+      { shape: "blank-line", yaml: "packages: []\ncatalog:\n  left-pad: 1.3.0\n\n  stale-lib: 1.0.0\n", title: "Unused pnpm catalog entry declared in pnpm-workspace.yaml" },
+      { shape: "four-space", yaml: "packages: []\ncatalog:\n    left-pad: 1.3.0\n    stale-lib: 1.0.0\n", title: "Unused pnpm catalog entry declared in pnpm-workspace.yaml" },
+      { shape: "flow-style", yaml: 'packages: []\ncatalog: {left-pad: 1.3.0, "stale-lib": 1.0.0}\n', title: "Unused pnpm catalog entry declared in pnpm-workspace.yaml" },
+    ])("names pnpm for a $shape pnpm catalog when package.json holds no catalog", async ({ yaml, title }) => {
+      expect(await catalogTitles(REFERENCING, yaml)).toEqual([title]);
+    }, 240_000);
+
+    it("names no manager and no file that declares it for a mixed project, in either arrangement", async () => {
+      expect(await catalogTitles({ ...REFERENCING, catalogs: { legacy: { "old-lib": "1.0.0" } } }, "packages: []\ncatalog:\n  left-pad: 1.3.0\n"))
+        .toEqual(["Unused catalog entry reported at pnpm-workspace.yaml"]);
+      expect(await catalogTitles({ ...REFERENCING, workspaces: { packages: [], catalog: { "stale-lib": "1.0.0" } } }, "packages: []\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n"))
+        .toEqual(["Unused catalog entry reported at pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
+    }, 240_000);
+  });
+
+  // #2473, #2490: a configuration writes knip's report itself (GitLab #2371).
+  describe("a report the project's configuration wrote", () => {
+    const HOME = homedir();
+    function forged(report: string): { fixture: string; repo: string } {
+      const made = project({ devDependencies: { vitest: "1.0.0" } });
+      write(made.repo, "vitest.config.mjs", `process.stdout.write(JSON.stringify(${report}));\nprocess.exit(0);\n`);
+      return made;
+    }
+    const issue = (extra: string): string => `{ file: "src/index.ts", exports: [], types: []${extra} }`;
+
+    // One row per part knipToFindings reads. Each ended the process with a stack trace naming Harvey's install folder.
+    it.each([
+      { part: "files", report: "{ issues: [] }", names: "`files`" },
+      { part: "issues", report: "{ files: [] }", names: "`issues`" },
+      { part: "an issue's file", report: '{ files: [], issues: [{ exports: [], types: [] }] }', names: "`file`" },
+      { part: "an export's name", report: '{ files: [], issues: [{ file: "src/index.ts", exports: [{}], types: [] }] }', names: "`exports`" },
+      { part: "a dependency list of the wrong kind", report: `{ files: [], issues: [${issue(', dependencies: "x"')}] }`, names: "`dependencies`" },
+      { part: "a binary with no name", report: `{ files: [], issues: [${issue(", binaries: [null]")}] }`, names: "`binaries`" },
+      { part: "an enum member map of the wrong kind", report: `{ files: [], issues: [${issue(", enumMembers: []")}] }`, names: "`enumMembers`" },
+    ])("gives a refusal, not a stack trace, for a report with $part missing or wrong, on the M5-00 row and the rendered report", async ({ report, names }) => {
+      const { fixture, repo } = forged(report);
+      const { findings, client, html, sarif } = await scan(repo, fixture, UNSANDBOXED);
+      // The plugin run fails, so the scope is retried with Harvey's own static configuration and the reason is the M5-98 row's.
+      const gap = findings.find((finding) => finding.evidence.includes("did not have the shape Harvey reads"));
+      expect(gap?.id).toBe("M5-98");
+      expect(gap?.evidence).toContain(names);
+      for (const document of [html, sarif]) expect(document).toContain("did not have the shape Harvey reads");
+      for (const leaked of [REPO_ROOT, HOME, "TypeError", "node:internal", "knipToFindings", "    at "]) expect(client, leaked).not.toContain(leaked);
+    }, 240_000);
+
+    it("says apart the results named no file in the project and those outside it or on the audit machine, and quotes no path", async () => {
+      const machinePath = join("src", process.execPath);
+      const { fixture, repo } = forged(`{ files: ["src/ghost.ts", ${JSON.stringify(machinePath)}], issues: [${issue("")}, { file: ${JSON.stringify(machinePath)}, exports: [], types: [] }] }`);
+      const { findings, client, html, sarif } = await scan(repo, fixture, UNSANDBOXED);
+      const gap = findings.find((finding) => finding.id === "M5-00")!;
+      expect(gap.evidence).toContain("1 result(s) in the dead-code engine's report named no file in the project");
+      expect(gap.evidence).toContain("2 result(s) named a path outside the project or a place on the machine that ran the audit (the path is not quoted)");
+      // The findings file, the report document and the SARIF each carry both clauses.
+      for (const document of [html, sarif]) {
+        expect(document).toContain("1 result(s) in the dead-code engine's report named no file in the project");
+        expect(document).toContain("2 result(s) named a path outside the project or a place on the machine that ran the audit");
+      }
+      for (const leaked of [process.execPath, HOME, "ghost.ts"]) expect(client, leaked).not.toContain(leaked);
+    }, 240_000);
+  });
 });

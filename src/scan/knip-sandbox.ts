@@ -517,8 +517,16 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
   text: (relPath: string) => string | undefined,
   redact: (name: string) => string,
   machine: (name: string) => MachineValue | undefined = () => undefined,
-): { report: R; dropped: number } {
-  const placed = (path: string): boolean => !isAbsolute(path) && machine(path) !== "path" && exists(path);
+): { report: R; dropped: number; droppedBy: DroppedKnipResults } {
+  // GitLab #2490: why a result was dropped is told apart, because the client's next step differs. A path that is absolute
+  // or spells the audit machine is outside the project; any other path that is no file there names no file in it.
+  const droppedBy: DroppedKnipResults = { outsideProject: 0, namingNoFile: 0, overSearchLimit: 0 };
+  const placed = (path: string): boolean => {
+    if (isAbsolute(path) || machine(path) === "path") droppedBy.outsideProject += 1;
+    else if (!exists(path)) droppedBy.namingNoFile += 1;
+    else return true;
+    return false;
+  };
   const files = report.files.filter(placed);
   const issues = report.issues.filter((issue) => placed(issue.file));
   let searched = 0;
@@ -544,11 +552,65 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
     try {
       return [Object.fromEntries(Object.entries(issue).map(([key, value]) => [key, key === "file" ? value : walk(value, held)]))];
     } catch (err) {
-      if (err instanceof SearchLimit) return [];
+      if (err instanceof SearchLimit) {
+        droppedBy.overSearchLimit += 1;
+        return [];
+      }
       throw err;
     }
   }) as R["issues"];
-  return { report: { ...report, files, issues: checked }, dropped: report.files.length - files.length + report.issues.length - checked.length };
+  return { report: { ...report, files, issues: checked }, dropped: report.files.length - files.length + report.issues.length - checked.length, droppedBy };
+}
+
+const namedEntries = (value: unknown): boolean => Array.isArray(value) && value.every((entry) => isRecord(entry) && typeof entry.name === "string");
+
+/**
+ * GitLab #2473: which part of a knip report is not in the shape knipToFindings reads, in Harvey's own words, or undefined
+ * when every part it reads is. The configuration can write the report (GitLab #2371), so a part that is missing or of
+ * another kind is refused here, once, as a failed report; it used to reach `issue.exports.length` and end the process with
+ * a stack trace that names Harvey's install folder. Only a field's name is returned, never a value the report holds.
+ * Every list is optional, as the reader treats them: knip's json reporter writes `exports` and `types` only when the client
+ * has not turned that type off (rules, include or exclude), so an honest report can lack them. A list is refused only when
+ * present and not a list of the kind it is.
+ */
+export function knipReportShapeProblem(report: unknown): string | undefined {
+  if (!isRecord(report)) return "the report is not an object";
+  if (!Array.isArray(report.files) || !report.files.every((file) => typeof file === "string")) return "`files` is missing or not a list of file names";
+  if (!Array.isArray(report.issues) || !report.issues.every(isRecord)) return "`issues` is missing or not a list of objects";
+  for (const issue of report.issues as Array<Record<string, unknown>>) {
+    if (typeof issue.file !== "string") return "an issue's `file` is missing or not a file name";
+    for (const field of ["exports", "types", "owners", "dependencies", "devDependencies", "optionalPeerDependencies", "unlisted", "unresolved", "binaries", "catalog"] as const) {
+      if (issue[field] !== undefined && !namedEntries(issue[field])) return `an issue's \`${field}\` is not a list of named entries`;
+    }
+    if (issue.catalog !== undefined && !(issue.catalog as Array<Record<string, unknown>>).every((entry) => entry.line === undefined || typeof entry.line === "number")) return "an issue's `catalog` has a line that is not a number";
+    if (issue.duplicates !== undefined && !(Array.isArray(issue.duplicates) && issue.duplicates.every(namedEntries))) return "an issue's `duplicates` is not a list of lists of named entries";
+    if (issue.enumMembers !== undefined && !(isRecord(issue.enumMembers) && Object.values(issue.enumMembers).every(namedEntries))) return "an issue's `enumMembers` is not a map of lists of named entries";
+  }
+  return undefined;
+}
+
+/** How many results of a knip report verifiedKnipReport dropped, by why (GitLab #2490). */
+export interface DroppedKnipResults {
+  /** A path that is absolute or spells a place on the audit machine: outside the project. */
+  outsideProject: number;
+  /** A path inside the project's tree that is no file in it. */
+  namingNoFile: number;
+  /** An issue whose names needed more checking against the project's files than one report is given. */
+  overSearchLimit: number;
+}
+
+/**
+ * The M5-00 reason for the results of a report that were dropped (GitLab #2490). One clause for each kind that occurred,
+ * none quoting a path or a name: the client's next step differs (the project's configuration wrote an entry for a file
+ * that is not there, or for a place outside the project, or the report is larger than Harvey checks).
+ */
+export function droppedKnipResultsReason(dropped: DroppedKnipResults): string {
+  const clauses = [
+    dropped.namingNoFile > 0 ? `${dropped.namingNoFile} result(s) in the dead-code engine's report named no file in the project` : undefined,
+    dropped.outsideProject > 0 ? `${dropped.outsideProject} result(s) named a path outside the project or a place on the machine that ran the audit (the path is not quoted)` : undefined,
+    dropped.overSearchLimit > 0 ? `${dropped.overSearchLimit} result(s) needed more checking against the project's files than Harvey does for one report` : undefined,
+  ].filter((clause): clause is string => clause !== undefined);
+  return `${clauses.join("; ")}, so they were not used; the project's configuration code runs inside the engine and can write that report`;
 }
 
 /** Harvey's own calibration target, which Harvey vouches for on every host (373-R1-4). Compared by real path. */

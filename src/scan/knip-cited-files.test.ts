@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { boundedTextCache, createCitedFileReader, normalizeKnipReportPaths } from "./knip-cited-files.js";
+import { boundedTextCache, createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "./knip-cited-files.js";
 
 // 414-R4-2, 414-S4-1: what is read and held is counted per file, not per spelling of its name. The measure is work (loads
 // and characters held), not time.
@@ -137,8 +137,8 @@ describe("boundedTextCache, keyed by file identity", () => {
   // runs; what remains to hold is that both CLI sites go through it and neither keys a cache by path again.
   it("is the only way src/cli/quality-scan.ts keys a cited file's text", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "cli", "quality-scan.ts"), "utf8");
-    expect(source.match(/createCitedFileReader\(KNIP_SEARCH_LIMIT\)/g)).toHaveLength(2);
-    expect(source.match(/\b(?:texts|cited)\.read\(/g)).toHaveLength(2);
+    expect(source.match(/createCitedFileReader\(KNIP_SEARCH_LIMIT\)/g)).toHaveLength(3);
+    expect(source.match(/\b(?:texts|cited|runTexts)\.read\(/g)).toHaveLength(4);
     expect(source).not.toMatch(/boundedTextCache|fileIdentityKey/);
   });
 
@@ -151,5 +151,138 @@ describe("boundedTextCache, keyed by file identity", () => {
     });
     expect([get(), get()]).toEqual([undefined, undefined]);
     expect(loads).toBe(1);
+  });
+});
+
+// GitLab #2463: knip learns which program a package provides from its installed copy (node_modules/<name>/package.json in the
+// workspace folder, else the run folder), and looks a binary up in the workspace that owns the cited file and then in that
+// workspace's ancestors, so a declared package that is not installed there makes its programs "unlisted".
+describe("createInstallCheck", () => {
+  const dirs: string[] = [];
+  const temp = (): string => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-uninstalled-")));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const install = (base: string, name: string): void => {
+    mkdirSync(join(base, "node_modules", name), { recursive: true });
+    writeFileSync(join(base, "node_modules", name, "package.json"), JSON.stringify({ name }));
+  };
+  const manifest = (dependencies: Record<string, string> = {}, devDependencies: Record<string, string> = {}): string => JSON.stringify({ dependencies, devDependencies });
+  const place = (dir: string, text: string): void => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), text);
+  };
+  /** The check over real folders, reading each manifest the way the CLI's reader does (identity from stat). */
+  const check = (runDir: string, workspaceDirs: string[], statLimit = 20_000) => {
+    const reader = createCitedFileReader(64 * 1024 * 1024);
+    return createInstallCheck({ runDir, workspaceDirs, statLimit, readManifest: (path) => reader.read(path, 2 * 1024 * 1024, (loaded) => readFileSync(loaded, "utf8")) });
+  };
+  const TOOLS = manifest({ left: "1" }, { "@scope/tool": "1", typescript: "5" });
+
+  it("is true when a declared dependency or devDependency is missing, and false when all are installed", () => {
+    const run = temp();
+    place(run, TOOLS);
+    expect(check(run, []).declaresUninstalled("a.mjs")).toBe(true);
+    for (const name of ["left", "@scope/tool"]) install(run, name);
+    expect(check(run, []).declaresUninstalled("a.mjs")).toBe(true);
+    install(run, "typescript");
+    expect(check(run, []).declaresUninstalled("a.mjs")).toBe(false);
+  });
+
+  // 436-R2-1 (a, c): a package.json in a folder that is not a knip workspace decides nothing, so the root's answer stands.
+  it("lets the root workspace decide for a file under a folder whose package.json is not a workspace", () => {
+    const run = temp();
+    place(run, manifest({}, { typescript: "5" }));
+    place(join(run, "scripts"), JSON.stringify({ type: "module" }));
+    expect(check(run, []).declaresUninstalled("scripts/build.mjs")).toBe(true);
+  });
+
+  // 436-R2-1 (d, d2): the reverse. A non-workspace manifest that declares an uninstalled package does not demote a root
+  // that declares nothing, installed or not.
+  it("never lets a non-workspace package.json demote a row", () => {
+    const run = temp();
+    place(run, manifest());
+    place(join(run, "scripts"), manifest({}, { zx: "1" }));
+    expect(check(run, []).declaresUninstalled("scripts/build.mjs")).toBe(false);
+    expect(check(run, [join(run, "scripts")]).declaresUninstalled("scripts/build.mjs")).toBe(true);
+  });
+
+  // 436-R2-1 (b, b2): knip checks the owning workspace and then its ancestors; an install at the root removes the row.
+  it("climbs from the owning workspace through its ancestor workspaces, as knip does", () => {
+    const run = temp();
+    const member = join(run, "packages", "utils");
+    place(run, manifest({}, { typescript: "5" }));
+    place(member, manifest());
+    expect(check(run, [member]).declaresUninstalled("packages/utils/package.json")).toBe(true);
+    install(run, "typescript");
+    expect(check(run, [member]).declaresUninstalled("packages/utils/package.json")).toBe(false);
+  });
+
+  it("does not climb to a sibling workspace, and answers false for a file outside the run folder", () => {
+    const run = temp();
+    const [one, two] = [join(run, "packages", "one"), join(run, "packages", "two")];
+    place(run, manifest());
+    place(one, manifest({}, { typescript: "5" }));
+    place(two, manifest());
+    const found = check(run, [one, two]);
+    expect(found.declaresUninstalled("packages/two/x.mjs")).toBe(false);
+    expect(found.declaresUninstalled("packages/one/x.mjs")).toBe(true);
+    expect(found.declaresUninstalled("../elsewhere/x.mjs")).toBe(false);
+  });
+
+  it("looks in the run folder as well as the workspace folder, as knip does", () => {
+    const run = temp();
+    const member = join(run, "apps", "web");
+    place(member, TOOLS);
+    for (const name of ["left", "@scope/tool", "typescript"]) install(run, name);
+    expect(check(run, [member]).declaresUninstalled("apps/web/x.mjs")).toBe(false);
+  });
+
+  // 436-R2-2: the budget counts lookups per (folder, name), so hoisted lookups are shared; once it is spent the answer is
+  // main's (false), never "not installed".
+  it("shares each lookup across workspaces, and gives main's answer once the run's lookups are spent", () => {
+    const run = temp();
+    const members = [1, 2, 3, 4, 5].map((i) => join(run, "packages", `m${i}`));
+    place(run, manifest());
+    for (const member of members) place(member, manifest({ left: "1" }, { typescript: "5" }));
+    for (const name of ["left", "typescript"]) install(run, name);
+    // Two names, each found at the run folder after one miss in the member folder: 4 lookups for the first member, and
+    // the run folder's two are shared by the other four members (2 more each).
+    const shared = check(run, members, 4 + 4 * 2);
+    for (const member of members) expect(shared.declaresUninstalled(`${member.slice(run.length + 1)}/x.mjs`)).toBe(false);
+
+    // One folder, one declared package that is not installed: one lookup answers true, and with none left the answer is false.
+    const missing = temp();
+    place(missing, manifest({}, { typescript: "5" }));
+    expect(check(missing, [], 1).declaresUninstalled("a.mjs")).toBe(true);
+    expect(check(missing, [], 0).declaresUninstalled("a.mjs")).toBe(false);
+  });
+
+  // 436-S1-1: a manifest is parsed once per file identity, whatever the folder spellings that reach it.
+  it("parses one manifest once when links give its folder many spellings", () => {
+    const run = temp();
+    place(run, TOOLS);
+    const links = Array.from({ length: 10 }, (_, i) => join(run, `l${i}`));
+    for (const link of links) symlinkSync(".", link, "dir");
+    const found = check(run, links);
+    for (const [i] of links.entries()) found.declaresUninstalled(`l${i}/x.mjs`);
+    expect(found.parses()).toBe(1);
+  });
+
+  it("does not count optional or peer dependencies, a name that is not a package name, or a manifest it cannot read", () => {
+    for (const text of [
+      JSON.stringify({ dependencies: { left: "1" }, optionalDependencies: { fsevents: "1" }, peerDependencies: { react: "1" } }),
+      JSON.stringify({ dependencies: { "../../etc": "1", "/abs": "1" } }),
+      "{not json", "[]", "null", "42",
+    ]) {
+      const run = temp();
+      install(run, "left");
+      place(run, text);
+      expect(check(run, []).declaresUninstalled("a.mjs"), text).toBe(false);
+    }
   });
 });

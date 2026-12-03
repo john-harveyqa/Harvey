@@ -130,8 +130,9 @@ interface KnipExportIssue {
 export interface KnipIssue {
   file: string;
   owners?: { name: string }[];
-  exports: KnipExportIssue[];
-  types: KnipExportIssue[];
+  // Absent when the client turned the type off (rules, include, exclude): knip's json reporter adds each only when included.
+  exports?: KnipExportIssue[];
+  types?: KnipExportIssue[];
   dependencies?: KnipExportIssue[];
   devDependencies?: KnipExportIssue[];
   optionalPeerDependencies?: KnipExportIssue[];
@@ -154,9 +155,11 @@ export interface KnipIssue {
 //   - cited at a YAML file, with a line: that file's manager (knip found it there);
 //   - cited at a YAML file, with no line, and the file holds neither `catalog` nor `catalogs`: the
 //     YAML holds no catalog, so the entry is package.json's (Bun);
-//   - anything else (a lineless entry beside a YAML catalog, which a flow-style catalog, a blank line
-//     or a four-space indent produces, or a YAML that could not be read): the row names the cited file
-//     and no manager.
+//   - cited at a YAML file, with no line, the file holds a catalog and the package.json beside it holds
+//     none (neither `catalog`/`catalogs` nor `workspaces.catalog(s)`): the entry is the YAML's, whose
+//     manager is named. A flow-style catalog, a blank line or a four-space indent produces such an entry;
+//   - anything else (a lineless entry beside a YAML catalog and a package.json catalog, a mixed project,
+//     or a file that could not be read): the row says where knip reported the entry and names no manager.
 type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
 
 // The CLI reads a cited file only up to this size (KNIP_CITED_FILE_LIMIT in src/cli/quality-scan.ts);
@@ -210,24 +213,58 @@ function yamlHoldsCatalog(text: string | undefined): boolean | undefined {
   return (catalog !== undefined && catalog !== null) || (catalogs !== undefined && catalogs !== null);
 }
 
-function catalogHome(file: string, entry: { line?: number }, yamlHolds: boolean | undefined): CatalogHome {
+interface ManifestFacts {
+  /** The names under `dependencies`. */
+  dependencies: ReadonlySet<string>;
+  /** Whether the manifest holds `catalog`, `catalogs`, `workspaces.catalog` or `workspaces.catalogs`. */
+  holdsCatalog: boolean;
+}
+
+// What the two M5 rows that read package.json need from it, or undefined when its text is absent, over the cap or not a
+// JSON object. JSON.parse costs the text's length and reads no alias, so the shared parse budget bounds it.
+function manifestFacts(text: string): ManifestFacts | undefined {
+  if (text.length > CATALOG_TEXT_LIMIT) return undefined;
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return undefined;
+  const { dependencies, catalog, catalogs, workspaces } = doc as Record<string, unknown>;
+  const object = (value: unknown): Record<string, unknown> | undefined =>
+    value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  const nested = object(workspaces);
+  return {
+    dependencies: new Set(Object.keys(object(dependencies) ?? {})),
+    holdsCatalog: [catalog, catalogs, nested?.catalog, nested?.catalogs].some((value) => value !== undefined && value !== null),
+  };
+}
+
+function catalogHome(file: string, entry: { line?: number }, yamlHolds: boolean | undefined, manifestHolds: boolean | undefined): CatalogHome {
   const base = file.split("/").pop() ?? file;
   if (base === "package.json") return "bun";
   const home = isCatalogYamlFile(file) ? CATALOG_YAML_HOME[base] : undefined;
   if (home === undefined) return "unknown";
   if (entry.line !== undefined) return home;
-  return yamlHolds === false ? "bun" : "unknown";
+  // A lineless entry is in one of the two files, and a file that holds no catalog is not the one. The flow-style, blank-line
+  // and four-space catalogs knip reports with no line are therefore the YAML's when package.json holds none (GitLab #2479).
+  // With both files holding a catalog (a mixed project), or either answer unknown, no manager is named.
+  if (yamlHolds === false) return manifestHolds === false ? "unknown" : "bun";
+  return yamlHolds === true && manifestHolds === false ? home : "unknown";
 }
 
-function catalogSource(home: CatalogHome, citedFile: string): { label: string; file: string; where: string } {
+// `placement` is how the title places the entry: a row whose manager is uncertain says where knip reported the entry, not
+// that the file declares it, because the entry may be in package.json (GitLab #2479).
+function catalogSource(home: CatalogHome, citedFile: string): { label: string; file: string; where: string; placement: "declared in" | "reported at" } {
   const dir = citedFile.includes("/") ? citedFile.slice(0, citedFile.lastIndexOf("/") + 1) : "";
-  if (home === "pnpm") return { label: "pnpm catalog", file: citedFile, where: `the catalog in ${citedFile} (pnpm)` };
-  if (home === "yarn") return { label: "yarn catalog", file: citedFile, where: `the catalog in ${citedFile} (yarn)` };
+  if (home === "pnpm") return { label: "pnpm catalog", file: citedFile, where: `the catalog in ${citedFile} (pnpm)`, placement: "declared in" };
+  if (home === "yarn") return { label: "yarn catalog", file: citedFile, where: `the catalog in ${citedFile} (yarn)`, placement: "declared in" };
   if (home === "bun") {
     const file = `${dir}package.json`;
-    return { label: "bun catalog", file, where: `the \`catalog\`/\`workspaces.catalog\` field in ${file} (bun)` };
+    return { label: "bun catalog", file, where: `the \`catalog\`/\`workspaces.catalog\` field in ${file} (bun)`, placement: "declared in" };
   }
-  return { label: "catalog", file: citedFile, where: `the catalog knip reported at ${citedFile}, which holds it or stands in for the package.json catalog (this scan could not tell which package manager's catalog it is)` };
+  return { label: "catalog", file: citedFile, where: `the catalog knip reported at ${citedFile}, which holds it or stands in for the package.json catalog (this scan could not tell which package manager's catalog it is)`, placement: "reported at" };
 }
 
 export interface KnipReport {
@@ -1028,11 +1065,16 @@ export function knipToFindings(
   // plugins/config were disabled. The reference is visible, but its resolver/declaration context
   // is not; keep the row visible and informational until the full tier runs.
   unresolvedUnlistedImportPaths: Set<string> = new Set(),
-  // The text of each catalog-citing YAML file, keyed by the path knip cited, so a lineless entry
-  // can be placed in that file or in package.json (see catalogHome).
-  // Each text comes with its file identity (device and inode), which keys the parse cache; a bare string is keyed by
-  // its cited path.
-  catalogFileText: ReadonlyMap<string, string | { identity: string; text: string }> = new Map(),
+  // The text of the files a row is placed or worded by, keyed by the path as knip cited it (normalised by
+  // catalogFileKey): each catalog-citing YAML file and the package.json beside it, so a lineless catalog entry can be
+  // placed in the YAML or in package.json (see catalogHome), and each package.json that cites a devDependency, so a
+  // package listed in both dependencies and devDependencies is told from an unused one (GitLab #2480).
+  // Each text comes with its file identity (device and inode), which keys the parse cache, so that one file under
+  // several names is parsed once.
+  citedFileText: ReadonlyMap<string, { identity: string; text: string }> = new Map(),
+  // package.json paths whose scope declares a dependency that is not installed there. Knip learns which program a
+  // package provides from its installed copy, so a binary "provided by no dependency" may be one of these (GitLab #2463).
+  uninstalledDependencyPaths: Set<string> = new Set(),
 ): Finding[] {
   const findings: Finding[] = [];
   let n = 0;
@@ -1082,8 +1124,23 @@ export function knipToFindings(
     });
   }
 
-  const parsedCatalogs = new Map<string, boolean | undefined>();
+  // A file is parsed at most once in this call, however many issues, entries and file names it comes with (the cache is
+  // keyed by the file's identity, not by its text, whose hash V8 computes from the length alone past 16,383 characters),
+  // and the texts parsed in all stay within CATALOG_PARSE_BUDGET characters: a file past it is not parsed, and a row it
+  // would have placed or worded says it could not be read.
+  const parsedFiles = new Map<string, boolean | ManifestFacts | undefined>();
   let parsedChars = 0;
+  const parsedOnce = <T extends boolean | ManifestFacts>(kind: "yaml" | "manifest", key: string, parse: (text: string) => T | undefined): T | undefined => {
+    const held = citedFileText.get(key);
+    if (held === undefined) return undefined;
+    const cacheKey = `${kind}:${held.identity}`;
+    if (!parsedFiles.has(cacheKey)) {
+      const withinBudget = parsedChars + held.text.length <= CATALOG_PARSE_BUDGET;
+      if (withinBudget) parsedChars += held.text.length;
+      parsedFiles.set(cacheKey, withinBudget ? parse(held.text) : undefined);
+    }
+    return parsedFiles.get(cacheKey) as T | undefined;
+  };
   for (const issue of sortedIssues) {
     const securityPath = touchesSecurityPath(issue.file);
     // #1080: knip's CODEOWNERS enrichment on this row (present only when the target ships a
@@ -1093,8 +1150,8 @@ export function knipToFindings(
 
     // Unused VALUE exports — genuine dead code once entry config is set (#72): confirmed and
     // grade-counted, "delete or inline".
-    if (issue.exports.length > 0) {
-      const names = issue.exports.map((e) => e.name);
+    if (issue.exports?.length) {
+      const names = issue.exports!.map((e) => e.name);
       n += 1;
       const partialImpact = `${names.length} unused export${names.length === 1 ? "" : "s"} — exact line reduction needs a manual look (knip reports the declaration, not its body size).`;
       findings.push({
@@ -1125,8 +1182,8 @@ export function knipToFindings(
     // options interface is normally used in-file (annotating its own component) and exported by
     // convention; knip flags the redundant `export`, not an unused type. Report as a review-tier
     // triage item — never a grade-counted "delete this".
-    if (issue.types.length > 0) {
-      const names = issue.types.map((t) => t.name);
+    if (issue.types?.length) {
+      const names = issue.types!.map((t) => t.name);
       n += 1;
       findings.push({
         id: positionalId("M5", n),
@@ -1151,9 +1208,14 @@ export function knipToFindings(
     // unused runtime dependency is installed into the shipped tree, so it is supply-chain surface
     // (one more package whose maintainer, transitive tree and CVEs you carry for nothing), not just
     // tidiness; an unused devDependency is install/build weight and CI time.
+    // GitLab #2480: knip reports a devDependency in two cases, that no code imports it and that the same package is also
+    // listed in dependencies (DependencyDeputy.settleDependencyIssues), the second whether or not code imports it. The
+    // manifest tells them apart; a package listed in both has its own row below, and is not called unused.
+    const manifest = issue.devDependencies?.length ? parsedOnce("manifest", catalogFileKey(issue.file), manifestFacts) : undefined;
+    const listedTwice = (issue.devDependencies ?? []).filter((d) => manifest?.dependencies.has(d.name));
     const depClasses = [
       { entries: issue.dependencies, dev: false },
-      { entries: issue.devDependencies, dev: true },
+      { entries: issue.devDependencies?.filter((d) => !listedTwice.includes(d)), dev: true },
     ];
     for (const { entries, dev } of depClasses) {
       if (!entries?.length) continue;
@@ -1176,7 +1238,7 @@ export function knipToFindings(
         taxonomy: "M5 — Slop / dead code",
         location: issue.file,
         status: "Open",
-        evidence: `knip: ${label} declared but never imported: ${names.join(", ")}.${unresolved ? " Entry/plugin resolution was incomplete for this scope, so config-only usages may be invisible." : ""}${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so the row is informational until the full tier runs." : ""}`,
+        evidence: `knip: ${label} declared but never imported: ${names.join(", ")}.${unresolved ? " Entry/plugin resolution was incomplete for this scope, so config-only usages may be invisible." : ""}${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so the row is informational until the full tier runs." : ""}${dev && manifest === undefined ? " package.json could not be read here to rule out that a package is also listed in dependencies, which knip reports the same way." : ""}`,
         impact:
           (dev
             ? `${names.length} declared devDependenc${names.length === 1 ? "y" : "ies"} nothing imports — install time, lockfile churn and CI minutes spent on packages the build doesn't use.`
@@ -1189,6 +1251,27 @@ export function knipToFindings(
         ease: 5,
         safety: 4,
         precisionTier: uncertain ? "review" : "high",
+      });
+    }
+    if (listedTwice.length > 0) {
+      const names = listedTwice.map((d) => d.name);
+      n += 1;
+      findings.push({
+        id: positionalId("M5", n),
+        title: `Package(s) listed in both dependencies and devDependencies in ${issue.file}`,
+        severity: "Low",
+        confidence: "Confirmed",
+        category: "Maintainability",
+        taxonomy: "M5 — Slop / dead code",
+        location: issue.file,
+        status: "Open",
+        evidence: `knip: ${names.length === 1 ? "package is" : "packages are"} listed in both dependencies and devDependencies of ${issue.file}: ${names.join(", ")}. knip reports the devDependencies entry of a package that is also a dependency whether or not code imports it.`,
+        impact: `${names.length} package${names.length === 1 ? "" : "s"} declared twice in one manifest: the dependencies entry already installs ${names.length === 1 ? "it" : "them"}, so the devDependencies entry adds nothing, and the two version ranges can drift apart.${ownerNote}`,
+        fix: `Keep one declaration of ${names.join(", ")} in ${issue.file}: remove it from devDependencies (the runtime copy is already installed), or from dependencies if only builds and tests use it.`,
+        value: 1,
+        ease: 5,
+        safety: 4,
+        precisionTier: "high",
       });
     }
 
@@ -1326,25 +1409,13 @@ export function knipToFindings(
     // per entry, not from the file knip cites (see catalogHome).
     if (issue.catalog?.length) {
       const groups = new Map<string, { source: ReturnType<typeof catalogSource>; names: string[] }>();
-      // A file is parsed at most once in this call, however many issues, entries and file names it comes
-      // with (the cache is keyed by the file's identity, not by its text, whose hash V8 computes from the
-      // length alone past 16,383 characters), and the texts parsed in all stay within CATALOG_PARSE_BUDGET
-      // characters: a file past it is not parsed and its rows name no manager.
-      let yamlHolds: boolean | undefined;
+      // The files are read only for a lineless entry cited at a catalog YAML file (parsedOnce bounds the parse).
       const key = catalogFileKey(issue.file);
-      const held = issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(key) ? catalogFileText.get(key) : undefined;
-      if (held !== undefined) {
-        const text = typeof held === "string" ? held : held.text;
-        const identity = typeof held === "string" ? `path:${key}` : held.identity;
-        if (!parsedCatalogs.has(identity)) {
-          const withinBudget = parsedChars + text.length <= CATALOG_PARSE_BUDGET;
-          if (withinBudget) parsedChars += text.length;
-          parsedCatalogs.set(identity, withinBudget ? yamlHoldsCatalog(text) : undefined);
-        }
-        yamlHolds = parsedCatalogs.get(identity);
-      }
+      const lineless = issue.catalog.some((entry) => entry.line === undefined) && isCatalogYamlFile(key);
+      const yamlHolds = lineless ? parsedOnce("yaml", key, yamlHoldsCatalog) : undefined;
+      const manifestHolds = lineless ? parsedOnce("manifest", catalogFileKey(posix.join(posix.dirname(key), "package.json")), manifestFacts)?.holdsCatalog : undefined;
       for (const entry of issue.catalog) {
-        const source = catalogSource(catalogHome(issue.file, entry, yamlHolds), issue.file);
+        const source = catalogSource(catalogHome(issue.file, entry, yamlHolds, manifestHolds), issue.file);
         const group = groups.get(source.label) ?? { source, names: [] };
         group.names.push(entry.name);
         groups.set(source.label, group);
@@ -1355,7 +1426,7 @@ export function knipToFindings(
         n += 1;
         findings.push({
           id: positionalId("M5", n),
-          title: `Unused ${kind} declared in ${source.file}`,
+          title: `Unused ${kind} ${source.placement} ${source.file}`,
           severity: unresolvedDependencySurface ? "Info" : "Low",
           confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
           category: "Maintainability",
@@ -1381,20 +1452,24 @@ export function knipToFindings(
     if (issue.binaries?.length) {
       const names = issue.binaries.map((b) => b.name);
       const unresolvedDependencySurface = unresolvedDependencySurfacePaths.has(issue.file);
+      const notInstalled = uninstalledDependencyPaths.has(issue.file);
+      const uncertain = unresolvedDependencySurface || notInstalled;
       n += 1;
       findings.push({
         id: positionalId("M5", n),
         title: `Unlisted binary/binaries invoked from ${issue.file}`,
-        severity: unresolvedDependencySurface ? "Info" : "Low",
-        confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
+        severity: uncertain ? "Info" : "Low",
+        confidence: uncertain ? "Review" : "Confirmed",
         category: "Maintainability",
         taxonomy: "M5 — Slop / dead code",
         location: issue.file,
         status: "Open",
-        evidence: `knip: binary/binaries run by a script or config knip scanned but provided by no dependency in package.json: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so this is not a complete view of what the installed packages provide." : ""}`,
+        evidence: `knip: binary/binaries run by a script or config knip scanned but provided by no ${notInstalled ? "installed " : ""}dependency in package.json: ${names.join(", ")}.${unresolvedDependencySurface ? " Dependency preparation had no lockfile-backed resolved surface, so this is not a complete view of what the installed packages provide." : ""}${notInstalled ? " This scope declares dependencies that are not installed, and knip learns which program a package provides from its installed copy, so a declared package may provide it." : ""}`,
         impact: `${names.length} CLI binar${names.length === 1 ? "y" : "ies"} this scope's scripts/config run but no declared dependency provides — the command works only where a global install or another package's hoisted binary supplies it, so a clean install can fail.${ownerNote}`,
         fix: unresolvedDependencySurface
           ? `Restore dependency preparation and re-run the full Knip tier before deciding which package should provide ${names.join(", ")}.`
+          : notInstalled
+          ? `Install the target's dependencies and re-run \`pnpm quality-scan\`; if ${names.join(", ")} is still reported, add the package that provides it to package.json (devDependencies if only scripts/CI use it), or stop invoking it. A binary that is a system tool (for example git or docker) is not a package: confirm that before adding anything.`
           : `Add the package that provides ${names.join(", ")} to package.json (devDependencies if only scripts/CI use it), or stop invoking it. A binary that is a system tool (for example git or docker) is not a package: confirm that before adding anything.`,
         value: 1,
         ease: 4,

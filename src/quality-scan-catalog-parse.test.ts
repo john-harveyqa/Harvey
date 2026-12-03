@@ -12,7 +12,7 @@ const parseSpy = vi.mocked(parse);
 
 const run = (report: KnipReport, files: Record<string, string | { identity: string; text: string }>): string[] => {
   parseSpy.mockClear();
-  return knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map(Object.entries(files)))
+  return knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map(Object.entries(files).map(([key, file]) => [key, typeof file === "string" ? { identity: `file named ${key}`, text: file } : file])))
     .filter((f) => f.title.includes("catalog")).map((f) => f.title);
 };
 const issueCiting = (file: string, names: string[]): KnipReport["issues"][number] =>
@@ -98,7 +98,7 @@ describe("the YAML a catalog row is placed by", () => {
     const text = `catalog:\n  a: 1\n${"x: &a [1]\ny: *a\n".repeat(600)}`;
     const found = run({ files: [], issues: [issueCiting("pnpm-workspace.yaml", ["a"])] }, { "pnpm-workspace.yaml": text });
     expect(parseSpy).not.toHaveBeenCalled();
-    expect(found).toEqual(["Unused catalog entry declared in pnpm-workspace.yaml"]);
+    expect(found).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml"]);
   });
 
   it("parses each different cited file once, in either order", () => {
@@ -126,7 +126,7 @@ describe("the YAML a catalog row is placed by", () => {
     const text = `catalog:\n${names.map((n) => `  ${n}: 1\n`).join("")}`;
     expect(text.length).toBeLessThan(2 * 1024 * 1024);
     const report: KnipReport = { files: [], issues: [1, 2, 3, 4].map(() => issueCiting("pnpm-workspace.yaml", ["k0", "k149999"])) };
-    expect(run(report, { "pnpm-workspace.yaml": text })).toEqual(Array(4).fill("Unused catalog entries declared in pnpm-workspace.yaml"));
+    expect(run(report, { "pnpm-workspace.yaml": text })).toEqual(Array(4).fill("Unused catalog entries reported at pnpm-workspace.yaml"));
     expect(parseSpy).toHaveBeenCalledTimes(1);
   });
 });

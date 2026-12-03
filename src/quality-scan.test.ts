@@ -2683,6 +2683,8 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     expect(found).toHaveLength(1);
     return found[0]!;
   };
+  // The texts of the files that place a row, each with the identity the CLI gives it (its device and inode).
+  const held = (files: Record<string, string>) => new Map(Object.entries(files).map(([file, text], i) => [file, { identity: `test:${i}`, text }]));
 
   it.each([
     { fixture: "knip-5.88.1-pnpm-catalog.json", file: "pnpm-workspace.yaml", label: "pnpm catalog", others: ["bun", "yarn"] },
@@ -2711,7 +2713,7 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
   ])("attributes a bun catalog to package.json when knip cites a catalog-less $cited", ({ fixture, cited, text, other }) => {
     const report = load(fixture);
     expect(report.issues.find((i) => i.catalog?.length)?.file).toBe(cited);
-    for (const texts of [new Map([[cited, text]])]) {
+    for (const texts of [held({ [cited]: text })]) {
       const finding = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), texts).find((f) => f.evidence.includes("stale-lib"))!;
       expect(finding.title).toBe("Unused bun catalog entry declared in package.json");
       expect(finding.location).toBe("package.json");
@@ -2724,14 +2726,14 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
   it("names no manager for the lineless entries of a flow-style pnpm catalog, which are the YAML's but cannot be told from package.json's", () => {
     const report = load("knip-5.88.1-pnpm-flow-catalog.json");
     const text = 'packages: []\ncatalog: {flowlib: 1.0.0, "q-flow": 2}\n';
-    const findings = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]]));
-    expect(findings.filter((f) => f.title.includes("catalog")).map((f) => f.title)).toEqual(["Unused catalog entries declared in pnpm-workspace.yaml"]);
+    const findings = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": text }));
+    expect(findings.filter((f) => f.title.includes("catalog")).map((f) => f.title)).toEqual(["Unused catalog entries reported at pnpm-workspace.yaml"]);
   });
 
   it("names no manager when a lineless entry has no file text to be placed by", () => {
     const report = load("knip-5.88.1-pnpm-flow-catalog.json");
     const finding = knipToFindings(report).find((f) => f.title.includes("catalog"))!;
-    expect(finding.title).toBe("Unused catalog entries declared in pnpm-workspace.yaml");
+    expect(finding.title).toBe("Unused catalog entries reported at pnpm-workspace.yaml");
     expect(`${finding.title} ${finding.evidence} ${finding.fix}`).not.toMatch(/pnpm catalog|bun catalog|yarn catalog/);
   });
 
@@ -2742,9 +2744,9 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     });
     const text = "packages: []\ncatalogs:\n  a:\n    inyaml: 1\n";
     for (const names of [[{ name: "inyaml", line: 4 }, { name: "inbun" }], [{ name: "inbun" }, { name: "inyaml", line: 4 }]]) {
-      const titles = knipToFindings(issue(names), {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]]))
+      const titles = knipToFindings(issue(names), {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": text }))
         .map((f) => f.title).sort();
-      expect(titles).toEqual(["Unused catalog entry declared in pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
+      expect(titles).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
     }
   });
 
@@ -2753,7 +2755,7 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     const text = "packages: []\n# catalog:\n#   stale-lib: 1.0.0\noverrides:\n  stale-lib: 1.0.0\n";
     const report = load("knip-5.88.1-bun-leftover-pnpm-overrides.json");
     expect(report.issues.find((i) => i.catalog?.length)?.file).toBe("pnpm-workspace.yaml");
-    const found = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]])).filter((f) => f.title.includes("catalog"));
+    const found = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": text })).filter((f) => f.title.includes("catalog"));
     expect(found.map((f) => f.title)).toEqual(["Unused bun catalog entry declared in package.json"]);
   });
 
@@ -2761,16 +2763,16 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     const text = "packages: []\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n";
     const report = load("knip-5.88.1-bun-and-pnpm-named-catalog.json");
     for (const ordered of [report, { ...report, issues: report.issues.map((i) => ({ ...i, catalog: [...(i.catalog ?? [])].reverse() })) }]) {
-      const found = knipToFindings(ordered, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]])).filter((f) => f.title.includes("catalog"));
-      expect(found.map((f) => f.title).sort()).toEqual(["Unused catalog entry declared in pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
+      const found = knipToFindings(ordered, {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": text })).filter((f) => f.title.includes("catalog"));
+      expect(found.map((f) => f.title).sort()).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
     }
   });
 
   it("names no manager for a text that is not YAML or is over the size the CLI reads", () => {
     const report = load("knip-5.88.1-bun-leftover-pnpm-workspace.json");
     for (const text of ["a: [unclosed\n  b: : :\n", `# ${"x".repeat(2 * 1024 * 1024)}\n`]) {
-      const found = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]])).filter((f) => f.title.includes("catalog"));
-      expect(found.map((f) => f.title)).toEqual(["Unused catalog entry declared in pnpm-workspace.yaml"]);
+      const found = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": text })).filter((f) => f.title.includes("catalog"));
+      expect(found.map((f) => f.title)).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml"]);
     }
   });
 
@@ -2783,8 +2785,8 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     const report = load(fixture);
     expect(report.issues.find((i) => i.catalog?.length)?.catalog?.map((c) => c.line !== undefined)).toEqual([false, true]);
     for (const ordered of [report, { ...report, issues: report.issues.map((i) => ({ ...i, catalog: [...(i.catalog ?? [])].reverse() })) }]) {
-      const found = knipToFindings(ordered, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]])).filter((f) => f.title.includes("catalog"));
-      expect(found.map((f) => f.title).sort()).toEqual(["Unused catalog entry declared in pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
+      const found = knipToFindings(ordered, {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": text })).filter((f) => f.title.includes("catalog"));
+      expect(found.map((f) => f.title).sort()).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml", "Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
     }
   });
 
@@ -2796,8 +2798,8 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     { fixture: "knip-5.88.1-package-json-catalog-and-pnpm-named-catalog.json", text: "packages: []\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n", shape: "a package.json catalog and a pnpm named catalog", name: "stale-lib" },
   ])("names no manager for a lineless entry of $shape", ({ fixture, text, name }) => {
     const report = load(fixture);
-    const found = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map([["pnpm-workspace.yaml", text]])).filter((f) => f.title.includes("catalog"));
-    expect(found.map((f) => f.title)).toEqual(["Unused catalog entry declared in pnpm-workspace.yaml"]);
+    const found = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": text })).filter((f) => f.title.includes("catalog"));
+    expect(found.map((f) => f.title)).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml"]);
     expect(found[0]!.evidence).toContain(name);
     expect(`${found[0]!.evidence} ${found[0]!.impact} ${found[0]!.fix}`).not.toMatch(/pnpm catalog|bun catalog|yarn catalog|\(pnpm\)|\(bun\)|\(yarn\)/);
   });
@@ -2836,5 +2838,108 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
     expect(finding.evidence).toContain("references but that is not listed in dependencies or devDependencies: react-dom");
     expect(finding.fix).toContain("Add react-dom to devDependencies");
     expect(`${finding.title} ${finding.evidence} ${finding.impact} ${finding.fix}`).not.toMatch(/never imported|Unused|nothing imports/);
+  });
+
+  // GitLab #2480: knip reports a devDependency that is also in dependencies even when code imports it (real knip 5.88.1:
+  // `yaml` listed twice and required by the entry file). The row said it was never imported.
+  describe("a package listed in both dependencies and devDependencies (#2480)", () => {
+    const BOTH = JSON.stringify({ name: "dup", dependencies: { yaml: "2.9.1" }, devDependencies: { yaml: "2.9.1" } });
+    const doubleRow = (findings: ReturnType<typeof knipToFindings>) => findings.filter((f) => f.title.includes("both dependencies and devDependencies"));
+
+    it("says the package is listed twice, never that it is never imported, through buildHtml", () => {
+      const findings = knipToFindings(load("knip-5.88.1-dev-dependency-also-dependency.json"), {}, new Set(), new Set(), new Set(), new Set(), held({ "package.json": BOTH }));
+      expect(findings.map((f) => f.title)).toEqual(["Package(s) listed in both dependencies and devDependencies in package.json"]);
+      const [finding] = findings;
+      expect(finding!.evidence).toContain("listed in both dependencies and devDependencies of package.json: yaml");
+      expect(`${finding!.title} ${finding!.evidence} ${finding!.impact} ${finding!.fix}`).not.toMatch(/never imported|nothing imports|Unused/);
+      const html = htmlText(buildHtml({ meta, findings }));
+      expect(html).toContain(finding!.title);
+      expect(html).toContain(finding!.evidence);
+      expect(html).toContain(finding!.fix);
+    });
+
+    it("keeps the unused row, with a note that package.json could not be read, when there is no manifest text to tell the two apart", () => {
+      const [finding] = knipToFindings(load("knip-5.88.1-dev-dependency-also-dependency.json"));
+      expect(finding!.title).toBe("Unused devDependencies declared in package.json");
+      expect(finding!.evidence).toContain("package.json could not be read here to rule out that a package is also listed in dependencies");
+    });
+
+    // One run, two manifests, each package.json judged by its own text and in either order: a verdict for `yaml` in one
+    // file does not carry to the other, and a double-listed name beside an unused one yields both rows.
+    it("judges each package.json by its own text, in either order, and keeps an unused devDependency beside a duplicated one", () => {
+      const issue = (file: string, names: string[]): KnipReport["issues"][number] => ({ file, exports: [], types: [], devDependencies: names.map((name) => ({ name, line: 1 })) });
+      const texts = held({
+        "a/package.json": BOTH,
+        "b/package.json": JSON.stringify({ name: "b", devDependencies: { yaml: "2.9.1", rimraf: "5.0.0" } }),
+        "c/package.json": JSON.stringify({ name: "c", dependencies: { rimraf: "5.0.0" }, devDependencies: { yaml: "2.9.1", rimraf: "5.0.0" } }),
+      });
+      const issues = [issue("a/package.json", ["yaml"]), issue("b/package.json", ["yaml", "rimraf"]), issue("c/package.json", ["yaml", "rimraf"])];
+      for (const ordered of [issues, [...issues].reverse()]) {
+        const rows = knipToFindings({ files: [], issues: ordered }, {}, new Set(), new Set(), new Set(), new Set(), texts)
+          .map((f) => `${f.title.startsWith("Unused") ? "unused" : "twice"} ${f.location}: ${f.evidence.match(/: ([\w, ]+)\.( |$)/)?.[1]}`).sort();
+        expect(rows).toEqual(["twice a/package.json: yaml", "twice c/package.json: rimraf", "unused b/package.json: yaml, rimraf", "unused c/package.json: yaml"]);
+      }
+      expect(doubleRow(knipToFindings({ files: [], issues }, {}, new Set(), new Set(), new Set(), new Set(), texts))).toHaveLength(2);
+    });
+  });
+
+  // GitLab #2463: with `typescript` declared and not installed, real knip 5.88.1 reports `tsc` as a binary no dependency
+  // provides. The row said Confirmed that the declared tool's program is provided by no dependency.
+  describe("an unlisted binary in a scope whose declared dependencies are not installed (#2463)", () => {
+    const report = () => load("knip-5.88.1-unlisted-binary-declared-not-installed.json");
+
+    it("is a review row that names the missing install, through buildHtml", () => {
+      const findings = knipToFindings(report(), {}, new Set(), new Set(), new Set(), new Set(), new Map(), new Set(["package.json"]));
+      const [finding] = findings;
+      expect(finding).toMatchObject({ confidence: "Review", severity: "Info", precisionTier: "review" });
+      expect(finding!.evidence).toContain("provided by no installed dependency in package.json: tsc");
+      expect(finding!.evidence).toContain("declares dependencies that are not installed");
+      expect(finding!.fix).toContain("Install the target's dependencies and re-run");
+      expect(`${finding!.evidence} ${finding!.fix}`).not.toContain("provided by no dependency in package.json");
+      const html = htmlText(buildHtml({ meta, findings }));
+      expect(html).toContain(finding!.evidence);
+      expect(html).toContain(finding!.fix);
+    });
+
+    it("stays Confirmed for a scope that is not in the set, so a true unlisted binary is not lost, and judges each file by its own path", () => {
+      const merged: KnipReport = { files: [], issues: [{ ...report().issues[0]!, file: "installed/package.json" }, { ...report().issues[0]!, file: "bare/package.json" }] };
+      for (const issues of [merged.issues, [...merged.issues].reverse()]) {
+        const rows = knipToFindings({ files: [], issues }, {}, new Set(), new Set(), new Set(), new Set(), new Map(), new Set(["bare/package.json"]))
+          .map((f) => `${f.location} ${f.confidence} ${f.severity}`).sort();
+        expect(rows).toEqual(["bare/package.json Review Info", "installed/package.json Confirmed Low"]);
+      }
+    });
+  });
+
+  // GitLab #2479 criterion 2: a catalog knip reports with no line (a flow-style, blank-line or four-space pnpm catalog) is the
+  // YAML's when package.json holds none, so the manager is certain.
+  describe("a lineless catalog entry placed by the package.json beside the YAML (#2479)", () => {
+    const NO_CATALOG = JSON.stringify({ name: "p", dependencies: { "left-pad": "catalog:" } });
+    it.each([
+      { fixture: "knip-5.88.1-pnpm-flow-catalog.json", yaml: 'packages: []\ncatalog: {flowlib: 1.0.0, "q-flow": 2}\n', shape: "flow-style" },
+      { fixture: "knip-5.88.1-pnpm-blank-line-and-named-catalog.json", yaml: "packages: []\ncatalog:\n  left-pad: 1.3.0\n\n  stale-lib: 1.0.0\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n", shape: "blank-line" },
+      { fixture: "knip-5.88.1-pnpm-four-space-and-named-catalog.json", yaml: "packages: []\ncatalog:\n    left-pad: 1.3.0\n    stale-lib: 1.0.0\ncatalogs:\n  legacy:\n    stale-lib: 1.0.0\n", shape: "four-space" },
+    ])("names pnpm for a $shape catalog when package.json holds none, and no manager when it holds one", ({ fixture, yaml, shape }) => {
+      const titles = (manifest: string | undefined) => knipToFindings(load(fixture), {}, new Set(), new Set(), new Set(), new Set(),
+        held({ "pnpm-workspace.yaml": yaml, ...(manifest === undefined ? {} : { "package.json": manifest }) }))
+        .filter((f) => f.title.includes("catalog")).map((f) => f.title);
+      expect(titles(NO_CATALOG).every((title) => /^Unused pnpm catalog entr(y|ies) declared in pnpm-workspace.yaml$/.test(title)), shape).toBe(true);
+      for (const holding of [{ catalog: { a: "1" } }, { catalogs: { n: { a: "1" } } }, { workspaces: { catalog: { a: "1" } } }, { workspaces: { catalogs: { n: { a: "1" } } } }]) {
+        expect(titles(JSON.stringify({ name: "p", ...holding })).some((title) => /^Unused catalog entr(y|ies) reported at pnpm-workspace.yaml$/.test(title)), JSON.stringify(holding)).toBe(true);
+      }
+      expect(titles(undefined).some((title) => /reported at/.test(title))).toBe(true);
+    });
+
+    // GitLab #2479 criteria 1 and 3: a mixed project (a YAML catalog and a package.json named catalog) gets a row that
+    // says where knip reported the entry, names no manager and does not say the YAML declares it.
+    it("says where knip reported an entry of a mixed project, and does not say the YAML declares it", () => {
+      const report = load("knip-5.88.1-pnpm-catalog-and-package-json-named-catalog.json");
+      const mixed = JSON.stringify({ name: "p", catalogs: { legacy: { "old-lib": "1" } } });
+      const found = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), held({ "pnpm-workspace.yaml": "packages: []\ncatalog:\n  left-pad: 1.3.0\n", "package.json": mixed }))
+        .filter((f) => f.title.includes("catalog"));
+      expect(found.map((f) => f.title)).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml"]);
+      expect(found[0]!.title).not.toContain("declared in");
+      expect(htmlText(buildHtml({ meta, findings: found }))).toContain("Unused catalog entry reported at pnpm-workspace.yaml");
+    });
   });
 });
