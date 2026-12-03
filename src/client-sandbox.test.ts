@@ -4,7 +4,7 @@
 // The knip child's own cases are in src/scan/knip-sandbox.test.ts and src/cli/quality-scan.test.ts; the fix tier's
 // verification seam is in src/fix/verify.test.ts.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -65,6 +65,19 @@ describe("seatbeltProfile (GitLab #2349, #2383)", () => {
   it("refuses a path holding a control character, and a checkout whose state it cannot name in a pattern", () => {
     expect(() => seatbeltProfile({ readTrees: ["/a\nb"], readFiles: [], writeTrees: [], writeFiles: [] })).toThrow("control character");
     expect(() => seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: [], writeFiles: [], withoutLocalState: ['/a"b'] })).toThrow("double quote");
+  });
+
+  // GitLab #2506: a `(subpath R)` write grant covers R itself, so a child could replace R with a link and the next run
+  // on R's path opened the link's target. Runs on every host, so hosted CI guards the rule the macOS arms enforce.
+  it("denies removing, renaming or creating each write root, and each folder between a nested write root and the tree holding it", () => {
+    const profile = seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: ["/run/home", "/run/tmp", "/copy", "/copy/a/b/inner", "/copy-sibling"], writeFiles: ["/run/v.json"] });
+    const lines = profile.split("\n");
+    expect(lines.filter((line) => line.includes("file-write-unlink") || line.includes("file-write-create"))).toEqual([
+      '(deny file-write-unlink file-write-create (literal "/run/home") (literal "/run/tmp") (literal "/copy") (literal "/copy/a/b/inner") (literal "/copy-sibling") (literal "/copy/a/b") (literal "/copy/a"))',
+    ]);
+    // After the write grant, which it narrows.
+    expect(lines.findIndex((line) => line.startsWith("(deny file-write-unlink"))).toBeGreaterThan(lines.findIndex((line) => line.startsWith("(allow file-write* ")));
+    expect(seatbeltProfile({ readTrees: ["/c"], readFiles: [], writeTrees: [], writeFiles: [] })).not.toMatch(/file-write-unlink|file-write-create/);
   });
 });
 
@@ -144,6 +157,41 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
     const sandbox = clientSandbox();
     for (const checkout of [homedir(), dirname(homedir()), "/"]) {
       expect(() => sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: false, network: "none" }, "npm", ["test"])).toThrow("home folder");
+    }
+  });
+
+  // GitLab #2506: the profile is only built, never started, so these run on every host. A made-up seatbelt answer stands
+  // for macOS's.
+  const BUILT_ONLY: ClientSandbox = { kind: "seatbelt", nodeFiles: [] };
+  const profileOf = (run: ReturnType<typeof sandboxedClientRun>): string => readFileSync(run.args[run.args.indexOf("-f") + 1]!, "utf8");
+
+  it("refuses a run copy that is a link, not a folder, gone, or reached through a path that is no longer its real one, and takes a recorded one as written", () => {
+    const base = fresh("harvey-client-sandbox-2506-");
+    const copy = join(base, "copy");
+    mkdirSync(copy);
+    write(join(base, "outside", "secret.txt"), "made-up-2506\n");
+    symlinkSync(join(base, "outside"), join(base, "link"), "dir");
+    write(join(base, "file"), "x\n");
+    symlinkSync(base, join(base, "via"), "dir");
+    for (const checkout of [join(base, "link"), join(base, "file"), join(base, "gone"), join(base, "via", "copy")]) {
+      expect(() => sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: true, network: "none" }, "/bin/sh", ["-c", "true"])).toThrow("is not the folder Harvey recorded when it made it");
+    }
+    const run = sandboxedClientRun(BUILT_ONLY, { checkout: copy, checkoutIsRunCopy: true, network: "none" }, "/bin/sh", ["-c", "true"]);
+    try {
+      const profile = profileOf(run);
+      expect(profile).toContain(`(deny file-write-unlink file-write-create (literal ${JSON.stringify(run.env.HOME)}) (literal ${JSON.stringify(run.env.TMPDIR)}) (literal ${JSON.stringify(copy)}))`);
+      expect(profile).not.toContain(join(base, "outside"));
+    } finally {
+      run.cleanup();
+    }
+    // A checkout the child may not write is unchanged, since the child has no write access there to replace it with: an
+    // operator's linked target folder is still opened at its real path.
+    const readOnly = sandboxedClientRun(BUILT_ONLY, { checkout: join(base, "link"), checkoutIsRunCopy: false, network: "none" }, "/bin/sh", ["-c", "true"]);
+    try {
+      expect(profileOf(readOnly)).toContain(`(subpath ${JSON.stringify(join(base, "outside"))})`);
+      expect(profileOf(readOnly)).toContain(`(deny file-write-unlink file-write-create (literal ${JSON.stringify(readOnly.env.HOME)}) (literal ${JSON.stringify(readOnly.env.TMPDIR)}))`);
+    } finally {
+      readOnly.cleanup();
     }
   });
 });
@@ -316,5 +364,69 @@ exports.encode = async ({ secret }) => { let seen; try { seen = fs.readFileSync(
     } finally {
       logged.mockRestore();
     }
+  });
+});
+
+// GitLab #2506: a child may write inside each write root (the run copy, its HOME and its TMPDIR) and may not remove,
+// rename or replace the root itself. Each attempt is its own child on a fresh, empty run copy, so one attempt's result
+// is never another's precondition: with no deny on the root, every one of them succeeds (MEASURED on main 03f3939ce).
+describe.runIf(SEATBELT)("a write root stays in place under the profile (GitLab #2506)", () => {
+  const ATTEMPTS: Record<string, string> = {
+    rmdir: `/usr/bin/perl -e 'print rmdir($ENV{R}) ? "done" : "$!"'`,
+    "mv into a writable folder": `out=$(/bin/mv "$R" "$W/moved" 2>&1) && printf done || printf %s "\${out##*: }"`,
+    "raw rename": `/usr/bin/perl -e 'print rename($ENV{R}, "$ENV{W}/renamed") ? "done" : "$!"'`,
+    "rename onto it": `/usr/bin/perl -e 'mkdir("$ENV{W}/onto") or die "$!"; print rename("$ENV{W}/onto", $ENV{R}) ? "done" : "$!"'`,
+  };
+  // The root under test, and another folder the child may write, named through the run's own environment.
+  const ROOTS: Record<string, { root: string; other: string }> = {
+    "the run copy": { root: "$C", other: "$TMPDIR" },
+    TMPDIR: { root: "$TMPDIR", other: "$C" },
+    HOME: { root: "$HOME", other: "$TMPDIR" },
+  };
+
+  function attempt(script: string, roots: { root: string; other: string }): { output: string; rootStayed: boolean } {
+    const copy = join(fresh("harvey-client-sandbox-2506-"), "copy");
+    mkdirSync(copy);
+    const run = sandboxedClientRun(clientSandbox(), { checkout: copy, checkoutIsRunCopy: true, network: "none" }, "/bin/sh", ["-c", `export R="${roots.root}" W="${roots.other}"; ${script}`]);
+    try {
+      const result = spawnSync(run.file, run.args, { cwd: "/", env: clientChildEnv(process.env, { ...run.env, C: copy }), encoding: "utf8" });
+      const root = { "$C": copy, $TMPDIR: run.env.TMPDIR!, $HOME: run.env.HOME! }[roots.root]!;
+      let rootStayed = false;
+      try {
+        rootStayed = !lstatSync(root).isSymbolicLink() && lstatSync(root).isDirectory() && realpathSync(root) === root;
+      } catch {
+        rootStayed = false;
+      }
+      return { output: `${result.stdout}${result.stderr}`.trim(), rootStayed };
+    } finally {
+      run.cleanup();
+    }
+  }
+
+  for (const [rootName, roots] of Object.entries(ROOTS)) {
+    for (const [what, script] of Object.entries(ATTEMPTS)) {
+      it(`refuses ${what} of ${rootName}`, () => {
+        expect(attempt(script, roots)).toEqual({ output: "Operation not permitted", rootStayed: true });
+      });
+    }
+    it(`still writes, renames and removes inside ${rootName}`, () => {
+      const inside = `echo x > "$R/f" && mkdir "$R/d" && mv "$R/d" "$R/e" && rm "$R/f" && ln -s /etc "$R/l" && rm "$R/l" && rmdir "$R/e" && printf inside-ok`;
+      expect(attempt(inside, roots)).toEqual({ output: "inside-ok", rootStayed: true });
+    });
+  }
+
+  // No caller of sandboxedClientRun nests one write root in another, so the profile is started directly. With only the
+  // inner root denied, renaming the folder above it moved the root (MEASURED by the !431 security review, 431-S2-1).
+  it("refuses renaming a folder between a nested write root and the write tree holding it, and nothing else in that tree", () => {
+    const base = fresh("harvey-client-sandbox-2506-nested-");
+    const outer = join(base, "outer");
+    const inner = join(outer, "a", "inner");
+    mkdirSync(inner, { recursive: true });
+    mkdirSync(join(outer, "x"));
+    const profile = seatbeltProfile({ readTrees: [outer], readFiles: [], writeTrees: [outer, inner], writeFiles: [] });
+    const script = `out=$(/bin/mv "$P/a" "$P/a2" 2>&1) && echo "intermediate moved" || echo "intermediate: \${out##*: }"; /bin/mv "$P/x" "$P/y" && echo "sibling moved"`;
+    const result = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", script], { cwd: "/", env: { PATH: "/usr/bin:/bin", P: outer }, encoding: "utf8" });
+    expect(`${result.stdout}${result.stderr}`.trim().split("\n")).toEqual(["intermediate: Operation not permitted", "sibling moved"]);
+    expect(realpathSync(inner)).toBe(inner);
   });
 });

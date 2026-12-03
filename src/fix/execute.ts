@@ -128,7 +128,8 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   // GitLab #2348: a clone Harvey makes, not a worktree of the client's repository. A `worktree add` there ran the
   // hooks (file and configuration ones) and filters the client's configuration names, including configuration only a
   // linked worktree's context includes; a clone copies none of it, and nothing is written into the client's repository.
-  const worktree = mkdtempSync(join(tmpdir(), "harvey-fix-"));
+  // GitLab #2506: the real path, recorded before any client command runs here (src/client-sandbox.ts recordedRunCopy).
+  const worktree = realpathSync(mkdtempSync(join(tmpdir(), "harvey-fix-")));
   try {
     try {
       await checkoutClientCommit(opts.targetDir, worktree, opts.baselineCommit);

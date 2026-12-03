@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -529,6 +529,86 @@ describe("client verification under the sandbox fails closed (!410 round 1)", ()
       mkdirSync(copy);
       symlinkSync("/", join(copy, "node_modules"));
       expect((await runCommand("true", copy, 30_000, { root: copy, linkedPackages: "/" })).notRun).toContain("outside the folders Harvey opens");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+// GitLab #2506: the fix tier runs several client checks one after another in one disposable clone they may write. On
+// main, check 1 emptied the clone, removed it and left a link to an outside folder at its path, and check 2 was then
+// sandboxed onto the link's target: it read a file there and planted one (MEASURED on 03f3939ce through runBaseline and
+// buildVerificationEvidence). Made-up folders and commands only.
+describe("a check cannot move the fix tier's clone for the next check (GitLab #2506)", () => {
+  const sandboxed = clientSandbox().kind === "seatbelt";
+  const detector = { detectorId: "synthetic-detector", fired: false, output: "fixture" };
+  const evidenceOf = (commands: { command: string; workspace: string; source: string }[], baseline: Map<string, CommandRun>, fixedRoot: string) => buildVerificationEvidence({
+    findingId: "synthetic-2506", baselineCommit: "synthetic-baseline", worktreeCommit: "synthetic-fixed", detectorBefore: { ...detector, fired: true }, detectorAfter: detector, commands, baseline, attempts: 1,
+  }, fixedRoot);
+  const passedOnBaseline = async (command: string): Promise<CommandRun> => ({ command, cwd: "/b", exitCode: 0, durationMs: 0, outputTail: "" });
+  const READ_AND_PLANT = "pwd -P; cat secret.txt; echo planted > planted.txt";
+
+  function fixture(base: string, phase: string): { root: string; outside: string } {
+    const root = join(base, phase, "clone");
+    const outside = join(base, phase, "outside");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "package.json"), "{}\n");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "secret.txt"), `made-up-2506-${phase}\n`);
+    return { root, outside };
+  }
+
+  it.runIf(sandboxed)("check 1 does not replace the clone with a link, and check 2 neither reads nor writes the outside folder", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-2506-")));
+    try {
+      for (const phase of ["baseline", "fixed"] as const) {
+        const { root, outside } = fixture(base, phase);
+        const commands = [
+          { command: `cd / && rm -rf "${root}"/* && rmdir "${root}" && ln -s "${outside}" "${root}" && echo swapped`, workspace: "", source: "fixture" },
+          { command: READ_AND_PLANT, workspace: "", source: "fixture" },
+        ];
+        const runs = phase === "baseline"
+          ? [...(await runBaseline(commands, root)).values()]
+          : (await evidenceOf(commands, await runBaseline(commands, "/b", passedOnBaseline), root)).clientChecks;
+        expect(runs).toHaveLength(2);
+        for (const run of runs) {
+          expect(run.outputTail).not.toContain(`made-up-2506-${phase}`);
+          expect(run.outputTail).not.toContain(outside);
+          expect(run.notRun).toBeUndefined();
+        }
+        expect(existsSync(join(outside, "planted.txt"))).toBe(false);
+        expect(lstatSync(root).isDirectory()).toBe(true);
+        expect(runs[0]!.sandboxed).toBe(true);
+        expect(runs[0]!.exitCode).not.toBe(0);
+        expect(runs[0]!.outputTail).not.toContain("swapped");
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // The second check: the profile above is the first, and this is for one that lets a replacement through. Harvey (the
+  // test, outside the sandbox) replaces the clone between two checks, as check 1 did on main.
+  it.runIf(sandboxed)("refuses a clone replaced with a link between two checks as not-verified-in-sandbox naming why, and opens nothing there", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-verify-2506-")));
+    try {
+      const { root, outside } = fixture(base, "swapped");
+      const commands = [{ command: READ_AND_PLANT, workspace: "", source: "fixture" }];
+      const baseline = await runBaseline(commands, root);
+      expect([...baseline.values()][0]).toMatchObject({ exitCode: 0, sandboxed: true });
+      rmSync(root, { recursive: true });
+      symlinkSync(outside, root, "dir");
+      const again = [...(await runBaseline(commands, root)).values()][0]!;
+      const evidence = await evidenceOf(commands, baseline, root);
+      expect(evidence.clientChecks).toHaveLength(1);
+      expect(evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
+      expect(evidence.green).toBe(false);
+      for (const run of [again, evidence.clientChecks[0]!]) {
+        expect(run.notRun).toContain("is not the folder Harvey recorded when it made it");
+        expect(run.notRun).toContain("a command already run there may have replaced it");
+        expect(run.outputTail).not.toContain("made-up-2506");
+      }
+      expect(existsSync(join(outside, "planted.txt"))).toBe(false);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

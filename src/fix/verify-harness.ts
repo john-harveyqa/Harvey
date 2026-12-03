@@ -280,7 +280,9 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
 // a clone Harvey makes (checkoutClientCommit), not a worktree of the client's repository, so none of the
 // hooks, filters or includes of the client's configuration run and nothing is written into its repository.
 export async function withBaselineWorktree<T>(targetDir: string, commit: string, fn: (root: string) => Promise<T>): Promise<T> {
-  const root = mkdtempSync(join(tmpdir(), "harvey-baseline-"));
+  // GitLab #2506: the real path, recorded before any client command runs here; sandboxedClientRun refuses the run copy
+  // once that path is no longer this folder.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-baseline-")));
   try {
     await checkoutClientCommit(targetDir, root, commit);
     linkNodeModules(targetDir, root);
