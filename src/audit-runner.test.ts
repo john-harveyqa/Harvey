@@ -2759,6 +2759,114 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       }
     });
 
+    // GitLab #2460: a dependency is judged by the path's real place inside the target and case-insensitively, so each of
+    // these files holds `postgresClient` and none vouches for it. The control row is a project file holding the same word.
+    describe("a dependency path vouches for no name, however it is written (GitLab #2460)", () => {
+      const DEPENDENCY = "export const postgresClient = 1, postgresPool = 2;\n";
+      const dependencyTarget = (): string => {
+        const dir = withFiles({
+          "node_modules/pg/lib/client.js": DEPENDENCY,
+          "node_modules/pg/lib/postgres-pool.js": DEPENDENCY,
+          ".yarn/cache/pg/lib/client.js": DEPENDENCY,
+          "jspm_packages/npm/pg/lib/client.js": DEPENDENCY,
+          "env/pyvenv.cfg": "home = /usr/bin\n",
+          "env/lib/pgdriver/client.py": DEPENDENCY,
+          "src/env/client.ts": DEPENDENCY,
+        });
+        symlinkSync(join(dir, "node_modules/pg/lib/client.js"), join(dir, "deplink.js"));
+        symlinkSync(join(dir, "node_modules/pg"), join(dir, "pglink"));
+        return dir;
+      };
+      it.each([
+        ["a mixed-case Node_Modules folder", "at Client (Node_Modules/pg/lib/client.js:12) postgresClient"],
+        ["a file link into node_modules", "at Client (deplink.js:12) postgresClient"],
+        ["a folder link into node_modules", "at Client (pglink/lib/client.js:12) postgresClient"],
+        ["a .yarn cache file", "at Client (.yarn/cache/pg/lib/client.js:12) postgresClient"],
+        ["a jspm_packages file", "at Client (jspm_packages/npm/pg/lib/client.js:12) postgresClient"],
+        ["a file in a virtual environment named env", "at Client (env/lib/pgdriver/client.py:12) postgresClient"],
+        ["a node_modules file, for a longer name than the held word", "at Client (node_modules/pg/lib/client.js:12) postgresClient"],
+      ])("hides the name when only %s holds it, through trimOut and recordedReason", async (_case, text) => {
+        // Its own target: on a case-insensitive filesystem `Node_Modules` and `node_modules` are one folder.
+        const dir = text.includes("Node_Modules") ? withFiles({ "Node_Modules/pg/lib/client.js": DEPENDENCY }) : dependencyTarget();
+        for (const reason of await both(dir, text, { SUPABASE_DB_URL: LOCAL_URL })) expect(reason).toContain(") [REDACTED]Client");
+      });
+      it("hides a name that is a path through a folder link into node_modules", async () => {
+        for (const reason of await both(dependencyTarget(), "failed at pglink/lib/postgres-pool.js:3", { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("pglink/lib/[REDACTED]-pool.js:3");
+        }
+      });
+      // One text, several cited files: the project file vouches for its own name and the linked dependency for none.
+      it.each([false, true])("keeps only the name the project file holds when a dependency link is cited beside it (reversed: %s)", async (reversed) => {
+        const parts = ["at Client (deplink.js:12) postgresPool", "at run (src/lib/postgres.ts:3) postgresClient"];
+        for (const reason of await both(dependencyTarget(), (reversed ? [...parts].reverse() : parts).join("\n"), { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("(deplink.js:12) [REDACTED]Pool");
+          expect(reason).toContain("(src/lib/postgres.ts:3) postgresClient");
+        }
+      });
+      // 432-R1-1: the folders the target is checked out under are not part of the judgment. Each parent is its own
+      // temporary folder, since `Vendor` and `vendor` are one folder on a case-insensitive filesystem.
+      it.each(["Vendor", "Pods", "vendor", "node_modules"])("keeps the project's own path when the target is checked out under a folder named %s", async (parent) => {
+        const outer = mkdtempSync(join(tmpdir(), "own-names-parent-"));
+        made.push(outer);
+        const dir = join(outer, parent, "app");
+        mkdirSync(join(dir, "src/lib"), { recursive: true });
+        writeFileSync(join(dir, "src/lib/postgres.ts"), "export const postgresClient = 1;\n");
+        for (const reason of await both(dir, `failed in ${dir}/src/lib/postgres.ts:12`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("<target>/src/lib/postgres.ts:12");
+          expect(reason).not.toContain(parent);
+        }
+      });
+      it("keeps the name a project file holds, even in a folder named env that is not a virtual environment", async () => {
+        for (const reason of await both(dependencyTarget(), "at Client (src/env/client.ts:12) postgresClient", { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("(src/env/client.ts:12) postgresClient");
+        }
+      });
+    });
+
+    // GitLab #2465: only a cited file that can vouch counts toward the limit of 16, so the output a failing tool prints
+    // before its citation (stack frames, timings) no longer blanks the name it cites.
+    describe("a long output before the citation keeps the cited name (GitLab #2465)", () => {
+      const frames = Array.from({ length: 20 }, (_, i) => `    at step${i} (node_modules/vitest/dist/chunk-${i}.js:${i + 1}:5)`).join("\n");
+      const timings = `timings ${Array.from({ length: 16 }, (_, i) => `${i + 1}.5ms`).join(" ")}`;
+      const missing = Array.from({ length: 16 }, (_, i) => `src/gone-${i}.ts:1`).join("\n");
+      it.each([
+        ["20 stack-frame lines", frames],
+        ["a line of 16 timings", timings],
+        ["16 cited files the target does not hold", missing],
+      ])("keeps the issue's example after %s, through trimOut and recordedReason", async (_case, before) => {
+        for (const reason of await both(target(), `${before}\nError in src/lib/postgres.ts:12 (postgresClient)`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("src/lib/postgres.ts:12 (postgresClient)");
+        }
+      });
+      it("keeps the name when the file is cited as ./src/lib/postgres.ts", async () => {
+        for (const reason of await both(target(), `${timings}\nError in ./src/lib/postgres.ts:12 (postgresClient)`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("./src/lib/postgres.ts:12 (postgresClient)");
+        }
+      });
+      // 432-R1-2: one file cited 16 ways (spellings, or links to it) is one file, so it does not use the limit up.
+      it.each([
+        ["16 spellings", () => Array.from({ length: 16 }, (_, i) => `src/${"./".repeat(i)}lib/own.ts:1`)],
+        ["16 links", (dir: string) => Array.from({ length: 16 }, (_, i) => {
+          symlinkSync(join(dir, "src/lib/own.ts"), join(dir, `src/lib/alias-${i}.ts`));
+          return `src/lib/alias-${i}.ts:1`;
+        })],
+      ])("keeps the name cited after one project file cited as %s", async (_case, cite) => {
+        const dir = target();
+        writeFileSync(join(dir, "src/lib/own.ts"), "export const n = 1;\n");
+        for (const reason of await both(dir, `${cite(dir).join("\n")}\nError in src/lib/postgres.ts:12 (postgresClient)`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("src/lib/postgres.ts:12 (postgresClient)");
+        }
+      });
+      it("still counts at most 16 files that can vouch, in the order they are cited", async () => {
+        const dir = target();
+        for (let i = 0; i < 16; i++) writeFileSync(join(dir, `src/lib/own-${i}.ts`), "export const n = 1;\n");
+        const own = Array.from({ length: 16 }, (_, i) => `src/lib/own-${i}.ts:1`).join("\n");
+        for (const reason of await both(dir, `${own}\nError in src/lib/postgres.ts:12 (postgresClient)`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("src/lib/postgres.ts:12 ([REDACTED]Client)");
+        }
+      });
+    });
+
     it("hides, in both functions, a value that is not ordinary, a word after a credential label, and a word no file of the target holds", async () => {
       const dir = target();
       vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
