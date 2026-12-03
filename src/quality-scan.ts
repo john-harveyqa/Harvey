@@ -246,7 +246,7 @@ function catalogHome(file: string, entry: { line?: number }, yamlHolds: boolean 
   const home = isCatalogYamlFile(file) ? CATALOG_YAML_HOME[base] : undefined;
   if (home === undefined) return "unknown";
   if (entry.line !== undefined) return home;
-  // A lineless entry is in one of the two files, and a file that holds no catalog cannot be it. The flow-style, blank-line
+  // A lineless entry is in one of the two files, and a file that holds no catalog is not the one. The flow-style, blank-line
   // and four-space catalogs knip reports with no line are therefore the YAML's when package.json holds none (GitLab #2479).
   // With both files holding a catalog (a mixed project), or either answer unknown, no manager is named.
   if (yamlHolds === false) return manifestHolds === false ? "unknown" : "bun";
