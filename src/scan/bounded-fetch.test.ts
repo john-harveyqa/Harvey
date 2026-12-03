@@ -66,6 +66,7 @@ const UNREAD_LOADERS: Record<string, string> = {
   "src/coverage-census.ts": "createRequire loads Harvey's own installed typescript",
   "src/guard-mutation-shards.ts": "createRequire resolves package.json paths of Harvey's own Stryker, vitest and typescript; nothing is loaded",
   "src/journey-reporters/wdio-reporter.cjs": "createRequire loads @wdio/reporter from the journey workspace's own node_modules, inside a WebdriverIO run",
+  "src/mutation-sandbox.ts": "createRequire resolves Harvey's own installed @stryker-mutator/core and loads the minimatch it depends on, to match Stryker's ignore rules as Stryker does (!431, 431-R2-1); no network",
   "src/mutation-workspace-runner.ts": "createRequire resolves a workspace's package.json paths and Harvey's own tsx loader path; nothing is loaded",
   "src/scan/scan-scope.ts": "createRequire resolves Harvey's own tsx loader path for a child command; nothing is loaded",
   "src/scan/duplication.ts": "createRequire resolves Harvey's own installed jscpd's @jscpd/finder and loads its fast-glob, to check a client pattern as jscpd reads it (GitLab #2316); no network",
