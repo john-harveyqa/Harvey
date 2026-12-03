@@ -324,6 +324,35 @@ describe("fresh audit execution context", () => {
       for (const row of limitationRows(html)) expect(row).not.toContain("54322");
     });
 
+    // GitLab #2465 and #2460: a name kept after a long output (stack frames before the citation) and a name only a link into
+    // node_modules holds read the same in the coverage table's reason, the Scope limitation lines and the Module
+    // observations Reason column. The runner's text is made the way recordedReason makes it.
+    it.each([false, true])("agrees with the runner on a name cited after 20 stack frames and one only a dependency link holds (reversed: %s)", (reversed) => {
+      const options = project();
+      const root = realpathSync(options.target);
+      mkdirSync(join(options.target, "node_modules", "pg"), { recursive: true });
+      writeFileSync(join(options.target, "node_modules", "pg", "client.js"), "export const postgresPool = 1;\n");
+      symlinkSync(join(options.target, "node_modules", "pg", "client.js"), join(options.target, "deplink.js"));
+      const asRunnerWrites = (text: string) => relativizeRunPaths(redactHeldKeepingNames(text, root), root);
+      const frames = Array.from({ length: 20 }, (_, i) => `at step${i} (node_modules/vitest/dist/chunk-${i}.js:${i + 1}:5)`).join(" ");
+      const reasons: [string, string][] = [
+        ["M3", asRunnerWrites(`${frames} Error in src/lib/postgres.ts:12 (postgresClient)`)],
+        ["M8", asRunnerWrites("at Client (deplink.js:12) postgresPool")],
+      ];
+      expect(reasons[0]![1]).toContain("src/lib/postgres.ts:12 (postgresClient)");
+      expect(reasons[1]![1]).toBe("at Client (deplink.js:12) [REDACTED]Pool");
+      const capture = beginFreshAuditContext(options);
+      for (const [module, reason] of reversed ? [...reasons].reverse() : reasons) capture.observeModule(module as "M3", notAssessed(reason));
+      const context = capture.finish([]);
+      const html = render(context);
+      for (const [module, reason] of reasons) {
+        expect(context.provenance!.moduleObservations.find((row) => row.module === module)?.reason).toBe(reason);
+        expect(context.limitations).toContain(`${module} (.): ${reason}`);
+        expect(html).toContain(`<b>Reason:</b> ${esc(reason)}`);
+        expect(html).toContain(`<b>Scope limitation</b> ${module} (.): ${esc(reason)}`);
+      }
+    });
+
     it("falls back to the plain redactor when a short secret the held list lacks occurs in the text", () => {
       vi.stubEnv("API_TOKEN", "dev");
       const options = project();

@@ -10,8 +10,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { readFileInside, statSafe } from "./fs-walk.js";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import type { AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
@@ -492,22 +492,88 @@ function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Fi
 
 // GitLab #2433: probe reasons and child-output excerpts keep the project's own names the way the row redaction does. The
 // files the text cites (`src/lib/postgres.ts:12`) are the ones whose text vouches for an identifier it names; every held
-// value that is not word-shaped, and a word no file of the target holds, is hidden as before.
+// value that is not word-shaped, and a word no file of the target holds, is hidden as before. What can stay is an
+// occurrence inside a token longer than the held word, the token being the run between two NAME_BREAK characters
+// (src/secret-redact.ts) less a trailing `.` or `-`, when that token is a path inside the target or a cited file holds
+// it: `postgresClient`, and equally `sunshine!`, `-psunshine` or `./sunshine`.
+// GitLab #2465: the limit counts only cited files that can vouch, in the order the text cites them: a file inside the
+// target, not in a dependency directory, that is read. A timing (`12.5ms`), a missing file or a dependency frame is
+// passed over, so a long output before the citation no longer uses the limit up.
 const CITED_FILE_LIMIT = 16;
-// A dependency or vendored file is not the project's own source, so it vouches for no name (411-S1-2).
-const DEPENDENCY_DIRECTORY = /(?:^|\/)(?:node_modules|vendor|third_party|bower_components|site-packages|\.venv|venv|\.pnpm-store|\.git)(?:\/|$)/;
+// A dependency or vendored file is not the project's own source: it vouches for no name, and a name that is such a path
+// is not kept as the project's own path (411-S1-2). Judged case-insensitively, as macOS reads `Node_Modules`, on the path
+// as written and on its real path inside the target (GitLab #2460: a link into `node_modules` is the dependency's file).
+const DEPENDENCY_DIRECTORY = /(?:^|\/)(?:node_modules|bower_components|jspm_packages|\.yarn|\.pnpm-store|vendor|third_party|site-packages|dist-packages|__pypackages__|\.venv|venv|\.tox|Pods|Carthage|\.git)(?:\/|$)/i;
+// A Python virtual environment of any folder name (`env/`) holds a `pyvenv.cfg` at its top.
+const VIRTUAL_ENVIRONMENT_MARKER = "pyvenv.cfg";
+function inDependency(name: string, targetDir: string, realRoot: string | undefined): boolean {
+  if (DEPENDENCY_DIRECTORY.test(name)) return true;
+  if (realRoot === undefined) return false;
+  let real: string;
+  try {
+    real = realpathSync(isAbsolute(name) ? name : join(targetDir, name));
+  } catch {
+    return false;
+  }
+  const rel = relative(realRoot, real);
+  if (DEPENDENCY_DIRECTORY.test(rel.split(sep).join("/"))) return true;
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  try {
+    for (let dir = dirname(real); dir.startsWith(realRoot + sep); dir = dirname(dir)) {
+      if (statSafe(join(dir, VIRTUAL_ENVIRONMENT_MARKER))?.isFile()) return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+// A citation is looked up only when its first segment is an entry of the target root, so the timings, versions, URLs
+// and absolute paths of a long output cost a set lookup each rather than a file-system call.
+function vouchingFiles(text: string, targetDir: string, realRoot: string | undefined): string[] {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  let rootNames: ReadonlySet<string> | undefined;
+  for (const match of text.matchAll(/[\w@./-]+/g)) {
+    const path = citedPath(match[0]);
+    if (seen.has(path) || !(path.includes("/") || path.includes("."))) continue;
+    seen.add(path);
+    rootNames ??= rootEntryNames(targetDir);
+    if (!rootNames.has(path.replace(/^(?:\.\/)+/, "").split("/")[0]!)) continue;
+    const rel = relative(targetDir, join(targetDir, path));
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
+    let size: number | undefined;
+    try {
+      const info = statSafe(join(targetDir, path));
+      size = info?.isFile() ? info.size : undefined;
+    } catch {
+      continue;
+    }
+    if (size === undefined || size > CLIENT_FILE_LIMIT || inDependency(path, targetDir, realRoot)) continue;
+    if (clientFileText(targetDir, path) === undefined) continue;
+    files.push(path);
+    if (files.length >= CITED_FILE_LIMIT) break;
+  }
+  return files;
+}
+function rootEntryNames(targetDir: string): ReadonlySet<string> {
+  try {
+    return new Set(readNamesBounded(targetDir, DIRECTORY_ENTRY_LIMIT, () => new Error("target root too wide to list")));
+  } catch {
+    return new Set();
+  }
+}
 export function redactHeldKeepingNames(text: string, targetDir: string): string {
   const held = heldCredentials();
   if (held.length === 0) return redactSecrets(text, held);
-  const cited = new Set<string>();
-  for (const match of text.matchAll(/[\w@./-]+/g)) {
-    if (cited.size >= CITED_FILE_LIMIT) break;
-    const path = citedPath(match[0]);
-    if (path.includes("/") || path.includes(".")) cited.add(path);
+  let realRoot: string | undefined;
+  try {
+    realRoot = realpathSync(targetDir);
+  } catch {
+    realRoot = undefined;
   }
-  const files = [...cited].filter((path) => !DEPENDENCY_DIRECTORY.test(path) && clientFileText(targetDir, path) !== undefined);
-  const vouches = ownNameVouching(held, targetDir).holds(files);
-  return redactSecretsKeepingNames(text, held, (name) => !DEPENDENCY_DIRECTORY.test(name) && vouches(name));
+  const vouches = ownNameVouching(held, targetDir).holds(vouchingFiles(text, targetDir, realRoot));
+  // The real path is resolved only for a name that would otherwise stay, so a long run of names costs no lookup each.
+  return redactSecretsKeepingNames(text, held, (name) => !DEPENDENCY_DIRECTORY.test(name) && vouches(name) && !inDependency(name, targetDir, realRoot));
 }
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
 

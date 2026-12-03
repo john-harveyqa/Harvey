@@ -563,10 +563,13 @@ function ordinaryHidden(text: string, soft: Uint8Array, isOwnName: (name: string
 
 /**
  * `redactSecrets`, except that an occurrence of an ordinary held value (see ORDINARY_HELD) may stay as written inside a
- * name `isOwnName` vouches for and that is longer than the value (GitLab #2433). A name that is exactly a held value is
- * always hidden. What is hidden is decided on the text as given, by `redactSecrets` with every held value and the
- * pattern rules: a run of the ordinary value is put back only where it is hidden by that value alone, so a credential
- * label, a URL scheme, a longer held value or a token that holds the word keep their cover (GitLab #2411).
+ * name `isOwnName` vouches for and that is longer than the value (GitLab #2433). The name is the whole run of characters
+ * between two NAME_BREAK characters around the occurrence, less a trailing `.` or `-`: an identifier or path, but
+ * equally `sunshine!`, `-psunshine` or `./sunshine`, so any such token the caller vouches for keeps the word it holds
+ * (GitLab #2460). A name that is exactly a held value is always hidden. What is hidden is decided on the text as given,
+ * by `redactSecrets` with every held value and the pattern rules: a run of the ordinary value is put back only where it
+ * is hidden by that value alone, so a credential label, a URL scheme, a longer held value or a token that holds the word
+ * keep their cover (GitLab #2411).
  */
 export function redactSecretsKeepingNames(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
   const full = redactSecrets(text, configuredSecrets);
