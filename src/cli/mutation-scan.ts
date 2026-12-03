@@ -116,7 +116,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
-import { findOnPath, mirrorEveryNodeModules, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, replaceChildFile, SANDBOXED_SUITE_NOTE, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, findOnPath, makeRunFolder, mirrorEveryNodeModules, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
@@ -145,6 +145,7 @@ import {
   dryRunFailureFinding,
   dryRunFailureModuleRecord,
   sandboxedDryRunModuleRecord,
+  sandboxNotAssessedModuleRecord,
   invalidManifestFinding,
   invalidManifestModuleRecord,
   isIncompatibleTypeScript7,
@@ -224,6 +225,12 @@ let coverageCwd = targetDir;
 const install = process.argv.includes("--install");
 let strykerExecution: CommandObservation | undefined;
 let originalStrykerReportPath: string | undefined;
+// 431-S2-1: a run folder that is no longer the folder Harvey recorded for it ends M8 here, whatever step found it, as
+// mutation testing not assessed. The receipt is not retained: binding it would open paths through the moved folder.
+setRunFolderMovedHandler(() => {
+  strykerExecution = undefined;
+  emitAndExit({ ...(stubCheck ? { runs: [], findings: [] } : {}), moduleRecord: sandboxNotAssessedModuleRecord(RUN_FOLDER_MOVED) }, `✗ M8: ${RUN_FOLDER_MOVED}`);
+});
 let rootScopedComparison: { root: string; appRelative: string; report: StrykerReport } | undefined;
 const protectedRoots = new Set<string>();
 const protectedRootAliases = new Map<string, Set<string>>();
@@ -623,7 +630,15 @@ function scratchRoot(): string {
     strykerScratchRoot = root;
     process.on("exit", () => {
       // The mutant sandboxes, and the copy Stryker ran from (431-R1-1), are disposable; the reports and receipts stay.
-      for (const label of ["target", "root-scoped"]) for (const scratch of ["stryker-tmp", "source"]) rmSync(join(root, label, scratch), { recursive: true, force: true });
+      // 431-S2-1: only inside a work folder that is still the folder recorded for it; a moved one is left alone.
+      for (const label of ["target", "root-scoped"]) {
+        const folder = join(root, label);
+        if (!runFolderIntact(folder)) {
+          if (existsSync(folder)) console.error(`⚠ M8: Stryker's work folder ${folder} is no longer the folder Harvey made, so nothing was deleted through it`);
+          continue;
+        }
+        for (const scratch of ["stryker-tmp", "source"]) rmSync(join(folder, scratch), { recursive: true, force: true });
+      }
     });
   }
   return strykerScratchRoot;
@@ -668,7 +683,12 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   // there, seeded from the stored one here and copied back by runStryker after the run.
   const staged = clientSandbox().kind === "seatbelt" ? join(root, SANDBOXED_INCREMENTAL) : undefined;
   const paths = { tempDir: join(root, "stryker-tmp"), reportFile: join(root, "reports", "mutation", "mutation.json"), incrementalFile: staged ?? stored };
-  mkdirSync(root, { recursive: true });
+  // 431-S2-1: recorded when made, before any child runs in it; a later redirect into the same folder checks it instead.
+  if (existsSync(root)) checkRunFolder(root);
+  else {
+    mkdirSync(root, { recursive: true });
+    recordRunFolder(root);
+  }
   mkdirSync(dirname(stored), { recursive: true });
   if (staged && existsSync(stored)) copyFileSync(stored, staged);
   const redirectedPath = join(root, "stryker.offtree-scratch.config.json");
@@ -1077,7 +1097,8 @@ if (stubCheck) {
   // #600: copy the target into a scratch dir the stubbing writes to, excluding the same heavy/
   // irrelevant dirs walkRelPaths already skips (node_modules is symlinked back in below rather
   // than copied, so the target's real dependency install is reused without re-copying it).
-  const copyDir = mkdtempSync(temporaryPrefix("harvey-stub-check-"));
+  // 431-S2-1: the copy's real path, recorded before any child runs in it.
+  const copyDir = makeRunFolder(temporaryPrefix("harvey-stub-check-"));
   const sources = loadSourceFiles(targetDir); // read from the ORIGINAL — read-only, and the copy is a byte-identical mirror
   const pristineBefore = snapshotPristine(targetDir, sources);
   // process.exit() does NOT run pending finally blocks (it terminates before the stack unwinds),
@@ -1113,7 +1134,7 @@ if (stubCheck) {
     const unreachable = sandbox.kind === "seatbelt" ? packagesOutsideAccess(targetDir, access) : undefined;
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
     const runSuite = (args: string[]): StubRunReceipt => {
-      const launch = sandboxedClientRun(sandbox, { checkout: copyDir, checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
+      const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(copyDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
       try {
         return stubRunReceipt(spawnSync(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", "ignore", "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), maxBuffer: STUB_CHILD_OUTPUT_LIMIT, encoding: "utf8" }));
       } finally {
@@ -1186,8 +1207,8 @@ if (stubCheck) {
     console.error(`M8 stub-check did not run: ${error.message}`);
   } finally {
     // Best-effort: a killed process can't run this either, but that only leaks a scratch temp
-    // dir — never the client's checkout, which this branch never wrote to.
-    rmSync(copyDir, { recursive: true, force: true });
+    // dir — never the client's checkout, which this branch never wrote to. 431-S2-1: only the folder recorded for it.
+    if (runFolderIntact(copyDir)) rmSync(copyDir, { recursive: true, force: true });
   }
   if (outPath) {
     writeResultFile(outPath, stubJson + "\n");
@@ -1299,6 +1320,8 @@ function persistStrykerReceipt(receipt: CommandExecutionReceipt, preferred: stri
   for (const destination of candidates) {
     try {
       assertOwnedAllocationDestination(destination, "command receipt");
+      // 431-S2-1: into the work folder only while it is still the folder recorded for it.
+      if (strykerWorkFolder !== undefined && pathInside(strykerWorkFolder, destination)) checkRunFolder(strykerWorkFolder);
       // 431-S1-1: the preferred entry is in the run's work folder. A link there, dangling or not, counts as occupied,
       // and the receipt is created exclusively, so it is never written through a link the run left.
       let occupied = true;
@@ -1383,6 +1406,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   let network: ClientNetwork = "none";
   let loggingGrants: Record<string, string> = {};
   let loggingFd: number | undefined;
+  checkRunFolder(workFolder);
   if (sandbox.kind === "seatbelt") {
     const unreachable = packagesOutsideAccess(protectedRoot, access);
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
@@ -1399,7 +1423,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
     }
   }
   const launchBin = sandbox.kind === "seatbelt" ? findOnPath(strykerBin, process.env.PATH) : strykerBin;
-  const launch = sandboxedClientRun(sandbox, { checkout: workFolder, checkoutIsRunCopy: true, network, ...access }, launchBin ?? strykerBin, strykerArgs);
+  const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workFolder), checkoutIsRunCopy: true, network, ...access }, launchBin ?? strykerBin, strykerArgs);
   const notFound = Object.assign(new Error(`spawnSync ${strykerBin} ENOENT`), { code: "ENOENT" });
   // Stryker exits non-zero when the mutation score is under its configured break threshold —
   // that's not a wrapper failure, the report is still written. spawnSync retains both streams on
@@ -1525,7 +1549,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
 
   // GitLab #2448: one folder Harvey made holds the copy (`run`) and the coverage output (`out`); it is the only folder the
   // sandboxed runner may write.
-  const workDir = mkdtempSync(temporaryPrefix("harvey-line-coverage-"));
+  const workDir = makeRunFolder(temporaryPrefix("harvey-line-coverage-"));
   const outDir = join(workDir, "out");
   // #1285: this rung runs the TARGET'S OWN test runner, whose writes no Stryker config option can
   // redirect — MEASURED 2026-07-28 against the pinned boxyhq clone, where `next/jest --coverage`
@@ -1569,7 +1593,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
   let launch: ReturnType<typeof sandboxedClientRun>;
   try {
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
-    launch = sandboxedClientRun(sandbox, { checkout: workDir, checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, launchBin ?? bin, runArgs);
+    launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, launchBin ?? bin, runArgs);
   } catch (error) {
     cleanUp();
     if (!(error instanceof ClientSandboxRefusal)) throw error;
@@ -1635,7 +1659,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
 
   // GitLab #2448: one folder Harvey made holds the mutated copy (`run`) and vitest's result (`result`); it is the only
   // folder the sandboxed vitest may write. The result stays when no retained artifact took a copy of it.
-  const workDir = mkdtempSync(temporaryPrefix("harvey-native-mutant-"));
+  const workDir = makeRunFolder(temporaryPrefix("harvey-native-mutant-"));
   const runDir = join(workDir, "run");
   const resultPath = join(workDir, "result", "vitest.json");
   mkdirSync(runDir);
@@ -1673,7 +1697,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   try {
     const unreachable = sandbox.kind !== "seatbelt" ? undefined : launchBin === undefined ? "vitest is installed neither in node_modules/.bin nor on PATH" : packagesOutsideAccess(comparisonRoot, access);
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
-    launch = sandboxedClientRun(sandbox, { checkout: workDir, checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, launchBin ?? bin, args);
+    launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, launchBin ?? bin, args);
   } catch (error) {
     rmSync(workDir, { recursive: true, force: true });
     // The comparison is an oracle beside Stryker's own result; without it the survivor keeps Stryker's report.

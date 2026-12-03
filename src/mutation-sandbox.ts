@@ -4,11 +4,11 @@
 // holding a copy and its output, or a workspace's storage folder), which is the checkout it is handed as a run copy,
 // and reads the client's tree and its installed packages from here.
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, lstatSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
-import { realOrSelf } from "./client-sandbox.js";
+import { ClientSandboxRefusal, realOrSelf } from "./client-sandbox.js";
 import { readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
@@ -80,14 +80,87 @@ export function packagesOutsideAccess(root: string, access: { readTrees: readonl
 export const SANDBOXED_SUITE_NOTE = "The client's tests ran inside Harvey's client-code sandbox: only the checkout, its installed packages and named toolchain folders readable, only a folder Harvey made for the run writable, and no network, except that Stryker's run may use one local port Harvey chose and holds Stryker's own logging server to; through it a test reaches only that logging server (it can send it log lines), no other service on the auditing machine and no outside host (unless the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the test runs). A failure the sandbox caused is not told apart from one the tests have on their own; HARVEY_CLIENT_SANDBOX=unavailable reruns them with no sandbox.";
 
 /**
+ * 431-S2-1: M8's reason when a run folder is no longer the folder Harvey recorded for it. Client-facing; names no path.
+ */
+export const RUN_FOLDER_MOVED = "Mutation testing was not assessed: a folder Harvey made for a sandboxed run of the client's tests is no longer the folder Harvey recorded when it made it (it is gone, it is a link, or another folder stands at its path), so a command the client's code ran may have replaced it; Harvey read, wrote and deleted nothing through it. Provenance: MEASURED, Harvey's check of the folder before each use. Falsifier: rerun M8; a run whose folders stay where Harvey made them is assessed";
+
+export class RunFolderMovedError extends ClientSandboxRefusal {
+  constructor() {
+    super(RUN_FOLDER_MOVED);
+  }
+}
+
+/**
+ * 431-S2-1 (GitLab #2506 is the profile's half): every folder Harvey hands a sandboxed child to write is recorded here when
+ * Harvey makes it, before any child runs there: its real path and its device and inode. Every later use by Harvey (a read
+ * of what the child produced, a write, the cleanup) checks first that the path is still that folder, so a child that
+ * replaced it with a link, or a run whose profile let one through, never has Harvey act on whatever it now names.
+ */
+const recordedRunFolders = new Map<string, { dev: number; ino: number }>();
+let onRunFolderMoved: (() => never) | undefined;
+
+/** `mkdtempSync(prefix)` at its real path, recorded as a run folder. */
+export function makeRunFolder(prefix: string): string {
+  return recordRunFolder(realpathSync(mkdtempSync(prefix)));
+}
+
+/** Records `path`, a folder Harvey just made at its real path, as a run folder. */
+export function recordRunFolder(path: string): string {
+  const entry = lstatSync(path);
+  if (entry.isSymbolicLink() || !entry.isDirectory() || realpathSync(path) !== path) throw new Error(`a run folder is recorded at its own real path, as a folder (${path})`);
+  recordedRunFolders.set(path, { dev: entry.dev, ino: entry.ino });
+  return path;
+}
+
+/** Whether `path` is still the folder recorded for it: a folder, not a link, at the same real path, device and inode. */
+export function runFolderIntact(path: string): boolean {
+  const identity = recordedRunFolders.get(path);
+  if (identity === undefined) return false;
+  try {
+    const entry = lstatSync(path);
+    return !entry.isSymbolicLink() && entry.isDirectory() && entry.dev === identity.dev && entry.ino === identity.ino && realpathSync(path) === path;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The M8 CLI's answer to a moved run folder: it records mutation testing as not assessed with RUN_FOLDER_MOVED and exits,
+ * whatever step found it. Without one (a library caller), checkRunFolder throws RunFolderMovedError.
+ */
+export function setRunFolderMovedHandler(handler: () => never): void {
+  onRunFolderMoved = handler;
+}
+
+/** `path` when it is still the folder recorded for it; otherwise the handler's not-assessed exit, or RunFolderMovedError. */
+export function checkRunFolder(path: string): string {
+  if (runFolderIntact(path)) return path;
+  const handler = onRunFolderMoved;
+  onRunFolderMoved = undefined;
+  if (handler) handler();
+  throw new RunFolderMovedError();
+}
+
+/** The recorded run folder that holds `path` (the innermost), or undefined. */
+function holdingRunFolder(path: string): string | undefined {
+  let holder: string | undefined;
+  for (const folder of recordedRunFolders.keys()) if (within(folder, path) && (holder === undefined || folder.length > holder.length)) holder = folder;
+  return holder;
+}
+
+/**
  * 431-S1-1: once a sandboxed child has run, every folder it could write is the client's: it can leave a link, a FIFO or a
  * folder at any path there. Harvey reads a file the child produced only when it is a regular file (not a link) whose real
- * path is inside `root`, the run folder the child was handed, opened without following a link and without blocking
- * (src/fs-walk.ts readBytesInside).
+ * path is inside the run folder that holds `root`, opened without following a link and without blocking
+ * (src/fs-walk.ts readBytesInside). 431-S2-1: that run folder is checked first (checkRunFolder),
+ * and the real path is held to the folder Harvey recorded, not to `root` resolved again, which the child could have
+ * replaced. A `root` no run folder holds (a file the child never wrote) is held to `root` itself.
  */
 export function readChildBytes(root: string, path: string): Buffer {
-  if (kindOf(path) !== "file") throw new RefusedTargetFileError("not read: it is not a regular file inside the run folder");
-  return readBytesInside(root, path);
+  const folder = holdingRunFolder(root);
+  if (folder !== undefined) checkRunFolder(folder);
+  if (!within(root, path) || kindOf(path) !== "file") throw new RefusedTargetFileError("not read: it is not a regular file inside the run folder");
+  return readBytesInside(folder ?? root, path);
 }
 
 export function readChildFile(root: string, path: string): string {
@@ -96,12 +169,15 @@ export function readChildFile(root: string, path: string): string {
 
 /**
  * Writes `data` at `path` inside a folder a sandboxed child could write (431-S1-1): into a new file beside it, then renamed
- * over it, so a link the child left at `path` is replaced, never followed. Refused when the folder holding `path` no
- * longer resolves inside `root`.
+ * over it, so a link the child left at `path` is replaced, never followed. 431-S2-1: refused unless a recorded run folder
+ * holds `root` and is still that folder, and the folder holding `path` resolves inside it.
  */
 export function replaceChildFile(root: string, path: string, data: string | Buffer): void {
+  const holder = holdingRunFolder(root);
+  if (holder === undefined) throw new RefusedTargetFileError("not written: it is not inside a run folder Harvey recorded");
+  checkRunFolder(holder);
   const folder = dirname(path);
-  if (!within(realpathSync(root), realpathSync(folder))) throw new RefusedTargetFileError("not written: its folder no longer resolves inside the run folder");
+  if (!within(root, path) || !within(holder, realpathSync(folder))) throw new RefusedTargetFileError("not written: its folder no longer resolves inside the run folder");
   const temporary = join(folder, `.harvey-${randomUUID()}.tmp`);
   try {
     writeFileSync(temporary, data, { flag: "wx" });

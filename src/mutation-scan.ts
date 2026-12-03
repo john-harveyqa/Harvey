@@ -1156,11 +1156,17 @@ export function dryRunFailureModuleRecord(detail: string, env: readonly Detected
  * what would settle it.
  */
 export function sandboxedDryRunModuleRecord(detail: string): { status: "partial"; note: string; sandboxed: true } {
-  return {
-    status: "partial",
-    sandboxed: true,
-    note: `Mutation testing was not assessed: Stryker's initial dry run (the client's own suite, unmutated) failed inside Harvey's client-code sandbox (first failure: ${detail}). The sandbox lets the suite read only the checkout, its installed packages and named toolchain folders, write only a folder Harvey made for the run, and reach no network beyond this machine's own services, and Harvey does not tell a failure the sandbox caused from one the suite has on its own, so no finding is reported against the suite. Provenance: MEASURED, the sandboxed dry run's own output. Falsifier: rerun M8 with HARVEY_CLIENT_SANDBOX=unavailable; a dry run that passes there was stopped by the sandbox, and one that fails there is reported as a finding against the suite.`,
-  };
+  return sandboxNotAssessedModuleRecord(`Mutation testing was not assessed: Stryker's initial dry run (the client's own suite, unmutated) failed inside Harvey's client-code sandbox (first failure: ${detail}). The sandbox lets the suite read only the checkout, its installed packages and named toolchain folders, write only a folder Harvey made for the run, and reach no network beyond this machine's own services, and Harvey does not tell a failure the sandbox caused from one the suite has on its own, so no finding is reported against the suite. Provenance: MEASURED, the sandboxed dry run's own output. Falsifier: rerun M8 with HARVEY_CLIENT_SANDBOX=unavailable; a dry run that passes there was stopped by the sandbox, and one that fails there is reported as a finding against the suite.`);
+}
+
+/**
+ * GitLab #2448: M8 was not assessed for a reason the client-code sandbox caused (a dry run failed inside it, Stryker's
+ * port rule, a report a sandboxed run did not leave, a run folder that moved). `sandboxed` is the one flag the readers of
+ * the record key on (audit-runners mutationVerdict, the workspace runner), so `note`, the only place the reason and its
+ * falsifier are said, reaches the M8 row.
+ */
+export function sandboxNotAssessedModuleRecord(note: string): { status: "partial"; note: string; sandboxed: true } {
+  return { status: "partial", sandboxed: true, note };
 }
 
 // #1067: the stub-check tier's equivalent of the rung above. A stub run counts as "the test caught

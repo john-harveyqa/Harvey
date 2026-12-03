@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
-import { packagesOutsideAccess, readChildBytes, readChildFile, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess } from "./mutation-sandbox.js";
+import { checkRunFolder, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess } from "./mutation-sandbox.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
@@ -115,7 +115,7 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
   const access = suiteReadAccess([plan.root]);
   const unreachable = sandbox.kind === "seatbelt" ? packagesOutsideAccess(plan.root, access) : undefined;
   if (unreachable) throw new ClientSandboxRefusal(unreachable);
-  const launch = sandboxedClientRun(sandbox, { checkout: childTree, checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, bin, argv);
+  const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(childTree), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, bin, argv);
   // GitLab #2350: every command here runs the workspace's own tests, so it gets the client-child allowlist. Harvey's own
   // mutation CLI cuts its environment again before it starts the suite, so it alone is granted the operator's passthrough
   // list (names only; review 380-R1-1); a command that runs the client's code directly is not. GitLab #2448: it is also
@@ -129,6 +129,8 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
   const stdout = result.stdout ?? "", stderr = result.stderr ?? "";
   const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
   writeFileSync(`${output}.stdout`, stdout); writeFileSync(`${output}.stderr`, stderr);
+  // 431-S2-1: nothing is read from `childTree` unless it is still the folder recorded for it.
+  checkRunFolder(childTree);
   let bound = report;
   if (report && inside(childTree, report)) {
     bound = `${output}.report.json`;
@@ -234,7 +236,10 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   mkdirSync(storage, { recursive: true });
   // 431-S1-1: the sandboxed vitest may write only `child` (the copy it runs in and its report folder). Harvey's own
   // captures, configurations and the nested CLI's artifact stay in `storage`, which it may not write.
-  const child = join(storage, "child");
+  // 431-S2-1: `child` is recorded at its real path when made, before any child runs in it; `storage` is not a write tree,
+  // so no write root sits inside another.
+  mkdirSync(join(storage, "child"), { recursive: true });
+  const child = recordRunFolder(realpathSync(join(storage, "child")));
   const copy = join(child, "source"); mkdirSync(copy, { recursive: true });
   const reports = join(child, "out"); mkdirSync(reports);
   try {
@@ -337,7 +342,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     result.unassessedSources = result.unassessedSources.filter(path => !result.reportedSources.includes(path));
     return stop(result.unassessedSources.length ? "bounded" : "complete", `${result.reportedSources.length} production files reported; ${result.relatedTests.length || observedTests.length} related test files; ${result.unassessedSources.length} production files remain unassessed`);
   } catch (error) { return stop("discovery-failed", error instanceof Error ? error.message : String(error)); }
-  finally { rmSync(child, { recursive: true, force: true }); }
+  finally { if (runFolderIntact(child)) rmSync(child, { recursive: true, force: true }); }
 }
 
 export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { storage: string; cliPath: string; flags?: string[]; planOnly?: boolean }): Record<string, unknown> {

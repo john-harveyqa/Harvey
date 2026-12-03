@@ -12,7 +12,7 @@ import "../__tests__/mutation-runner-validity.js";
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -2363,6 +2363,101 @@ writeFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify({ 
     expect(status).toBe(0);
     expect((JSON.parse(out) as { runs: unknown[] }).runs.length).toBeGreaterThan(0);
     expect(readFileSync(victim, "utf8")).toBe("VICTIM-2448\n");
+  });
+
+  // 431-S2-1: the run folder Harvey hands a sandboxed child stays put. GitLab #2506's profile refuses the child's own
+  // attempt to move it; Harvey checks the folder it recorded before every later use, so a folder replaced anyway (here
+  // from outside the sandbox, while the child waits) has Harvey read, write and delete nothing through it, and M8 records
+  // mutation testing as not assessed. The folder the link leads to is made up, beside the target.
+  function outsideVictim(base: string): string {
+    const victim = join(base, "victim-2448");
+    mkdirSync(join(victim, "src"), { recursive: true });
+    mkdirSync(join(victim, "source"));
+    mkdirSync(join(victim, "stryker-tmp"));
+    writeFileSync(join(victim, "src", "add.ts"), "VICTIM-2448\n");
+    writeFileSync(join(victim, "source", "kept.txt"), "VICTIM-SOURCE-2448\n");
+    return victim;
+  }
+
+  // The folder under `root` whose name starts with `prefix` and that holds `marker` (relative to it), once one does.
+  async function folderWith(root: string, prefix: string, marker: string): Promise<string> {
+    for (let waited = 0; waited < 60_000; waited += 100) {
+      for (const name of existsSync(root) ? readNamesSafe(root) : []) {
+        if (name.startsWith(prefix) && existsSync(join(root, name, marker))) return join(root, name);
+      }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    throw new Error(`no ${prefix}* folder with ${marker} under ${root}`);
+  }
+
+  // Waits, inside the sandbox, until the test has replaced the folder (the moved folder is still its working directory).
+  const WAIT_FOR_SWAP = `for (let i = 0; i < 600 && !fs.existsSync(".swapped-2448"); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);\n`;
+
+  it("refuses the stub check's own attempt to move its copy (431-S2-1)", async () => {
+    const { target } = sandboxFixture();
+    writeBin(target, "move-suite", `const moved = path.join(require("node:os").tmpdir(), "moved-copy");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const out = { rename: attempt(() => fs.renameSync(process.cwd(), moved)), rmdir: attempt(() => fs.rmdirSync(process.cwd())) };
+process.stderr.write("SWAP " + JSON.stringify(out) + "\\n");
+process.exit(0);
+`);
+    const { status, out } = await runCli(target, ["--stub-check", "--test-cmd", "node_modules/.bin/move-suite"]);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { baselineReceipt: { stderrTail?: string }; runs: unknown[] };
+    expect(JSON.parse(/SWAP (\{[^}]*\})/.exec(artifact.baselineReceipt.stderrTail ?? "")![1]!)).toEqual({ rename: "EPERM", rmdir: "EPERM" });
+    expect(artifact.runs.length).toBeGreaterThan(0);
+  });
+
+  it("runs no stub, writes and reads nothing through a stub-check copy replaced by a link, and records M8 not assessed (431-S2-1)", async () => {
+    const { base, target } = sandboxFixture();
+    const victim = outsideVictim(base);
+    const tmp = join(base, "tmp");
+    mkdirSync(tmp);
+    writeBin(target, "wait-suite", `if (process.argv.length > 2) { fs.writeFileSync(".stub-ran-2448", ""); process.exit(1); }
+fs.writeFileSync(".baseline-ready-2448", "");
+${WAIT_FOR_SWAP}process.exit(0);
+`);
+    const run = runCli(target, ["--stub-check", "--test-cmd", "node_modules/.bin/wait-suite"], { TMPDIR: tmp });
+    const copy = await folderWith(tmp, "harvey-stub-check-", ".baseline-ready-2448");
+    renameSync(copy, `${copy}.moved`);
+    symlinkSync(victim, copy);
+    writeFileSync(join(`${copy}.moved`, ".swapped-2448"), "");
+    const { status, out } = await run;
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { runs: unknown[]; findings: unknown[]; moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(readFileSync(join(victim, "src", "add.ts"), "utf8")).toBe("VICTIM-2448\n");
+    expect(readNamesSafe(join(victim, "src"))).toEqual(["add.ts"]);
+    expect(readNamesSafe(victim).sort()).toEqual(["source", "src", "stryker-tmp"]);
+    expect(readFileSync(join(victim, "source", "kept.txt"), "utf8")).toBe("VICTIM-SOURCE-2448\n");
+    expect(out).not.toContain("VICTIM-2448");
+    expect(existsSync(join(`${copy}.moved`, ".stub-ran-2448"))).toBe(false);
+    expect(artifact.runs).toEqual([]);
+    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded") });
+  });
+
+  it("writes no receipt and deletes nothing through a Stryker work folder replaced by a link, and records M8 not assessed (431-S2-1)", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    const victim = outsideVictim(base);
+    const tmp = join(base, "tmp");
+    mkdirSync(tmp);
+    // Stryker runs from <work folder>/source, so the work folder is its working directory's parent.
+    writeBin(target, "stryker", `fs.writeFileSync(path.join("..", ".stryker-ready-2448"), "");
+${WAIT_FOR_SWAP.replace('".swapped-2448"', 'path.join("..", ".swapped-2448")')}process.exit(1);
+`);
+    const run = runCli(target, [], { TMPDIR: tmp });
+    const capture = await folderWith(tmp, "harvey-stryker-capture-", join("target", ".stryker-ready-2448"));
+    const work = join(capture, "target");
+    renameSync(work, `${work}.moved`);
+    symlinkSync(victim, work);
+    writeFileSync(join(`${work}.moved`, ".swapped-2448"), "");
+    const { status, out } = await run;
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { finding?: Finding; moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(readNamesSafe(victim).sort()).toEqual(["source", "src", "stryker-tmp"]);
+    expect(readFileSync(join(victim, "source", "kept.txt"), "utf8")).toBe("VICTIM-SOURCE-2448\n");
+    expect(artifact.finding).toBeUndefined();
+    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded") });
   });
 
   it("reads the line-coverage summary and the native vitest result only as files inside the run folder, and writes no receipt through a link (431-S1-1)", async () => {

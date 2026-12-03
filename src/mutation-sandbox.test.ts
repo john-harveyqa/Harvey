@@ -1,13 +1,13 @@
 // GitLab #2448: the M8 sandbox helpers that hold on every host. The sandboxed children themselves are tested on macOS in
 // src/cli/mutation-scan.test.ts ("M8's client-code children run in the sandbox").
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
-import { RefusedTargetFileError } from "./fs-walk.js";
-import { mirrorEveryNodeModules, openStrykerLoggingSocket, readChildFile, replaceChildFile, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork } from "./mutation-sandbox.js";
+import { readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { checkRunFolder, mirrorEveryNodeModules, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -17,6 +17,7 @@ function fresh(): { base: string; run: string; outside: string } {
   dirs.push(base);
   const run = join(base, "run");
   mkdirSync(run);
+  recordRunFolder(run);
   const outside = join(base, "outside.txt");
   writeFileSync(outside, "OUTSIDE-2448\n");
   return { base, run, outside };
@@ -110,6 +111,54 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
     symlinkSync(join(base, "elsewhere"), join(run, "src"));
     expect(() => replaceChildFile(run, join(run, "src", "add.ts"), "x")).toThrow(RefusedTargetFileError);
     expect(() => readFileSync(join(base, "elsewhere", "add.ts"))).toThrow();
+  });
+});
+
+// 431-S2-1: a sandboxed child could replace the folder it was handed (GitLab #2506 now denies that in the profile). Harvey
+// checks the folder it recorded before each use, so a replaced one is refused and nothing it leads to is read or written.
+describe("a run folder that is no longer the folder Harvey recorded (431-S2-1)", () => {
+  function swapped(): { run: string; victim: string } {
+    const { base, run } = fresh();
+    writeFileSync(join(run, "report.json"), "{}");
+    const victim = join(base, "victim");
+    mkdirSync(join(victim, "src"), { recursive: true });
+    writeFileSync(join(victim, "report.json"), "VICTIM-2448");
+    renameSync(run, join(base, "run.moved"));
+    symlinkSync(victim, run);
+    return { run, victim };
+  }
+
+  it("refuses a read, a write and the check itself once the folder is a link, and touches nothing the link leads to", () => {
+    const { run, victim } = swapped();
+    expect(runFolderIntact(run)).toBe(false);
+    expect(() => checkRunFolder(run)).toThrow(RunFolderMovedError);
+    expect(() => readChildFile(run, join(run, "report.json"))).toThrow(RUN_FOLDER_MOVED);
+    expect(() => replaceChildFile(run, join(run, "src", "add.ts"), "x")).toThrow(RunFolderMovedError);
+    expect(readNamesSafe(join(victim, "src"))).toEqual([]);
+  });
+
+  it("refuses another folder made at the recorded path", () => {
+    const { base, run } = fresh();
+    renameSync(run, join(base, "run.moved"));
+    mkdirSync(run);
+    expect(runFolderIntact(run)).toBe(false);
+    expect(() => readChildFile(run, join(run, "report.json"))).toThrow(RunFolderMovedError);
+  });
+
+  it("passes the folder it recorded, and is never intact for a folder it did not record", () => {
+    const { base, run } = fresh();
+    expect(checkRunFolder(run)).toBe(run);
+    const unrecorded = join(base, "unrecorded");
+    mkdirSync(unrecorded);
+    expect(runFolderIntact(unrecorded)).toBe(false);
+    expect(() => recordRunFolder(join(base, "absent"))).toThrow();
+  });
+
+  it("hands the first moved folder to the handler once, then throws", () => {
+    const { run } = swapped();
+    setRunFolderMovedHandler(() => { throw new Error("handled-2448"); });
+    expect(() => checkRunFolder(run)).toThrow("handled-2448");
+    expect(() => checkRunFolder(run)).toThrow(RunFolderMovedError);
   });
 });
 
