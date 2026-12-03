@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
 import { readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
-import { checkRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork } from "./mutation-sandbox.js";
+import { checkRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -61,17 +61,28 @@ describe("Stryker's network (431-S1-2)", () => {
     const script = `const net = require("node:net");
 const first = net.createServer(); first.listen(() => {
   const second = net.createServer(); second.listen(() => {
-    const child = require("node:child_process").spawnSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify({ options: process.env.NODE_OPTIONS ?? null, flag: process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? null }))"], { encoding: "utf8" });
+    const child = require("node:child_process").spawnSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify({ options: process.env.NODE_OPTIONS ?? null, flag: process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? null, token: process.env.HARVEY_STRYKER_PRELOAD_TOKEN ?? null }))"], { encoding: "utf8" });
     process.stdout.write(JSON.stringify({ first: first.address().port, second: second.address().port, child: JSON.parse(child.stdout) }));
     first.close(); second.close();
   });
 });`;
-    const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe", socket.fd], env: { PATH: process.env.PATH, NODE_OPTIONS: flag, HARVEY_STRYKER_PRELOAD_FLAG: flag } });
+    const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe", socket.fd], env: { PATH: process.env.PATH, NODE_OPTIONS: flag, HARVEY_STRYKER_PRELOAD_FLAG: flag, HARVEY_STRYKER_PRELOAD_TOKEN: "token-2448" } });
     expect(run.status, run.stderr).toBe(0);
-    const seen = JSON.parse(run.stdout) as { first: number; second: number; child: { options: string | null; flag: string | null } };
+    const seen = JSON.parse(run.stdout) as { first: number; second: number; child: { options: string | null; flag: string | null; token: string | null } };
     expect(seen.first).toBe(socket.port);
     expect(seen.second).not.toBe(socket.port);
-    expect(seen.child).toEqual({ options: null, flag: null });
+    expect(seen.child).toEqual({ options: null, flag: null, token: null });
+    // 431-R2-2: the preload says, once, that the port was held, with this run's token.
+    expect(run.stderr.split(`${STRYKER_PORT_HELD_MARKER} token-2448`)).toHaveLength(2);
+  });
+
+  // 431-R2-2: a refused listen is Stryker's own only when the preload did not report holding the port.
+  it("decides that the port was not held only from a refused listen with no held line for this run", () => {
+    const refused = "Error: listen EPERM: operation not permitted 0.0.0.0";
+    expect(strykerPortNotHeld(refused, "t1")).toBe(true);
+    expect(strykerPortNotHeld(`${STRYKER_PORT_HELD_MARKER} t1\n${refused}`, "t1")).toBe(false);
+    expect(strykerPortNotHeld(`${STRYKER_PORT_HELD_MARKER} forged\n${refused}`, "t1")).toBe(true);
+    expect(strykerPortNotHeld("Something went wrong in the initial test run", "t1")).toBe(false);
   });
 });
 

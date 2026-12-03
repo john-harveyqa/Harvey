@@ -2547,7 +2547,7 @@ process.exit(1);
     const lan = Object.values(networkInterfaces()).flat().find((entry) => entry?.family === "IPv4" && !entry.internal)?.address ?? "";
     writeBin(target, "stryker", `const { fork } = require("node:child_process");
 const reach = (port, host) => new Promise((done) => { const socket = net.connect(port, host); socket.setTimeout(1500); socket.on("connect", () => { socket.destroy(); done("ok"); }); socket.on("timeout", () => { socket.destroy(); done("ETIMEDOUT"); }); socket.on("error", (e) => done(e.code ?? "error")); });
-if (process.argv[2] === "worker") { process.send({ options: process.env.NODE_OPTIONS ?? null, flag: process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? null }); process.exit(0); }
+if (process.argv[2] === "worker") { process.send({ options: process.env.NODE_OPTIONS ?? null, flag: process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? null, token: process.env.HARVEY_STRYKER_PRELOAD_TOKEN ?? null }); process.exit(0); }
 const logging = net.createServer((socket) => socket.destroy());
 logging.on("error", (e) => { process.stderr.write("logging server: listen " + e.code + "\\n"); process.exit(1); });
 logging.listen(async () => {
@@ -2569,7 +2569,7 @@ logging.listen(async () => {
         return (JSON.parse(out) as { rawReport: { config: { probe: { loggingPort: number; logging: string; otherLoopback: string; otherLan: string; worker: { options: string | null; flag: string | null } } } } }).rawReport.config.probe;
       };
       const held = await probed({});
-      expect(held).toMatchObject({ logging: "ok", otherLoopback: "EPERM", worker: { options: null, flag: null } });
+      expect(held).toMatchObject({ logging: "ok", otherLoopback: "EPERM", worker: { options: null, flag: null, token: null } });
       expect(held.otherLan).toBe(lan ? "EPERM" : "no-lan-address");
       expect(held.loggingPort).not.toBe(otherPort);
       // The operator's lever opens the whole loopback interface, and the same stand-in then reaches the other listener.
@@ -2593,6 +2593,33 @@ logging.listen(async () => {
     expect(artifact.moduleRecord.status).toBe("partial");
     expect(artifact.moduleRecord.note).toContain("its logging server did not listen on the one local port");
     expect(artifact.moduleRecord.note).toContain("Mutation testing was therefore not assessed");
+  });
+
+  // 431-R2-2: Stryker's logging server took Harvey's port, then a client test opened a server of its own, which the
+  // one-port rule refuses. That is a dry run failing inside the sandbox, not a logging server that missed the port.
+  it("records a client test refused its own server as a sandboxed dry run, not as a port Stryker did not take (431-R2-2)", async () => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `const logging = net.createServer((socket) => socket.destroy());
+logging.listen(() => {
+  const app = net.createServer();
+  app.on("error", (e) => {
+    process.stdout.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tError: " + e.message + "\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
+    logging.close(() => process.exit(1));
+  });
+  app.listen(0);
+});
+`);
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { finding?: Finding; moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(artifact.finding).toBeUndefined();
+    expect(artifact.moduleRecord.note).not.toContain("did not listen on the one local port");
+    expect(artifact.moduleRecord).toMatchObject({ status: "partial", sandboxed: true });
+    expect(artifact.moduleRecord.note).toContain("failed inside Harvey's client-code sandbox");
+    expect(artifact.moduleRecord.note).toContain("listen EPERM");
+    expect(artifact.moduleRecord.note).toContain("one local port, to Stryker's own logging server");
+    expect(artifact.moduleRecord.note).not.toContain("this machine's own services");
   });
 
   it("copies back no incremental file that is a link the run planted (431-S1-1)", async () => {

@@ -272,6 +272,16 @@ export function strykerNetwork(parent: Readonly<Record<string, string | undefine
 /** M8's partial reason when Harvey could not open the port it holds Stryker's logging server to. */
 export const STRYKER_PORT_REFUSAL = "Stryker was not run: Harvey's client-code sandbox opens to Stryker only one local port, which Harvey chooses and holds Stryker's logging server to, and that port could not be opened on this machine. Mutation testing was therefore not assessed. Provenance: MEASURED, Harvey's attempt to listen on a local port before the run. Falsifier: rerun M8 once a local port can be opened, or with HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the client's tests";
 
+/**
+ * 431-R2-2: whether Stryker's logging server did not take the port Harvey held for it. Decided from the preload's own
+ * line (STRYKER_PORT_HELD_MARKER with this run's `token`): absent, and the one-port rule refused a listen (`listen EPERM`),
+ * the port was not held. With the line present, a refused listen is the client's own test opening a server, which the
+ * dry-run path reports.
+ */
+export function strykerPortNotHeld(output: string, token: string): boolean {
+  return !output.includes(`${STRYKER_PORT_HELD_MARKER} ${token}`) && /\blisten EPERM\b/.test(output);
+}
+
 /** M8's partial reason when Stryker's logging server did not take the port Harvey held for it (the preload did not apply). */
 export const STRYKER_PORT_NOT_HELD = "Stryker did not run to completion: its logging server did not listen on the one local port Harvey's client-code sandbox opens to it (the sandbox refused the listen with EPERM), which happens when Stryker starts its logging server in a way Harvey's preload does not recognise, for example an unfamiliar Stryker version or a launcher that starts Stryker from another Node process. Mutation testing was therefore not assessed. Provenance: MEASURED, Stryker's own output. Falsifier: rerun M8 with HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the client's tests; a run that completes there was stopped by the port rule";
 
@@ -281,7 +291,13 @@ export const STRYKER_PORT_NOT_HELD = "Stryker did not run to completion: its log
  * listens on the socket Harvey passes as file descriptor 3 instead of a random port, and every later call is untouched.
  * It takes its own --require out of process.env.NODE_OPTIONS when it loads, so Stryker's worker processes (forked with
  * their own execArgv and a copy of process.env) and the client's test processes never load it.
+ *
+ * 431-R2-2: once that server is listening on Harvey's socket, it writes STRYKER_PORT_HELD_MARKER and the run's token
+ * (HARVEY_STRYKER_PRELOAD_TOKEN, which it removes from the environment like its flag, so no test sees it) to Stryker's
+ * stderr. That line is the positive signal that the port was held (strykerPortNotHeld).
  */
+export const STRYKER_PORT_HELD_MARKER = "harvey-stryker-logging-port-held";
+
 export const STRYKER_LOGGING_PRELOAD = [
   "\"use strict\";",
   "// Harvey (GitLab #2448): holds Stryker's logging server to the one localhost port the client-code sandbox opens.",
@@ -290,6 +306,8 @@ export const STRYKER_LOGGING_PRELOAD = [
   "process.env.NODE_OPTIONS = (process.env.NODE_OPTIONS ?? \"\").split(process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? \"\\0\").join(\"\").trim();",
   "if (process.env.NODE_OPTIONS === \"\") delete process.env.NODE_OPTIONS;",
   "delete process.env.HARVEY_STRYKER_PRELOAD_FLAG;",
+  "const token = process.env.HARVEY_STRYKER_PRELOAD_TOKEN ?? \"\";",
+  "delete process.env.HARVEY_STRYKER_PRELOAD_TOKEN;",
   "let inherited = false;",
   "try { inherited = fs.fstatSync(3).isSocket(); } catch { inherited = false; }",
   "if (inherited) {",
@@ -297,6 +315,7 @@ export const STRYKER_LOGGING_PRELOAD = [
   "  net.Server.prototype.listen = function (...args) {",
   "    if (args.length > 0 && typeof args[0] !== \"function\") return listen.apply(this, args);",
   "    net.Server.prototype.listen = listen;",
+  `    this.once("listening", () => process.stderr.write("${STRYKER_PORT_HELD_MARKER} " + token + "\\n"));`,
   "    return listen.call(this, { fd: 3 }, ...args);",
   "  };",
   "}",

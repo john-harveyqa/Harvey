@@ -116,7 +116,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
-import { checkRunFolder, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
@@ -1358,6 +1358,8 @@ interface StrykerRunResult {
   dryRunFailure?: string;
   // 431-R1-2: the dry run failed inside the client-code sandbox, so it is not the client's failure to report.
   sandboxed?: boolean;
+  // 431-R2-2: Stryker's logging server did not take the port Harvey held (strykerPortNotHeld).
+  portNotHeld?: boolean;
   ts7Crash?: boolean;
   phases?: { testBaselineMs: number; mutationMs: number };
   instrumentedFileCount?: number;
@@ -1414,6 +1416,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   let network: ClientNetwork = "none";
   let loggingGrants: Record<string, string> = {};
   let loggingFd: number | undefined;
+  const preloadToken = randomUUID();
   checkRunFolder(workFolder);
   if (sandbox.kind === "seatbelt") {
     const unreachable = packagesOutsideAccess(protectedRoot, access);
@@ -1425,7 +1428,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
       if (preload.includes("\"")) throw new ClientSandboxRefusal(STRYKER_PORT_REFUSAL);
       writeFileSync(preload, STRYKER_LOGGING_PRELOAD);
       const flag = `--require="${preload}"`;
-      loggingGrants = { NODE_OPTIONS: [process.env.NODE_OPTIONS, flag].filter(Boolean).join(" "), HARVEY_STRYKER_PRELOAD_FLAG: flag };
+      loggingGrants = { NODE_OPTIONS: [process.env.NODE_OPTIONS, flag].filter(Boolean).join(" "), HARVEY_STRYKER_PRELOAD_FLAG: flag, HARVEY_STRYKER_PRELOAD_TOKEN: preloadToken };
       network = { loopbackPort: strykerLoggingSocket.port };
       loggingFd = strykerLoggingSocket.fd;
     }
@@ -1500,8 +1503,9 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const durableReceipt = persistStrykerReceipt(receipt, retainedReceipt);
   console.error(`M8 upstream execution receipt: ${durableReceipt}`);
   // 431-S1-2: the one port rule refuses any other listen, so a logging server the preload did not hold to Harvey's socket
-  // stops Stryker with `listen EPERM`; M8 says so instead of calling it a failing suite.
-  if (typeof network === "object" && /\blisten EPERM\b/.test(`${stdout}\n${stderr}`)) return { executionFailure: STRYKER_PORT_NOT_HELD, execution };
+  // stops Stryker with `listen EPERM`; M8 says so instead of calling it a failing suite. 431-R2-2: only when the preload
+  // did not report holding the port; a client test refused its own server goes down the dry-run path.
+  if (typeof network === "object" && strykerPortNotHeld(`${stdout}\n${stderr}`, preloadToken)) return { executionFailure: STRYKER_PORT_NOT_HELD, portNotHeld: true, execution };
   if (errorCode === "ENOENT") return { dryRunFailure: "stryker binary not found (neither node_modules/.bin/stryker in the target nor on PATH) — install @stryker-mutator/core in the target repo", execution };
   if (receipt.outcome.state !== "exited") return { executionFailure: mutationCommandFailureReason(receipt), execution };
   if (commandReceiptSucceeded(receipt)) {
@@ -1966,7 +1970,7 @@ if (reportPath) {
   // 431-R1-2: a dry run that failed inside the client-code sandbox may have failed because of the sandbox, so it is not
   // reported as the client's M8-03; M8 records that mutation testing was not assessed, and why.
   if (run.dryRunFailure && run.sandboxed) {
-    emitAndExit({ moduleRecord: sandboxedDryRunModuleRecord(run.dryRunFailure) }, `✗ Stryker's initial dry run failed inside Harvey's client-code sandbox: ${run.dryRunFailure}\nM8 coverage: partial (not assessed: the sandbox may have caused the failure; HARVEY_CLIENT_SANDBOX=unavailable reruns it without one).`);
+    emitAndExit({ moduleRecord: sandboxedDryRunModuleRecord(run.dryRunFailure, strykerNetwork()) }, `✗ Stryker's initial dry run failed inside Harvey's client-code sandbox: ${run.dryRunFailure}\nM8 coverage: partial (not assessed: the sandbox may have caused the failure; HARVEY_CLIENT_SANDBOX=unavailable reruns it without one).`);
   }
   // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
   // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still

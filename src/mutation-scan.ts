@@ -1155,8 +1155,12 @@ export function dryRunFailureModuleRecord(detail: string, env: readonly Detected
  * M8-03 is reported against the suite: M8 records that mutation testing was not assessed, why, where that came from and
  * what would settle it.
  */
-export function sandboxedDryRunModuleRecord(detail: string): { status: "partial"; note: string; sandboxed: true } {
-  return sandboxNotAssessedModuleRecord(`Mutation testing was not assessed: Stryker's initial dry run (the client's own suite, unmutated) failed inside Harvey's client-code sandbox (first failure: ${detail}). The sandbox lets the suite read only the checkout, its installed packages and named toolchain folders, write only a folder Harvey made for the run, and reach no network beyond this machine's own services, and Harvey does not tell a failure the sandbox caused from one the suite has on its own, so no finding is reported against the suite. Provenance: MEASURED, the sandboxed dry run's own output. Falsifier: rerun M8 with HARVEY_CLIENT_SANDBOX=unavailable; a dry run that passes there was stopped by the sandbox, and one that fails there is run again in the checkout itself, outside Harvey's copy, and reported as a finding against the suite only if it fails there too.`);
+export function sandboxedDryRunModuleRecord(detail: string, network: "logging-port" | "loopback"): { status: "partial"; note: string; sandboxed: true } {
+  // 431-R2-2: the network the run had, as src/mutation-sandbox.ts strykerNetwork decided it.
+  const reach = network === "loopback"
+    ? "reach the auditing machine's loopback interface, which the operator opened with HARVEY_CLIENT_SANDBOX_LOOPBACK=1 (every service listening on this machine, no outside host)"
+    : "reach no network except one local port, to Stryker's own logging server (no other service on this machine and no outside host)";
+  return sandboxNotAssessedModuleRecord(`Mutation testing was not assessed: Stryker's initial dry run (the client's own suite, unmutated) failed inside Harvey's client-code sandbox (first failure: ${detail}). The sandbox lets the suite read only the checkout, its installed packages and named toolchain folders, write only a folder Harvey made for the run, and ${reach}, and Harvey does not tell a failure the sandbox caused from one the suite has on its own, so no finding is reported against the suite. Provenance: MEASURED, the sandboxed dry run's own output. Falsifier: rerun M8 with HARVEY_CLIENT_SANDBOX=unavailable; a dry run that passes there was stopped by the sandbox, and one that fails there is run again in the checkout itself, outside Harvey's copy, and reported as a finding against the suite only if it fails there too.`);
 }
 
 /**
