@@ -73,7 +73,7 @@ const BUILDERS = new Set(["clientChildEnv", "knipChildEnv"]);
  * was measured and what was only read is in each issue).
  */
 type Sandboxing = "seatbelt" | { issue: number; why: string };
-const INSTALL: Sandboxing = { issue: 2449, why: "an install needs a registry on another host and writes node_modules; which hosts and credentials it gets is undecided" };
+const INSTALL: Sandboxing = { issue: 2449, why: "not wrapped yet: the registry network and the credential file are built (operator ruling 2026-12-02), but where an install may write is undecided: M8's and the stand-ups' write node_modules into the operator's own checkout and the corpus's write a package store that can be shared between runs, none of them a copy or the run's own folder" };
 const STAND_UP: Sandboxing = { issue: 2450, why: "not wrapped yet: the app binds a port and reaches the disposable stack, and the build writes where it runs; no stand-up or build has been run under the profile" };
 const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandboxing }> = {
   "src/fix/verify.ts#runCommand.<callback:Promise:0>": { runs: "the client's verify commands (its CI steps, test and build scripts) through /bin/sh", grants: "HARVEY_CLIENT_VERIFY_COMMAND, the program itself", sandbox: "seatbelt" },

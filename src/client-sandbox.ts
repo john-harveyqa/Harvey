@@ -6,7 +6,8 @@
 //     the caller says that checkout is a copy Harvey made for the run;
 //   - no network. A caller may open one localhost port Harvey chose (M8's Stryker run, for the logging server Harvey
 //     holds it to; GitLab #2448), or, only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1, the whole loopback
-//     interface, and then the child reaches every service this machine already runs (see seatbeltProfile);
+//     interface, and then the child reaches every service this machine already runs (see seatbeltProfile); an install
+//     may be given the registry network, every host on port 443 and the system resolver (GitLab #2449);
 //   - no view of another process: its command line, its existence, or a signal to it.
 // src/scan/knip-sandbox.ts builds knip's profile from the same rules (GitLab #2349). Where the host has no sandbox
 // (Linux, GitLab #2368) the child runs as before, with the bounded environment of src/client-child-env.ts only, and the
@@ -112,14 +113,23 @@ interface SeatbeltAccess {
   withoutLocalState?: string[];
   /**
    * `loopback`: bind, accept and connect on the loopback interface. `{ loopbackPort }`: accept and connect on that one
-   * localhost port only, no bind (the listening socket is Harvey's, inherited; GitLab #2448). Default: no network at all.
+   * localhost port only, no bind (the listening socket is Harvey's, inherited; GitLab #2448). `registry`: connect to any
+   * host on TCP port 443 and ask the system resolver, no bind (GitLab #2449). Default: no network at all.
    */
   network?: ClientNetwork;
   /** GitLab #2454: a tag every deny rule's reports carry (`with message`), so src/sandbox-denials.ts reads this run's. */
   denialMessage?: string;
 }
 
-export type ClientNetwork = "none" | "loopback" | { loopbackPort: number };
+export type ClientNetwork = "none" | "loopback" | "registry" | { loopbackPort: number };
+
+// GitLab #2449 (operator ruling 2026-12-02): an install reaches its package registry. Seatbelt names a remote address
+// only as `*` or `localhost`, never a host name, so "the registry" is every host on TCP port 443, plus name resolution
+// through the system resolver's socket. MEASURED 2026-12-03 (macOS 27, npm 11.17.0, one registry package and a
+// postinstall script): with both, `npm install` exited 0; without the socket it failed on `getaddrinfo ENOTFOUND
+// registry.npmjs.org`; port 53 to any host was not needed, so it stays closed.
+const REGISTRY_PORT = 443;
+const RESOLVER_SOCKET = "/private/var/run/mDNSResponder";
 
 // The operating system folders Node reads, by name (373-S1-1): not /usr/local, which holds an Intel Homebrew or the
 // official installer's prefix with its npmrc, and not the whole of /dev, which holds the operator's terminals.
@@ -154,6 +164,11 @@ function ancestors(path: string): string[] {
  * `(remote ip "localhost:<port>")` a connect to that port answered and one to another local port was refused; a port
  * range and port 0 are refused by sandbox-exec). Seatbelt's `localhost` still matches this machine's LAN address on that
  * port, so the child reaches whatever listens on that port there too: for M8's Stryker run, Harvey's own socket.
+ *
+ * What `registry` opens (GitLab #2449): a connection to any host on the internet, or on this machine or its network, on
+ * TCP port 443, and every name the system resolver answers. So an install's lifecycle script can send what it can read
+ * (the checkout, the toolchain) to any HTTPS server, or out through a looked-up name. No bind, no inbound connection and
+ * no other port. A caller that grants it says so wherever the install's result is reported.
  *
  * Process isolation (GitLab #2383, carried from #2371). MEASURED 2026-12-01 on macOS 27 with a raw sysctl(2) call from
  * /usr/bin/perl inside the profile: with `(allow sysctl-read)` alone, kern.procargs2, kern.procargs, kern.proc.pid and
@@ -198,9 +213,11 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
   if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) throw new Error("a loopback port must be an integer from 1 to 65535");
   const network = access.network === "loopback"
     ? ["(allow network-bind (local ip \"localhost:*\"))", "(allow network-inbound (local ip \"localhost:*\"))", "(allow network-outbound (remote ip \"localhost:*\"))"]
-    : port !== undefined
-      ? [`(allow network-inbound (local ip "localhost:${port}"))`, `(allow network-outbound (remote ip "localhost:${port}"))`]
-      : [];
+    : access.network === "registry"
+      ? [`(allow network-outbound (remote tcp "*:${REGISTRY_PORT}") (remote unix-socket (path-literal ${sbString(RESOLVER_SOCKET)})))`]
+      : port !== undefined
+        ? [`(allow network-inbound (local ip "localhost:${port}"))`, `(allow network-outbound (remote ip "localhost:${port}"))`]
+        : [];
   return [
     "(version 1)",
     `(deny default${reported})`,
@@ -359,7 +376,10 @@ interface ClientRun {
   /** The program and arguments to start: `file args` under the sandbox, or as given where the host has none. */
   file: string;
   args: string[];
-  /** Environment grants the child needs: HOME and TMPDIR inside the run's folder, the corepack folder it may read. */
+  /**
+   * Environment grants the child needs: HOME and TMPDIR inside the run's folder, the corepack folder it may read. With the
+   * registry network, HOME holds the engagement's credential file as its .npmrc when the operator names one.
+   */
   env: Record<string, string>;
   sandboxed: boolean;
   /** Deletes the run's folder. Call it when the child has exited. */
@@ -383,6 +403,69 @@ function recordedRunCopy(path: string): string {
   }
   if (entry.isSymbolicLink() || !entry.isDirectory() || realOrSelf(path) !== path) throw new ClientSandboxRefusal(RUN_COPY_MOVED);
   return path;
+}
+
+/**
+ * GitLab #2449 (operator ruling 2026-12-02): an install never sees the operator's own ~/.npmrc (its HOME is the run's
+ * folder). A private registry's credential comes only from a file the engagement supplies, named by the operator in this
+ * variable, and only for a child that has the registry network.
+ */
+const INSTALL_NPMRC = "HARVEY_CLIENT_INSTALL_NPMRC";
+const CREDENTIAL_FIELDS = new Set(["_authToken", "_auth", "username", "_password"]);
+
+/**
+ * The text of the engagement's credential file at `path`, written into the run's HOME as its .npmrc, once every line is
+ * one of: a comment; `registry=` or `@scope:registry=` an https address on port 443 (the only port the registry network
+ * opens); or a credential field (`_authToken`, `_auth`, `username`, `_password`) for an address one of those registry
+ * lines names, or a folder above it on the same host, as npm looks credentials up. Anything else (a setting such as
+ * `script-shell` or `node-options`, a proxy, a credential for another host, a `${...}` that reads an environment value)
+ * refuses the run. The reason names the line, never its value.
+ */
+function registryCredential(path: string): string {
+  const refuse = (why: string): never => {
+    throw new ClientSandboxRefusal(`the engagement's registry credential file (${INSTALL_NPMRC}) was not used, so the install was not run: ${why}`);
+  };
+  let text = "";
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    refuse(`it could not be read (${(error as NodeJS.ErrnoException).code ?? "error"})`);
+  }
+  const registries: string[] = [];
+  const credentials: { line: number; scope: string }[] = [];
+  const kept: string[] = [];
+  text.split(/\r?\n/).forEach((raw, index) => {
+    const line = raw.trim();
+    if (line === "" || line.startsWith(";") || line.startsWith("#")) return;
+    const at = `line ${index + 1}`;
+    const equals = line.indexOf("=");
+    if (equals < 1) refuse(`${at} is not a setting`);
+    const key = line.slice(0, equals).trim();
+    const value = line.slice(equals + 1).trim();
+    if (line.includes("${")) refuse(`${at} reads an environment value`);
+    if (key === "registry" || /^@[a-z0-9][\w.-]*:registry$/i.test(key)) {
+      let address: URL | undefined;
+      try {
+        address = new URL(value);
+      } catch {
+        refuse(`${at} names a registry that is not an address`);
+      }
+      if (address!.protocol !== "https:" || (address!.port !== "" && address!.port !== String(REGISTRY_PORT)) || address!.username !== "" || address!.password !== "") {
+        refuse(`${at} names a registry other than an https address on port ${REGISTRY_PORT} with no credential in it`);
+      }
+      registries.push(`//${address!.hostname}${address!.pathname.endsWith("/") ? address!.pathname : `${address!.pathname}/`}`);
+    } else {
+      const colon = key.lastIndexOf(":");
+      if (!key.startsWith("//") || colon < 0 || !CREDENTIAL_FIELDS.has(key.slice(colon + 1))) refuse(`${at} is a setting other than a registry or a registry credential`);
+      const scope = key.slice(0, colon);
+      credentials.push({ line: index + 1, scope: scope.endsWith("/") ? scope : `${scope}/` });
+    }
+    kept.push(`${key}=${value}`);
+  });
+  for (const credential of credentials) {
+    if (!registries.some((registry) => registry.startsWith(credential.scope))) refuse(`line ${credential.line} is a credential for an address no registry line in the file names`);
+  }
+  return `${kept.join("\n")}\n`;
 }
 
 /**
@@ -444,6 +527,8 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       network: request.network,
       ...(request.denialMessage === undefined ? {} : { denialMessage: request.denialMessage }),
     }));
+    const credential = request.network === "registry" ? parent[INSTALL_NPMRC] : undefined;
+    if (credential !== undefined && credential !== "") writeFileSync(join(runHome, ".npmrc"), registryCredential(credential), { mode: 0o600 });
     const corepack = toolchain.find((path) => path.endsWith(join("node", "corepack")));
     const command = seatbeltCommand(profilePath, file, args);
     // 424-R2-1: pnpm's shell emulator ignores script-shell (a client's pnpm-workspace.yaml can turn it on), so it is off.

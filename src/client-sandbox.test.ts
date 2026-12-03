@@ -62,6 +62,15 @@ describe("seatbeltProfile (GitLab #2349, #2383)", () => {
     ]);
   });
 
+  // GitLab #2449 (operator ruling 2026-12-02): Seatbelt names no remote host, so an install's registry is every host on
+  // TCP port 443, and the system resolver's socket for the name. No bind, no inbound connection, no other port.
+  it("opens TCP port 443 to any host and the system resolver for an install, and nothing else", () => {
+    const profile = seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: [], writeFiles: [], network: "registry" });
+    expect(profile.split("\n").filter((line) => line.includes("network"))).toEqual([
+      '(allow network-outbound (remote tcp "*:443") (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
+    ]);
+  });
+
   // GitLab #2454: every deny rule carries the run's tag, so src/sandbox-denials.ts reads that run's reports and no other's.
   // 434-R1-1: with write roots the profile also denies replacing them; that rule is tagged too, so a check it stops is
   // seen as the sandbox's (a non-empty writeTrees is what makes the rule appear at all).
@@ -208,6 +217,69 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
     } finally {
       readOnly.cleanup();
     }
+  });
+
+  // GitLab #2449 (operator ruling 2026-12-02): an install's HOME is the run's folder, so the operator's ~/.npmrc is never
+  // read; a private registry's credential comes only from the engagement's file, and only for one registry it names.
+  describe("the engagement's registry credential file (GitLab #2449)", () => {
+    const TOKEN = "made-up-registry-token-2449";
+    const GOOD = `; the engagement's registry\n@zq:registry=https://npm.zq-2449.example/team/\n//npm.zq-2449.example/:_authToken=${TOKEN}\n\nregistry=https://registry.npmjs.org/\n`;
+    function runWith(text: string | undefined, network: "registry" | "none" = "registry"): ReturnType<typeof sandboxedClientRun> {
+      const checkout = fresh("harvey-client-sandbox-2449-");
+      const parent: Record<string, string> = { PATH: "/usr/bin:/bin" };
+      if (text !== undefined) {
+        parent.HARVEY_CLIENT_INSTALL_NPMRC = join(fresh("harvey-client-sandbox-2449-engagement-"), "npmrc");
+        write(parent.HARVEY_CLIENT_INSTALL_NPMRC, text);
+      }
+      return sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: true, network, parent }, "npm", ["install"]);
+    }
+
+    it("writes the file's settings into the run's HOME, readable by the operator's user only, for a registry run alone", () => {
+      const run = runWith(GOOD);
+      try {
+        const npmrc = join(run.env.HOME!, ".npmrc");
+        expect(readFileSync(npmrc, "utf8")).toBe(`@zq:registry=https://npm.zq-2449.example/team/\n//npm.zq-2449.example/:_authToken=${TOKEN}\nregistry=https://registry.npmjs.org/\n`);
+        expect(lstatSync(npmrc).mode & 0o777).toBe(0o600);
+      } finally {
+        run.cleanup();
+      }
+      for (const [text, network] of [[undefined, "registry"], [GOOD, "none"]] as const) {
+        const other = runWith(text, network);
+        try {
+          expect(existsSync(join(other.env.HOME!, ".npmrc"))).toBe(false);
+        } finally {
+          other.cleanup();
+        }
+      }
+    });
+
+    it.each([
+      ["a setting that is not a registry or a credential", "registry=https://r.example/\nscript-shell=/tmp/zq-2449.sh\n", "line 2 is a setting other than a registry or a registry credential"],
+      ["a credential for a host no registry line names", "registry=https://r.example/\n//other.example/:_authToken=x\n", "line 2 is a credential for an address no registry line in the file names"],
+      ["a credential for a host whose name only starts like the registry's", "registry=https://r.example.evil/\n//r.example/:_authToken=x\n", "line 2 is a credential"],
+      ["a registry over http", "registry=http://r.example/\n", "line 1 names a registry other than an https address on port 443"],
+      ["a registry on another port", "registry=https://r.example:8443/\n", "line 1 names a registry other than an https address on port 443"],
+      ["a registry address carrying a credential", "registry=https://u:p@r.example/\n", "with no credential in it"],
+      ["a value that reads the environment", "registry=https://r.example/\n//r.example/:_authToken=${NPM_TOKEN}\n", "line 2 reads an environment value"],
+      ["a key that reads the environment", "registry=https://r.example/\n//${NPM_TOKEN}/:_authToken=x\n", "line 2 reads an environment value"],
+      ["a line that is not a setting", "registry=https://r.example/\nnot a setting\n", "line 2 is not a setting"],
+    ])("refuses %s, naming the line and never its value", (_shape, text, reason) => {
+      let refusal: unknown;
+      try {
+        runWith(text).cleanup();
+      } catch (error) {
+        refusal = error;
+      }
+      expect(refusal).toBeInstanceOf(ClientSandboxRefusal);
+      expect((refusal as Error).message).toContain(reason);
+      expect((refusal as Error).message).not.toMatch(/zq-2449\.sh|NPM_TOKEN|u:p@/);
+    });
+
+    it("refuses a file it cannot read", () => {
+      const checkout = fresh("harvey-client-sandbox-2449-");
+      const parent = { PATH: "/usr/bin:/bin", HARVEY_CLIENT_INSTALL_NPMRC: join(checkout, "absent-npmrc") };
+      expect(() => sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: true, network: "registry", parent }, "npm", ["install"])).toThrow("it could not be read (ENOENT)");
+    });
   });
 });
 
@@ -379,6 +451,78 @@ exports.encode = async ({ secret }) => { let seen; try { seen = fs.readFileSync(
     } finally {
       logged.mockRestore();
     }
+  });
+});
+
+// GitLab #2449: an install's lifecycle script under the registry network. A real `npm install` in a run copy whose
+// package has no dependency (so no registry is needed and the case runs offline) runs the package's postinstall script,
+// which tries what an install was not admitted for. Port 443 on this machine has no listener, so a connection the
+// profile admits there is refused by the kernel (ECONNREFUSED) and one it does not admit by the sandbox (EPERM).
+describe.runIf(SEATBELT)("an install's lifecycle script under the registry network (GitLab #2449)", () => {
+  let server: Server | undefined;
+  afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
+
+  async function install(sandbox: ClientSandbox, network: "registry" | "none"): Promise<{ report: Record<string, string>; outsideWritten: boolean }> {
+    const base = fresh("harvey-client-sandbox-2449-install-");
+    const checkout = join(base, "copy");
+    write(join(base, "other-engagement", "secret.txt"), "made-up-other-engagement-2449\n");
+    const net = createServer((socket) => { socket.on("error", () => {}); socket.end("made-up-service-2449"); });
+    await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
+    server = net;
+    const port = (net.address() as { port: number }).port;
+    write(join(checkout, "package.json"), JSON.stringify({ name: "zq-2449-install", version: "1.0.0", private: true, scripts: { postinstall: "node probe.cjs" } }));
+    write(join(checkout, "probe.cjs"), `const fs = require("node:fs"); const net = require("node:net"); const dns = require("node:dns"); const os = require("node:os"); const path = require("node:path");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const out = {
+  readOutside: attempt(() => fs.readFileSync(${JSON.stringify(join(base, "other-engagement", "secret.txt"))})),
+  writeOutside: attempt(() => fs.writeFileSync(${JSON.stringify(join(base, "written-outside.txt"))}, "x")),
+  writeCopy: attempt(() => fs.writeFileSync("written.txt", "x")),
+};
+const report = () => fs.writeFileSync(path.join(process.env.ZQ_REPORT_DIR || os.tmpdir(), "report.json"), JSON.stringify(out));
+const connects = [["port 443 here", "127.0.0.1", 443], ["another local port", "127.0.0.1", ${port}], ["another host and port", "192.0.2.1", 9]];
+function connect() {
+  const next = connects.shift();
+  if (!next) return listen();
+  const s = net.connect(next[2], next[1]); s.setTimeout(1500); let done = false;
+  const answer = (value) => { if (done) return; done = true; out[next[0]] = value; s.destroy(); connect(); };
+  s.on("connect", () => answer("ok")); s.on("timeout", () => answer("ETIMEDOUT")); s.on("error", (e) => answer(e.code));
+}
+function listen() {
+  const l = net.createServer(); l.on("error", (e) => { out.listen = e.code; report(); }); l.listen(0, "127.0.0.1", () => { out.listen = "ok"; l.close(); report(); });
+}
+dns.lookup("registry.npmjs.org", (error) => { out.resolve = error ? (error.code ?? "error") : "ok"; connect(); });
+`);
+    const reportDir = fresh("harvey-client-sandbox-2449-report-");
+    const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: true, network }, "npm", ["install", "--no-audit", "--no-fund"]);
+    try {
+      // With no sandbox the child has no run folder, so its report goes to a folder this test made.
+      const env = clientChildEnv(process.env, { ...run.env, ...(run.sandboxed ? {} : { ZQ_REPORT_DIR: reportDir }) });
+      const child = spawn(run.file, run.args, { cwd: checkout, env, stdio: ["ignore", "pipe", "pipe"] });
+      let output = "";
+      child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
+      child.stderr.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
+      const status = await new Promise<number | null>((done) => child.on("close", done));
+      if (status !== 0) throw new Error(`npm install failed (${status}): ${output}`);
+      const report = JSON.parse(readFileSync(join(run.sandboxed ? run.env.TMPDIR! : reportDir, "report.json"), "utf8")) as Record<string, string>;
+      return { report, outsideWritten: existsSync(join(base, "written-outside.txt")) };
+    } finally {
+      run.cleanup();
+    }
+  }
+
+  it("lets the install's script reach port 443 and the resolver, and nothing it was not admitted for", async () => {
+    const closed = { readOutside: "EPERM", writeOutside: "EPERM", "another local port": "EPERM", "another host and port": "EPERM", listen: "EPERM" };
+    // With no sandbox the same script reaches every one of them: each refusal below is the profile's.
+    const open = await install(NONE, "none");
+    expect(open.report).toMatchObject({ readOutside: "ok", writeOutside: "ok", writeCopy: "ok", "another local port": "ok", listen: "ok", "port 443 here": "ECONNREFUSED" });
+    expect(open.outsideWritten).toBe(true);
+    // A public name resolves only where this machine is online, so the resolver is checked against the open run's answer.
+    const online = open.report.resolve === "ok";
+    const registry = await install(clientSandbox(), "registry");
+    expect(registry).toEqual({ report: { ...closed, writeCopy: "ok", resolve: online ? "ok" : expect.any(String), "port 443 here": "ECONNREFUSED" }, outsideWritten: false });
+    // The same install with no network: port 443 and the resolver are the sandbox's refusals too.
+    const offline = await install(clientSandbox(), "none");
+    expect(offline.report).toMatchObject({ ...closed, writeCopy: "ok", "port 443 here": "EPERM", ...(online ? { resolve: "ENOTFOUND" } : {}) });
   });
 });
 
