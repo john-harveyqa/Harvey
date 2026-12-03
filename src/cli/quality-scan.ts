@@ -48,7 +48,7 @@ import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJs
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { createCitedFileReader, declaresUninstalledDependency, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
+import { createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
 import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, readChildFile, redactedExcerpt, verifiedKnipReport, type DroppedKnipResults } from "../scan/knip-sandbox.js";
 import { realOrSelf, seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
@@ -241,8 +241,8 @@ const excerpt = (text: string, keep: number): string => redactedExcerpt(text, ke
 // A cited file larger than this is not read to check report names against, so its names are redacted (396-R1-2).
 const KNIP_CITED_FILE_LIMIT = 2 * 1024 * 1024;
 
-// The node_modules lookups one knip run may make to tell whether a manifest's dependencies are installed. A manifest past
-// it answers "not installed", which makes its binaries rows Review (the conservative tier) and costs no more time.
+// The node_modules lookups one knip run may make to tell whether a workspace's dependencies are installed (one per folder and
+// package name). Past it the run stops asking and its binaries rows stay as main prints them (Confirmed), costing no more time.
 const KNIP_INSTALL_STAT_LIMIT = 20_000;
 
 function readFileInsideOrUndefined(root: string, path: string): string | undefined {
@@ -1154,26 +1154,20 @@ for (const run of knipRuns) {
         }
       }
     }
-    // 436-R1-2: knip cites a binary at the file that runs it (a workflow, a config), so "declared but not installed" is
-    // decided by the manifest of the deepest folder at or above the cited file that has one, not by the cited file.
-    const manifestAnswers = new Map<string, boolean | "none">();
-    const installStats = { left: KNIP_INSTALL_STAT_LIMIT };
-    const scopeDeclaresUninstalled = (file: string): boolean => {
-      for (let dir = posix.dirname(catalogFileKey(file)); dir !== ".." && !dir.startsWith("../");) {
-        let answer = manifestAnswers.get(dir);
-        if (answer === undefined) {
-          const text = runText(posix.join(dir, "package.json"));
-          answer = text === undefined ? "none" : declaresUninstalledDependency(text, resolve(run.dir, dir), run.dir, installStats);
-          manifestAnswers.set(dir, answer);
-        }
-        if (answer !== "none") return answer;
-        if (dir === ".") return false;
-        dir = posix.dirname(dir);
+    // 436-R1-2, 436-R2-1: knip cites a binary at the file that runs it (a workflow, a config) and judges it against the
+    // knip workspace that owns that file and then its ancestor workspaces, so "declared but not installed" is decided
+    // there, not by the nearest package.json. A run whose workspace set is not known (an executable configuration may
+    // add members) gives main's answer: the row stays Confirmed.
+    if (report.issues.some((issue) => issue.binaries?.length) && !(run.graph && "unresolved" in run.graph.config)) {
+      const install = createInstallCheck({
+        runDir: run.dir,
+        workspaceDirs: run.graph ? run.graph.members : discoverTargets(run.dir).apps.map((app) => app.path),
+        readManifest: (path) => runTexts.read(path, KNIP_CITED_FILE_LIMIT, (loaded) => readFileInsideOrUndefined(boundary, loaded)),
+        statLimit: KNIP_INSTALL_STAT_LIMIT,
+      });
+      for (const issue of report.issues) {
+        if (issue.binaries?.length && install.declaresUninstalled(issue.file)) uninstalledDependencyPaths.add(targetRelativePath(issue.file));
       }
-      return false;
-    };
-    for (const issue of report.issues) {
-      if (issue.binaries?.length && scopeDeclaresUninstalled(issue.file)) uninstalledDependencyPaths.add(targetRelativePath(issue.file));
     }
     // #810: a scope that only ran after the degraded retry is disclosed as a reduced-mode partial
     // (M5-98). Its file findings are already review-tier via entriesInferred below. The #580

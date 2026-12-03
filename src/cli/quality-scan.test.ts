@@ -3348,6 +3348,37 @@ describe("quality-scan CLI — M5 row wording and a report that cannot be read (
     }
   }, 240_000);
 
+  // 436-R2-1: knip judges a binary against the workspace that owns the cited file and then its ancestor workspaces. A
+  // package.json in a folder that is not a workspace decides nothing, in either direction.
+  describe("which workspace's install state decides a binary row (436-R2-1)", () => {
+    const BUILD = 'import { $ } from "bun";\nawait $`tsc -p .`;\n';
+    const SCRIPTS = { entry: ["src/index.ts", "scripts/build.mjs"], project: ["src/**/*.ts", "scripts/**/*.mjs"] };
+    const binaryRows = (findings: Finding[]) => findings.filter((finding) => finding.title.startsWith("Unlisted binary/binaries invoked from"))
+      .map((row) => `${row.location} ${row.confidence}/${row.severity}`).sort();
+
+    it("demotes a binary cited under a folder whose package.json is not a workspace when the root declares an uninstalled package", async () => {
+      const { fixture, repo } = project({ devDependencies: { typescript: "5.6.0" } },
+        { "knip.json": JSON.stringify(SCRIPTS), "scripts/package.json": JSON.stringify({ type: "module" }), "scripts/build.mjs": BUILD });
+      expect(binaryRows((await scan(repo, fixture)).findings)).toEqual(["scripts/build.mjs Review/Info"]);
+    }, 240_000);
+
+    it("demotes a workspace member's binary when the root workspace declares an uninstalled package", async () => {
+      const { fixture, repo } = project({ workspaces: ["packages/*"], devDependencies: { typescript: "5.6.0" } }, {
+        "knip.json": JSON.stringify({ workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "packages/*": { entry: ["src/index.ts"], project: ["src/**/*.ts"] } } }),
+        "packages/utils/package.json": JSON.stringify({ name: "@x/utils", version: "1.0.0", private: true, scripts: { build: "tsc -p ." } }),
+        "packages/utils/src/index.ts": "export const y = 1;\n",
+      });
+      expect(binaryRows((await scan(repo, fixture)).findings)).toEqual(["packages/utils/package.json Review/Info"]);
+    }, 240_000);
+
+    it("keeps a binary Confirmed, as main prints it, when only a non-workspace package.json declares an uninstalled package", async () => {
+      const { fixture, repo } = project({}, {
+        "knip.json": JSON.stringify(SCRIPTS), "scripts/package.json": JSON.stringify({ type: "module", dependencies: { zx: "8.0.0" } }), "scripts/build.mjs": BUILD,
+      });
+      expect(binaryRows((await scan(repo, fixture)).findings)).toEqual(["scripts/build.mjs Confirmed/Low"]);
+    }, 240_000);
+  });
+
   // 436-R1-1: knip's json reporter leaves `exports` or `types` out of a row when the client turned that type off. The
   // client's own configuration is used, nothing says the report had the wrong shape, and the file its `ignore` names is
   // not reported. Main ended the process on this input.
@@ -3373,7 +3404,7 @@ describe("quality-scan CLI — M5 row wording and a report that cannot be read (
   // 436-S1-1: the report is the configuration's to size. Many binaries issues at one manifest read and parse it once; the
   // count of opens of the manifest from the CLI (the stack names src/cli/quality-scan.ts) does not grow with the number of issues.
   describe("a forged report with many binaries issues at one manifest", () => {
-    function opensOfManifest(issues: number): Promise<string[]> {
+    function opensOfManifest(issues: number, spellings = 1): Promise<string[]> {
       const made = project({ devDependencies: { vitest: "1.0.0", typescript: "5.6.0" } });
       const log = join(made.fixture, "opens.log");
       const preload = join(made.fixture, "count-opens.cjs");
@@ -3382,8 +3413,9 @@ const manifest = ${JSON.stringify(join(made.repo, "package.json"))}; const origi
 fs.openSync = function (path, ...rest) { if (path === manifest) fs.appendFileSync(${JSON.stringify(log)}, (Error.stackTraceLimit = 30, new Error().stack).split("\\n").filter((line) => !/fs-walk|node:|\\n?Error/.test(line)).slice(0, 2).map((line) => line.trim().replace(/^at /, "").replace(/\\(.*[\\/]/, "(")).join(" < ") + "\\n"); return original.call(this, path, ...rest); };
 syncBuiltinESMExports();
 `);
-      write(made.repo, "vitest.config.mjs", `const issue = { file: "package.json", binaries: [{ name: "a" }] };
-process.stdout.write(JSON.stringify({ files: [], issues: Array.from({ length: ${issues} }, () => issue) }), () => process.exit(0));
+      for (let i = 0; spellings > 1 && i < spellings; i += 1) symlinkSync("src", join(made.repo, `l${i}`), "dir");
+      write(made.repo, "vitest.config.mjs", `const spellings = ${spellings}; const issues = Array.from({ length: ${issues} }, (_, i) => ({ file: spellings > 1 ? "l" + (i % spellings) + "/index.ts" : "package.json", binaries: [{ name: "a" }] }));
+process.stdout.write(JSON.stringify({ files: [], issues }), () => process.exit(0));
 `);
       const output = join(made.fixture, "findings.json");
       return spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, made.repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env: UNSANDBOXED })
@@ -3399,6 +3431,14 @@ process.stdout.write(JSON.stringify({ files: [], issues: Array.from({ length: ${
       const many = await opensOfManifest(3000);
       expect(one.length).toBeGreaterThan(0);
       expect(many.length, `with one issue:\n${one.join("\n")}\nwith 3,000:\n${many.join("\n")}`).toBe(one.length);
+    }, 240_000);
+
+    // 436-S1-1: links inside the target (l0..l9 -> src) give the files that cite the one manifest's workspace ten spellings; it is read once, not once per spelling. (A link to the folder itself makes the project's own walkers loop.)
+    // (The unit row `parses one manifest once when links give its folder many spellings` is the one that fails on a per-spelling parse.)
+    it("opens the manifest no more often under ten link spellings than under one", async () => {
+      const one = await opensOfManifest(1);
+      const spelt = await opensOfManifest(3000, 10);
+      expect(spelt.length, `with one issue:\n${one.join("\n")}\nunder ten spellings:\n${spelt.join("\n")}`).toBeLessThanOrEqual(one.length);
     }, 240_000);
   });
 
