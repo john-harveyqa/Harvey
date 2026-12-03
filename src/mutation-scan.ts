@@ -1149,6 +1149,20 @@ export function dryRunFailureModuleRecord(detail: string, env: readonly Detected
   };
 }
 
+/**
+ * GitLab #2448 (431-R1-2): the dry run failed inside Harvey's client-code sandbox. The sandbox gives the suite fewer
+ * rights than the client's own machines do, and Harvey does not tell a failure it caused from one the suite has, so no
+ * M8-03 is reported against the suite: M8 records that mutation testing was not assessed, why, where that came from and
+ * what would settle it.
+ */
+export function sandboxedDryRunModuleRecord(detail: string): { status: "partial"; note: string; sandboxed: true } {
+  return {
+    status: "partial",
+    sandboxed: true,
+    note: `Mutation testing was not assessed: Stryker's initial dry run (the client's own suite, unmutated) failed inside Harvey's client-code sandbox (first failure: ${detail}). The sandbox lets the suite read only the checkout, its installed packages and named toolchain folders, write only a folder Harvey made for the run, and reach no network beyond this machine's own services, and Harvey does not tell a failure the sandbox caused from one the suite has on its own, so no finding is reported against the suite. Provenance: MEASURED, the sandboxed dry run's own output. Falsifier: rerun M8 with HARVEY_CLIENT_SANDBOX=unavailable; a dry run that passes there was stopped by the sandbox, and one that fails there is reported as a finding against the suite.`,
+  };
+}
+
 // #1067: the stub-check tier's equivalent of the rung above. A stub run counts as "the test caught
 // the deletion" on ANY non-zero exit, so a suite that cannot run at all scored as a flawless one —
 // and this branch, alone among the CLI's degraded rungs, wrote no moduleRecord to contradict it.

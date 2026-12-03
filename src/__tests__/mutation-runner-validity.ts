@@ -1,8 +1,9 @@
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { readNamesSafe } from "../fs-walk.js";
 import { spawnSync } from "node:child_process";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { runAudit, type RunContext } from "../audit-runner.js";
@@ -26,12 +27,21 @@ const INSTALLED_VITEST = installedVersion("vitest");
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
+// GitLab #2448: on macOS the real Stryker and vitest run in the client-code sandbox, which opens the target and the
+// node_modules folders above it, never a folder a node_modules link leads out to. So the copy sits below ROOT, whose
+// node_modules its packages lead to, and this test drives the installed runners through the sandbox. 431-R1-1: its
+// node_modules is a real folder, as an npm, yarn or pnpm install leaves it, so Stryker links it into its own sandbox as it
+// does on a client, and the fixture's ESM config (a "type": "module" package) makes Vite write its bundled config there.
 function copyFixture(): string {
-  const dir = mkdtempSync(join(tmpdir(), "harvey-runner-validity-"));
+  mkdirSync(join(ROOT, ".harvey-verify"), { recursive: true });
+  const dir = mkdtempSync(join(ROOT, ".harvey-verify", "harvey-runner-validity-"));
   dirs.push(dir);
   cpSync(FIXTURE, dir, { recursive: true });
   for (const file of ["vitest.config.ts", "src/subject.ts", "src/subject.test.ts"]) renameSync(join(dir, `${file}.txt`), join(dir, file));
-  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "dir");
+  mkdirSync(join(dir, "node_modules"));
+  for (const name of readNamesSafe(join(ROOT, "node_modules"))) {
+    if (!/^\.(?:cache|vite|vite-temp)$/.test(name)) symlinkSync(join(ROOT, "node_modules", name), join(dir, "node_modules", name));
+  }
   return dir;
 }
 

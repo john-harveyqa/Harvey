@@ -555,7 +555,16 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       }
       if (outcome.status !== "requires-live-run" && outcome.hotspots?.length) hotspots = outcome.hotspots;
       if (outcome.status !== "requires-live-run" && outcome.dataMap) dataMap = { ...dataMap, ...outcome.dataMap };
-      if (outcome.status !== "requires-live-run" && outcome.testQuality) testQuality = outcome.testQuality;
+      // GitLab #2448 (431-S1-3): the M8 test-quality block's reasons are client text too; a line-coverage reason names the
+      // folder the coverage tool ran in.
+      if (outcome.status !== "requires-live-run" && outcome.testQuality) {
+        const quality = outcome.testQuality;
+        testQuality = {
+          ...quality,
+          scopeNote: clientText(quality.scopeNote),
+          lineCoverage: quality.lineCoverage.reason === undefined ? quality.lineCoverage : { ...quality.lineCoverage, reason: clientText(quality.lineCoverage.reason) },
+        };
+      }
       // GitLab #2243: the journey tier's not-assessed record is client text too; its re-run command names the target.
       if (outcome.journeyCoverage) {
         journeyCoverage = outcome.journeyCoverage.state === "not-assessed"

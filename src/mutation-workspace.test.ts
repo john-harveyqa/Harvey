@@ -214,8 +214,8 @@ describe("the mutation child sees no parent credential (GitLab #2350)", () => {
     expect(readFileSync(marker, "utf8")).toBe("token=hidden ci=true path=true");
   });
 
-  // Review 380-R1-1: the nested mutation CLI cuts its own environment again before it starts the suite (suiteEnv in
-  // src/cli/mutation-scan.ts). The stand-in does exactly that with Harvey's builder and records what its suite sees.
+  // Review 380-R1-1: the nested mutation CLI cuts its own environment again before it starts the suite (clientChildEnv
+  // with suiteGrants in src/cli/mutation-scan.ts). The stand-in does exactly that with Harvey's builder and records what its suite sees.
   it("keeps a variable the operator passed through visible to the nested CLI's suite", () => {
     vi.stubEnv("HARVEY_CLIENT_ENV_PASSTHROUGH", "CLIENT_SUITE_NEEDS");
     vi.stubEnv("CLIENT_SUITE_NEEDS", "suite-value-2350");

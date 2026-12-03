@@ -1,0 +1,237 @@
+// GitLab #2448: what the client-code sandbox (src/client-sandbox.ts) opens to an M8 child that runs the client's suite:
+// the stub check, Stryker, the line-coverage run, the native vitest comparison and the workspace runner's vitest. Each
+// child writes only into a folder Harvey made for it (a disposable copy, Stryker's redirected work folder, a work folder
+// holding a copy and its output, or a workspace's storage folder), which is the checkout it is handed as a run copy,
+// and reads the client's tree and its installed packages from here.
+import { randomUUID } from "node:crypto";
+import { accessSync, constants, existsSync, lstatSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { homedir } from "node:os";
+import { dirname, join, relative, isAbsolute, sep } from "node:path";
+import { realOrSelf } from "./client-sandbox.js";
+import { readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { mirrorNodeModules } from "./stub-worktree.js";
+
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function kindOf(path: string): "folder" | "file" | undefined {
+  try {
+    const entry = lstatSync(path);
+    return entry.isDirectory() ? "folder" : entry.isFile() ? "file" : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Files a tool in the suite looks for in every folder above the file it handles. MEASURED 2026-12-02 (macOS 27, real
+ * Stryker 9.6.1 on the src/__fixtures__/mutation-runner-validity project): Stryker's TypeScript parser loads Babel,
+ * whose browserslist lookup visits each parent folder up to `/`; where a parent held a package.json the profile did
+ * not open, `existsSync` answered true, `statSync` failed with EPERM (which browserslist does not tolerate, as it does
+ * ENOENT and EACCES) and Stryker stopped with no report. These are browserslist's own names; a parent's package.json
+ * is also a workspace root's manifest.
+ */
+const ANCESTOR_MARKERS = ["package.json", ".browserslistrc", "browserslist"];
+
+/**
+ * The folders a suite rooted at each of `roots` reads: the root itself (its real path, resolved once here), the
+ * node_modules folder of every folder above it, where Node looks for a hoisted package (a workspace root's), and the
+ * ANCESTOR_MARKERS files in those folders, up to but not including the operator's home folder and the folders that
+ * hold it. A node_modules or marker that is itself a link is not opened: the client can commit one, and it can lead
+ * anywhere (410-S1-1). Anything a link inside these folders leads to elsewhere stays closed, because the profile
+ * matches the real path of what is read.
+ */
+export function suiteReadAccess(roots: readonly string[]): { readTrees: string[]; treeBounds: string[] } {
+  const home = realOrSelf(homedir());
+  const trees = new Set<string>();
+  for (const root of roots) {
+    const real = realOrSelf(root);
+    trees.add(real);
+    for (let dir = dirname(real); !within(dir, home) && dirname(dir) !== dir; dir = dirname(dir)) {
+      if (kindOf(join(dir, "node_modules")) === "folder") trees.add(join(dir, "node_modules"));
+      for (const name of ANCESTOR_MARKERS) if (kindOf(join(dir, name)) === "file") trees.add(join(dir, name));
+    }
+  }
+  const list = [...trees];
+  return { readTrees: list, treeBounds: list };
+}
+
+/**
+ * Why the suite in `root` would not find its installed packages under the sandbox, or undefined when it would: its
+ * node_modules leads (as a link) out of every folder `access` opens. Said before the run, so that a suite the sandbox
+ * would break is not reported as a suite that fails on its own.
+ */
+export function packagesOutsideAccess(root: string, access: { readTrees: readonly string[] }): string | undefined {
+  const modules = join(root, "node_modules");
+  if (!existsSync(modules)) return undefined;
+  const real = realOrSelf(modules);
+  if (access.readTrees.some((tree) => within(tree, real))) return undefined;
+  return "the target's node_modules is a link to a folder outside the target and outside every node_modules folder above it, which Harvey's client-code sandbox does not open (the client can commit such a link, and it can lead to any folder on this machine), so the client's tests were not run; HARVEY_CLIENT_SANDBOX=unavailable runs them with no sandbox";
+}
+
+/**
+ * Said beside every M8 result a sandboxed suite failure produced, client-facing: the suite ran with fewer rights than
+ * the client's own machines give it, and Harvey does not tell which of the two caused the failure. 431-S1-2: what the
+ * one network grant reaches is said plainly (strykerNetwork).
+ */
+export const SANDBOXED_SUITE_NOTE = "The client's tests ran inside Harvey's client-code sandbox: only the checkout, its installed packages and named toolchain folders readable, only a folder Harvey made for the run writable, and no network, except that Stryker's run may use one local port Harvey chose and holds Stryker's own logging server to; through it a test reaches only that logging server (it can send it log lines), no other service on the auditing machine and no outside host (unless the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the test runs). A failure the sandbox caused is not told apart from one the tests have on their own; HARVEY_CLIENT_SANDBOX=unavailable reruns them with no sandbox.";
+
+/**
+ * 431-S1-1: once a sandboxed child has run, every folder it could write is the client's: it can leave a link, a FIFO or a
+ * folder at any path there. Harvey reads a file the child produced only when it is a regular file (not a link) whose real
+ * path is inside `root`, the run folder the child was handed, opened without following a link and without blocking
+ * (src/fs-walk.ts readBytesInside).
+ */
+export function readChildBytes(root: string, path: string): Buffer {
+  if (kindOf(path) !== "file") throw new RefusedTargetFileError("not read: it is not a regular file inside the run folder");
+  return readBytesInside(root, path);
+}
+
+export function readChildFile(root: string, path: string): string {
+  return readChildBytes(root, path).toString("utf8");
+}
+
+/**
+ * Writes `data` at `path` inside a folder a sandboxed child could write (431-S1-1): into a new file beside it, then renamed
+ * over it, so a link the child left at `path` is replaced, never followed. Refused when the folder holding `path` no
+ * longer resolves inside `root`.
+ */
+export function replaceChildFile(root: string, path: string, data: string | Buffer): void {
+  const folder = dirname(path);
+  if (!within(realpathSync(root), realpathSync(folder))) throw new RefusedTargetFileError("not written: its folder no longer resolves inside the run folder");
+  const temporary = join(folder, `.harvey-${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, data, { flag: "wx" });
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * 431-R1-1: every node_modules folder of `source` (its own and its packages', never one inside another node_modules or a
+ * link), mirrored into the same place in `copy` by mirrorNodeModules, which leaves tool caches out. A runner that writes a
+ * cache or a bundled config next to its packages then writes into the copy's mirror, not through a link into the
+ * client's node_modules. Returns the root mirror's workspace-package links whose source is absent from the copy, which
+ * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose.
+ */
+export function mirrorEveryNodeModules(source: string, copy: string): string[] {
+  const unresolved: string[] = [];
+  const walk = (rel: string): void => {
+    for (const entry of readEntriesSafe(join(source, rel)).entries) {
+      if (entry.name === ".git" || kindOf(entry.path) !== "folder") continue;
+      if (entry.name === "node_modules") {
+        const mirror = mirrorNodeModules(join(source, rel), join(copy, rel));
+        if (rel === "") unresolved.push(...mirror.unresolvedWorkspacePkgs);
+      } else walk(rel === "" ? entry.name : join(rel, entry.name));
+    }
+  };
+  walk("");
+  return unresolved;
+}
+
+/**
+ * GitLab #2448 (431-S1-2, operator ruling 2026-12-02), the one place Stryker's network is decided. Stryker core's logging
+ * server listens on a random port on every interface (`server.listen()` with no port, logging-server.js in 9.6.1) and its
+ * worker processes connect back to it on localhost, so the run needs a socket. It gets one localhost port Harvey chose
+ * (`logging-port`: openStrykerLoggingSocket and STRYKER_LOGGING_PRELOAD hold the server to it), or the whole loopback
+ * interface only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1. Never all of loopback by default.
+ */
+export function strykerNetwork(parent: Readonly<Record<string, string | undefined>> = process.env): "loopback" | "logging-port" {
+  return parent.HARVEY_CLIENT_SANDBOX_LOOPBACK === "1" ? "loopback" : "logging-port";
+}
+
+/** M8's partial reason when Harvey could not open the port it holds Stryker's logging server to. */
+export const STRYKER_PORT_REFUSAL = "Stryker was not run: Harvey's client-code sandbox opens to Stryker only one local port, which Harvey chooses and holds Stryker's logging server to, and that port could not be opened on this machine. Mutation testing was therefore not assessed. Provenance: MEASURED, Harvey's attempt to listen on a local port before the run. Falsifier: rerun M8 once a local port can be opened, or with HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the client's tests";
+
+/** M8's partial reason when Stryker's logging server did not take the port Harvey held for it (the preload did not apply). */
+export const STRYKER_PORT_NOT_HELD = "Stryker did not run to completion: its logging server did not listen on the one local port Harvey's client-code sandbox opens to it (the sandbox refused the listen with EPERM), which happens when Stryker starts its logging server in a way Harvey's preload does not recognise, for example an unfamiliar Stryker version or a launcher that starts Stryker from another Node process. Mutation testing was therefore not assessed. Provenance: MEASURED, Stryker's own output. Falsifier: rerun M8 with HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the client's tests; a run that completes there was stopped by the port rule";
+
+/**
+ * Loaded with `--require` (through NODE_OPTIONS) into the first Node process the Stryker command starts, which is Stryker
+ * itself. It patches net.Server.prototype.listen once: the first listen() called with no port (Stryker's logging server)
+ * listens on the socket Harvey passes as file descriptor 3 instead of a random port, and every later call is untouched.
+ * It takes its own --require out of process.env.NODE_OPTIONS when it loads, so Stryker's worker processes (forked with
+ * their own execArgv and a copy of process.env) and the client's test processes never load it.
+ */
+export const STRYKER_LOGGING_PRELOAD = [
+  "\"use strict\";",
+  "// Harvey (GitLab #2448): holds Stryker's logging server to the one localhost port the client-code sandbox opens.",
+  "const fs = require(\"node:fs\");",
+  "const net = require(\"node:net\");",
+  "process.env.NODE_OPTIONS = (process.env.NODE_OPTIONS ?? \"\").split(process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? \"\\0\").join(\"\").trim();",
+  "if (process.env.NODE_OPTIONS === \"\") delete process.env.NODE_OPTIONS;",
+  "delete process.env.HARVEY_STRYKER_PRELOAD_FLAG;",
+  "let inherited = false;",
+  "try { inherited = fs.fstatSync(3).isSocket(); } catch { inherited = false; }",
+  "if (inherited) {",
+  "  const listen = net.Server.prototype.listen;",
+  "  net.Server.prototype.listen = function (...args) {",
+  "    if (args.length > 0 && typeof args[0] !== \"function\") return listen.apply(this, args);",
+  "    net.Server.prototype.listen = listen;",
+  "    return listen.call(this, { fd: 3 }, ...args);",
+  "  };",
+  "}",
+  "",
+].join("\n");
+
+/**
+ * The socket Stryker's logging server is held to: listening on 127.0.0.1 at a port the kernel picks, opened here in
+ * Harvey's process and passed to the Stryker command as file descriptor 3. Passing the listening socket, not a port number
+ * to bind later, leaves no window in which another process could take the port. Kept open (and unreferenced, so it does
+ * not hold the process) until Harvey exits; Harvey's own event loop is blocked while Stryker runs, so only Stryker
+ * accepts on it.
+ */
+let held: { port: number; fd: number } | undefined;
+const sockets: Server[] = [];
+export async function openStrykerLoggingSocket(): Promise<{ port: number; fd: number } | { refused: string }> {
+  if (held) return held;
+  const server = createServer((socket) => socket.destroy());
+  try {
+    await new Promise<void>((done, fail) => {
+      server.once("error", fail);
+      server.listen(0, "127.0.0.1", () => done());
+    });
+  } catch {
+    return { refused: STRYKER_PORT_REFUSAL };
+  }
+  const fd = (server as unknown as { _handle?: { fd?: number } })._handle?.fd;
+  const address = server.address();
+  if (typeof fd !== "number" || fd < 0 || address === null || typeof address === "string") {
+    server.close();
+    return { refused: STRYKER_PORT_REFUSAL };
+  }
+  server.unref();
+  sockets.push(server);
+  held = { port: address.port, fd };
+  return held;
+}
+
+/**
+ * `name` as execvp finds it on `path` (absolute entries only), or undefined. Under the sandbox a program that is not
+ * found is sandbox-exec's own failure (exit 71), not the child's ENOENT, so a caller that tells "not installed" apart
+ * looks first.
+ */
+export function findOnPath(name: string, path: string | undefined): string | undefined {
+  if (name.includes("/")) return name;
+  for (const dir of (path ?? "").split(":")) {
+    if (!isAbsolute(dir)) continue;
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSafe(candidate)?.isFile()) return candidate;
+    } catch {
+      // Not here.
+    }
+  }
+  return undefined;
+}
+
+/** The network a suite run other than Stryker gets: none, or loopback when the operator asks (as for the fix tier). */
+export function suiteNetwork(): "none" | "loopback" {
+  return process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK === "1" ? "loopback" : "none";
+}
