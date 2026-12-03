@@ -3278,12 +3278,14 @@ describe("quality-scan CLI — the catalog's package manager (#2438)", () => {
 // CLI, followed to the findings file and the rendered report.
 describe("quality-scan CLI — M5 row wording and a report that cannot be read (#2463, #2473, #2479, #2480, #2490)", () => {
   /** One scan of a fixture folder; `env` UNSANDBOXED for a forged report, whose configuration the host would not otherwise run. */
-  async function scan(repo: string, fixture: string, env?: NodeJS.ProcessEnv): Promise<{ findings: Finding[]; text: string; client: string }> {
+  async function scan(repo: string, fixture: string, env?: NodeJS.ProcessEnv): Promise<{ findings: Finding[]; text: string; client: string; html: string; sarif: string }> {
     const output = join(fixture, `findings-${Math.random().toString(36).slice(2)}.json`);
     await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, ...(env ? { env } : {}) });
     const text = readFileSync(output, "utf8");
     const findings = JSON.parse(text) as Finding[];
-    return { findings, text, client: `${text}\n${rendered(findings)}` };
+    // The findings file, the report document and the SARIF a client can be given.
+    const [html, sarif] = [rendered(findings), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+    return { findings, text, client: `${text}\n${html}\n${sarif}`, html, sarif };
   }
   function project(packageJson: Record<string, unknown>, files: Record<string, string> = {}): { fixture: string; repo: string } {
     const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-m5-rows-")));
@@ -3380,23 +3382,27 @@ describe("quality-scan CLI — M5 row wording and a report that cannot be read (
       { part: "an enum member map of the wrong kind", report: `{ files: [], issues: [${issue(", enumMembers: []")}] }`, names: "`enumMembers`" },
     ])("gives a refusal, not a stack trace, for a report with $part missing or wrong, on the M5-00 row and the rendered report", async ({ report, names }) => {
       const { fixture, repo } = forged(report);
-      const { findings, client } = await scan(repo, fixture, UNSANDBOXED);
+      const { findings, client, html, sarif } = await scan(repo, fixture, UNSANDBOXED);
       // The plugin run fails, so the scope is retried with Harvey's own static configuration and the reason is the M5-98 row's.
       const gap = findings.find((finding) => finding.evidence.includes("did not have the shape Harvey reads"));
       expect(gap?.id).toBe("M5-98");
       expect(gap?.evidence).toContain(names);
-      expect(client).toContain("did not have the shape Harvey reads");
+      for (const document of [html, sarif]) expect(document).toContain("did not have the shape Harvey reads");
       for (const leaked of [REPO_ROOT, HOME, "TypeError", "node:internal", "knipToFindings", "    at "]) expect(client, leaked).not.toContain(leaked);
     }, 240_000);
 
     it("says apart the results named no file in the project and those outside it or on the audit machine, and quotes no path", async () => {
       const machinePath = join("src", process.execPath);
       const { fixture, repo } = forged(`{ files: ["src/ghost.ts", ${JSON.stringify(machinePath)}], issues: [${issue("")}, { file: ${JSON.stringify(machinePath)}, exports: [], types: [] }] }`);
-      const { findings, client } = await scan(repo, fixture, UNSANDBOXED);
+      const { findings, client, html, sarif } = await scan(repo, fixture, UNSANDBOXED);
       const gap = findings.find((finding) => finding.id === "M5-00")!;
       expect(gap.evidence).toContain("1 result(s) in the dead-code engine's report named no file in the project");
       expect(gap.evidence).toContain("2 result(s) named a path outside the project or a place on the machine that ran the audit (the path is not quoted)");
-      expect(client).toContain("2 result(s) named a path outside the project or a place on the machine that ran the audit");
+      // The findings file, the report document and the SARIF each carry both clauses.
+      for (const document of [html, sarif]) {
+        expect(document).toContain("1 result(s) in the dead-code engine's report named no file in the project");
+        expect(document).toContain("2 result(s) named a path outside the project or a place on the machine that ran the audit");
+      }
       for (const leaked of [process.execPath, HOME, "ghost.ts"]) expect(client, leaked).not.toContain(leaked);
     }, 240_000);
   });
