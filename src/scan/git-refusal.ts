@@ -29,9 +29,9 @@ const QUOTED_PATH_START = new RegExp(String.raw`(['"])${ABSOLUTE}`, "g");
 const QUOTE_CLOSER_FOLLOWER = /[:\s,;.)]/;
 // GitLab #2472: git fills a path into a template with nothing between it and the text before, so a path can follow `-`
 // (`git-<path>`, `--<path>`), `:` (`alias:<path>`) or `.` after a word (`branch.<path>.merge`), and a second `/` ends a
-// prefix that has its own (`worktrees/<path>`). What stays out is what a path cannot be: a URL (`https://host`,
+// prefix that has its own (`worktrees/<path>`). Three shapes stay as git printed them: a URL (`https://host`,
 // `file:///x`, whose `:` is followed by `//`), a relative path (`./x`, `../x`, `~/x`, `src/a`) and a word glued to
-// the path itself, which no rule can tell from a relative path (`-X<path>`).
+// the path itself, which looks the same as a relative path (`-X<path>`).
 const LOCAL_PATH_START = new RegExp(String.raw`(?:(?<![\w.~:/\\)-])|(?<=-)|(?<=[\w*]\.)|(?<=:)(?!\/\/)|(?<=[^:/]\/))${ABSOLUTE}`, "g");
 const PATH_TAIL_PUNCTUATION = /[\s'".,:;)]/;
 // What git prints after an unquoted path and a colon: the C library's strerror text (GitLab #2461). Any other tail is read
