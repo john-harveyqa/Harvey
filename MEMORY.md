@@ -6,6 +6,23 @@ and search this file only when a relevant index line points here.
 
 ---
 
+## D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner
+
+**Decision.** Harvey runs its macOS Seatbelt tests weekly on a `harvey-macos-arm64` shell runner on the operator's Mac, as the `macos:sandbox-tests` job that only a main schedule or a manual main run can start. This supersedes [[D-002]] for that job. The runner runs under a dedicated macOS account that holds no credentials, registered protected, locked and tagged-only.
+
+**Why.**
+- D-002's first reason no longer holds: product code now uses Seatbelt (`src/client-sandbox.ts`, `src/scan/knip-sandbox.ts`), and hosted Linux CI skips those tests. MEASURED 2026-12-03 by the acceptance verifier on !430: removing the process-info rule from the profile fails only the macOS-only tests.
+- D-002's second reason, a shell runner acting as the operator, is answered by the dedicated credential-free account and the protected, locked, tagged-only registration.
+- Operator authorization 2026-12-02 on GitLab #2456, and approval of the runner and schedule on 2026-12-03.
+
+**Rejected.**
+- *Keep running the tests by hand.* A sandbox escape (GitLab #2506) was found only in review; nothing scheduled would have caught a profile regression.
+- *Run the runner under the operator's own account.* The cost D-002 named.
+
+**Related artifacts.** GitLab #2456, MR !430, `ci/gitlab/run-macos-sandbox-tests.sh`, `docs/runbooks/sweep-supervisor-checks.md`, [[D-002]].
+
+---
+
 ## D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship
 
 **Decision.** Build the OWASP Next.js Security Cheat Sheet corpus at pin 995524d4 and treat it as an independent answer key like the other OWASP corpora: its 30 rows count in independent-coverage figures and client-facing independence claims. Each row carries `operatorAuthored: true` as disclosed provenance only; `independentAnswerKeyRows` does not exclude them.

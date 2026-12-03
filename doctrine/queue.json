@@ -2888,5 +2888,53 @@
     "approvedAt": "2026-12-03",
     "appliedAt": "2026-12-03",
     "appliedHash": "ee1ee49368f25f92afd9a1c080aa9ea4cb8bb52b9e2816d044c9511964d63c0b"
+  },
+  {
+    "id": "DD-0184",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "`pending` for more than a day means the Mac's runner is not online (`glab api projects/:id/runners` lists `harvey-macos-arm64`): start it, then re-run with `HARVEY_RUN_JOB=macos-sandbox`.",
+    "recommended": "`pending` for more than a day means the Mac's runner is not online (`glab api 'projects/:id/runners?tag_list=harvey-macos-arm64'` shows its `status`): ask the operator to start it through its launchd service under the dedicated runner account, never from an interactive shell or the supervisor's own session (`ci/gitlab/README.txt`, runner setup step 2), then re-run with `HARVEY_RUN_JOB=macos-sandbox`.",
+    "claim": "Pending clause: the runner list call returns no tags, and 'start it' did not say how (430-R4-1, 430-S4-1)",
+    "provenance": "MEASURED 2026-12-03: review-430 verdict-defect-r4.json and verdict-security-r4.json; operator approved this exact wording 2026-12-03 ('Both approved')",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-03",
+    "status": "applied",
+    "approvedWording": "`pending` for more than a day means the Mac's runner is not online (`glab api 'projects/:id/runners?tag_list=harvey-macos-arm64'` shows its `status`): ask the operator to start it through its launchd service under the dedicated runner account, never from an interactive shell or the supervisor's own session (`ci/gitlab/README.txt`, runner setup step 2), then re-run with `HARVEY_RUN_JOB=macos-sandbox`.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-03",
+    "appliedAt": "2026-12-03",
+    "appliedHash": "5b0fb4ba55cfd62249dc718ae51a59f2d4ddea59c1fe0ba735c72fffe1cf352e"
+  },
+  {
+    "id": "DD-0185",
+    "file": "MEMORY.md",
+    "anchor": "## D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship",
+    "recommended": "## D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner\n\n**Decision.** Harvey runs its macOS Seatbelt tests weekly on a `harvey-macos-arm64` shell runner on the operator's Mac, as the `macos:sandbox-tests` job that only a main schedule or a manual main run can start. This supersedes [[D-002]] for that job. The runner runs under a dedicated macOS account that holds no credentials, registered protected, locked and tagged-only.\n\n**Why.**\n- D-002's first reason no longer holds: product code now uses Seatbelt (`src/client-sandbox.ts`, `src/scan/knip-sandbox.ts`), and hosted Linux CI skips those tests. MEASURED 2026-12-03 by the acceptance verifier on !430: removing the process-info rule from the profile fails only the macOS-only tests.\n- D-002's second reason, a shell runner acting as the operator, is answered by the dedicated credential-free account and the protected, locked, tagged-only registration.\n- Operator authorization 2026-12-02 on GitLab #2456, and approval of the runner and schedule on 2026-12-03.\n\n**Rejected.**\n- *Keep running the tests by hand.* A sandbox escape (GitLab #2506) was found only in review; nothing scheduled would have caught a profile regression.\n- *Run the runner under the operator's own account.* The cost D-002 named.\n\n**Related artifacts.** GitLab #2456, MR !430, `ci/gitlab/run-macos-sandbox-tests.sh`, `docs/runbooks/sweep-supervisor-checks.md`, [[D-002]].\n\n---\n\n## D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship",
+    "claim": "Record D-006, superseding D-002 for the macOS sandbox job",
+    "provenance": "MEASURED 2026-12-03: review-430 verdict-defect-r4.json and verdict-security-r4.json; operator approved this exact wording 2026-12-03 ('Both approved')",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-03",
+    "status": "applied",
+    "approvedWording": "## D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner\n\n**Decision.** Harvey runs its macOS Seatbelt tests weekly on a `harvey-macos-arm64` shell runner on the operator's Mac, as the `macos:sandbox-tests` job that only a main schedule or a manual main run can start. This supersedes [[D-002]] for that job. The runner runs under a dedicated macOS account that holds no credentials, registered protected, locked and tagged-only.\n\n**Why.**\n- D-002's first reason no longer holds: product code now uses Seatbelt (`src/client-sandbox.ts`, `src/scan/knip-sandbox.ts`), and hosted Linux CI skips those tests. MEASURED 2026-12-03 by the acceptance verifier on !430: removing the process-info rule from the profile fails only the macOS-only tests.\n- D-002's second reason, a shell runner acting as the operator, is answered by the dedicated credential-free account and the protected, locked, tagged-only registration.\n- Operator authorization 2026-12-02 on GitLab #2456, and approval of the runner and schedule on 2026-12-03.\n\n**Rejected.**\n- *Keep running the tests by hand.* A sandbox escape (GitLab #2506) was found only in review; nothing scheduled would have caught a profile regression.\n- *Run the runner under the operator's own account.* The cost D-002 named.\n\n**Related artifacts.** GitLab #2456, MR !430, `ci/gitlab/run-macos-sandbox-tests.sh`, `docs/runbooks/sweep-supervisor-checks.md`, [[D-002]].\n\n---\n\n## D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-03",
+    "appliedAt": "2026-12-03",
+    "appliedHash": "4c8fd964db84c5dc30433dae6ace582318049122c4ca942a24eb8c65f3531bcc"
+  },
+  {
+    "id": "DD-0186",
+    "file": "MEMORY-INDEX.md",
+    "anchor": "- D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship",
+    "recommended": "- D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner\n- D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship",
+    "claim": "Mirror the D-006 header into the index",
+    "provenance": "MEASURED 2026-12-03: review-430 verdict-defect-r4.json and verdict-security-r4.json; operator approved this exact wording 2026-12-03 ('Both approved')",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-03",
+    "status": "applied",
+    "approvedWording": "- D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner\n- D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-03",
+    "appliedAt": "2026-12-03",
+    "appliedHash": "90f6f812bba42291945b866b55c4512f8884a53ea85fe423a896cf56712aa1e1"
   }
 ]

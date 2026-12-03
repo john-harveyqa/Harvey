@@ -11,6 +11,7 @@ as an exact move, keeping this startup view bounded.
 
 ## Entries
 
+- D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner
 - D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship
 - D-004 — 2026-10-27 — Registry provenance is decided by content, not by host
 - D-003 — 2026-10-24 — Crisp OSV matches reach the free report
