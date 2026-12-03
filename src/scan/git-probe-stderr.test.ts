@@ -73,6 +73,37 @@ describe("git probes surface a git failure they did not expect (#1663)", () => {
   });
 });
 
+// 467-S4-1: git echoes a client's configuration value in its own error, so a credential planted in .git/config reached
+// the operator log through the raw stderr write. The credential and the repository path must reach neither stderr nor
+// the value the probe returns to its callers' summaries.
+describe("a probe's stderr carries the redacted summary, not git's raw text (GitLab #2467)", () => {
+  const CREDENTIAL = "lettersonlypassword";
+  const credentialRepo = (root: string): string => {
+    const dir = repo(root);
+    execFileSync("git", ["config", "extensions.objectformat", `/srv/a: password: ${CREDENTIAL}`], { cwd: dir });
+    return dir;
+  };
+
+  it("gitRepoRootStatus writes no part of a planted credential or the repository path to stderr", async () => {
+    const r = await probe("git-probe.ts", "JSON.stringify(m.gitRepoRootStatus(process.argv[2]))", credentialRepo);
+    expect(JSON.parse(r.stdout)).toMatchObject({ state: "refused" });
+    expect(r.stderr.trim()).not.toBe("");
+    expect(r.stderr).not.toContain(CREDENTIAL);
+    expect(r.stderr).not.toContain("/srv/a");
+    expect(r.stderr).toMatch(/^(?:fatal|error): /);
+  });
+
+  it("resolveScanScope writes no part of a planted credential to stderr and carries the same text in the scope", async () => {
+    const r = await probe("scan-scope.ts", "(() => { const s = m.resolveScanScope(process.argv[2]); s.cleanup(); return JSON.stringify({ refusal: s.gitRefusal }); })()", credentialRepo);
+    expect(r.failed).toBe(false);
+    const { refusal } = JSON.parse(r.stdout) as { refusal: string };
+    expect(refusal).not.toContain(CREDENTIAL);
+    expect(r.stderr).not.toContain(CREDENTIAL);
+    expect(r.stderr).not.toContain("/srv/a");
+    expect(r.stderr.trim()).toBe(refusal);
+  });
+});
+
 describe("gitProbeRefusal classifies only the expected failures as expected", () => {
   it("treats exit 128 with git's not-a-repository line, or a missing git binary, as expected", () => {
     expect(gitProbeRefusal({ status: 128, stderr: "fatal: not a git repository (or any of the parent directories): .git\n" })).toBeUndefined();

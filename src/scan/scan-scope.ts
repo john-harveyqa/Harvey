@@ -68,8 +68,9 @@ function gitWorkTreeState(dir: string): { workTree: boolean; refusal?: string } 
   } catch (error) {
     const refusal = gitProbeRefusal(error);
     if (refusal === undefined) return { workTree: false };
-    process.stderr.write(`${refusal}\n`);
-    return { workTree: false, refusal: gitRefusalSummary(refusal, dir) };
+    const summary = gitRefusalSummary(refusal, dir);
+    process.stderr.write(`${summary}\n`);
+    return { workTree: false, refusal: summary };
   }
 }
 
