@@ -1750,7 +1750,7 @@ process.exit(process.argv.includes("--dryRunOnly") ? 0 : 3);
     mkdirSync(binDir, { recursive: true });
     writeFileSync(join(binDir, "stryker"), `#!/usr/bin/env node
 const where = require("node:path").basename(process.cwd()) === "source" ? "staged-2448" : "in-place-2448";
-process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tbroke-" + where + "\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
+process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tbroke-" + where + " at " + require("node:path").join(process.cwd(), "src", "add.test.ts") + "\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
 process.exit(1);
 `);
     chmodSync(join(binDir, "stryker"), 0o755);
@@ -1759,6 +1759,9 @@ process.exit(1);
     const parsed = JSON.parse(out) as { finding?: { id: string; evidence?: string }; moduleRecord?: { note: string } };
     expect(parsed.finding?.id).toBe("M8-03");
     expect(JSON.stringify(parsed.finding)).toContain("broke-in-place-2448");
+    // Item 5 of fix round 2: the dry run's words name the target relatively, never as this machine's absolute path.
+    expect(JSON.stringify(parsed.finding)).toContain("<target>/src/add.test.ts");
+    expect(JSON.stringify(parsed)).not.toContain(realpathSync(repo));
   });
 
   it("a crash with NO recognized dry-run-failure signature still writes a partial moduleRecord instead of a bare exit 1", async () => {
@@ -2670,7 +2673,7 @@ logging.listen(async () => {
 logging.listen(() => {
   const app = net.createServer();
   app.on("error", (e) => {
-    process.stdout.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tError: " + e.message + "\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
+    process.stdout.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tError: " + e.message + " at ${join(target, "src", "add.test.ts")}\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
     logging.close(() => process.exit(1));
   });
   app.listen(0);
@@ -2686,6 +2689,9 @@ logging.listen(() => {
     expect(artifact.moduleRecord.note).toContain("listen EPERM");
     expect(artifact.moduleRecord.note).toContain("one local port, to Stryker's own logging server");
     expect(artifact.moduleRecord.note).not.toContain("this machine's own services");
+    // Item 5 of fix round 2: the dry run's words name the target relatively.
+    expect(artifact.moduleRecord.note).toContain("<target>/src/add.test.ts");
+    expect(artifact.moduleRecord.note).not.toContain(target);
   });
 
   it("copies back no incremental file that is a link the run planted (431-S1-1)", async () => {

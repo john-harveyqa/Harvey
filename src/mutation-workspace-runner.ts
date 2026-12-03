@@ -9,6 +9,7 @@ import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
 import { checkRunFolder, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess } from "./mutation-sandbox.js";
 import { readEntriesSafe } from "./fs-walk.js";
+import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
 import { detectDryRunFailure, detectTestEnv, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, toReportRows, type StrykerReport } from "./mutation-scan.js";
@@ -209,8 +210,8 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
     const outcomeText = dry.kind === "timed-out"
       ? "Stryker's initial dry run timed out before the tests finished, so mutation testing cannot start. Reduce the suite's run time or raise Stryker's dryRunTimeoutMinutes, and rerun the M8 scan on a less loaded host"
       : dry.kind === "errored"
-        ? `Stryker's initial dry run ended in an error before the tests could finish, so mutation testing cannot start (${dry.detail}). Fix the error it names (a missing dependency, a setup file or an environment the tests need), then rerun the M8 scan`
-        : `Stryker's initial dry run failed: this workspace's own tests do not pass when run unmutated under Stryker, so mutation testing cannot start (first failure: ${dry.detail}). Fix the failing test or the environment it needs, then rerun the M8 scan`;
+        ? `Stryker's initial dry run ended in an error before the tests could finish, so mutation testing cannot start (${relativizeRunPaths(dry.detail ?? "")}). Fix the error it names (a missing dependency, a setup file or an environment the tests need), then rerun the M8 scan`
+        : `Stryker's initial dry run failed: this workspace's own tests do not pass when run unmutated under Stryker, so mutation testing cannot start (first failure: ${relativizeRunPaths(dry.detail ?? "")}). Fix the failing test or the environment it needs, then rerun the M8 scan`;
     return { state: "dry-run-failed", reason: `${outcomeText}; no mutation score is certified for this workspace.` };
   }
   // Only Stryker's own fatal log line counts: the PluginLoader warning is printed for any unused extra plugin, and a client's

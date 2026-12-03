@@ -1,13 +1,13 @@
 // GitLab #2448: the M8 sandbox helpers that hold on every host. The sandboxed children themselves are tested on macOS in
 // src/cli/mutation-scan.test.ts ("M8's client-code children run in the sandbox").
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
 import { readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
-import { checkRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -97,6 +97,17 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
     symlinkSync(join(run, "report.json"), join(run, "inner.json"));
     expect(() => readChildFile(run, join(run, "inner.json"))).toThrow(RefusedTargetFileError);
     expect(() => readChildFile(run, join(run, "absent.json"))).toThrow(RefusedTargetFileError);
+  });
+
+  // !431 fix round 2 (item 5): a child can leave a file of any size; one over the bound is refused, not read. Sparse, so the
+  // test writes no data.
+  it("refuses a file larger than CHILD_FILE_BYTE_LIMIT and reads a smaller one read in several chunks", () => {
+    const { run } = fresh();
+    writeFileSync(join(run, "huge.json"), "");
+    truncateSync(join(run, "huge.json"), CHILD_FILE_BYTE_LIMIT + 1);
+    expect(() => readChildFile(run, join(run, "huge.json"))).toThrow(`larger than ${CHILD_FILE_BYTE_LIMIT} bytes`);
+    writeFileSync(join(run, "small.json"), "x".repeat(2 * 1024 * 1024 + 3));
+    expect(readChildFile(run, join(run, "small.json"))).toHaveLength(2 * 1024 * 1024 + 3);
   });
 
   it("refuses a regular file reached through a folder link that leads out of the run folder", () => {

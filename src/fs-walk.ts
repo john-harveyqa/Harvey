@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -150,12 +150,12 @@ export function readCitedTextInside(root: string, relPath: string, limit: number
 }
 
 /** readFileInside's bytes, for a caller that hashes them. */
-export function readBytesInside(root: string, path: string): Buffer {
+export function readBytesInside(root: string, path: string, maxBytes?: number): Buffer {
   const realRoot = realpathSync(root);
   const real = realpathSync(path);
   const rel = relative(realRoot, real);
   if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new RefusedTargetFileError("not read: it resolves outside the scanned target");
-  return readOpenedRegularFile(real, constants.O_NOFOLLOW);
+  return readOpenedRegularFile(real, constants.O_NOFOLLOW, maxBytes);
 }
 
 /**
@@ -172,11 +172,25 @@ export function readRegularFileBytes(path: string): Buffer {
   return readOpenedRegularFile(path, 0);
 }
 
-function readOpenedRegularFile(openPath: string, extraFlags: number): Buffer {
+// `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
+// refused as well (!431 fix round 2: a file a sandboxed child wrote).
+function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
   const descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
   try {
-    if (!fstatSync(descriptor).isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
-    return readFileSync(descriptor);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
+    if (maxBytes === undefined) return readFileSync(descriptor);
+    const tooLarge = (): RefusedTargetFileError => new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`);
+    if (stat.size > maxBytes) throw tooLarge();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunk = Buffer.alloc(Math.min(maxBytes + 1, 1024 * 1024));
+    for (let read = readSync(descriptor, chunk, 0, chunk.length, null); read > 0; read = readSync(descriptor, chunk, 0, chunk.length, null)) {
+      total += read;
+      if (total > maxBytes) throw tooLarge();
+      chunks.push(Buffer.from(chunk.subarray(0, read)));
+    }
+    return Buffer.concat(chunks, total);
   } finally {
     closeSync(descriptor);
   }

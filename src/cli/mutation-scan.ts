@@ -116,6 +116,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
+import { relativizeRunPaths } from "../terminal-text.js";
 import { checkRunFolder, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
@@ -1835,6 +1836,11 @@ let effectiveConfigPath = configPath ? resolve(configPath) : defaultConfigPath;
 registerProtectedInput(defaultConfigPath);
 registerProtectedInput(effectiveConfigPath);
 
+// !431 fix round 2 (item 5): the dry run's own words go into the client's record, so they pass the same step as the other
+// reasons that quote a child (relativizeRunPaths): the target, Harvey's checkout and temporary folders are named
+// relatively, never as this machine's absolute paths.
+const dryRunDetail = (detail: string): string => relativizeRunPaths(detail, targetDir);
+
 // 431-R2-1: M8's reason when Stryker's dry run failed in the copy Harvey staged and the confirming run in the checkout
 // itself did not fail the same way (`unconfirmed` says how it ended instead, when it did not pass).
 function stagedDryRunReason(staged: string, unconfirmed: string | undefined): string {
@@ -1981,13 +1987,13 @@ if (reportPath) {
   // 431-R1-2: a dry run that failed inside the client-code sandbox may have failed because of the sandbox, so it is not
   // reported as the client's M8-03; M8 records that mutation testing was not assessed, and why.
   if (run.dryRunFailure && run.sandboxed) {
-    emitAndExit({ moduleRecord: sandboxedDryRunModuleRecord(run.dryRunFailure, strykerNetwork()) }, `✗ Stryker's initial dry run failed inside Harvey's client-code sandbox: ${run.dryRunFailure}\nM8 coverage: partial (not assessed: the sandbox may have caused the failure; HARVEY_CLIENT_SANDBOX=unavailable reruns it without one).`);
+    emitAndExit({ moduleRecord: sandboxedDryRunModuleRecord(dryRunDetail(run.dryRunFailure), strykerNetwork()) }, `✗ Stryker's initial dry run failed inside Harvey's client-code sandbox: ${run.dryRunFailure}\nM8 coverage: partial (not assessed: the sandbox may have caused the failure; HARVEY_CLIENT_SANDBOX=unavailable reruns it without one).`);
   }
   // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
   // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still
   // redirected off the tree); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
   if (run.dryRunFailure) {
-    const staged = run.dryRunFailure;
+    const staged = dryRunDetail(run.dryRunFailure);
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
     let confirmation: StrykerRunResult;
     try {
@@ -2000,13 +2006,14 @@ if (reportPath) {
     strykerExecution = confirmation.execution;
     assertTreePristine(pristine, "#1285");
     if (confirmation.dryRunFailure) {
+      const confirmed = dryRunDetail(confirmation.dryRunFailure);
       emitAndExit(
-        { finding: dryRunFailureFinding(confirmation.dryRunFailure, detectedEnv), moduleRecord: dryRunFailureModuleRecord(confirmation.dryRunFailure, detectedEnv) },
+        { finding: dryRunFailureFinding(confirmed, detectedEnv), moduleRecord: dryRunFailureModuleRecord(confirmed, detectedEnv) },
         `✗ Stryker's initial dry run failed in Harvey's staged copy and again in the target itself — the target suite does not pass under the invoked env: ${confirmation.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
       );
     }
     const passed = confirmation.execution.outcome.state === "exited" && confirmation.execution.outcome.exitCode === 0 && !confirmation.executionFailure && !confirmation.ts7Crash;
-    degradeExit(stagedDryRunReason(staged, passed ? undefined : confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`));
+    degradeExit(stagedDryRunReason(staged, passed ? undefined : dryRunDetail(confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`)));
   }
   if (run.ts7Crash) {
     degradeExit(

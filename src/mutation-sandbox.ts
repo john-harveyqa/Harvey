@@ -150,10 +150,18 @@ function holdingRunFolder(path: string): string | undefined {
 }
 
 /**
+ * !431 fix round 2 (item 5): the most Harvey reads of one file a sandboxed child produced (a Stryker report or incremental
+ * file, a coverage summary, a vitest result, a workspace report). Half of V8's longest string
+ * (`buffer.constants.MAX_STRING_LENGTH`, 536,870,888 on Node v24.19.0, MEASURED 2026-12-03), so a file inside the bound
+ * can still be decoded and parsed; a larger one is refused before it fills Harvey's memory.
+ */
+export const CHILD_FILE_BYTE_LIMIT = 256 * 1024 * 1024;
+
+/**
  * 431-S1-1: once a sandboxed child has run, every folder it could write is the client's: it can leave a link, a FIFO or a
  * folder at any path there. Harvey reads a file the child produced only when it is a regular file (not a link) whose real
- * path is inside the run folder that holds `root`, opened without following a link and without blocking
- * (src/fs-walk.ts readBytesInside). 431-S2-1: that run folder is checked first (checkRunFolder),
+ * path is inside the run folder that holds `root`, opened without following a link and without blocking, and no larger
+ * than CHILD_FILE_BYTE_LIMIT (src/fs-walk.ts readBytesInside). 431-S2-1: that run folder is checked first (checkRunFolder),
  * and the real path is held to the folder Harvey recorded, not to `root` resolved again, which the child could have
  * replaced. A `root` no run folder holds (a file the child never wrote) is held to `root` itself.
  */
@@ -161,7 +169,7 @@ export function readChildBytes(root: string, path: string): Buffer {
   const folder = holdingRunFolder(root);
   if (folder !== undefined) checkRunFolder(folder);
   if (!within(root, path) || kindOf(path) !== "file") throw new RefusedTargetFileError("not read: it is not a regular file inside the run folder");
-  return readBytesInside(folder ?? root, path);
+  return readBytesInside(folder ?? root, path, CHILD_FILE_BYTE_LIMIT);
 }
 
 export function readChildFile(root: string, path: string): string {
