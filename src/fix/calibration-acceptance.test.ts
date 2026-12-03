@@ -55,24 +55,33 @@ function track(c: MaterializedCorpus): MaterializedCorpus {
   return c;
 }
 
-// #1134's threshold check, RE-SCOPED by #1464. The note here used to read "every test in this file
-// is fully synchronous", and that half is no longer true: since #1464 the git worktree calls,
-// `git apply` and the client's own suite are spawned, so `executeFixDiff`/`ingestFixDiff` yield.
-// What still blocks the worker is the DETECTOR RE-RUN — the in-process AST engines and
-// src/scan/semgrep.ts's execFileSync replay — and materialize-calibration.ts's git calls. So this
-// timer now measures ELAPSED time, of which the blocking part is a subset; that keeps the guard
-// conservative (it can only fire early, never late) against vitest's hardcoded 60s worker-RPC ack
-// window (see vitest.config.ts's HEAVY_CLI_TESTS comment). MEASURED 2026-07-26: the slowest test in
-// this file runs in ~5.3s, so 30s leaves ample margin while still catching real drift long before
-// it becomes the #1120/#1133 failure mode (exit 1, zero failing tests, nothing named).
+// #1134's guard, re-scoped by #1464 and again by #2453. It catches one synchronous stretch that
+// blocks this worker's event loop long enough to approach vitest's hardcoded 60s worker-RPC ack
+// (the #1120/#1133 failure mode: exit 1, zero failing tests, nothing named). It used to time whole
+// tests, a proxy from when the Semgrep replay was execFileSync. Since #1792 that replay is awaited
+// and yields, so on a loaded host (four semgrep-backed tests read 32-45s on 2026-12-01) the guard
+// failed with the loop free. It now measures the loop itself: the longest gap between ticks of a
+// timer running through each test. A slow test that yields passes; a synchronous stretch past the
+// threshold still fails.
 const BLOCKING_WINDOW_MS = 30_000;
-let __blockingWindowStart = 0;
+const HEARTBEAT_MS = 50;
+let __lastTick = 0;
+let __longestGap = 0;
+let __heartbeat: ReturnType<typeof setInterval> | undefined;
 beforeEach(() => {
-  __blockingWindowStart = performance.now();
+  __lastTick = performance.now();
+  __longestGap = 0;
+  __heartbeat = setInterval(() => {
+    const now = performance.now();
+    __longestGap = Math.max(__longestGap, now - __lastTick);
+    __lastTick = now;
+  }, HEARTBEAT_MS);
 });
 afterEach(() => {
-  const elapsed = performance.now() - __blockingWindowStart;
-  expect(elapsed, `test blocked the vitest worker's event loop for ${Math.round(elapsed)}ms (#1134 guard, threshold ${BLOCKING_WINDOW_MS}ms)`).toBeLessThan(
+  clearInterval(__heartbeat);
+  // The stretch since the last tick counts too: a block that ends with the test gets no later tick.
+  const longest = Math.max(__longestGap, performance.now() - __lastTick);
+  expect(longest, `test blocked the vitest worker's event loop for ${Math.round(longest)}ms (#1134 guard, threshold ${BLOCKING_WINDOW_MS}ms)`).toBeLessThan(
     BLOCKING_WINDOW_MS,
   );
 });
