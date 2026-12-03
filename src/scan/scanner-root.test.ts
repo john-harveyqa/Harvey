@@ -283,15 +283,17 @@ describe("the refusal reads a relative path where Semgrep would", () => {
   // client checkout whose top level holds an entry of that name.
   it("does not read a numeric or keyword option value as a path when started inside a client checkout", () => {
     const client = plantClient();
-    const names = ["9", "1", "0", "1000", "off"];
+    const names = ["9", "1", "0", "1000", "off"]; // `--metrics=off` and `--timeout=0` read the last two
     for (const name of names) mkdirSync(join(client.repo, name));
-    const argv = ["-j", "9", "--timeout", "0", "--max-chars-per-line", "1000", "--metrics", "off", "--config", join(PROJECT_ROOT, "src", "scan", "rules", "semgrep"), "--json"];
+    const argv = ["-j", "9", "--timeout", "0", "--max-chars-per-line", "1000", "--metrics", "off", "--metrics=off", "--timeout=0", "-j9", "--config", join(PROJECT_ROOT, "src", "scan", "rules", "semgrep"), "--json"];
     const before = process.cwd();
     process.chdir(client.repo);
     try {
       expect(scannerPathRefusal([...argv, scratch()])).toBeUndefined();
       expect(scannerPathRefusal([...argv, scratch(), "9"])).toContain("GitLab #2422"); // a target operand is still judged
       expect(scannerPathRefusal(["-j", "9", client.repo])).toContain("GitLab #2422");
+      expect(scannerPathRefusal(["--metrics=off", scratch(), "--config=off"])).toContain("GitLab #2422"); // a flag that is not listed is still judged
+      expect(scannerPathRefusal(["--config=" + client.repo])).toContain("GitLab #2422");
     } finally {
       process.chdir(before);
     }

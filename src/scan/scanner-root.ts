@@ -115,7 +115,9 @@ export function scannerPathRefusal(argv: readonly string[], cwd?: string): strin
   const base = resolve(cwd ?? process.cwd());
   const operands = [...argv.filter((arg, index) => !PATTERN_FLAGS.has(argv[index - 1] ?? "")), ...(cwd === undefined ? [] : [cwd])];
   for (const arg of operands) {
-    const operand = arg.startsWith("--") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
+    const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    if (equals > 0 && PATTERN_FLAGS.has(arg.slice(0, equals))) continue;
+    const operand = equals > 0 ? arg.slice(equals + 1) : arg;
     if (operand === "" || operand.startsWith("-")) continue;
     const path = resolve(base, operand);
     if (!present(path)) continue;
