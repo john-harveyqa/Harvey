@@ -337,13 +337,17 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
   // 434-R1-1: the profile denies replacing a write root (GitLab #2506). A suite that removes its whole TMPDIR fails on that
   // rule, so the failure is the sandbox's: it must come out not-verified-in-sandbox, never pre-existing-failure-on-baseline,
   // which it would if that rule's reports carried no run tag. Sandboxed hosts only: the suite refuses to delete any folder
-  // that is not a sandbox run's own, so it never removes an operator's temporary folder.
+  // that is not a sandbox run's own, so it never removes an operator's temporary folder. It empties the folder by hand and
+  // then removes it: fs.rmSync also reads the disk's free space, which the sandbox denies too (MEASURED 2026-12-03), and
+  // that unrelated denial would hold the check back even with the write-root rule untagged, so the row would prove nothing.
   it.runIf(clientSandbox().kind === "seatbelt")("a check that removes its whole TMPDIR under the sandbox stays not-verified-in-sandbox", async () => {
     const src = readCalibration(M5_FILE);
     const suite = [
+      "const fs = require(\"node:fs\");",
       "const t = process.env.TMPDIR ?? \"\";",
       "if (!t.includes(\"harvey-client-run-\")) { console.error(\"not a sandbox run folder\"); process.exit(3); }",
-      "require(\"node:fs\").rmSync(t, { recursive: true, force: true });",
+      "const wipe = (dir) => { for (const name of fs.readdirSync(dir)) { const p = `${dir}/${name}`; if (fs.lstatSync(p).isDirectory()) { wipe(p); fs.rmdirSync(p); } else fs.unlinkSync(p); } };",
+      "try { wipe(t); fs.rmdirSync(t); } catch (error) { console.error(`client suite could not clean up: ${error.code}`); process.exit(1); }",
       "console.log(\"client suite ok\");",
       "",
     ].join("\n");
@@ -351,8 +355,10 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     const sandboxed = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
     const check = sandboxed.evidence.clientChecks[0]!;
     expect(check.outputTail).not.toContain("not a sandbox run folder");
+    expect(check.outputTail).toContain("client suite could not clean up: EPERM");
     expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
     expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
+    expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining(["file-write-unlink (a path outside the checkout)"]));
     expect(sandboxed.green).toBe(false);
   });
 
