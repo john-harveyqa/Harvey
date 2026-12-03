@@ -2393,7 +2393,7 @@ function hiddenNote(named: boolean, headless: boolean, partial: boolean, inFiles
     ...(partial ? ["the part of a string or comment that the copy starts or ends partway through"] : []),
     // GitLab #2457: this one names no credential, as none was found.
     // 435-R1-1: each sentence below is true of every way its literal was hidden. This clone's own walk hid the literal, or one
-    // of either copy matched to it, past where that walk stopped (an unverified walk hides the rest of both copies, #2481).
+    // of either copy matched to it, past where that walk stopped (#2481 hides the rest of both copies when the walk is short).
     ...(unpaired ? ["each string, number and comment past the point where this report's reading of the two copies stops matching, in either copy, or matched to one there, because this report did not have the duplication engine's own reading of these files, or that reading agreed on fewer tokens than the engine's frame, to tell which value of the other copy each one stands for (no credential name was found for them)"] : []),
     // GitLab #2477: nor does this one, worded for why the search for the rest ended.
     ...(parted ? [`each string, number and comment after the point where the two copies this finding names stop matching as the duplication engine compared them, because the engine matched the rest of this copy against another copy${PARTED_ENDED[cause ?? "not-found"]} (no credential name was found for them)`] : []),
