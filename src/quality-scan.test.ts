@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
@@ -35,7 +35,7 @@ import {
   type KnipReport,
 } from "./quality-scan.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
-import { cloneSourceIn, runJscpd } from "./scan/duplication.js";
+import { cloneSourceIn, literalIgnoreGlobs, runJscpd } from "./scan/duplication.js";
 import { toSarif } from "./sarif.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
@@ -1298,9 +1298,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(evidenceOf([...ordinary, ["ui/auth-form.tsx", `// form\n${keys}`]])).toEqual(without);
       });
 
-      // Operator ruling 2026-12-01 (GitLab #2455): a file an ignore rule kept from jscpd is not read, so these leave the quote of
-      // an ordinary clone as written. Defect probes 409-R3-1: a test file the client's jscpd config ignores, and a gitignored
-      // tool sandbox that copies the project.
+      // GitLab #2455: a file the client's jscpd ignore leaves out is not read (operator ruling 2026-12-02), nor is a gitignored
+      // tool sandbox that copies the project, so these leave the quote of an ordinary clone as written. Defect probes
+      // 409-R3-1.
       it.each<[string, Array<[string, string]>]>([
         ["a credential-named test file the client's jscpd ignore leaves out", [[".jscpd.json", JSON.stringify({ ignore: ["**/*.test.ts"] })], ["lib/auth.test.ts", `${keys}\n${LINES}`]]],
         ["a gitignored .stryker-tmp copy of the project", [[".gitignore", ".stryker-tmp/"], [".stryker-tmp/sandbox-1/lib/auth.ts", `${keys}\n${LINES}`]]],
@@ -1473,6 +1473,201 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(report.duplicates.some((dup) => names(dup).includes(secrets))).toBe(false);
         expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER))).toBe(true);
         for (const findings of runs) expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+        expectNoValue(runs);
+      });
+
+      // GitLab #2455 (issue note of 2026-12-02): a skipped .cs file holds the value as a C# raw string over several lines, and
+      // two ordinary .cs copies spell it as an ordinary string. MEASURED by !409's round-5 review (fx5 F2): it printed.
+      it("hides the values two ordinary .cs copies share when a skipped .cs file holds them as a C# raw string", () => {
+        const raw = `"""\n        ${plainValue}\n        """`;
+        const { report, runs } = bothOrders([["config/Secrets.cs", csSkipped(raw)], ["a.cs", langBlock("cs", `"${plainValue}"`, "a")], ["b.cs", langBlock("cs", `"${plainValue}"`, "b")]]);
+        expect(report.duplicates.some((dup) => dup.fragment.includes("Qm7vRt9xK"))).toBe(true);
+        expect(report.duplicates.some((dup) => names(dup).includes("config/Secrets.cs"))).toBe(false);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBeGreaterThanOrEqual(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).not.toContain("Qm7vRt9xK");
+        }
+      });
+    });
+
+    // GitLab #2455: a credential-named file that only the target's .gitignore or .git/info/exclude keeps from jscpd is read
+    // for its values like one jscpd skipped for its size. MEASURED at origin/main cbb790b94 through runJscpd: a gitignored
+    // secrets.json, or a config/secrets.json in .git/info/exclude, whose values two compared .ts files copy printed them.
+    describe("a credential-named file that only the target's own ignore rules keep from jscpd (#2455)", () => {
+      const keysOf = (tag: string): string => Array.from({ length: 12 }, (_, i) => `export const k${i} = "${MARKER}${tag}${i}";`).join("\n");
+      const jsonOf = (tag: string): string => `{${Array.from({ length: 12 }, (_, i) => `"k${i}": "${MARKER}${tag}${i}"`).join(", ")}}`;
+      const pair = (tag: string): Array<[string, string]> => [[`lib/a${tag}.ts`, `// one ${tag}\nexport const lead = 1;\n${keysOf(tag)}`], [`lib/b${tag}.ts`, `// two ${tag}\n${keysOf(tag)}`]];
+      const FROM_FILE = "a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy";
+      const CRED_ROW = "M4-CRED-00";
+      /**
+       * Real jscpd over the files, after `setup` (links, modes) and with `options` for runJscpd; the report (after `edit`) and
+       * its findings with the clones in both orders, built while the target is on disk. `cleanup` runs before the removal.
+       */
+      const scanWith = (files: Array<[string, string]>, setup?: (target: string) => void, options: Partial<Parameters<typeof runJscpd>[1]> = {},
+        more: { cleanup?: (target: string) => void; edit?: (report: JscpdReport) => JscpdReport } = {}) => {
+        const target = mkdtempSync(join(tmpdir(), "harvey-m4-2455-"));
+        try {
+          for (const [path, text] of files) {
+            mkdirSync(dirname(join(target, path)), { recursive: true });
+            writeFileSync(join(target, path), `${text}\n`);
+          }
+          setup?.(target);
+          const report = (more.edit ?? ((r) => r))(runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => files.length, ...options }));
+          return { report, runs: [jscpdToFindings(report, cloneSourceIn(target)), jscpdToFindings({ ...report, duplicates: [...report.duplicates].reverse() }, cloneSourceIn(target))] };
+        } finally {
+          more.cleanup?.(target);
+          rmSync(target, { recursive: true, force: true });
+        }
+      };
+      const evidenceOf = (runs: Array<ReturnType<typeof jscpdToFindings>>): string[][] => runs.map((findings) => clonesOf(findings).map((finding) => finding.evidence));
+      const credRow = (findings: ReturnType<typeof jscpdToFindings>) => findings.find((finding) => finding.id === CRED_ROW);
+
+      it.each<[string, Array<[string, string]>]>([
+        ["a .gitignore entry", [[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")]]],
+        ["a .git/info/exclude entry", [[".git/info/exclude", "config/secrets.json"], ["config/secrets.json", jsonOf("")]]],
+        ["a gitignored folder of .ts files", [[".gitignore", "local/"], ["local/config/credentials.ts", keysOf("")]]],
+      ])("hides the values two compared .ts files copy from a credential-named file left out by %s", (_what, ignored) => {
+        const { report, runs } = scanWith([...ignored, ...pair("")]);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([ignored[1]![0]]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+          expect(credRow(findings)).toBeUndefined();
+        }
+        expectNoValue(runs);
+        // Without the ignored file the same two files print, so the hiding is that file's doing.
+        expect(evidenceOf(scanWith(pair("")).runs).flat().some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
+      });
+
+      // Several units in one run: two gitignored files and one skipped for its size, each holding the values of its own clone,
+      // with the files' names in both orders and the report's clones in both orders.
+      it.each([["aa", "zz"], ["zz", "aa"]])("hides each clone's values when two gitignored files and a skipped one share the run (%s/, %s/)", (first, second) => {
+        const files: Array<[string, string]> = [
+          [".gitignore", `${first}/\n${second}/secrets.json`],
+          [`${first}/credentials.ts`, keysOf("A")],
+          [`${second}/secrets.json`, jsonOf("B")],
+          ["mid/tokens.ts", `${keysOf("C")}\n${Array.from({ length: 1200 }, (_, i) => `export const z${i} = ${i};`).join("\n")}`],
+          ...pair("A"), ...pair("B"), ...pair("C"),
+        ];
+        const { report, runs } = scanWith(files);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([`${first}/credentials.ts`, `${second}/secrets.json`].sort());
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(3);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+        }
+        expectNoValue(runs);
+      });
+
+      // A short value of a gitignored file is not taken as a credential: AoP's gitignored copy of a compared file holds `0`.
+      it("keeps the quote when a gitignored credential-named file shares only values under 8 characters with the clone", () => {
+        const short = Array.from({ length: 12 }, (_, i) => `export const k${i} = "v${i}";`).join("\n");
+        const files: Array<[string, string]> = [["lib/a.ts", `// one\nexport const lead = 1;\n${short}`], ["lib/b.ts", `// two\n${short}`]];
+        const without = evidenceOf(scanWith(files).runs);
+        expect(without.flat().some((evidence) => evidence.includes('"v0"'))).toBe(true);
+        expect(evidenceOf(scanWith([[".gitignore", "_vendor/"], ["_vendor/secrets.ts", `${short}\n// 0`], ...files]).runs)).toEqual(without);
+      });
+
+      // Tool copies and nested checkouts are not read: each of these holds the clone's values and leaves its quote as written.
+      it.each<[string, Array<[string, string]>, Partial<Parameters<typeof runJscpd>[1]>]>([
+        ["a gitignored .stryker-tmp sandbox", [[".gitignore", ".stryker-tmp/"], [".stryker-tmp/sandbox-1/config/secrets.json", jsonOf("")]], {}],
+        ["a gitignored nested worktree (a .git file)", [[".gitignore", "wt/"], ["wt/agent-1/.git", "gitdir: /elsewhere"], ["wt/agent-1/config/secrets.json", jsonOf("")]], {}],
+        ["a gitignored nested clone (a .git folder)", [[".gitignore", "clones/"], ["clones/copy/.git/HEAD", "ref: refs/heads/main"], ["clones/copy/config/secrets.json", jsonOf("")]], {}],
+        ["gitignored coverage output", [[".gitignore", "coverage/"], ["coverage/lcov-report/config/secrets.json", jsonOf("")]], {}],
+        ["a gitignored folder the inventory excludes", [[".gitignore", "generated-out/"], ["generated-out/config/secrets.json", jsonOf("")]], { ignoreGlobs: literalIgnoreGlobs(["generated-out/"]) }],
+      ])("leaves the quote of the ordinary clone as written when %s holds the same values", (_what, excluded, options) => {
+        const rules = excluded.filter(([name]) => name === ".gitignore");
+        const without = evidenceOf(scanWith([...rules, ...pair("")], undefined, options).runs);
+        expect(without.flat().some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
+        const { report, runs } = scanWith([...excluded, ...pair("")], undefined, options);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([]);
+        expect(evidenceOf(runs)).toEqual(without);
+      });
+
+      // Operator ruling 2026-12-02: a file the client's own jscpd configuration leaves out is not read, and the report says so.
+      it.each<[string, object, string]>([
+        ["ignore", { ignore: ["config/**"] }, "ignore setting"],
+        ["pattern", { pattern: "lib/**" }, "pattern setting"],
+        ["format", { format: ["typescript"] }, "format setting"],
+      ])("names the residual in M4-CRED-00, in every document, and reads nothing the client's jscpd %s leaves out", (_what, config, named) => {
+        const files: Array<[string, string]> = [[".jscpd.json", JSON.stringify(config)], [".gitignore", "config/secrets.json"], ["config/secrets.json", jsonOf("")], ...pair("")];
+        const { report, runs } = scanWith(files);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+          const row = credRow(findings);
+          expect(row?.evidence).toContain(`leaves files out of the duplication comparison with its ${named}`);
+          expect(row?.evidence).toContain("copied values from files the project's jscpd configuration excludes are not checked");
+          for (const document of documentsOf(findings)) expect(document).toContain("copied values from files the project");
+        }
+      });
+
+      it("writes no M4-CRED-00 when nothing was left unread", () => {
+        for (const findings of scanWith(pair("")).runs) expect(credRow(findings)).toBeUndefined();
+      });
+
+      // The listing is bounded, and each way it ends early prints the values as main does and says so.
+      it.each<[string, { entries: number; milliseconds: number }, string]>([
+        ["an entry limit", { entries: 3, milliseconds: 600_000 }, "stopped at its limit of 3 folder entries"],
+        ["a time limit", { entries: 1_000_000, milliseconds: 0 }, "stopped at its limit of 0 seconds"],
+      ])("prints the values as main does, and says so, when the listing stops at %s", (_what, limits, said) => {
+        const { report, runs } = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")], undefined, { ignoredListingLimits: limits });
+        expect(report.credentialFilesIgnoredByTarget?.files).toBeUndefined();
+        for (const findings of runs) {
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+          expect(credRow(findings)?.evidence).toContain(said);
+        }
+      });
+
+      // A listing whose modules did not load or that threw: the report says so, and the values print as on main.
+      it("says the listing did not complete when the report records that", () => {
+        const { runs } = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")], undefined, {}, {
+          edit: (report) => ({ ...report, credentialFilesIgnoredByTarget: { unlisted: "unavailable", unreadable: [] } }),
+        });
+        for (const findings of runs) {
+          expect(credRow(findings)?.evidence).toContain("leave out did not complete, so none of them was read for its values");
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+        }
+      });
+
+      it("does not follow a gitignored link out of the target, nor loop on links in a gitignored folder, and still reads what is inside", () => {
+        const outside = mkdtempSync(join(tmpdir(), "harvey-m4-2455-out-"));
+        try {
+          mkdirSync(join(outside, "config"), { recursive: true });
+          writeFileSync(join(outside, "config", "secrets.json"), `${jsonOf("O")}\n`);
+          const linked = (target: string): void => {
+            symlinkSync(outside, join(target, "ext"));
+            mkdirSync(join(target, "loop"));
+            symlinkSync("..", join(target, "loop", "up"));
+            symlinkSync("../loop", join(target, "loop", "self"));
+          };
+          const rules: Array<[string, string]> = [[".gitignore", "ext\nloop/\nsecrets.json"]];
+          const outsideOnly = scanWith([...rules, ...pair("O")], linked);
+          expect(outsideOnly.report.credentialFilesIgnoredByTarget).toEqual({ files: [], unreadable: [] });
+          expect(evidenceOf(outsideOnly.runs).flat().some((evidence) => evidence.includes(`${MARKER}O0`))).toBe(true);
+          const inside = scanWith([...rules, ["secrets.json", jsonOf("")], ...pair(""), ...pair("O")], linked);
+          expect(inside.report.credentialFilesIgnoredByTarget?.files).toEqual(["secrets.json"]);
+          for (const findings of inside.runs) {
+            expect(clonesOf(findings).find((clone) => clone.location.includes("lib/a.ts"))?.evidence).toContain(FROM_FILE);
+            expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}O0`))).toBe(true);
+          }
+        } finally {
+          rmSync(outside, { recursive: true, force: true });
+        }
+      });
+
+      // A folder this process may not list is skipped and named; the rest of the listing is still read. Root lists any folder.
+      it.skipIf(process.getuid?.() === 0)("skips and names a gitignored folder it may not read, and still reads the rest", () => {
+        const { report, runs } = scanWith(
+          [[".gitignore", "private/\nsecrets.json"], ["private/x/note.ts", "export const n = 1;"], ["secrets.json", jsonOf("")], ...pair("")],
+          (target) => chmodSync(join(target, "private"), 0o000),
+          {},
+          { cleanup: (target) => chmodSync(join(target, "private"), 0o755) },
+        );
+        expect(report.credentialFilesIgnoredByTarget).toEqual({ files: ["secrets.json"], unreadable: ["private/"] });
+        for (const findings of runs) {
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+          expect(credRow(findings)?.evidence).toContain('One folder of the project could not be listed by this scan ("private/")');
+        }
         expectNoValue(runs);
       });
     });

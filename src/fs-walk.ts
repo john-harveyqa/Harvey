@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -247,6 +247,50 @@ export function readRecursiveSafe(dir: string, onUnreadable?: (relativePath: str
   };
   walk(dir, "");
   return out;
+}
+
+/** What a boundedGlobFileSystem listing met, for its caller to act on and say. */
+interface BoundedGlobListing {
+  /** Set once the listing passed a limit; every later directory read throws, so the glob ends with a partial list. */
+  stopped?: "entries" | "time";
+  /** Directories below the root that could not be listed, relative to the root with a trailing `/`. */
+  unreadable: string[];
+}
+
+/**
+ * GitLab #2455: the directory reader of a fast-glob `fs` option for a listing that must end. It counts the entries of
+ * every directory it reads and the time since it was made; past `limits.entries` or `limits.milliseconds` it records
+ * which and throws for every directory after, and it records and throws for a directory it may not list. The caller
+ * passes fast-glob `suppressErrors: true`, so each throw skips one directory where it would otherwise end the glob.
+ * A directory below `root` whose listing holds a `.git` entry (a nested checkout or worktree) is read as empty. The
+ * entry count is taken after a directory is read whole, so one very wide directory is held in memory before it counts
+ * (readNamesBounded bounds that for a single listing). No link is followed here:
+ * the caller also passes `followSymbolicLinks: false`.
+ */
+export function boundedGlobFileSystem(root: string, limits: { entries: number; milliseconds: number }): { fs: { readdirSync: (path: string) => Dirent[] }; listing: BoundedGlobListing } {
+  const listing: BoundedGlobListing = { unreadable: [] };
+  const started = performance.now();
+  let entries = 0;
+  const below = (path: string): string => relative(root, path).split(sep).join("/");
+  const readdir = (path: string): Dirent[] => {
+    if (listing.stopped === undefined && performance.now() - started >= limits.milliseconds) listing.stopped = "time";
+    if (listing.stopped !== undefined) throw new Error("the listing passed its limit");
+    let dirents: Dirent[];
+    try {
+      dirents = readdirSync(path, { withFileTypes: true });
+    } catch (error) {
+      listing.unreadable.push(`${below(path)}/`);
+      throw error;
+    }
+    entries += dirents.length;
+    if (entries > limits.entries) {
+      listing.stopped = "entries";
+      throw new Error("the listing passed its limit");
+    }
+    if (resolve(path) !== resolve(root) && dirents.some((dirent) => dirent.name === ".git")) return [];
+    return dirents;
+  };
+  return { fs: { readdirSync: readdir }, listing };
 }
 
 /**
