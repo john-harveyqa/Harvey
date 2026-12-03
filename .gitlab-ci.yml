@@ -840,16 +840,20 @@ macos:arm64-capability-preflight:
 
 # GitLab #2456: the tests that enforce the macOS client-code sandbox skip themselves on hosted Linux, so a regression in
 # `seatbeltProfile` was red only when someone ran them on a Mac. This job runs them on a macOS ARM64 shell runner tagged
-# harvey-macos-arm64 (ci/gitlab/run-macos-sandbox-tests.sh): every test file under src/ that names a sandbox gate or module
-# (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), seatbelt, sandbox-exec, client-sandbox, knip-sandbox), found
-# by the script from the source, except the two it lists as needing no Mac; the mint's integration test that names no gate;
-# and the sandboxed describes of src/cli/quality-scan.test.ts. It fails when the host starts no sandbox or any such file is
-# missing from the run or has a skipped, todo or failed test. It rides its own weekly HARVEY_SCHEDULE_KIND=macos-sandbox
+# harvey-macos-arm64 (ci/gitlab/run-macos-sandbox-tests.sh): every test file under src/ that imports a sandbox module or
+# calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile, an import
+# of client-sandbox or knip-sandbox), found by the script from the source, except the one exclusion it lists
+# (src/client-child-env.test.ts, a static check); the mint's integration test that names no gate; and the sandboxed
+# describes of src/cli/quality-scan.test.ts. It fails when the host starts no sandbox, when discovery finds nothing or
+# misses src/client-sandbox.test.ts or src/scan/knip-sandbox.test.ts, or when any such file is missing from the run or has
+# a skipped, todo or failed test. It rides its own weekly HARVEY_SCHEDULE_KIND=macos-sandbox
 # schedule on main, at night, and on demand (HARVEY_RUN_JOB=macos-sandbox). It is never in a merge-request pipeline, so it
 # blocks no merge; GitLab's pipeline-failure email to the schedule owner is the alert, and the sweep reads the schedule's
-# last run at its start (docs/runbooks/sweep-supervisor-checks.md). 430-S1-1 and 430-S1-2: the Node steps run from an
-# allowlisted environment, and only the install gets a process-local credential helper that reads CI_JOB_TOKEN from its
-# environment (no `git config --global`, no token in any argument list or file).
+# last run at its start (docs/runbooks/sweep-supervisor-checks.md). 430-S1-1 and 430-S1-2: the probe, the vitest runs and
+# the tests run from an allowlisted environment, and only the install gets a process-local credential helper that reads
+# CI_JOB_TOKEN from its environment: no `git config --global`, no token in a file or in the argument list of any git
+# process. The token is briefly an argument of /usr/bin/env (`CI_JOB_TOKEN="$CI_JOB_TOKEN"`, as the shell expands it)
+# until env execs pnpm, and the install's own lifecycle scripts inherit it.
 macos:sandbox-tests:
   stage: campaign
   interruptible: false

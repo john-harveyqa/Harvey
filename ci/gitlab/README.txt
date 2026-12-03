@@ -397,7 +397,8 @@ src/scan/knip-sandbox.test.ts, src/fix/verify.test.ts, src/fix/interactive.test.
 src/pentest/next-auth-session.test.ts); one test file that names no gate, src/pentest/next-auth-session.integration.test.ts;
 and the sandboxed describes of src/cli/quality-scan.test.ts (#2324, #2349, #2383, !373 round 3, !396 round 1), all of
 which hosted Linux skips or runs without the sandbox. The one reviewed exclusion is src/client-child-env.test.ts, a
-static check. ci/gitlab/run-macos-sandbox-tests.sh fails the job when the host does not start a sandbox, when a file it
+static check. ci/gitlab/run-macos-sandbox-tests.sh fails the job when the host does not start a sandbox, when discovery
+errors, finds nothing or misses src/client-sandbox.test.ts or src/scan/knip-sandbox.test.ts, when a file it
 expects has no report entry or has a skipped, todo or failed test, when a quality-scan describe has no passing test or
 a skipped one, or when the process-listing test of #2383 did not pass. What it cannot see: a sandbox test that neither
 imports a module nor calls a gate and is not named in the script is not run; the validator pins how the script finds
@@ -440,7 +441,11 @@ Runner and project setup
    hands it that runner's environment, so these are prerequisites, not suggestions (430-S1-1):
    a. The runner runs under a dedicated macOS account that holds no credential (no glab, git, cloud or registry
       login, no keychain item, none of the operator's files), never the operator's own account.
-   b. It runs as a launchd service with a minimal environment, never from an interactive shell.
+   b. It runs as a launchd service with a minimal environment, never from an interactive shell. The service's PATH
+      holds no relative entry and no directory the runner account can write (so not its home folder, a Homebrew prefix
+      the account owns or /tmp): a planted shim named pnpm, jq or node there would run in a later job with that job's
+      CI_JOB_TOKEN. A job token can call the job-token APIs for the job's lifetime and read projects whose inbound
+      allowlist admits Harvey; it cannot push to this repository.
    c. Registration sets access_level=ref_protected, run_untagged=false AND locked=true, and is followed by a
       verification call that shows all three: `glab api runners/<id> | jq '{access_level,run_untagged,locked}'`.
    d. Before registering, the operator (a decision this repository does not make) sets RENOVATE_TOKEN's

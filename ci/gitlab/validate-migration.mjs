@@ -19,11 +19,21 @@ function checkMacosSandboxScript(text) {
   const body = code.join("\n");
   if (!body.includes(cleanDefinition)) fail("macos sandbox script: clean() must run its command at background priority from an allowlisted environment");
   for (const line of code) {
-    if (/\b(pnpm|tsx)\b/.test(line) && !/(^|[\s(])clean (HARVEY_HEAVY_CLI_TESTS=1 )?(pnpm |\.\/node_modules\/\.bin\/tsx )/.test(line)) fail(`macos sandbox script: a pnpm or tsx call outside clean(): ${line.trim()}`);
+    if (/\b(pnpm|npx|node|tsx|vitest)\b|node_modules\/\.bin/.test(line) && !/(^|[\s(])clean (HARVEY_HEAVY_CLI_TESTS=1 )?(pnpm |\.\/node_modules\/\.bin\/tsx )/.test(line)) fail(`macos sandbox script: a Node step outside clean(): ${line.trim()}`);
   }
   if (/git\s+config/.test(body)) fail("macos sandbox script writes git configuration");
   if (!body.includes("grep -rlE \"$discover\" src --include='*.test.ts'")) fail("macos sandbox script no longer discovers its files from the source");
+  // 430-R2-1: the discovery guard. The pattern is not blank and names the two modules, only grep's exit 1 is let through,
+  // an empty find fails, and the two files that define the class must be in it.
+  if (!/^discover='[^']*client-sandbox[^']*knip-sandbox[^']*'$/m.test(body)) fail("macos sandbox script: the discovery pattern is blank or no longer names the sandbox modules");
+  if (!body.includes('test "$grep_status" -le 1')) fail("macos sandbox script lets a grep error through as an empty discovery");
+  if (!body.includes('test -n "$found"')) fail("macos sandbox script no longer fails on an empty discovery");
+  if (!body.includes("for required in src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts; do")) fail("macos sandbox script no longer requires the two files that define the class");
   if (!body.includes('endswith("/" + $p)') || !body.includes("check_file()")) fail("macos sandbox script no longer checks each file on its own");
+  // 430-R2 note: the loops that call check_file are pinned, so deleting them cannot pass.
+  for (const loop of ['for path in $light_files; do check_file "$out/light.json" "$path"; done', 'for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done']) {
+    if (!body.includes(loop)) fail(`macos sandbox script no longer runs ${loop}`);
+  }
 }
 const exactScripts = new Map([
   // GitLab #1042: a job with two or more independent gates sources ci/gitlab/independent-gates.sh,
@@ -599,6 +609,16 @@ const scriptMutations = [
   ["global git configuration written", (t) => `${t}\ngit config --global url.x.insteadOf y\n`],
   ["files no longer discovered", (t) => t.replace('grep -rlE "$discover" src', 'grep -rlE "$discover" nowhere')],
   ["per-file check removed", (t) => t.replace("check_file()", "other_check()")],
+  ["discovery pattern blanked", (t) => t.replace(/^discover='.*'$/m, "discover=''")],
+  ["required-file check removed", (t) => t.replace("for required in src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts; do", "for required in src/client-sandbox.test.ts; do")],
+  ["grep error let through", (t) => t.replace('test "$grep_status" -le 1', 'test "$grep_status" -le 2')],
+  ["empty discovery allowed", (t) => t.replace('test -n "$found"', 'test -n "$found$named"')],
+  ["light loop removed", (t) => t.replace('for path in $light_files; do check_file "$out/light.json" "$path"; done', "true")],
+  ["heavy loop removed", (t) => t.replace('for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done', "true")],
+  ["a bare vitest step", (t) => t.replace("clean pnpm exec vitest run $light_files", "pnpm exec vitest run $light_files")],
+  ["a bare npx step", (t) => `${t}\nnpx vitest run\n`],
+  ["a bare node step", (t) => `${t}\nnode scripts/x.js\n`],
+  ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`],
 ];
 for (const [label, mutate] of scriptMutations) {
   configurationControls += 1;
