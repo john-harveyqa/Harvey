@@ -1173,6 +1173,15 @@ export function sandboxNotAssessedModuleRecord(note: string): { status: "partial
   return { status: "partial", sandboxed: true, note };
 }
 
+/**
+ * 431-R3-1: M8 was not assessed because Stryker's dry run failed in the copy Harvey staged and the rerun in the checkout
+ * itself did not confirm it. The confirming run writes no report (`--dryRunOnly`), so a failed receipt sits beside this
+ * record; `leadsRow` has the readers (audit-runners mutationVerdict, the workspace runner) lead with `note` all the same.
+ */
+export function stagedDryRunModuleRecord(note: string): { status: "partial"; note: string; leadsRow: true } {
+  return { status: "partial", leadsRow: true, note };
+}
+
 // #1067: the stub-check tier's equivalent of the rung above. A stub run counts as "the test caught
 // the deletion" on ANY non-zero exit, so a suite that cannot run at all scored as a flawless one —
 // and this branch, alone among the CLI's degraded rungs, wrote no moduleRecord to contradict it.

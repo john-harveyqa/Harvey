@@ -147,6 +147,7 @@ import {
   dryRunFailureModuleRecord,
   sandboxedDryRunModuleRecord,
   sandboxNotAssessedModuleRecord,
+  stagedDryRunModuleRecord,
   invalidManifestFinding,
   invalidManifestModuleRecord,
   isIncompatibleTypeScript7,
@@ -1844,11 +1845,12 @@ const dryRunDetail = (detail: string): string => relativizeRunPaths(detail, targ
 
 // 431-R2-1: M8's reason when Stryker's dry run failed in the copy Harvey staged and the confirming run in the checkout
 // itself did not fail the same way (`unconfirmed` says how it ended instead, when it did not pass).
+// 431-R3-1: said as observed, with no cause: a suite that fails now and then can pass its second run by chance.
 function stagedDryRunReason(staged: string, unconfirmed: string | undefined): string {
   const there = unconfirmed === undefined
-    ? "passed in the checkout itself, so the failure came from Harvey's copy, not from the suite"
-    : `did not complete in the checkout itself (${unconfirmed}), so the failure is not confirmed as the suite's`;
-  return `Stryker's initial dry run failed in the copy of the checkout Harvey staged for it (first failure: ${staged}) and ${there}; no finding is reported against the suite. Provenance: MEASURED, both dry runs' own output. Falsifier: rerun M8; a dry run that passes in the staged copy is assessed, and one that fails in both is reported as a finding against the suite`;
+    ? "did not fail when Harvey ran it again in the checkout itself"
+    : `the rerun in the checkout itself did not complete (${unconfirmed})`;
+  return `Mutation testing was not assessed: Stryker's initial dry run failed in the copy of the checkout Harvey staged for it (first failure: ${staged}), and ${there}. Harvey does not tell a failure its copy caused from one a suite that fails intermittently has, so no finding is reported against the suite. Provenance: MEASURED, both dry runs' own output. Falsifier: rerun M8; a dry run that passes in the staged copy is assessed, and one that fails in both is reported as a finding against the suite`;
 }
 
 // 431-R2-3: M8 not assessed for a reason the client-code sandbox caused, flagged (sandboxNotAssessedModuleRecord) so the
@@ -2014,7 +2016,8 @@ if (reportPath) {
       );
     }
     const passed = confirmation.execution.outcome.state === "exited" && confirmation.execution.outcome.exitCode === 0 && !confirmation.executionFailure && !confirmation.ts7Crash;
-    degradeExit(stagedDryRunReason(staged, passed ? undefined : dryRunDetail(confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`)));
+    const reason = stagedDryRunReason(staged, passed ? undefined : dryRunDetail(confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`));
+    emitAndExit({ moduleRecord: stagedDryRunModuleRecord(reason) }, `✗ M8: ${reason}`);
   }
   if (run.ts7Crash) {
     degradeExit(

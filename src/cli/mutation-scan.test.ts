@@ -1755,7 +1755,7 @@ describe("mutation-scan dry-run failure always writes an artifact (#1284, child 
 
   // 431-R2-1: Stryker's dry run first runs in the copy Harvey stages. M8-03 is the suite's only when the same dry run also
   // fails in the checkout itself; this stand-in fails only in the staged copy (its working folder is the copy's `source`).
-  it("reports no M8-03 for a dry run that failed only in Harvey's staged copy, and says the checkout itself passed (431-R2-1)", async () => {
+  it("reports no M8-03 for a dry run that failed only in Harvey's staged copy, and leads the M8 row with what it saw (431-R2-1, 431-R3-1)", async () => {
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
     writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
     const binDir = join(repo, "node_modules", ".bin");
@@ -1769,11 +1769,19 @@ process.exit(process.argv.includes("--dryRunOnly") ? 0 : 3);
     chmodSync(join(binDir, "stryker"), 0o755);
     const { status, out } = await runCli(repo, []);
     expect(status).toBe(0);
-    const parsed = JSON.parse(out) as { finding?: { id: string }; moduleRecord?: { status: string; note: string } };
+    const parsed = JSON.parse(out) as { finding?: { id: string }; moduleRecord?: { status: string; note: string; leadsRow?: boolean } };
     expect(parsed.finding).toBeUndefined();
     expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.leadsRow).toBe(true);
     expect(parsed.moduleRecord?.note).toContain("only-in-the-copy-2448");
-    expect(parsed.moduleRecord?.note).toContain("passed in the checkout itself");
+    // 431-R3-1: what was seen, no cause: a suite that fails now and then can pass its rerun by chance.
+    expect(parsed.moduleRecord?.note).toContain("did not fail when Harvey ran it again in the checkout itself");
+    expect(parsed.moduleRecord?.note).not.toContain("came from Harvey");
+    // 431-R3-1: the confirming run leaves no report, so a failed receipt sits beside the record; the reason still leads.
+    const row = await m8RowAndReport(repo, dirname(repo), parsed);
+    expect(row.status).toBe("partial");
+    expect(row.reason.startsWith("Mutation testing was not assessed: Stryker")).toBe(true);
+    expect(row.html).toContain("did not fail when Harvey ran it again in the checkout itself");
   });
 
   it("reports M8-03 only when the dry run fails in the checkout itself too, quoting that run (431-R2-1)", async () => {
@@ -2812,7 +2820,11 @@ process.exit(0);
   // 431-R2-3: the nested mutation CLI recorded mutation testing as not assessed for a sandbox reason, with a failed Stryker
   // receipt beside it. The workspace row carries that note as its reason in its own state, never runner-invalid with the
   // receipt's text, through to the M8 row and the report.
-  it("maps a nested sandbox record to its own workspace state with its note, through the row and the report (431-R2-3)", async () => {
+  // 431-R3-1: a nested staged dry run that the checkout itself did not confirm is its own state too.
+  it.each([
+    { name: "sandbox record", record: { status: "partial", sandboxed: true, note: "NESTED-SANDBOX-NOTE-2448: mutation testing was not assessed. Falsifier: HARVEY_CLIENT_SANDBOX=unavailable" }, state: "sandbox-not-assessed" },
+    { name: "staged dry run the checkout did not confirm", record: { status: "partial", leadsRow: true, note: "NESTED-SANDBOX-NOTE-2448: Mutation testing was not assessed: the dry run failed in the staged copy and did not fail in the checkout itself" }, state: "dry-run-unconfirmed" },
+  ])("maps a nested $name to its own workspace state with its note, through the row and the report (431-R2-3, 431-R3-1)", async ({ record, state }) => {
     const { base, target } = sandboxFixture();
     const vitest = join(target, "node_modules", "vitest");
     mkdirSync(vitest, { recursive: true });
@@ -2838,17 +2850,17 @@ const executionReceipt = createCommandExecutionReceipt({
   outcome: { state: 'exited', exitCode: 1, signal: null }, stdout: '', stderr: '',
   artifacts: [{ role: 'report', path: 'absent-report-2448.json' }],
 });
-const moduleRecord = { status: 'partial', sandboxed: true, note: 'NESTED-SANDBOX-NOTE-2448: mutation testing was not assessed. Falsifier: HARVEY_CLIENT_SANDBOX=unavailable' };
+const moduleRecord = ${JSON.stringify(record)};
 writeFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify({ moduleRecord, executionReceipt }));
 `);
     const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage, cliPath: cli });
     const workspaces = artifact.workspaces as { state: string; reason: string }[];
-    expect(workspaces.map((row) => [row.state, row.reason])).toEqual([["sandbox-not-assessed", expect.stringContaining("NESTED-SANDBOX-NOTE-2448")]]);
+    expect(workspaces.map((row) => [row.state, row.reason])).toEqual([[state, expect.stringContaining("NESTED-SANDBOX-NOTE-2448")]]);
     const row = await m8RowAndReport(target, base, artifact);
     expect(row.status).toBe("partial");
     for (const text of [row.reason, row.html]) {
       expect(text).toContain("NESTED-SANDBOX-NOTE-2448");
-      expect(text).toContain("sandbox-not-assessed");
+      expect(text).toContain(state);
     }
   });
 

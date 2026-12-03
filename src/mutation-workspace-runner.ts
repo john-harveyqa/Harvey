@@ -16,7 +16,7 @@ import { detectDryRunFailure, detectTestEnv, mutationCommandFailureReason, mutat
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
-type State = "complete" | "bounded" | "no-production" | "no-tests" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed";
+type State = "complete" | "bounded" | "no-production" | "no-tests" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed";
 interface WorkspaceResult {
   id: string;
   state: State;
@@ -315,8 +315,10 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (childFailure) return stop("runner-invalid", `Mutation child: ${childFailure}`);
     // 431-R2-3: a nested record the client-code sandbox caused is its own state, with its note (the reason and its
     // falsifier) as the reason, never runner-invalid with the failed receipt's text.
-    const nested = artifact?.moduleRecord as { sandboxed?: unknown; note?: unknown } | undefined;
+    const nested = artifact?.moduleRecord as { sandboxed?: unknown; leadsRow?: unknown; note?: unknown } | undefined;
     if (nested?.sandboxed === true && typeof nested.note === "string") return stop("sandbox-not-assessed", nested.note);
+    // 431-R3-1: a dry run that failed in the nested CLI's staged copy and was not confirmed in place.
+    if (nested?.leadsRow === true && typeof nested.note === "string") return stop("dry-run-unconfirmed", nested.note);
     const executionFailure = mutationExecutionFailureReason(artifact);
     if (executionFailure) {
       const specific = specificStrykerState(artifact, `${run.stdout}\n${run.stderr}`);
