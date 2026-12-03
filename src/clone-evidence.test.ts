@@ -2100,7 +2100,8 @@ describe("(p) which files are read whole (GitLab #2400)", () => {
 describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457, #2464)", () => {
   type Compared = NonNullable<CloneSource["compared"]>;
   type How = Parameters<Compared>[2];
-  const NOTE_UNPAIRED = "(Hidden as [REDACTED] in this quote: each string, number and comment after the point where this report's reading of the two copies stops matching, because this report did not have the duplication engine's own reading of these files to tell which value of the other copy each one stands for (no credential name was found for them).)";
+  const NOTE_UNPAIRED = "(Hidden as [REDACTED] in this quote: each string, number and comment past the point where this report's reading of the two copies stops matching, in either copy, or matched to one there, because this report did not have the duplication engine's own reading of these files, or that reading agreed on fewer tokens than the engine's frame, to tell which value of the other copy each one stands for (no credential name was found for them).)";
+  const NOTE_UNPAIRED_SHARED = "(Hidden as [REDACTED] in this quote: each string, number and comment matched, directly or through other clones, to one that this report hides for another clone, past the point where this report's reading of that clone's two copies stops matching, a reading the duplication engine's own did not confirm (no credential name was found for them).)";
   const HOW: How = { mode: "mild", ignoreCase: false, minTokens: 3, ignorePattern: [] };
   /** The stand-in: `numbers` says what becomes of a number ("kept", "dropped" as an ignored token is, or filed under another format). */
   const tokensOf = (numbers: "kept" | "dropped" | "other-format" = "kept", shift = 0): Compared & { calls: string[] } => {
@@ -2192,11 +2193,13 @@ describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457,
     const turned: Duplicate = { ...agreeing.duplicate, firstFile: agreeing.duplicate.secondFile, secondFile: agreeing.duplicate.firstFile };
     const files = new Map([...stopped.files, ...agreeing.files]);
     const hiddenRest = `log(stage); /   mark([REDACTED]); /   const one = [REDACTED]; /   run(one); / } ${NOTE_UNPAIRED}`;
+    // 435-R1-1: the agreeing clone's own copies never stop matching, so its note says the hide came from another clone.
+    const hiddenShared = `log(stage); /   mark([REDACTED]); /   const one = [REDACTED]; /   run(one); / } ${NOTE_UNPAIRED_SHARED}`;
     const shown = `log(stage); /   mark(11); /   const one = "${V}"; /   run(one); / }`;
     for (const second of [agreeing.duplicate, turned]) {
       for (const order of [[stopped.duplicate, second], [second, stopped.duplicate]]) {
         const clones = order.map((duplicate) => comparedAs(duplicate, HOW));
-        expect(jscpdToFindings(reportOf(clones), withReading(files)).map((finding) => finding.evidence)).toEqual([hiddenRest, hiddenRest]);
+        expect(jscpdToFindings(reportOf(clones), withReading(files)).map((finding) => finding.evidence)).toEqual(order.map((duplicate) => duplicate === stopped.duplicate ? hiddenRest : hiddenShared));
         // With jscpd's tokens to walk, 11 and 98 are compared and differ: the copies part there, and the quoted file judges the rest.
         expect(jscpdToFindings(reportOf(clones), withReading(files, tokensOf())).map((finding) => finding.evidence)).toEqual([shown, shown]);
       }
