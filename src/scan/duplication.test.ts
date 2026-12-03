@@ -1457,6 +1457,8 @@ describe("a credential-file listing that fails hides every preview value and say
     expect(report.credentialFilesUnlisted).toBe(true);
     expect(clones[0]).toContain("[REDACTED]");
     expect(cred?.evidence).toContain(SAID);
+    // No credential-named file is read on this path, so the row does not describe what such files are read for.
+    expect(cred?.evidence).not.toContain("What the previews do check");
     expect(cred?.impact).toContain("show no strings, numbers or comments");
   });
 
