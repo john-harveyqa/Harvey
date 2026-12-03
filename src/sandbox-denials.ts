@@ -167,15 +167,38 @@ const named = (operations: Iterable<string>): string[] => {
 
 /**
  * The cause of a failed sandboxed check, from its denials and those of control runs: the same runner in the same checkout
- * with a script that does nothing. A denial counts against the check when more of the check's processes of that name drew
- * it than the control's did in the run that drew it least (a script's own process is denied what the runner is, so
- * matching kinds alone would hide it). No such denial is the client's own failure; any is a sandbox denial, named. A
- * control that failed means the runner itself does not run in the sandbox. Unknown when any observation is.
+ * with a script that does nothing. A process that drew only what every control process of its name drew is a program
+ * starting (a test runner's worker draws what any Node does) and is set aside, in the check and the controls alike. Of the
+ * rest, a denial counts against the check when more of the check's processes of that name drew it than the control's did
+ * in the run that drew it least (a script's own process is denied what the runner is, so matching kinds alone would hide
+ * it). No such denial is the client's own failure; any is a sandbox denial, named. A control that failed means the runner
+ * itself does not run in the sandbox. Unknown when any observation is.
  */
 export function classifySandboxedFailure(check: DenialObservation, controls: readonly { exitCode: number; observation: DenialObservation }[]): SandboxedFailureCause {
   if ("unobserved" in check) return { cause: "unknown", reason: check.unobserved };
   if (controls.length === 0) return { cause: "unknown", reason: "no control run was made" };
   for (const control of controls) if ("unobserved" in control.observation) return { cause: "unknown", reason: `control run: ${control.observation.unobserved}` };
+  const kind = (d: Denial): string => `${d.operation}\0${d.target}`;
+  const processes = (denials: readonly Denial[]): Map<number, { process: string; kinds: Set<string> }> => {
+    const byPid = new Map<number, { process: string; kinds: Set<string> }>();
+    for (const d of denials) byPid.set(d.pid, { process: d.process, kinds: (byPid.get(d.pid)?.kinds ?? new Set()).add(kind(d)) });
+    return byPid;
+  };
+  // What every control process of a name drew: the denials of that program starting.
+  const startup = new Map<string, Set<string>>();
+  for (const control of controls) {
+    for (const { process, kinds } of processes((control.observation as { denials: Denial[] }).denials).values()) {
+      const known = startup.get(process);
+      startup.set(process, known === undefined ? new Set(kinds) : new Set([...known].filter((k) => kinds.has(k))));
+    }
+  }
+  const beyondStartup = (denials: readonly Denial[]): Denial[] => {
+    const byPid = processes(denials);
+    return denials.filter((d) => {
+      const { process, kinds } = byPid.get(d.pid)!;
+      return ![...kinds].every((k) => startup.get(process)?.has(k) === true);
+    });
+  };
   const key = (d: Denial): string => `${d.process}\0${d.operation}\0${d.target}`;
   const counts = (denials: readonly Denial[]): Map<string, number> => {
     const pids = new Map<string, Set<number>>();
@@ -185,11 +208,14 @@ export function classifySandboxedFailure(check: DenialObservation, controls: rea
   const describe = (d: Denial): string => `${d.operation}${d.target ? ` ${d.target}` : ""}`;
   const failed = controls.find((control) => control.exitCode !== 0);
   if (failed) return { cause: "sandbox-denial", denied: named((failed.observation as { denials: Denial[] }).denials.map(describe)), runnerFailed: true };
-  const controlCounts = controls.map((control) => counts((control.observation as { denials: Denial[] }).denials));
-  const checkCounts = counts(check.denials);
+  const controlCounts = controls.map((control) => counts(beyondStartup((control.observation as { denials: Denial[] }).denials)));
+  const checkDenials = beyondStartup(check.denials);
+  const checkCounts = counts(checkDenials);
   const least = (k: string): number => Math.min(...controlCounts.map((c) => c.get(k) ?? 0));
-  const extra = check.denials.filter((d) => (checkCounts.get(key(d)) ?? 0) > least(key(d)));
-  if (extra.length > 0) return { cause: "sandbox-denial", denied: named(extra.map(describe)) };
+  const extra = checkDenials.filter((d) => (checkCounts.get(key(d)) ?? 0) > least(key(d)));
+  // Named are the kinds no program starting draws, when there are any: a process that is not set aside lists its startup too.
+  const telling = extra.filter((d) => startup.get(d.process)?.has(kind(d)) !== true);
+  if (extra.length > 0) return { cause: "sandbox-denial", denied: named((telling.length > 0 ? telling : extra).map(describe)) };
   // The same runner starts the same processes, so the check draws at least what every control drew. A kind it drew less
   // of means its reports are incomplete, and a lost one could be the cause, so nothing is concluded. MEASURED 2026-12-02
   // under load average 8: in one of four runs of the same fixture one kind (/dev/dtracehelper) differed by one process

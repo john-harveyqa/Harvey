@@ -64,6 +64,16 @@ describe("classifySandboxedFailure", () => {
     expect(classifySandboxedFailure(observed(...runnerNoise(100, 101, 102), outside), controls(runnerNoise(1, 2, 3)))).toEqual({ cause: "sandbox-denial", denied: ["file-read-data /Users/Shared/fixture"] });
   });
 
+  it("sets aside a process that drew only what every control process of its name drew, such as a test runner's workers", () => {
+    const worker = (pid: number): Denial => d("node", pid, "file-read-data", "/dev/dtracehelper");
+    for (const check of [[...runnerNoise(100, 101, 102), worker(103), worker(104)], [worker(104), ...runnerNoise(100, 101, 102), worker(103)]]) {
+      expect(classifySandboxedFailure(observed(...check), controls(runnerNoise(1, 2, 3), runnerNoise(4, 5, 6)))).toMatchObject({ cause: "client-code" });
+    }
+    // A worker denied anything more is not set aside; what it shares with every starting Node is not named as the cause.
+    const reading = [worker(105), d("node", 105, "file-read-data", "/Users/Shared/fixture")];
+    expect(classifySandboxedFailure(observed(...runnerNoise(100, 101, 102), worker(103), ...reading), controls(runnerNoise(1, 2, 3), runnerNoise(4, 5, 6)))).toEqual({ cause: "sandbox-denial", denied: ["file-read-data /Users/Shared/fixture"] });
+  });
+
   it("compares with the control run that drew a kind least, so noise one control alone drew hides nothing", () => {
     const scriptDns = d("node", 102, "network-outbound", "/private/var/run/mDNSResponder");
     const noisier = [...runnerNoise(4, 5, 6), d("node", 6, "network-outbound", "/private/var/run/mDNSResponder")];
