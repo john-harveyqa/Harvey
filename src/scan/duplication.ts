@@ -14,8 +14,8 @@ import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken } from "../clone-evidence.js";
 import { credentialPathName } from "../credential-name.js";
-import { readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
-import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
+import { boundedGlobFileSystem, readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { type IgnoredCredentialFiles, JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
 
@@ -32,6 +32,8 @@ interface JscpdRunOptions {
   jscpdBin?: string;
   /** Context-derived output/store paths in addition to the stable file-level exclusions. */
   ignoreGlobs?: readonly string[];
+  /** The limits of the walk of the target's gitignored files (GitLab #2455); IGNORED_LISTING_LIMITS when absent. */
+  ignoredListingLimits?: { entries: number; milliseconds: number };
 }
 
 /** Target-relative literal paths (a directory with a trailing `/`) as ignore entries that match only themselves. */
@@ -192,11 +194,11 @@ const MAX_PATTERN_LENGTH = 512;
 type GenerateTasks = (patterns: string[], options: { cwd: string; dot: boolean }) => Array<{ patterns: string[] }>;
 
 /** The fast-glob copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
-function jscpdFastGlob(): { generateTasks?: unknown; sync?: unknown } | undefined {
+function jscpdFastGlob(): { generateTasks?: unknown; sync?: unknown; escapePath?: unknown } | undefined {
   try {
     const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
     const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
-    return createRequire(finder)("fast-glob") as { generateTasks?: unknown; sync?: unknown };
+    return createRequire(finder)("fast-glob") as { generateTasks?: unknown; sync?: unknown; escapePath?: unknown };
   } catch {
     return undefined;
   }
@@ -283,33 +285,110 @@ function insideTarget(scanDir: string, name: string): boolean {
  * and link rule, through the same fast-glob, and its format step (skipNotSupportedFormats: @jscpd/tokenizer's
  * getFormatByFile with the client's formatsExts and formatsNames, kept when the format is in the client's `format`, every
  * supported format when it sets none). A file the target's rules, the client's ignore, pattern or format setting, or
- * Harvey's globs left out is not in it (GitLab #2455 would read those), so "considered and not compared" means over the
- * limits (or under the minimum), and the listing walks only what jscpd walked; a name whose real path (a link followed) is outside
+ * Harvey's globs left out is not in it (credentialFilesIgnoredByTarget lists the target's rules' share), so "considered
+ * and not compared" means over the limits (or under the minimum), and the listing walks only what jscpd walked; a name whose real path (a link followed) is outside
  * the target is dropped, since the read refuses it and that must not hide every clone. Undefined when that fast-glob or the
  * tokenizer fails to load or the listing throws: the caller then has no such list.
  */
 function credentialFilesInTarget(scanDir: string, configDir: string, honoured: Record<string, unknown>, ignore: readonly string[]): string[] | undefined {
+  try {
+    return credentialFileListing(scanDir, configDir, honoured, ignore, { followSymbolicLinks: honoured.noSymlinks !== true })?.filter((name) => insideTarget(scanDir, name));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The credential-named files of jscpd's own walk over `ignore` (see credentialFilesInTarget): its fast-glob, pattern and
+ * format step, with `glob` added to the fast-glob options. Undefined when that fast-glob or the tokenizer fails to load;
+ * a throw from the walk reaches the caller.
+ */
+function credentialFileListing(scanDir: string, configDir: string, honoured: Record<string, unknown>, ignore: readonly string[], glob: object): string[] | undefined {
   const fastGlob = jscpdFastGlob(), tokenizer = jscpdTokenizer();
   if (typeof fastGlob?.sync !== "function" || typeof tokenizer?.getFormatByFile !== "function" || typeof tokenizer.getSupportedFormats !== "function") return undefined;
+  const formats = Array.isArray(honoured.format) ? honoured.format as string[] : (tokenizer.getSupportedFormats as () => string[])();
+  const formatOf = tokenizer.getFormatByFile as (name: string, exts: unknown, names: unknown) => string | undefined;
+  const pattern = typeof honoured.pattern === "string" && honoured.pattern !== "" ? honoured.pattern : "**/*";
+  const found = (fastGlob.sync as (patterns: string[], options: object) => string[])(
+    [`./${pattern}`],
+    { ignore: ignoreSpellings(scanDir, configDir, ignore), onlyFiles: true, dot: true, absolute: false, cwd: scanDir, ...glob },
+  );
+  return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialPathName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "")).sort();
+}
+
+/** The ignore entries of jscpd's configuration file as its finder hands them to fast-glob (resolveIgnorePattern, then the finder's spellings). */
+function ignoreSpellings(scanDir: string, configDir: string, ignore: readonly string[]): string[] {
   const resolved = ignore.map((entry) => {
     if (isAbsolute(entry) || entry.startsWith("**/")) return entry;
     const absolute = resolve(configDir, entry);
     const inside = relative(scanDir, absolute);
     return inside.startsWith("..") ? absolute : inside;
   });
-  const spellings = resolved.flatMap((entry) => isAbsolute(entry) || entry.startsWith("**/") ? [entry] : [...new Set([entry, join(".", entry), resolve(scanDir, ".", entry)])]);
+  return resolved.flatMap((entry) => isAbsolute(entry) || entry.startsWith("**/") ? [entry] : [...new Set([entry, join(".", entry), resolve(scanDir, ".", entry)])]);
+}
+
+/**
+ * GitLab #2455: folders that hold a tool's copy of the project, its build output or its dependencies. A credential-named
+ * file that the target's .gitignore keeps from jscpd is not read in them, because the copies there repeat the project's
+ * own strings: a gitignored `.stryker-tmp` sandbox blanked every preview of the ATC working tree, and the operator's
+ * middle ground on !409 round 3 already left out dist, build, .next, .venv, node_modules and .git (MEASURED by !409's
+ * round-3 reviews, 409-R3-1). A folder holding its own `.git` entry (a nested checkout, an agent worktree) is left out by
+ * boundedGlobFileSystem, and the inventory's output, temp and dependency folders by the run's own ignore entries.
+ */
+const TOOL_COPY_GLOBS: readonly string[] = [
+  ".stryker-tmp", "coverage", ".nyc_output", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".vercel",
+  ".venv", "venv", ".tox", "__pycache__", "vendor", "target", "bin", "obj", ".pnpm-store", ".cache",
+].map((name) => `**/${name}/**`);
+
+// GitLab #2455: the walk of the target's gitignored files stops at these, so it ends whatever the working tree holds; a
+// stopped walk reads none of them and M4-CRED-00 says so. MEASURED 2026-12-02 (load average 5-6): the walk took 14 to
+// 279 ms over 324 to 6,131 files on the AoP and ATC working trees, a fresh ATC clone and the 11 corpus pins.
+const IGNORED_LISTING_LIMITS = { entries: 100_000, milliseconds: 5_000 };
+
+/**
+ * GitLab #2455: the credential-named files that the target's .gitignore or .git/info/exclude kept from jscpd, and nothing
+ * else did: the files of jscpd's own walk (credentialFileListing) over the run's ignore entries without the target's
+ * rules, plus TOOL_COPY_GLOBS, less the files jscpd was asked to consider (`considered`). So the client's jscpd ignore,
+ * pattern and format settings, Harvey's own globs and the inventory's exclusions still leave a file out (operator ruling
+ * 2026-12-02: files the client's jscpd configuration leaves out are not read).
+ *
+ * Two passes. The walk prunes by `walkIgnore` (the client's entries and Harvey's own globs) and TOOL_COPY_GLOBS; the few
+ * credential-named files it leaves are then held, as fast-glob static patterns, to `contextIgnore` as well (the
+ * inventory's entries). fast-glob tests every entry it walks against every ignore pattern, and the inventory can name
+ * thousands of files: on the carbon pin, 4,174 inventory entries took the walk of 6,928 entries from 510 ms to 19 s
+ * (MEASURED 2026-12-02, load average 6-7). The walk follows no link, skips a folder it may not read (named in
+ * `unreadable`), reads a folder holding its own `.git` as empty, and stops at `limits`; a stopped walk, or one whose
+ * modules did not load or that threw, lists no file at all.
+ */
+function credentialFilesIgnoredByTarget(
+  scanDir: string, configDir: string, honoured: Record<string, unknown>, walkIgnore: readonly string[], contextIgnore: readonly string[],
+  considered: readonly string[], limits: { entries: number; milliseconds: number },
+): IgnoredCredentialFiles {
+  const bounded = boundedGlobFileSystem(scanDir, limits);
+  const known = new Set(considered);
+  let listed: string[] | undefined;
   try {
-    const formats = Array.isArray(honoured.format) ? honoured.format as string[] : (tokenizer.getSupportedFormats as () => string[])();
-    const formatOf = tokenizer.getFormatByFile as (name: string, exts: unknown, names: unknown) => string | undefined;
-    const pattern = typeof honoured.pattern === "string" && honoured.pattern !== "" ? honoured.pattern : "**/*";
-    const found = (fastGlob.sync as (patterns: string[], options: object) => string[])(
-      [`./${pattern}`],
-      { ignore: spellings, onlyFiles: true, dot: true, absolute: false, followSymbolicLinks: honoured.noSymlinks !== true, cwd: scanDir },
-    );
-    return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialPathName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "") && insideTarget(scanDir, name)).sort();
+    const walked = credentialFileListing(scanDir, configDir, honoured, [...walkIgnore, ...TOOL_COPY_GLOBS], { followSymbolicLinks: false, suppressErrors: true, fs: bounded.fs })?.filter((name) => !known.has(name));
+    listed = walked === undefined || walked.length === 0 || contextIgnore.length === 0 ? walked : heldToIgnore(scanDir, configDir, walked, [...walkIgnore, ...contextIgnore, ...TOOL_COPY_GLOBS]);
   } catch {
-    return undefined;
+    listed = undefined;
   }
+  const unreadable = [...bounded.listing.unreadable].sort();
+  if (bounded.listing.stopped !== undefined) return { unlisted: bounded.listing.stopped, limits, unreadable };
+  if (listed === undefined) return { unlisted: "unavailable", unreadable };
+  return { files: listed, unreadable };
+}
+
+/** The `names` that jscpd's fast-glob, given each as a static pattern, keeps under `ignore`; undefined when it fails to load. */
+function heldToIgnore(scanDir: string, configDir: string, names: readonly string[], ignore: readonly string[]): string[] | undefined {
+  const fastGlob = jscpdFastGlob();
+  if (typeof fastGlob?.sync !== "function" || typeof fastGlob.escapePath !== "function") return undefined;
+  const escape = fastGlob.escapePath as (path: string) => string;
+  const kept = new Set((fastGlob.sync as (patterns: string[], options: object) => string[])(
+    names.map((name) => `./${escape(name)}`),
+    { ignore: ignoreSpellings(scanDir, configDir, ignore), onlyFiles: true, dot: true, absolute: false, cwd: scanDir, followSymbolicLinks: false, suppressErrors: true },
+  ).map((name) => name.replace(/^\.\//, "")));
+  return names.filter((name) => kept.has(name));
 }
 
 function refuseUnusableClientPattern(pattern: string): void {
@@ -484,9 +563,14 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
     // (ignoreRelativeToTemporaryConfig). Absolute and leading-** patterns already carry their own
     // coordinate/any-depth semantics.
-    const ignoreEntries = [...new Set([
+    const clientAndHarveyIgnore = [
       ...targetIgnore.map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
-      ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
+      ...JSCPD_IGNORE_GLOBS.map((glob) => anchoredIgnore(scanDir, glob)),
+    ];
+    const contextIgnore = (opts.ignoreGlobs ?? []).map((glob) => anchoredIgnore(scanDir, glob));
+    const ignoreEntries = [...new Set([
+      ...clientAndHarveyIgnore,
+      ...contextIgnore,
       ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
     ])];
     writeFileSync(configPath, JSON.stringify({
@@ -575,7 +659,18 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     for (const dup of report.duplicates) dup.compared = compared;
     // GitLab #2446: the target's credential-named files, listed once jscpd's run is over.
     const credentialFiles = credentialFilesInTarget(scanDir, outDir, honoured, ignoreEntries);
-    return { ...report, settingsNotApplied: notApplied, ...(credentialFiles !== undefined ? { credentialFilesInTarget: credentialFiles } : {}) };
+    // GitLab #2455: the ones only the target's own rules kept from jscpd. With no such rule there are none to walk for.
+    const ignoredByTarget = credentialFiles === undefined ? undefined
+      : targetRules.length === 0 ? { files: [], unreadable: [] }
+      : credentialFilesIgnoredByTarget(scanDir, outDir, honoured, clientAndHarveyIgnore, contextIgnore, credentialFiles, opts.ignoredListingLimits ?? IGNORED_LISTING_LIMITS);
+    const clientExcludes = [...(targetIgnore.length > 0 ? ["ignore"] : []), ...["pattern", "format", "formatsExts", "formatsNames"].filter((key) => honoured[key] !== undefined && !notApplied.includes(key))];
+    return {
+      ...report,
+      settingsNotApplied: notApplied,
+      ...(credentialFiles !== undefined ? { credentialFilesInTarget: credentialFiles } : {}),
+      ...(ignoredByTarget !== undefined ? { credentialFilesIgnoredByTarget: ignoredByTarget } : {}),
+      credentialCheckClientExcludes: clientExcludes,
+    };
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
