@@ -22,6 +22,10 @@ import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound
 // node_modules/.bin shim (not require.resolve — jscpd's package.json "exports" map doesn't expose
 // its bin script as an importable subpath).
 const JSCPD_BIN = join(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), "node_modules", ".bin", "jscpd");
+// GitLab #2474: what runJscpd starts. jscpd's own command line, with a client ignorePattern in every grammar before the
+// first file is read (src/scan/jscpd-primed.mjs). 437-R1-1: started as a script of this process's own Node, so the
+// test-dependency tracer reads it as a Node child and records no untraced reader for it.
+const JSCPD_PRIMED = join(dirname(fileURLToPath(import.meta.url)), "jscpd-primed.mjs");
 
 interface JscpdRunOptions {
   timeoutMs: number;
@@ -244,10 +248,10 @@ const JSCPD_OWN_TOKENIZER: ReadonlySet<string> = new Set(["vue", "astro", "svelt
  * They are jscpd's own: @jscpd/tokenizer's `tokenize` over the text under the format its getFormatByFile gives the name with
  * the client's tables, less the tokens @jscpd/core's own mode function leaves out, as createTokenMapBasedOnCode does
  * (dist/index.js:11934). Undefined, so that the quote hides what it has no partner for, when:
- *   - the client set an `ignorePattern`. MEASURED 2026-12-02 on @jscpd/tokenizer 4.2.6: createTokenMapBasedOnCode adds the
- *     patterns to the language's grammar AFTER it tokenizes (:11934-11935), so the first file of a language in a run is read
- *     without them and every later one with them, and which file was first is not in the report. Adding them here would
- *     also change the grammar for every later scan in this process.
+ *   - the client set an `ignorePattern`. Since GitLab #2474 jscpd's run reads every file with the patterns
+ *     (src/scan/jscpd-primed.mjs), but they stay in the grammars of the module that read them, so reading them here would
+ *     change the grammar for every later scan in this process; and quoting on such a reading is GitLab #2517, where three
+ *     attempts on !437 each printed a value main hid.
  *   - the format has a tokenizer of its own, the modules did not load, tokenizing throws, or a token does not lie where it
  *     says (each token's text is checked against the file at its range).
  * The cost is what jscpd already spent: the same tokenizer over the same text, inside the run this process waited for.
@@ -549,7 +553,8 @@ function ruleThroughConfig(configDir: string, targetDir: string, glob: string): 
 export type JscpdRun = JscpdReport & { settingsNotApplied: readonly string[] };
 
 export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
-  const bin = opts.jscpdBin ?? JSCPD_BIN;
+  // A caller's own program (tests pass a script) is started as it is.
+  const [bin, lead]: [string, string[]] = opts.jscpdBin !== undefined ? [opts.jscpdBin, []] : [process.execPath, [JSCPD_PRIMED]];
   // Keep the config coordinate and child cwd in the same canonical namespace. macOS exposes
   // tmpdir as /var/... while a child reports /private/var/...; mixing those aliases makes jscpd's
   // config-relative resolver treat a target-contained ignore as external and absolutize it.
@@ -619,7 +624,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     //     scanned tree, never an ancestor directory of wherever that tree happens to be checked out.
     execFileSync(
       bin,
-      [".", "--config", configPath, "--reporters", "json", "--output", outDir, "--threshold", "100", "--silent", "--noTips"],
+      [...lead, ".", "--config", configPath, "--reporters", "json", "--output", outDir, "--threshold", "100", "--silent", "--noTips"],
       { cwd: scanDir, stdio: ["ignore", "ignore", "pipe"], timeout: opts.timeoutMs, killSignal: "SIGKILL" },
     );
     const reportPath = join(outDir, "jscpd-report.json");

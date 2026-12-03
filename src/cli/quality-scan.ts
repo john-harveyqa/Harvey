@@ -80,10 +80,9 @@ import {
   type KnipReport,
 } from "../quality-scan.js";
 
-// node_modules/.bin shims (not require.resolve — jscpd/knip's package.json
-// "exports" maps don't expose their bin scripts as importable subpaths).
+// node_modules/.bin shim (not require.resolve — knip's package.json "exports" map doesn't expose
+// its bin script as an importable subpath). jscpd is started by runJscpd's own default (GitLab #2474).
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const jscpdBin = join(repoRoot, "node_modules", ".bin", "jscpd");
 const knipBin = join(repoRoot, "node_modules", ".bin", "knip");
 
 // #810: knip's own installed plugin ids, read from its dist layout. Used to build the reduced
@@ -301,7 +300,7 @@ function runJscpd(dir: string): JscpdRun {
   // #1305: the invocation itself now lives in src/scan/duplication.ts so the free-tier health
   // scorecard can run the same pass. This wrapper keeps the CLI's own timeout and file-count walk.
   const inventory = productSourceInventoryForScope(targetDir, dir, sourceInventory);
-  return runJscpdLive(dir, { timeoutMs: TIMEOUT_MS, sourceFileCount: () => countSourceFiles(dir, "", inventory), jscpdBin, ignoreGlobs: inventory.jscpdIgnoreGlobs });
+  return runJscpdLive(dir, { timeoutMs: TIMEOUT_MS, sourceFileCount: () => countSourceFiles(dir, "", inventory), ignoreGlobs: inventory.jscpdIgnoreGlobs });
 }
 
 // #693/AoP#566: knip's `ignoreExportsUsedInFile` has no CLI flag (config-file only, verified on

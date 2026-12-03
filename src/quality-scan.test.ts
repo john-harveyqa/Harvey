@@ -1849,6 +1849,37 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       expect(all.some((evidence) => evidence.includes(NOTE_PARTED))).toBe(outcome === "parted");
     });
 
+    // GitLab #2474, !437: shapes where a quote built on jscpd's own reading under a client ignorePattern (or, in the text
+    // block row, a stricter pairing rule with no pattern) printed a value that main's quoting hides. #2474 left the quote
+    // as main has it, so each passes on main's quoting by construction; they guard the work split to GitLab #2517.
+    const cutOpen = (line: string): string => `${lines(14, (i) => `f(a${i});`)}\n${line}\n${lines(6, (i) => `g(b${i});`)}`;
+    const restChain = (aZ: string, bZ: string): string[] => {
+      const rest = (zline: string): string => `${zline}\n${lines(8, (i) => `    var w${i} = last("${i}", "q${i}", ${i});`)}`;
+      return [`class A { void label() {\n${chainX}\n${chainY}\n${rest(aZ)}\n} }\n`, `class B { void label() {\n${chainP}\n${chainY}\n${rest(bZ)}\n} }\n`, `class C { void label() {\n${chainX}\n${chainY}\n${chainQ}\n} }\n`];
+    };
+    const commentBlock = (indent: string, id: string): string =>
+      `// x\nclass C { void f() {\n    var ${id} = make(\n        """\n${indent}alpha beta\n${indent}""" /* ${LATER} */);\n${lines(12, (i) => `    var x${i} = call("${i}", "y${i}", ${i});`)}\n} }`;
+    const IP = { ignorePattern: ["trace\\(\\d\\) \\+"] };
+    const HIDDEN_ON_MAIN: Array<[string, string, string[], Record<string, unknown>]> = [
+      ["IP1r: the matched line in the value's own copy", "java", [`${summed(WIDE, "value", "+")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    "${LATER}" + aa(1);\n} }`], IP],
+      ["IP2: a pattern that matches every string, the value included", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ['"[^"]*"'] }],
+      ["IP3: X1n with a pattern that matches the ignored line", "java", X1N_TEXTS, { ignorePattern: ["trace\\(\\d\\),"] }],
+      ["IP4: X2 in weak mode with a pattern that matches inside the text block", "java", X2_TEXTS, { mode: "weak", ignorePattern: ["idx_[ab]"] }],
+      ["IP5: three patterns, one matching nothing", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["zz_none", "trace\\(\\d\\) \\+", "aa\\(1\\)"] }],
+      ["437-S1-1 D4: weak mode, a pattern cutting a string open, the value returned by getSigningKey() in the other copy", "ts", [cutOpen(`const cdn = t("x//${LATER}");`), cutOpen(`const cdn = t("x//"); export function getSigningKey() { return "${LATER}"; }`)], { mode: "weak", ignorePattern: ['t\\("x'] }],
+      ["437-S1-1 D1: weak mode, a pattern opening a string, the value under const password in the other copy", "ts", [cutOpen(`const s = "x//${LATER}";`), cutOpen(`const s = "x//"; const password = "${LATER}";`)], { mode: "weak", ignorePattern: ['"x'] }],
+      ["437-R2-1: weak mode, no pattern, a text block indented differently, the value in a comment, the name in the other copy", "java", [commentBlock(WIDE, "value"), commentBlock(NARROW, "password")], { mode: "weak" }],
+      ["437-S2-1 P1: a three-file chain whose rest is found through a cut-open string", "java", restChain(`    var z = keep("x//${LATER}");`, `    var z = keep("x//"); String password = "${LATER}";`), { mode: "weak", ignorePattern: ['"x'] }],
+      ["437-S2-2 E1: the value in a statement jscpd leaves out, the name under const password", "ts", [cutOpen(`g("x//"); h("${LATER}");`), cutOpen(`g("x//"); const password = "${LATER}";`)], { mode: "weak", ignorePattern: ['"x'] }],
+      ["437-S2-2 E2: the value in a statement jscpd leaves out, returned by getSigningKey() in the other copy", "ts", [cutOpen(`g("x//"); h("${LATER}");`), cutOpen(`g("x//"); export function getSigningKey() { return "${LATER}"; }`)], { mode: "weak", ignorePattern: ['"x'] }],
+    ];
+    it.each(HIDDEN_ON_MAIN)("%s: the value is not printed in any file order or clone order", (_what, extension, texts, config) => {
+      const { clones, whole, previews, documents } = evidenceOf(texts, extension, config);
+      expect(clones).toBeGreaterThanOrEqual(1);
+      for (const evidence of [...whole, ...previews]) expect(evidence).not.toContain(LATER);
+      for (const document of documents) expect(document).not.toContain(LATER);
+    });
+
     // The chain rows test what they say only while jscpd chains: a clone that names A.java and C.java copies the value,
     // which C.java does not hold.
     it("jscpd chains the #2477 files: its clone of A.java and C.java runs on into text only B.java holds", () => {
