@@ -94,8 +94,14 @@ function harveyOwnCheckout(): string | undefined {
   return HARVEY_CHECKOUT.dir;
 }
 
-/** Flags whose value is a pattern Semgrep matches, never a path it reads. */
-const PATTERN_FLAGS = new Set(["--include", "--exclude", "--exclude-rule"]);
+/**
+ * Flags whose value is a pattern, a number or a keyword Semgrep takes as an option, never a path it reads (GitLab #2437:
+ * `-j 9` or `--timeout 0` read as paths named 9 or 0 would refuse a run started inside a checkout holding such an entry).
+ */
+const PATTERN_FLAGS = new Set([
+  "--include", "--exclude", "--exclude-rule", "-j", "--jobs", "--timeout", "--timeout-threshold", "--interfile-timeout",
+  "--max-memory", "--max-target-bytes", "--max-lines-per-finding", "--max-chars-per-line", "--metrics",
+]);
 
 /**
  * Why a scanner that runs git must not be started with `argv` in `cwd` (the directory it starts in, this process's
