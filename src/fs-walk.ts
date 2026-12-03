@@ -118,7 +118,13 @@ export function isPermissionError(error: unknown): boolean {
  * Its message names no path: a caller names the file target-relative, and the message can reach client text (GitLab
  * !335 335-S1-1). src/client-path-text.ts builds that text for this and for every other read failure.
  */
-export class RefusedTargetFileError extends Error {}
+export class RefusedTargetFileError extends Error {
+  /**
+   * Set only when the file was refused for its size alone (431-R3-2): the bound it crossed. A field, not a subclass: the
+   * environment census reads this file's top level, and its grammar admits a class that extends Error directly.
+   */
+  limit?: number;
+}
 
 /**
  * Text of `path`, read only if it is a regular file whose real path is inside `root` (GitLab #2174). The check is
@@ -172,13 +178,6 @@ export function readRegularFileBytes(path: string): Buffer {
   return readOpenedRegularFile(path, 0);
 }
 
-/** A regular file refused only for its size (431-R3-2): its own reason, never a refusal for what the file is. */
-export class FileTooLargeError extends RefusedTargetFileError {
-  constructor(message: string, readonly limit: number) {
-    super(message);
-  }
-}
-
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
 function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
@@ -187,7 +186,7 @@ function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: 
     const stat = fstatSync(descriptor);
     if (!stat.isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
     if (maxBytes === undefined) return readFileSync(descriptor);
-    const tooLarge = (): FileTooLargeError => new FileTooLargeError(`not read: it is larger than ${maxBytes} bytes`, maxBytes);
+    const tooLarge = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`), { limit: maxBytes });
     if (stat.size > maxBytes) throw tooLarge();
     const chunks: Buffer[] = [];
     let total = 0;

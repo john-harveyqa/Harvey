@@ -11,7 +11,7 @@ import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { ClientSandboxRefusal, realOrSelf } from "./client-sandbox.js";
-import { FileTooLargeError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 function within(parent: string, child: string): boolean {
@@ -175,7 +175,7 @@ export function childFileByteLimit(env: Readonly<Record<string, string | undefin
  * path out of the run folder) gets `planted`.
  */
 export function childFileRefusal(error: RefusedTargetFileError, subject: string, planted: string): string {
-  return error instanceof FileTooLargeError
+  return error.limit !== undefined
     ? `${subject} is larger than ${error.limit} bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it`
     : `${subject} ${planted}`;
 }

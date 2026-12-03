@@ -120,7 +120,7 @@ import { relativizeRunPaths } from "../terminal-text.js";
 import { checkRunFolder, childFileRefusal, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
-import { FileTooLargeError, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -1302,7 +1302,7 @@ function finalizeStrykerReceipt(report?: StrykerReport, measurements?: CommandEx
       entry = lstatSync(source).isDirectory() ? "folder" : "other";
     } catch { /* absent */ }
     // 431-R3-2: a regular file refused only for its size is bound as declared, as main bound every report.
-    artifact = entry === "other" && !(error instanceof FileTooLargeError) ? join(mkdtempSync(temporaryPrefix("harvey-m8-refused-report-")), "not-a-regular-file.json") : source;
+    artifact = entry === "other" && !(error instanceof RefusedTargetFileError && error.limit !== undefined) ? join(mkdtempSync(temporaryPrefix("harvey-m8-refused-report-")), "not-a-regular-file.json") : source;
   }
   return createCommandExecutionReceipt({
     invocationId: execution.invocationId,

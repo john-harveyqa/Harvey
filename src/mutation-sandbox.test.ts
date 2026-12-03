@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
-import { FileTooLargeError, readBytesInside, readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { readBytesInside, readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { constants as bufferLimits } from "node:buffer";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
@@ -107,7 +107,7 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
     const { run } = fresh();
     writeFileSync(join(run, "huge.json"), "");
     truncateSync(join(run, "huge.json"), 4097);
-    expect(() => readChildFile(run, join(run, "huge.json"), 4096)).toThrow(FileTooLargeError);
+    expect(() => readChildFile(run, join(run, "huge.json"), 4096)).toThrow(expect.objectContaining({ limit: 4096 }));
     writeFileSync(join(run, "small.json"), "x".repeat(2 * 1024 * 1024 + 3));
     expect(readChildFile(run, join(run, "small.json"))).toHaveLength(2 * 1024 * 1024 + 3);
   });
@@ -122,9 +122,9 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
     const { run } = fresh();
     writeFileSync(join(run, "edge.json"), "x".repeat(3 * 1024 * 1024));
     expect(readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024)).toHaveLength(3 * 1024 * 1024);
-    expect(() => readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024 - 1)).toThrow(FileTooLargeError);
+    expect(() => readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024 - 1)).toThrow(expect.objectContaining({ limit: 3 * 1024 * 1024 - 1 }));
     const planted = "is a link, a FIFO or a folder";
-    expect(childFileRefusal(new FileTooLargeError("x", 4096), "Stryker's mutation report", planted)).toBe("Stryker's mutation report is larger than 4096 bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it");
+    expect(childFileRefusal(Object.assign(new RefusedTargetFileError("x"), { limit: 4096 }), "Stryker's mutation report", planted)).toBe("Stryker's mutation report is larger than 4096 bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it");
     expect(childFileRefusal(new RefusedTargetFileError("x"), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report ${planted}`);
   });
 
