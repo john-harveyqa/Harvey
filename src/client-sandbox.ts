@@ -13,7 +13,7 @@
 // operator's HARVEY_CLIENT_SANDBOX=unavailable runs the client's code unsandboxed there. What a profile does not stop is
 // written beside seatbeltProfile.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -153,6 +153,13 @@ function ancestors(path: string): string[] {
  * File metadata follows the same lists as file contents, plus the folders on the way down to them, so a path outside
  * them answers EPERM to stat as well as to open.
  *
+ * A write tree's own folder stays where it is (GitLab #2506). A `(subpath R)` grant covers R itself, so a child could
+ * empty R, remove it and leave a link at its path, and the next run built on that path opened the link's target.
+ * Removing, renaming or creating R is denied, and so is each folder between R and another write tree that holds it:
+ * with R alone denied, renaming the folder above R inside that tree and linking a new one in its place still moved R
+ * (MEASURED 2026-12-03 by the security review of !431, 431-S2-1). Writes inside R are unchanged; a child that removes
+ * its own TMPDIR or HOME folder whole now gets EPERM for that folder.
+ *
  * Not stopped: reading whatever the named folders hold (for a checkout, every file in it), CPU, memory and time.
  */
 export function seatbeltProfile(access: SeatbeltAccess): string {
@@ -160,6 +167,10 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
   const trees = [...SYSTEM_READ_TREES, ...access.readTrees];
   const files = [...DEVICE_FILES, ...access.readFiles];
   const onTheWay = [...ROOT_LINKS, ...[...trees, ...files, ...access.writeTrees, ...access.writeFiles, ...(access.metadataTrees ?? [])].flatMap(ancestors)];
+  const writeRoots = [...new Set(access.writeTrees)];
+  const pinned = [...writeRoots, ...writeRoots.flatMap((root) => writeRoots
+    .filter((outer) => outer !== root && contains(outer, root))
+    .flatMap((outer) => ancestors(root).filter((dir) => dir !== outer && contains(outer, dir))))];
   const localState = (access.withoutLocalState ?? []).flatMap((root) => {
     const at = sbRegexLiteral(root);
     const modules = `^${at}/(.*/)?node_modules`;
@@ -187,6 +198,7 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
     `(allow file-read* (literal "/") ${list("subpath", trees)} ${list("literal", files)})`,
     ...localState,
     `(allow file-write* (literal "/dev/null") ${list("subpath", access.writeTrees)} ${list("literal", access.writeFiles)})`,
+    ...(pinned.length > 0 ? [`(deny file-write-unlink file-write-create ${list("literal", pinned)})`] : []),
     "(allow file-ioctl (literal \"/dev/null\"))",
     ...network,
     "",
@@ -296,7 +308,10 @@ function contains(parent: string, child: string): boolean {
 }
 
 interface ClientRunRequest {
-  /** The checkout the child runs in and may read. */
+  /**
+   * The checkout the child runs in and may read. For a run copy, the real path Harvey recorded when it made the copy,
+   * before any child ran there (recordedRunCopy).
+   */
   checkout: string;
   /** True only when `checkout` is a copy Harvey made for this run: the child may then write into it. */
   checkoutIsRunCopy: boolean;
@@ -326,17 +341,37 @@ interface ClientRun {
   cleanup: () => void;
 }
 
+const RUN_COPY_MOVED = "the copy of the client's checkout Harvey made for this run is not the folder Harvey recorded when it made it (it is now a link or not a folder, or its path leads somewhere else): a command already run there may have replaced it, so the client's code was not run (GitLab #2506)";
+
+/**
+ * A run copy's path, taken as written (GitLab #2506): a real folder at exactly that real path, never resolved again
+ * here. A child may write into a run copy and an earlier one could have replaced it with a link, so the path is refused
+ * unless it is still the folder its maker recorded. The profile's deny on write roots stops that replacement; this is
+ * the second check, for a profile that let one through.
+ */
+function recordedRunCopy(path: string): string {
+  let entry: ReturnType<typeof lstatSync>;
+  try {
+    entry = lstatSync(path);
+  } catch {
+    throw new ClientSandboxRefusal(RUN_COPY_MOVED);
+  }
+  if (entry.isSymbolicLink() || !entry.isDirectory() || realOrSelf(path) !== path) throw new ClientSandboxRefusal(RUN_COPY_MOVED);
+  return path;
+}
+
 /**
  * `file args` as a sandboxed client-code child. The run gets one folder (profile, HOME, TMPDIR), the only place outside
  * a run copy it may write. A checkout that is the operator's home folder, holds it or is the filesystem root would open
- * everything under it, so it is refused. With no sandbox on this host the command comes back unchanged.
+ * everything under it, so it is refused, and so is a run copy that is no longer the folder recorded for it
+ * (recordedRunCopy). With no sandbox on this host the command comes back unchanged.
  */
 export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunRequest, file: string, args: readonly string[]): ClientRun {
   if (sandbox.kind === "none") return { file, args: [...args], env: {}, sandboxed: false, cleanup: () => {} };
   if (sandbox.kind === "failed") {
     throw new ClientSandboxRefusal(`the sandbox for the client's code did not start on this Mac (${sandbox.reason}), so the client's code was not run; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox`);
   }
-  const checkout = realOrSelf(request.checkout);
+  const checkout = request.checkoutIsRunCopy ? recordedRunCopy(request.checkout) : realOrSelf(request.checkout);
   const home = realOrSelf(homedir());
   if (contains(checkout, home)) throw new ClientSandboxRefusal("the checkout is the home folder or holds it, so no sandbox profile can be built for it");
   // Taken as written, never resolved again here (410-S1-1 race): a caller hands over the real path it checked, and a
