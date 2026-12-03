@@ -23,6 +23,15 @@ vi.mock("../credential-name.js", async (importOriginal) => {
     },
   };
 });
+// GitLab #2469: realpath throws for a path holding this word, as it does when a listed file goes away before it is resolved.
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const realpathSync = Object.assign((path: Parameters<typeof real.realpathSync>[0], options?: Parameters<typeof real.realpathSync>[1]) => {
+    if (String(path).includes("realpath-throws")) throw Object.assign(new Error("ENOENT: realpath failed (GitLab #2469 test)"), { code: "ENOENT" });
+    return real.realpathSync(path, options);
+  }, { native: real.realpathSync.native }) as typeof real.realpathSync;
+  return { ...real, default: { ...real, realpathSync }, realpathSync };
+});
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -1449,6 +1458,20 @@ describe("a credential-file listing that fails hides every preview value and say
     expect(clones[0]).toContain("[REDACTED]");
     expect(cred?.evidence).toContain(SAID);
     expect(cred?.impact).toContain("show no strings, numbers or comments");
+  });
+
+  // A listed credential-named file that realpath throws for is kept: its read fails, so every clone is hidden. Dropped, as it
+  // was, the values it holds went unchecked. It is skipped by jscpd for its size, so only the listing names it.
+  it("keeps a listed credential-named file that realpath throws for, so its failed read hides every clone", () => {
+    const skippedFile = `${keys}\n${Array.from({ length: 1200 }, (_, i) => `export const z${i} = ${i};`).join("\n")}`;
+    const { report, clones } = scan([...PAIR, ["config/realpath-throws/secrets.ts", skippedFile]]);
+    expect(clones.length).toBe(1);
+    expect(clones[0]).not.toContain(VALUE);
+    expect(report.credentialFilesInTarget).toEqual(["config/realpath-throws/secrets.ts"]);
+    // The control: the same file under a path realpath resolves is read, and its values hide the clone the same way.
+    const control = scan([...PAIR, ["config/secrets.ts", skippedFile]]);
+    expect(control.report.credentialFilesInTarget).toEqual(["config/secrets.ts"]);
+    expect(control.clones[0]).not.toContain(VALUE);
   });
 
   // A real failure, no mock: the listing's walk meets a folder this process may not read, made so after jscpd's run. Root
