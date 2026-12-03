@@ -1733,6 +1733,23 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       `fun f() {\n    val ${id} = 1 ${op} """\n${indent}alpha beta\n${indent}gamma\n${indent}""".trimIndent() + g(\n    """\n${second}\n    """, "${LATER}", 1, 2, 3, "q", "r", "s", 4, 5, 6, "t", "u", "v", 7, 8, 9)\n${lines(12, (i) => `    val x${i} = call("${i}", "y${i}", ${i})`)}\n}\n`;
     const SQL_A = "      select /* idx_a */ id from t", SQL_B = "      select /* idx_b */ id from t";
     const WEAK = { mode: "weak" };
+    const NOTE_PARTED = "stop matching as the duplication engine compared them";
+    // GitLab #2477: five blocks of statements. jscpd reads the files last name first (MEASURED), so with C.java holding X Y Q
+    // and B.java P Y Z it meets A.java's X Y Z last, matches X and Y to C.java and carries the clone on through B.java's Z:
+    // the report names A.java and C.java, and A.java's text runs on past what C.java holds.
+    const chainX = lines(8, (i) => `    var a${i} = one("${i}", "p${i}", ${i});`);
+    const chainY = lines(12, (i) => `    var y${i} = call("${i}", "y${i}", ${i});`);
+    const chainZ = `    var z = keep("${LATER}");\n${lines(8, (i) => `    var w${i} = last("${i}", "q${i}", ${i});`)}`;
+    const chainQ = lines(8, (i) => `    var q${i} = other(${i}, "r${i}");`);
+    const chainP = lines(8, (i) => `    var p${i} = first(${i}, "s${i}");`);
+    const chained = (method: string, after = ""): string[] => [
+      `class A { void label() {\n${chainX}\n${chainY}\n${chainZ}\n} }\n`,
+      `class B { void ${method}() {\n${chainP}\n${chainY}\n${chainZ}\n} }\n${after}`,
+      `class C { void label() {\n${chainX}\n${chainY}\n${chainQ}\n} }\n`,
+    ];
+    const X1_TEXTS = [oneBlock(WIDE, "value", "+", ""), oneBlock(NARROW, "password", "-", ignoredLines("    trace(1),")), oneBlock(MIDDLE, "other", "*", "")];
+    const X1N_TEXTS = [oneBlock(WIDE, "value", "+", ""), oneBlock(WIDE, "password", "-", ignoredLines("    trace(1),")), oneBlock(WIDE, "other", "*", "")];
+    const X2_TEXTS = [twoBlocks(WIDE, "value", "+", SQL_A), twoBlocks(NARROW, "password", "-", SQL_B), twoBlocks(MIDDLE, "other", "*", SQL_A)];
 
     /**
      * Every clone's whole evidence and every finding's preview, for the files as given and with the first two swapped
@@ -1763,8 +1780,10 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     // "kept": main gave no quote (the copies begin at text blocks indented differently, which its walk could not match) or
     // hid the value already, and the value stays out of every quote.
     // "unpaired": jscpd's tokens are not to be had, and the rest of the copy is hidden under a sentence that names no credential.
+    // "parted": the copies part on jscpd's tokens, no file read holds the rest, and the rest is hidden under a sentence that
+    // names no credential.
     // "prints": no statement names a credential, so nothing is hidden.
-    type Outcome = "name" | "kept" | "unpaired" | "prints";
+    type Outcome = "name" | "kept" | "unpaired" | "parted" | "prints";
     const CASES: Array<[string, Outcome, string, string[], Record<string, unknown>?]> = [
       ["#2457 M1: a text block indented differently, the name in the other copy", "name", "java", [held(WIDE, "value"), held(NARROW, "password")]],
       ["#2457 M1c: the same indentation", "kept", "java", [held(WIDE, "value"), held(WIDE, "password")]],
@@ -1794,9 +1813,22 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       ["E15n: the same, the first block indented the same", "name", "java", [`${tall(WIDE, "value", "+")}  "${LATER}" + aa(1);\n} }`, `${tall(WIDE, "password", "-")}  trace(1) +\n  "${LATER}" + aa(1);\n} }`]],
       ["CS-E15: C#, the value is the copy's last token", "kept", "cs", [pascal(`${tall(WIDE, "value", "+")}  "${LATER}" + aa(1);\n} }`), pascal(`${tall(NARROW, "password", "-")}  trace(1) +\n  "${LATER}" + aa(1);\n} }`)]],
       ["E15d: the value is the copy's last token and the other copy holds another value there", "kept", "java", [`${tall(WIDE, "value", "+")}  "${LATER}" + aa(1);\n} }`, `${tall(NARROW, "password", "-")}  "OtherValue99" - bb(2);\n} }`]],
-      ["X1: three files, an ignored line in the credential-named one", "kept", "java", [oneBlock(WIDE, "value", "+", ""), oneBlock(NARROW, "password", "-", ignoredLines("    trace(1),")), oneBlock(MIDDLE, "other", "*", "")]],
-      ["X1n: three files, the first blocks indented the same", "name", "java", [oneBlock(WIDE, "value", "+", ""), oneBlock(WIDE, "password", "-", ignoredLines("    trace(1),")), oneBlock(WIDE, "other", "*", "")]],
-      ["X2: three files, weak mode, a comment inside the second block differs in the credential-named one", "kept", "java", [twoBlocks(WIDE, "value", "+", SQL_A), twoBlocks(NARROW, "password", "-", SQL_B), twoBlocks(MIDDLE, "other", "*", SQL_A)], WEAK],
+      ["X1: three files, an ignored line in the credential-named one", "kept", "java", X1_TEXTS],
+      ["X1n: three files, the first blocks indented the same", "name", "java", X1N_TEXTS],
+      ["X2: three files, weak mode, a comment inside the second block differs in the credential-named one", "kept", "java", X2_TEXTS, WEAK],
+      // GitLab #2477 (418-S1-1): with minTokens 1 jscpd chains these three files through the credential-named one, and the
+      // walk over its tokens agrees on 2 tokens, enough to count as verified. These printed on main 9c16b2d42.
+      ["X1, minTokens 1 (#2477)", "name", "java", X1_TEXTS, { minTokens: 1 }],
+      ["X1n, minTokens 1 (#2477)", "name", "java", X1N_TEXTS, { minTokens: 1 }],
+      ["X2, minTokens 1 (#2477)", "name", "java", X2_TEXTS, { mode: "weak", minTokens: 1 }],
+      // GitLab #2481: a client ignorePattern leaves the quote without jscpd's tokens, and the rest of BOTH copies is hidden.
+      // Printed on main 9c16b2d42 in the A.java <-> C.java clone.
+      ["X1n-IP (#2481): X1n with a client ignorePattern that matches nothing", "unpaired", "java", X1N_TEXTS, { ignorePattern: ["zz_matches_nothing"] }],
+      // GitLab #2477: the chain through a third file. The first row printed on main 9c16b2d42.
+      ["#2477 chain: the clone jscpd reports runs on through a third file that holds the value under a credential name", "name", "java", chained("getSigningKey")],
+      // The third file is not read through (its brackets do not pair), so where the rest came from is not known.
+      ["#2477 chain, the third file not read through", "parted", "java", chained("getSigningKey", "}\n")],
+      ["#2477 chain, the third file not read through and no credential name in any file", "parted", "java", chained("label", "}\n")],
       ["IP1 (#2464): a client ignorePattern, one more line before the value in the credential-named copy", "unpaired", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["trace\\(\\d\\) \\+"] }],
     ];
     it.each(CASES)("%s: %s", (_what, outcome, extension, texts, config) => {
@@ -1806,7 +1838,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       if (outcome === "prints") {
         expect(whole.some((evidence) => evidence.includes(LATER))).toBe(true);
         expect(documents.some((document) => document.includes(LATER))).toBe(true);
-        expect(all.some((evidence) => evidence.includes(NOTE_UNPAIRED))).toBe(false);
+        expect(all.some((evidence) => evidence.includes(NOTE_UNPAIRED) || evidence.includes(NOTE_PARTED))).toBe(false);
         return;
       }
       for (const evidence of all) expect(evidence).not.toContain(LATER);
@@ -1814,6 +1846,25 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       // A quote is shown with the value hidden in it: the row does not pass because nothing was quoted.
       if (outcome !== "kept") expect(whole.some((evidence) => !evidence.startsWith(NOT_QUOTED) && evidence.includes("[REDACTED]"))).toBe(true);
       expect(all.some((evidence) => evidence.includes(NOTE_UNPAIRED))).toBe(outcome === "unpaired");
+      expect(all.some((evidence) => evidence.includes(NOTE_PARTED))).toBe(outcome === "parted");
+    });
+
+    // The chain rows test what they say only while jscpd chains: a clone that names A.java and C.java copies the value,
+    // which C.java does not hold.
+    it("jscpd chains the #2477 files: its clone of A.java and C.java runs on into text only B.java holds", () => {
+      const texts = chained("getSigningKey");
+      const chainedClones = scannedAt(texts.map((text, i): [string, string] => [`${"ABC"[i]}.java`, text]), (report) =>
+        report.duplicates.filter((dup) => [dup.firstFile.name, dup.secondFile.name].sort().join() === "A.java,C.java" && dup.fragment.includes(LATER)));
+      expect(chainedClones.length).toBe(1);
+      expect(texts[2]).not.toContain(LATER);
+    });
+
+    // The control: with no credential name in any file, the third file found leaves the value as written. It is past the
+    // finding's preview, so it is looked for in the clone's whole quote.
+    it("#2477 chain control: no credential name in any file, the value prints in the whole quote, under no sentence", () => {
+      const { whole } = evidenceOf(chained("label"), "java");
+      expect(whole.some((evidence) => evidence.includes(LATER))).toBe(true);
+      expect(whole.some((evidence) => evidence.includes(NOTE_UNPAIRED) || evidence.includes(NOTE_PARTED))).toBe(false);
     });
 
     it("writes on every clone of a run how jscpd compared it, from the client's settings and jscpd's defaults", () => {
