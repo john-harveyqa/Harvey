@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { clientSandbox } from "../client-sandbox.js";
+import { readNamesSafe } from "../fs-walk.js";
 import type { CommandRun, DetectorRun } from "./verify.js";
 import { disposeCorpus, materialize } from "./materialize-calibration.js";
 import {
@@ -294,7 +295,7 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
     async (command, cwd) => ({ command, cwd, exitCode: 0, durationMs: 1, outputTail: "ok" }),
   );
   const packageCheck: DiscoveredCommand[] = [{ command: "pnpm run verify", workspace: "", source: "package.json (root)" }];
-  const harveyFiles = (root: string): string[] => readdirSync(root).filter((name) => name.startsWith(".harvey-control-shell-"));
+  const harveyFiles = (root: string): string[] => readNamesSafe(root).filter((name) => name.startsWith(".harvey-control-shell-"));
 
   it("treats a failure the sandbox denied nothing extra as the client's own, as main does, touching no client file", async () => {
     const root = scratch({ "package.json": MANIFEST });
