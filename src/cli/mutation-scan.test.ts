@@ -651,7 +651,9 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
     for (const row of rows) {
       expect(row.cwd).not.toBe(realpathSync(repo));
       expect(row.alias.startsWith(`${row.cwd}/`)).toBe(true);
-      expect(row.inactive).toBe(false);
+      // 431-R2-1: Stryker's copy holds what Stryker reads in place, the overlay's other file included; the stub-check and
+      // line-coverage copies keep the inventory's population.
+      expect(row.inactive).toBe(mode === "ts7");
       expect(row.original).toBe(subject);
       expect(row.dependency).toBe(true);
       expect(existsSync(row.cwd)).toBe(false);
@@ -697,7 +699,38 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
     }
   });
 
-  it.each(["stub", "coverage", "ts7"])("discloses a missing first-party workspace mirror before the %s runner can escape", async (mode) => {
+  // 431-R2-1: Stryker's copy holds the declared output folder too, so the workspace link is re-pointed into the copy and
+  // nothing leads the run back to the original; the stub-check and line-coverage copies still leave it out and say so.
+  it("keeps a workspace package in a declared output folder inside Stryker's copy (431-R2-1)", async () => {
+    sandboxOff();
+    const repo = fixtureRepo({
+      "src/add.ts": "export function add(a: number, b: number) { return a + b; }\n", "src/add.test.ts": REAL_SPEC,
+      "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n",
+      "excluded/index.ts": "export const excluded = true;\n",
+    });
+    mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+    symlinkSync("../excluded", join(repo, "node_modules/workspace"));
+    const receiptsDir = mkdtempSync(join(tmpdir(), "harvey-alias-receipts-"));
+    dirs.push(receiptsDir);
+    const receipt = join(receiptsDir, "row.json");
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/add.ts"] }));
+    const binary = join(repo, "node_modules/.bin/stryker");
+    writeFileSync(binary, `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(), workspace: fs.realpathSync('node_modules/workspace') }));
+const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+fs.mkdirSync(path.dirname(cfg.jsonReporter.fileName), { recursive: true });
+fs.writeFileSync(cfg.jsonReporter.fileName, ${MINIMAL_REPORT_JSON});
+`);
+    chmodSync(binary, 0o755);
+    const result = await runCli(repo, []);
+    expect(result.status).toBe(0);
+    const row = JSON.parse(readFileSync(receipt, "utf8")) as { cwd: string; workspace: string };
+    expect(row.cwd).not.toBe(realpathSync(repo));
+    expect(row.workspace).toBe(join(row.cwd, "excluded"));
+  });
+
+  it.each(["stub", "coverage"])("discloses a missing first-party workspace mirror before the %s runner can escape", async (mode) => {
     const repo = fixtureRepo({
       "src/add.ts": "export function add(a: number, b: number) { return a + b; }\n", "src/add.test.ts": REAL_SPEC,
       "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n",
