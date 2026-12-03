@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
-import { readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
+import { FileTooLargeError, readBytesInside, readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { constants as bufferLimits } from "node:buffer";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -105,9 +106,22 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
     const { run } = fresh();
     writeFileSync(join(run, "huge.json"), "");
     truncateSync(join(run, "huge.json"), CHILD_FILE_BYTE_LIMIT + 1);
-    expect(() => readChildFile(run, join(run, "huge.json"))).toThrow(`larger than ${CHILD_FILE_BYTE_LIMIT} bytes`);
+    expect(() => readChildFile(run, join(run, "huge.json"))).toThrow(FileTooLargeError);
     writeFileSync(join(run, "small.json"), "x".repeat(2 * 1024 * 1024 + 3));
     expect(readChildFile(run, join(run, "small.json"))).toHaveLength(2 * 1024 * 1024 + 3);
+  });
+
+  // 431-R3-2: the bound is the parse limit main's readFileSync had, so no report main could read is lost, and a file
+  // refused for its size is told apart from one refused for what it is.
+  it("bounds at the longest decodable text, reads a file at the bound and refuses one byte more, with its own reason", () => {
+    expect(CHILD_FILE_BYTE_LIMIT).toBe(bufferLimits.MAX_STRING_LENGTH);
+    const { run } = fresh();
+    writeFileSync(join(run, "edge.json"), "x".repeat(3 * 1024 * 1024));
+    expect(readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024)).toHaveLength(3 * 1024 * 1024);
+    expect(() => readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024 - 1)).toThrow(FileTooLargeError);
+    const planted = "is a link, a FIFO or a folder";
+    expect(childFileRefusal(new FileTooLargeError("x"), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report is larger than ${CHILD_FILE_BYTE_LIMIT} bytes, the longest text Node.js can decode, so Harvey did not read it`);
+    expect(childFileRefusal(new RefusedTargetFileError("x"), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report ${planted}`);
   });
 
   it("refuses a regular file reached through a folder link that leads out of the run folder", () => {

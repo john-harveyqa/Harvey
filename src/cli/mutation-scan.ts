@@ -117,10 +117,10 @@ import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { checkRunFolder, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, childFileRefusal, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
-import { readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { FileTooLargeError, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -923,7 +923,7 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
   try {
     rawReport = JSON.parse(readChildFile(redirect.scratchRoot, rawReportPath)) as StrykerReport;
   } catch (error) {
-    if (error instanceof RefusedTargetFileError) return { degradeReason: `root-scoped Stryker's report is ${REFUSED_REPORT}` };
+    if (error instanceof RefusedTargetFileError) return { degradeReason: childFileRefusal(error, "root-scoped Stryker's report", `is ${REFUSED_REPORT}`) };
     throw error;
   }
   const executionFailure = mutationCommandFailureReason(finalizeStrykerReceipt(rawReport), rawReport);
@@ -1295,12 +1295,13 @@ function finalizeStrykerReceipt(report?: StrykerReport, measurements?: CommandEx
     mkdirSync(dirname(retained), { recursive: true });
     writeFileSync(retained, bytes);
     artifact = retained;
-  } catch {
+  } catch (error) {
     let entry: "folder" | "absent" | "other" = "absent";
     try {
       entry = lstatSync(source).isDirectory() ? "folder" : "other";
     } catch { /* absent */ }
-    artifact = entry === "other" ? join(mkdtempSync(temporaryPrefix("harvey-m8-refused-report-")), "not-a-regular-file.json") : source;
+    // 431-R3-2: a regular file refused only for its size is bound as declared, as main bound every report.
+    artifact = entry === "other" && !(error instanceof FileTooLargeError) ? join(mkdtempSync(temporaryPrefix("harvey-m8-refused-report-")), "not-a-regular-file.json") : source;
   }
   return createCommandExecutionReceipt({
     invocationId: execution.invocationId,
@@ -1644,7 +1645,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
     // against — relativizing against targetDir here would leave every key an unrecognizable `../..`.
     return { status: "ran", byModule: summarizeLineCoverage(coverage, runDir) };
   } catch (err) {
-    if (err instanceof RefusedTargetFileError) return { status: "partial", reason: `${runner.runner} --coverage left its summary (coverage-summary.json) as something other than a regular file in its run folder (a link, a FIFO or a folder), so Harvey did not read it` };
+    if (err instanceof RefusedTargetFileError) return { status: "partial", reason: childFileRefusal(err, `${runner.runner} --coverage's summary (coverage-summary.json)`, "was left as something other than a regular file in its run folder (a link, a FIFO or a folder), so Harvey did not read it") };
     return { status: "partial", reason: `could not parse the coverage tool's summary (coverage-summary.json): ${(err as Error).message.slice(0, 200)}` };
   } finally {
     cleanUp();
@@ -1763,7 +1764,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
       resultBytes = readChildBytes(workDir, resultPath);
     } catch (error) {
       if (!(error instanceof RefusedTargetFileError)) throw error;
-      suiteErrors.push("native Vitest left its result as something other than a regular file in its run folder (a link, a FIFO or a folder), so Harvey did not read it");
+      suiteErrors.push(childFileRefusal(error, "native Vitest's result", "was left as something other than a regular file in its run folder (a link, a FIFO or a folder), so Harvey did not read it"));
     }
   }
   if (resultBytes) {
@@ -2047,7 +2048,7 @@ try {
   rawReport = JSON.parse(ownRunReport ? readChildFile(strykerWorkFolder!, resolvedReportPath) : readFileSync(resolvedReportPath, "utf8")) as StrykerReport;
 } catch (error) {
   if (!(error instanceof RefusedTargetFileError)) throw error;
-  degradeExit(`Stryker's mutation report is ${REFUSED_REPORT}`);
+  degradeExit(childFileRefusal(error, "Stryker's mutation report", `is ${REFUSED_REPORT}`));
 }
 if (strykerExecution) {
   const originalReport = rootScopedComparison?.report ?? rawReport;

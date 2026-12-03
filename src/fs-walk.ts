@@ -172,6 +172,9 @@ export function readRegularFileBytes(path: string): Buffer {
   return readOpenedRegularFile(path, 0);
 }
 
+/** A regular file refused only for its size (431-R3-2): its own reason, never a refusal for what the file is. */
+export class FileTooLargeError extends RefusedTargetFileError {}
+
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
 function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
@@ -180,7 +183,7 @@ function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: 
     const stat = fstatSync(descriptor);
     if (!stat.isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
     if (maxBytes === undefined) return readFileSync(descriptor);
-    const tooLarge = (): RefusedTargetFileError => new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`);
+    const tooLarge = (): FileTooLargeError => new FileTooLargeError(`not read: it is larger than ${maxBytes} bytes`);
     if (stat.size > maxBytes) throw tooLarge();
     const chunks: Buffer[] = [];
     let total = 0;

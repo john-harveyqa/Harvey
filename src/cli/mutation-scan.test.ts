@@ -23,7 +23,7 @@ import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandEx
 import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
 import { sandboxNotAssessedModuleRecord, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
-import { STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
@@ -2725,6 +2725,28 @@ logging.listen(() => {
     // Item 5 of fix round 2: the dry run's words name the target relatively.
     expect(artifact.moduleRecord.note).toContain("<target>/src/add.test.ts");
     expect(artifact.moduleRecord.note).not.toContain(target);
+  });
+
+  // 431-R3-2: a report refused for its size says so; one the run left as a link keeps the link reason. The large report is
+  // sparse, so no data is written; Harvey refuses it from its size before reading it.
+  it.each([
+    { name: "larger than the bound", plant: `fs.truncateSync(file, ${CHILD_FILE_BYTE_LIMIT + 1});`, says: `is larger than ${CHILD_FILE_BYTE_LIMIT} bytes`, never: "a link, a FIFO or a folder" },
+    { name: "a link", plant: `fs.rmSync(file); fs.symlinkSync("/dev/null", file);`, says: "a link, a FIFO or a folder", never: "is larger than" },
+  ])("gives a Stryker report that is $name its own reason (431-R3-2)", async ({ plant, says, never }) => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, "{}");
+${plant}
+process.exit(0);
+`);
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+    expect(note).toContain(says);
+    expect(note).not.toContain(never);
   });
 
   it("copies back no incremental file that is a link the run planted (431-S1-1)", async () => {

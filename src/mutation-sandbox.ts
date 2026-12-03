@@ -3,6 +3,7 @@
 // child writes only into a folder Harvey made for it (a disposable copy, Stryker's redirected work folder, a work folder
 // holding a copy and its output, or a workspace's storage folder), which is the checkout it is handed as a run copy,
 // and reads the client's tree and its installed packages from here.
+import { constants as bufferLimits } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,7 +11,7 @@ import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { ClientSandboxRefusal, realOrSelf } from "./client-sandbox.js";
-import { readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { FileTooLargeError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 function within(parent: string, child: string): boolean {
@@ -150,12 +151,24 @@ function holdingRunFolder(path: string): string | undefined {
 }
 
 /**
- * !431 fix round 2 (item 5): the most Harvey reads of one file a sandboxed child produced (a Stryker report or incremental
- * file, a coverage summary, a vitest result, a workspace report). Half of V8's longest string
- * (`buffer.constants.MAX_STRING_LENGTH`, 536,870,888 on Node v24.19.0, MEASURED 2026-12-03), so a file inside the bound
- * can still be decoded and parsed; a larger one is refused before it fills Harvey's memory.
+ * !431 fix round 2 (item 5), 431-R3-2: the most Harvey reads of one file a child produced (a Stryker report or incremental
+ * file, a coverage summary, a vitest result, a workspace report): V8's longest string,
+ * `buffer.constants.MAX_STRING_LENGTH` (536,870,888 on Node v24.19.0, MEASURED 2026-12-03). Decoding a larger file
+ * fails anyway (readFileSync with "utf8" throws ERR_STRING_TOO_LONG past it, the way main read the report), so the bound
+ * loses nothing main could read, and a larger file is refused before it fills Harvey's memory.
  */
-export const CHILD_FILE_BYTE_LIMIT = 256 * 1024 * 1024;
+export const CHILD_FILE_BYTE_LIMIT = bufferLimits.MAX_STRING_LENGTH;
+
+/**
+ * 431-R3-2: the client-legible reason a child's file was not read. `subject` names it ("Stryker's mutation report"); a
+ * file refused for its size gets its own reason, and only a refusal for what the file is (a link, a FIFO, a folder, or a
+ * path out of the run folder) gets `planted`.
+ */
+export function childFileRefusal(error: RefusedTargetFileError, subject: string, planted: string): string {
+  return error instanceof FileTooLargeError
+    ? `${subject} is larger than ${CHILD_FILE_BYTE_LIMIT} bytes, the longest text Node.js can decode, so Harvey did not read it`
+    : `${subject} ${planted}`;
+}
 
 /**
  * 431-S1-1: once a sandboxed child has run, every folder it could write is the client's: it can leave a link, a FIFO or a
