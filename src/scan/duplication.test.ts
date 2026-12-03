@@ -4,12 +4,34 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
-import { matchesGlob } from "../quality-scan.js";
+import { jscpdToFindings, matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
 import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
 import { cloneSourceIn, isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
+
+// GitLab #2469: the name rule throws for a path holding this word, so a test can make the credential-file listing fail. Every
+// other path is answered by the real rule.
+vi.mock("../credential-name.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../credential-name.js")>();
+  return {
+    ...real,
+    credentialPathName: (path: string, meter?: { steps: number }): boolean => {
+      if (path.includes("listing-throws")) throw new RangeError("the name rule threw (GitLab #2469 test)");
+      return real.credentialPathName(path, meter);
+    },
+  };
+});
+// GitLab #2469: realpath throws for a path holding this word, as it does when a listed file goes away before it is resolved.
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const realpathSync = Object.assign((path: Parameters<typeof real.realpathSync>[0], options?: Parameters<typeof real.realpathSync>[1]) => {
+    if (String(path).includes("realpath-throws")) throw Object.assign(new Error("ENOENT: realpath failed (GitLab #2469 test)"), { code: "ENOENT" });
+    return real.realpathSync(path, options);
+  }, { native: real.realpathSync.native }) as typeof real.realpathSync;
+  return { ...real, default: { ...real, realpathSync }, realpathSync };
+});
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -1377,5 +1399,91 @@ describe("cloneSourceIn hands over the tokens jscpd compared (GitLab #2457, #246
     expect(first).toEqual(expect.arrayContaining(["function:trace", "number:1"]));
     expect(second).toContain("ignore_pattern_0:trace(1) +");
     expect(second).not.toContain("function:trace");
+  });
+});
+
+// GitLab #2469: the listing of the target's credential-named files caught any error and gave no list, which turned the
+// hiding of a skipped credential file's values off for the whole target, with nothing in the report. A listing that fails
+// now hides every string, number and comment of every clone quoted from its files, and M4-CRED-00 says so.
+describe("a credential-file listing that fails hides every preview value and says so (GitLab #2469)", () => {
+  const VALUE = "Qm7vRt9xKp";
+  const keys = Array.from({ length: 12 }, (_, i) => `export const k${i} = "${VALUE}${i}";`).join("\n");
+  const PAIR: Array<[string, string]> = [["lib/a.ts", `// one\nexport const lead = 1;\n${keys}`], ["lib/b.ts", `// two\n${keys}`]];
+  const JSCPD = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", ".bin", "jscpd");
+  const SAID = "The listing of the credential-named files the duplication engine was asked to consider did not complete on this scan";
+
+  /** Real jscpd over the files (through `wrap`'s script when given); the report, the clone evidence and the M4-CRED-00 row. */
+  function scan(files: Array<[string, string]>, wrap?: (target: string) => string) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-2469-")));
+    const target = join(root, "target");
+    try {
+      for (const [path, text] of files) {
+        mkdirSync(dirname(join(target, path)), { recursive: true });
+        writeFileSync(join(target, path), `${text}\n`);
+      }
+      let jscpdBin: string | undefined;
+      if (wrap) {
+        jscpdBin = join(root, "jscpd-wrapper.sh");
+        writeFileSync(jscpdBin, wrap(target));
+        chmodSync(jscpdBin, 0o755);
+      }
+      const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => files.length, ...(jscpdBin ? { jscpdBin } : {}) });
+      const findings = jscpdToFindings(report, cloneSourceIn(target));
+      return {
+        report,
+        clones: findings.filter((finding) => finding.title.startsWith("Duplicated code")).map((finding) => finding.evidence),
+        cred: findings.find((finding) => finding.id === "M4-CRED-00"),
+      };
+    } finally {
+      if (existsSync(join(target, "private"))) chmodSync(join(target, "private"), 0o755);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("prints the values when the listing completes and no credential-named file holds them (the control)", () => {
+    const { report, clones, cred } = scan([...PAIR, ["lib/listing-ok.ts", "export const other = 2;"]]);
+    expect(report.credentialFilesInTarget).toEqual([]);
+    expect(report.credentialFilesUnlisted).toBeUndefined();
+    expect(clones.length).toBe(1);
+    expect(clones[0]).toContain(`${VALUE}0`);
+    expect(cred).toBeUndefined();
+  });
+
+  it("hides every value, and says so in M4-CRED-00, when the name rule throws in the listing", () => {
+    const { report, clones, cred } = scan([...PAIR, ["lib/listing-throws.ts", "export const other = 2;"]]);
+    expect(clones.length).toBe(1);
+    expect(clones[0]).not.toContain(VALUE);
+    expect(report.credentialFilesInTarget).toBeUndefined();
+    expect(report.credentialFilesUnlisted).toBe(true);
+    expect(clones[0]).toContain("[REDACTED]");
+    expect(cred?.evidence).toContain(SAID);
+    // No credential-named file is read on this path, so the row does not describe what such files are read for.
+    expect(cred?.evidence).not.toContain("What the previews do check");
+    expect(cred?.impact).toContain("show no strings, numbers or comments");
+  });
+
+  // A listed credential-named file that realpath throws for is kept: its read fails, so every clone is hidden. Dropped, as it
+  // was, the values it holds went unchecked. It is skipped by jscpd for its size, so only the listing names it.
+  it("keeps a listed credential-named file that realpath throws for, so its failed read hides every clone", () => {
+    const skippedFile = `${keys}\n${Array.from({ length: 1200 }, (_, i) => `export const z${i} = ${i};`).join("\n")}`;
+    const { report, clones } = scan([...PAIR, ["config/realpath-throws/secrets.ts", skippedFile]]);
+    expect(clones.length).toBe(1);
+    expect(clones[0]).not.toContain(VALUE);
+    expect(report.credentialFilesInTarget).toEqual(["config/realpath-throws/secrets.ts"]);
+    // The control: the same file under a path realpath resolves is read, and its values hide the clone the same way.
+    const control = scan([...PAIR, ["config/secrets.ts", skippedFile]]);
+    expect(control.report.credentialFilesInTarget).toEqual(["config/secrets.ts"]);
+    expect(control.clones[0]).not.toContain(VALUE);
+  });
+
+  // A real failure, no mock: the listing's walk meets a folder this process may not read, made so after jscpd's run. Root
+  // reads any folder.
+  it.skipIf(process.getuid?.() === 0)("hides every value, and says so, when a folder becomes unreadable after jscpd's run", () => {
+    const wrap = (target: string): string => `#!/bin/sh\n"${JSCPD}" "$@"\nstatus=$?\nchmod 000 "${join(target, "private")}"\nexit $status\n`;
+    const { report, clones, cred } = scan([...PAIR, ["private/x/note.ts", "export const n = 1;"]], wrap);
+    expect(clones.length).toBe(1);
+    expect(clones[0]).not.toContain(VALUE);
+    expect(report.credentialFilesUnlisted).toBe(true);
+    expect(cred?.evidence).toContain(SAID);
   });
 });
