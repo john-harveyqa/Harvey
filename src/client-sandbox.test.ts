@@ -184,8 +184,8 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
     } finally {
       run.cleanup();
     }
-    // A checkout the child may not write is unchanged: it cannot be swapped by the child, and an operator's linked target
-    // folder is still opened at its real path.
+    // A checkout the child may not write is unchanged, since the child has no write access there to replace it with: an
+    // operator's linked target folder is still opened at its real path.
     const readOnly = sandboxedClientRun(BUILT_ONLY, { checkout: join(base, "link"), checkoutIsRunCopy: false, network: "none" }, "/bin/sh", ["-c", "true"]);
     try {
       expect(profileOf(readOnly)).toContain(`(subpath ${JSON.stringify(join(base, "outside"))})`);
