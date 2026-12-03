@@ -415,6 +415,52 @@ export function redactedExcerpt(text: string, keep: number, redact: (window: str
 /** A report name longer than this is withheld, neither redacted (396-R1-1) nor searched for in the cited file (396-R2-1). */
 const KNIP_NAME_LIMIT = 512;
 
+/** Which machine value a report name spells: a folder or file path of the audit machine, or its host name. */
+type MachineValue = "path" | "host";
+
+const MACHINE_WITHHELD = "[a value of the audit machine, withheld]";
+// A value at least this long is distinctive enough to be matched anywhere in a name; a shorter one (`/tmp`, `/root`,
+// `/app`, a host called `mbp`) only where it stands apart, so `src/root/x` and `@/app/page` are not withheld.
+const MACHINE_VALUE_ANYWHERE = 8;
+const BEFORE_SHORT_VALUE = "[\\p{L}\\p{M}\\p{N}_.~@-]";
+const AFTER_SHORT_VALUE = "[\\p{L}\\p{M}\\p{N}_]";
+
+/**
+ * A spelling-insensitive form: compatibility forms (a fullwidth `／`) folded, invisible characters (a zero-width space
+ * between two letters) dropped, and case folded, since macOS paths and host names ignore case.
+ */
+function foldSpelling(text: string): string {
+  return text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase().normalize("NFKC");
+}
+
+/**
+ * GitLab #2452 (operator ruling 2026-12-02: redact the machine values). The knip child, sandboxed or not, knows without
+ * reading a file the folder it runs in, the Node binary's path, its HOME and TMPDIR and the host name, and the Node path
+ * or the folder can spell the operator's home folder and account name; it can write any of them into knip's report.
+ * The answer is which of `paths` (each as given and as its real path) and `hosts` (each and its first label) a report
+ * name spells, judged on the whole name. The filesystem root and empty values are skipped.
+ */
+export function machineValueMatcher(paths: readonly string[], hosts: readonly string[]): (name: string) => MachineValue | undefined {
+  const values: Array<{ kind: MachineValue; folded: string }> = [];
+  const add = (kind: MachineValue, value: string): void => {
+    const folded = foldSpelling(kind === "path" ? value.replace(/\/+$/, "") : value);
+    if (folded !== "" && !values.some((known) => known.kind === kind && known.folded === folded)) values.push({ kind, folded });
+  };
+  for (const path of paths) for (const value of [path, realOrSelf(path)]) add("path", value);
+  for (const host of hosts) for (const value of [host, host.split(".")[0] ?? ""]) add("host", value);
+  const tests = values.map(({ kind, folded }) => {
+    if (folded.length >= MACHINE_VALUE_ANYWHERE) return { kind, spelt: (name: string) => name.includes(folded) };
+    const pattern = new RegExp(`(?<!${BEFORE_SHORT_VALUE})${folded.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}(?!${AFTER_SHORT_VALUE})`, "u");
+    return { kind, spelt: (name: string) => pattern.test(name) };
+  });
+  return (name) => {
+    const folded = foldSpelling(name);
+    const found = tests.filter(({ spelt }) => spelt(folded));
+    if (found.length === 0) return undefined;
+    return found.some(({ kind }) => kind === "path") ? "path" : "host";
+  };
+}
+
 /**
  * 396-R1-2: the client's own names in knip's report are not redacted, and only names knip's child could have made up
  * are. A path is the client's own when it names a file in the project (`exists`); a name (an export, a type, a
@@ -429,6 +475,10 @@ const KNIP_NAME_LIMIT = 512;
  * 396-R2-1: the report and the cited file are both the client's to size, so the search is bounded. A name the redactor
  * leaves as it is needs no search, and the cited files' characters searched per report stop at KNIP_SEARCH_LIMIT: an
  * issue that would search past it is dropped and counted with the rest.
+ * GitLab #2452: a name spelling a path of the audit machine (`machine`, machineValueMatcher) is withheld whatever the
+ * cited file holds, since a project file holding one was written on the audit machine (build output), not by the client.
+ * A name spelling the host name is treated as a held credential is: kept only when the cited file holds it, so a host
+ * called `localhost` or `server` does not blank the client's own names.
  */
 export const KNIP_SEARCH_LIMIT = 64 * 1024 * 1024;
 
@@ -437,6 +487,7 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
   exists: (relPath: string) => boolean,
   text: (relPath: string) => string | undefined,
   redact: (name: string) => string,
+  machine: (name: string) => MachineValue | undefined = () => undefined,
 ): { report: R; dropped: number } {
   const files = report.files.filter((path) => exists(path));
   const issues = report.issues.filter((issue) => exists(issue.file));
@@ -444,7 +495,9 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
   class SearchLimit extends Error {}
   const name = (value: string, held: string | undefined): string => {
     if (value.length > KNIP_NAME_LIMIT) return `[a name of ${value.length} characters, withheld]`;
-    const redacted = redact(value);
+    const spelt = machine(value);
+    if (spelt === "path") return MACHINE_WITHHELD;
+    const redacted = spelt === "host" ? MACHINE_WITHHELD : redact(value);
     if (redacted === value || held === undefined) return redacted;
     searched += held.length;
     if (searched > KNIP_SEARCH_LIMIT) throw new SearchLimit();

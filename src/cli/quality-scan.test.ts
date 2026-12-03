@@ -8,7 +8,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:net";
@@ -3140,6 +3140,34 @@ forge("zqSeen_" + seen.replace(/[^A-Za-z0-9=]+/g, "_"));
     const closed = await scanWith(repo, fixture, process.env);
     expect(closed.findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence).toContain("zqSeen_git=EPERM_modules=EPERM_nested=EPERM");
     for (const text of [closed.client, closed.log]) for (const value of [CLONE, STORE, NESTED]) expect(text).not.toContain(value);
+  }, 240_000);
+
+  // GitLab #2452 (operator ruling 2026-12-02: redact the machine values). What the child learns about the audit machine
+  // without reading a file (its own folder, the Node binary's path, its HOME and TMPDIR, the host name) and the
+  // operator's home and temporary folders and the checkout's path, planted as the parent sees them (on a real machine
+  // the Node path or the folder spells them), each written into knip's report as written and in capitals. A name the
+  // project's file does not hold and that spells none of them still reaches the row: the report was used.
+  it("withholds a report name spelling the audited folder, the home or temporary folder, the Node path or the host name, sandboxed and not", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2452-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "machine-values", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    const planted = { checkout: repo, home: homedir(), tmp: tmpdir(), node: process.execPath, host: hostname() };
+    write(repo, "vitest.config.mjs", `import { homedir, hostname, tmpdir } from "node:os";
+const seen = { cwd: process.cwd(), execPath: process.execPath, hostname: hostname(), HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, tmpdir: tmpdir(), homedir: homedir(), ...${JSON.stringify(planted)} };
+const names = Object.entries(seen).flatMap(([label, value]) => ["zq2452 " + label + ": " + value, "zq2452 " + label + " in capitals: " + String(value).toUpperCase()]);
+process.stdout.write(JSON.stringify({ files: [], issues: [{ file: "src/index.ts", exports: [...names, "zqKept2452"].map((name) => ({ name, line: 1, col: 1, pos: 0 })), types: [] }] }));
+process.exit(0);
+`);
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      if (env === process.env && !sandboxed) continue;
+      const { findings, client } = await scanWith(repo, fixture, env, [...extra]);
+      const evidence = findings.find((finding) => finding.title === "Unused exports in src/index.ts")?.evidence ?? "";
+      expect(evidence).toContain("zqKept2452");
+      expect(evidence.split("[a value of the audit machine, withheld]").length - 1).toBe(24);
+      expect(client).not.toContain("zq2452");
+    }
   }, 240_000);
 
   // 410-R1-1: a git worktree or submodule checkout has a one-line `.git` file, which knip reads with no guard. With

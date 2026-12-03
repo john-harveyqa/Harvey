@@ -34,7 +34,7 @@ import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
@@ -49,7 +49,7 @@ import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { createCitedFileReader, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
 import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -660,7 +660,13 @@ function execKnip(
     const texts = createCitedFileReader(KNIP_SEARCH_LIMIT);
     const fileText = (relPath: string): string | undefined =>
       texts.read(resolve(dir, relPath), KNIP_CITED_FILE_LIMIT, (path) => readFileInsideOrUndefined(boundary, path))?.text;
-    const verified = verifiedKnipReport(report, (relPath) => reportedFile(relPath)?.isFile() ?? false, fileText, redactHeld);
+    // GitLab #2452: a name spelling the audited folder, the operator's home or temporary folder, the run's own folder (the
+    // child's HOME and TMPDIR), the Node binary's path or the host name is withheld.
+    const machine = machineValueMatcher(
+      [dir, boundary, readRootFor(boundary), targetDir, homedir(), tmpdir(), configDir, process.execPath, dirname(process.execPath)],
+      [hostname()],
+    );
+    const verified = verifiedKnipReport(report, (relPath) => reportedFile(relPath)?.isFile() ?? false, fileText, redactHeld, machine);
     return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.dropped };
   } finally {
     for (const cleanup of cleanups) cleanup();
