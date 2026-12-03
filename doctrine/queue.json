@@ -2872,5 +2872,21 @@
     "approvedAt": "2026-12-02",
     "appliedAt": "2026-12-02",
     "appliedHash": "8d35a9b6312669d5ef128656a8e011ab8471278a4ae864d1960605cb4e4c8507"
+  },
+  {
+    "id": "DD-0183",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- The weekly (Wednesday) `HARVEY_SCHEDULE_KIND=light` schedule runs the full `light:verify` on main with no test selection (GitLab #1613). It is the merge-independent backstop behind merge-request test selection (GitLab #1603). A failure there is a real regression the selection missed: file it.\n- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, light, heavy and connected. Any other `HARVEY_SCHEDULE_KIND` value runs nothing.",
+    "recommended": "- The weekly (Wednesday) `HARVEY_SCHEDULE_KIND=light` schedule runs the full `light:verify` on main with no test selection (GitLab #1613). It is the merge-independent backstop behind merge-request test selection (GitLab #1603). A failure there is a real regression the selection missed: file it.\n- The weekly (Wednesday 04:17 UTC) `HARVEY_SCHEDULE_KIND=macos-sandbox` schedule runs `macos:sandbox-tests` on this Mac's `harvey-macos-arm64` shell runner (GitLab #2456): the Seatbelt tests hosted Linux skips, every test file that imports a sandbox module or calls a sandbox gate, found by `ci/gitlab/run-macos-sandbox-tests.sh`, and the sandboxed describes of `src/cli/quality-scan.test.ts`. Read its last run like the others. `failed` is a `seatbeltProfile` regression: file it. `pending` for more than a day means the Mac's runner is not online (`glab api projects/:id/runners` lists `harvey-macos-arm64`): start it, then re-run with `HARVEY_RUN_JOB=macos-sandbox`. A failure line beginning `detectKnipSandbox() is` means this Mac did not start the sandbox, not that the tests passed. Read the runner's `access_level` too (`glab api runners/<id> | jq '{access_level,run_untagged,locked}'`): anything but `ref_protected`, `false`, `true` is a finding.\n- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, light, heavy, connected and macos-sandbox. Any other `HARVEY_SCHEDULE_KIND` value runs nothing.",
+    "claim": "Pipeline schedules: add the weekly macos-sandbox schedule (GitLab #2456) and name it in the list of schedule kinds",
+    "provenance": "MEASURED 2026-12-03: acceptance verifier ran ci/gitlab/run-macos-sandbox-tests.sh three times on this Mac (verdict-acceptance-partial.json, review-430); operator approved this exact wording 2026-12-03 ('4 all approved')",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-03",
+    "status": "applied",
+    "approvedWording": "- The weekly (Wednesday) `HARVEY_SCHEDULE_KIND=light` schedule runs the full `light:verify` on main with no test selection (GitLab #1613). It is the merge-independent backstop behind merge-request test selection (GitLab #1603). A failure there is a real regression the selection missed: file it.\n- The weekly (Wednesday 04:17 UTC) `HARVEY_SCHEDULE_KIND=macos-sandbox` schedule runs `macos:sandbox-tests` on this Mac's `harvey-macos-arm64` shell runner (GitLab #2456): the Seatbelt tests hosted Linux skips, every test file that imports a sandbox module or calls a sandbox gate, found by `ci/gitlab/run-macos-sandbox-tests.sh`, and the sandboxed describes of `src/cli/quality-scan.test.ts`. Read its last run like the others. `failed` is a `seatbeltProfile` regression: file it. `pending` for more than a day means the Mac's runner is not online (`glab api projects/:id/runners` lists `harvey-macos-arm64`): start it, then re-run with `HARVEY_RUN_JOB=macos-sandbox`. A failure line beginning `detectKnipSandbox() is` means this Mac did not start the sandbox, not that the tests passed. Read the runner's `access_level` too (`glab api runners/<id> | jq '{access_level,run_untagged,locked}'`): anything but `ref_protected`, `false`, `true` is a finding.\n- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, light, heavy, connected and macos-sandbox. Any other `HARVEY_SCHEDULE_KIND` value runs nothing.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-03",
+    "appliedAt": "2026-12-03",
+    "appliedHash": "ee1ee49368f25f92afd9a1c080aa9ea4cb8bb52b9e2816d044c9511964d63c0b"
   }
 ]
