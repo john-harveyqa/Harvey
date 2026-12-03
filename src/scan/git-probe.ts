@@ -178,7 +178,7 @@ export function gitRepoRootStatus(dir: string): GitRepoRootStatus {
   } catch (error) {
     const refusal = gitProbeRefusal(error);
     if (refusal === undefined) return { state: "not-root" };
-    process.stderr.write(`${refusal}\n`);
+    process.stderr.write(`${gitRefusalSummary(refusal, dir)}\n`);
     return { state: "refused", reason: refusal };
   }
   // Compare by filesystem identity (device + inode), not realpath string equality (#619): on a
