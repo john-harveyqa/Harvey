@@ -11,7 +11,7 @@ and search this file only when a relevant index line points here.
 **Decision.** Harvey runs its macOS Seatbelt tests weekly on a `harvey-macos-arm64` shell runner on the operator's Mac, as the `macos:sandbox-tests` job that only a main schedule or a manual main run can start. This supersedes [[D-002]] for that job. The runner runs under a dedicated macOS account that holds no credentials, registered protected, locked and tagged-only.
 
 **Why.**
-- D-002's first reason no longer holds: product code now uses Seatbelt (`src/client-sandbox.ts`, `src/scan/knip-sandbox.ts`), and hosted Linux CI skips those tests. MEASURED 2026-12-03 by the acceptance verifier on !430: removing the process-info rule from the profile fails only the macOS-only tests.
+- D-002's first reason no longer holds: product code now uses Seatbelt (`src/client-sandbox.ts`, `src/scan/knip-sandbox.ts`), and hosted Linux CI skips those tests. MEASURED 2026-12-03 by the acceptance verifier on !430: with every checked profile line kept and an allow for `process-info*` added after them, only the macOS-only enforced test fails (1 of 190) and the tests hosted Linux runs stay green; a plain removal of the rule also fails a static test that runs on Linux.
 - D-002's second reason, a shell runner acting as the operator, is answered by the dedicated credential-free account and the protected, locked, tagged-only registration.
 - Operator authorization 2026-12-02 on GitLab #2456, and approval of the runner and schedule on 2026-12-03.
 

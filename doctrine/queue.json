@@ -2936,5 +2936,21 @@
     "approvedAt": "2026-12-03",
     "appliedAt": "2026-12-03",
     "appliedHash": "90f6f812bba42291945b866b55c4512f8884a53ea85fe423a896cf56712aa1e1"
+  },
+  {
+    "id": "DD-0187",
+    "file": "MEMORY.md",
+    "anchor": "MEASURED 2026-12-03 by the acceptance verifier on !430: removing the process-info rule from the profile fails only the macOS-only tests.",
+    "recommended": "MEASURED 2026-12-03 by the acceptance verifier on !430: with every checked profile line kept and an allow for `process-info*` added after them, only the macOS-only enforced test fails (1 of 190) and the tests hosted Linux runs stay green; a plain removal of the rule also fails a static test that runs on Linux.",
+    "claim": "D-006 (not yet merged): the MEASURED sentence overstated the verifier's result (430-R4-2)",
+    "provenance": "MEASURED 2026-12-03: review-430/verdict-acceptance-partial.json (2 of 190 failed on plain removal, one of them a Linux-run static test; 1 of 190 with an appended allow); operator approved this exact wording 2026-12-03 ('Both approved')",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-03",
+    "status": "applied",
+    "approvedWording": "MEASURED 2026-12-03 by the acceptance verifier on !430: with every checked profile line kept and an allow for `process-info*` added after them, only the macOS-only enforced test fails (1 of 190) and the tests hosted Linux runs stay green; a plain removal of the rule also fails a static test that runs on Linux.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-03",
+    "appliedAt": "2026-12-03",
+    "appliedHash": "e2357942a3683fab52503810ffb04cea047899da11e45163b25b13c39ea47af5"
   }
 ]
