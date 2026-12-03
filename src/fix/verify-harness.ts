@@ -296,6 +296,8 @@ interface EvidenceInputs {
   findingId: string;
   baselineCommit: string;
   worktreeCommit: string;
+  fixCommitDate?: string;
+  fixCommitNotMade?: string;
   detectorBefore: DetectorRun;
   detectorAfter: DetectorRun; // from rerunDetector against the fixed worktree (§2.3)
   commands: DiscoveredCommand[];
@@ -344,6 +346,8 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
     findingId: inputs.findingId,
     worktreeCommit: inputs.worktreeCommit,
     baselineCommit: inputs.baselineCommit,
+    ...(inputs.fixCommitDate === undefined ? {} : { fixCommitDate: inputs.fixCommitDate }),
+    ...(inputs.fixCommitNotMade === undefined ? {} : { fixCommitNotMade: inputs.fixCommitNotMade }),
     detectorBefore: inputs.detectorBefore,
     detectorAfter: inputs.detectorAfter,
     clientChecks,

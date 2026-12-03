@@ -9,8 +9,8 @@
 //   1. In the client's own repository Harvey runs only commands that read: rev-parse, ls-files, status, diff-index, log
 //      and check-attr. Per githooks(5) the hook events are fired by commands that write the index (post-index-change),
 //      update a reference (reference-transaction) or check out (post-checkout); none of these does, with optional locks
-//      off. Anything that writes (checkout, apply) runs only in a repository this process cloned from the client with
-//      cloneClientRepository: a clone copies no configuration, hook or include from its source.
+//      off. Anything that writes (checkout, apply, the fix commit) runs only in a repository this process cloned from the
+//      client with cloneClientRepository: a clone copies no configuration, hook or include from its source.
 //   2. Every git child here, read or write:
 //      - is refused unless the installed git is first shown to honour the overrides below (git 2.31 added the
 //        GIT_CONFIG_COUNT channel; older git would ignore it silently and protect nothing);
@@ -27,6 +27,7 @@
 //        GIT_EXEC_PATH or GIT_CONFIG_PARAMETERS from the parent reaches it, and starts in the filesystem root.
 // One child keeps the operator's configuration on purpose: the fix tier's live push (pushClientCommit), which needs the
 // operator's credentials. It runs in a clone Harvey makes, so the client's configuration is not in play (GitLab #2413).
+// The fix commit takes only the operator's name and email from it, read outside any repository (GitLab #2442).
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
@@ -107,6 +108,10 @@ const READS: Readonly<Record<string, readonly string[]>> = {
 const WRITES: Readonly<Record<string, readonly string[]>> = {
   checkout: [],
   apply: [],
+  // GitLab #2442: the fix commit (buildFixCommit), made on an index file of its own. commit-tree fires no hook.
+  "read-tree": [],
+  "write-tree": [],
+  "commit-tree": ["--no-gpg-sign"],
 };
 
 // Neither can make git run anything: GIT_CEILING_DIRECTORIES only stops repository discovery early, and git's own
@@ -569,6 +574,51 @@ export async function checkoutClientCommit(source: string, destination: string, 
   await runClientGitAsync(destination, ["checkout", "--quiet", "--detach", commit]);
 }
 
+/** The verified diff on its baseline, everything the fix commit is made from; `date` is git's `<seconds> <offset>`. */
+export interface FixCommitRecipe {
+  baseline: string;
+  diff: string;
+  message: string;
+  date: string;
+}
+
+/** The operator's author and committer as `[name, email]`, from their own configuration or GIT_AUTHOR_* and GIT_COMMITTER_*; never a guessed one. */
+function operatorIdentity(): { author: readonly [string, string]; committer: readonly [string, string] } {
+  const ident = (variable: string): readonly [string, string] => {
+    const match = /^(.*) <([^<>]*)> \d+ [+-]\d{4}$/.exec(operatorRead(["-c", "user.useConfigOnly=true", "var", variable])?.trim() ?? "");
+    if (!match) throw new Error(`client-git: the operator's git identity is not set (${variable} has no configured user.name and user.email), so Harvey makes no fix commit; set them in the operator's git configuration`);
+    return [match[1]!, match[2]!];
+  };
+  return { author: ident("GIT_AUTHOR_IDENT"), committer: ident("GIT_COMMITTER_IDENT") };
+}
+
+/**
+ * GitLab #2442: commit `recipe.diff` on `recipe.baseline` in `clone` (a repository cloneClientRepository made), with the
+ * operator's identity and `recipe.date`, and return the commit's id. It is made on an index file of its own from the
+ * baseline's tree (`apply --cached`), so the clone's index, work tree and HEAD are left as they were, and the same recipe
+ * gives the same commit in any clone of the repository: the live push rebuilds it that way (pushClientCommit).
+ */
+export function buildFixCommit(clone: string, recipe: FixCommitRecipe): string {
+  const { author, committer } = operatorIdentity();
+  const scratch = mkdtempSync(join(tmpdir(), "harvey-fix-index-"));
+  const own = (args: readonly string[], extra: Record<string, string>, options: ClientGitOptions = {}): string => {
+    const { argv, env } = prepare(clone, args);
+    return run(argv, { ...env, GIT_INDEX_FILE: join(scratch, "index"), ...extra }, options).trim();
+  };
+  try {
+    const baseline = own(["rev-parse", "--verify", "--quiet", `${recipe.baseline}^{commit}`], {});
+    own(["read-tree", baseline], {});
+    own(["apply", "--cached", "-"], {}, { input: recipe.diff });
+    const tree = own(["write-tree"], {});
+    return own(["commit-tree", tree, "-p", baseline, "-F", "-"], {
+      GIT_AUTHOR_NAME: author[0], GIT_AUTHOR_EMAIL: author[1], GIT_AUTHOR_DATE: recipe.date,
+      GIT_COMMITTER_NAME: committer[0], GIT_COMMITTER_EMAIL: committer[1], GIT_COMMITTER_DATE: recipe.date,
+    }, { input: recipe.message });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 // ---- The fix tier's live delivery (GitLab #2413) ---------------------------------------------------------------------
 // A push needs what the launcher withholds from every other child: the operator's credential helpers and ssh setup
 // (global configuration, HOME, SSH_AUTH_SOCK) and a network transport. It gets them, and nothing of the client's
@@ -626,20 +676,24 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
 }
 
 /**
- * Push `source` (a commit or ref of the client's repository) to `refs/heads/<branch>` of the one push URL the client
- * checkout's remote "origin" names. The push runs in a clone Harvey makes, with the operator's credential and ssh setup,
- * over https or ssh only; the clone is removed afterwards. Throws as execFileSync does, or with the reason it refuses.
+ * Push the fix commit `fixCommit` to `refs/heads/<branch>` of the one push URL the client checkout's remote "origin"
+ * names. The push runs in a clone Harvey makes, with the operator's credential and ssh setup, over https or ssh only; the
+ * clone is removed afterwards. GitLab #2442: the clone the fix was verified in is gone, so the commit is rebuilt there from
+ * `recipe` (buildFixCommit) and pushed only when it is `fixCommit` itself, byte for byte what was verified. Throws as
+ * execFileSync does, or with the reason it refuses.
  */
-export function pushClientCommit(repo: string, source: string, branch: string): void {
-  if (source.startsWith("-") || branch.startsWith("-")) throw new Error("client-git: a push source or branch starting with '-' is refused");
+export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCommitRecipe, branch: string): void {
+  if (recipe.baseline.startsWith("-") || branch.startsWith("-")) throw new Error("client-git: a push source or branch starting with '-' is refused");
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
   const { url } = originPushTarget(repo, operator);
-  const commit = runClientGit(repo, ["rev-parse", "--verify", "--quiet", `${source}^{commit}`]).trim();
+  const baseline = runClientGit(repo, ["rev-parse", "--verify", "--quiet", `${recipe.baseline}^{commit}`]).trim();
   const scratch = mkdtempSync(join(tmpdir(), "harvey-push-"));
   try {
     const clone = join(scratch, "repo");
     cloneClientRepository(repo, clone, { shared: true, checkout: false });
+    const commit = buildFixCommit(clone, { ...recipe, baseline });
+    if (commit !== fixCommit) throw new Error(`client-git: the fix commit rebuilt from the baseline and the verified diff is ${commit}, not the verified ${fixCommit} (the baseline, the operator's git identity or the diff changed since verification); Harvey pushes only the commit it verified`);
     // The URL can hold a credential the client wrote into it, so it travels in the environment, never in the argv.
     const env = { ...operatorEnv(OPERATOR_TRANSPORT), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `remote.${PUSH_REMOTE}.url`, GIT_CONFIG_VALUE_0: url };
     execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", PUSH_REMOTE, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });

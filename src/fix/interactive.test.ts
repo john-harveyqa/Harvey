@@ -63,6 +63,7 @@ const NPM = "npm";
 const created: MaterializedCorpus[] = [];
 const partials: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const c of created.splice(0)) disposeCorpus(c);
   for (const dir of partials.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -107,8 +108,16 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const c = corpus(clientRepo(src, "ok"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
+    for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
     const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
     expect(ingest.execution.outcome).toBe("diff-verified");
+    // GitLab #2442: the evidence names the fix commit beside the baseline: the verified diff, committed on it as the operator.
+    expect(ingest.evidence.baselineCommit).toBe(c.commit);
+    expect(ingest.evidence.worktreeCommit).toMatch(/^[0-9a-f]{40,64}$/);
+    expect(ingest.evidence.worktreeCommit).not.toBe(c.commit);
+    expect(ingest.evidence.fixCommitDate).toMatch(/^\d+ \+0000$/);
+    expect(ingest.evidence.fixCommitNotMade).toBeUndefined();
+    expect(ingest.execution.fixCommit).toEqual({ commit: ingest.evidence.worktreeCommit, date: ingest.evidence.fixCommitDate });
     expect(ingest.evidence.detectorAfter.notRun).toBeUndefined(); // the detector really re-ran
     expect(ingest.evidence.detectorAfter.fired).toBe(false); // and it stopped firing
     // The client half is EVIDENCE now, not an empty array: the discovered command really ran.
@@ -123,13 +132,16 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const { calls, run } = recorder({ "gh api --method POST repos/{owner}/{repo}/pulls": JSON.stringify({ url: "https://github.com/acme/app/pull/1", draft: true }) });
     const client = createClient({ targetDir: c.dir, dryRun: false, run });
     const delivered = deliverFix(client, {
-      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"],
+      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"], diff,
     });
     expect(delivered.outcome).toBe("pr-opened");
     expect(delivered.prUrl).toBe("https://github.com/acme/app/pull/1");
     const gh = calls.find((x) => x.file === "gh");
     expect(JSON.parse(gh!.input!).draft).toBe(true); // draft only — the operator flips it to ready
     expect(gh?.args.includes("merge")).toBe(false);
+    // GitLab #2442: the branch is the fix commit, and the PR body names it beside the engagement commit.
+    expect(calls.find((x) => x.args[0] === "push")?.args).toEqual(["push", "origin", `${ingest.evidence.worktreeCommit}:refs/heads/harvey/fix/${finding.id}`]);
+    expect(JSON.parse(gh!.input!).body).toContain(`Engagement commit: ${c.commit}\nFix commit: ${ingest.evidence.worktreeCommit}\n`);
   });
 
   it("a WRONG diff (applies clean but leaves the detector firing) is REJECTED, and the transport is never reached", async () => {
@@ -150,7 +162,7 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const { calls, run } = recorder();
     const client = createClient({ targetDir: c.dir, dryRun: false, run });
     const delivered = deliverFix(client, {
-      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"],
+      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"], diff,
     });
     expect(delivered.outcome).toBe("recommend-only");
     expect(calls.some((x) => x.file === "gh")).toBe(false); // no PR command issued at all

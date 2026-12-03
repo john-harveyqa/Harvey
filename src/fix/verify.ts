@@ -92,8 +92,12 @@ export interface RegistryReplayReceipt {
 
 export interface VerificationEvidence {
   findingId: string;
-  worktreeCommit: string; // HEAD after the fix
+  // GitLab #2442: the fix commit, the verified diff committed on the baseline in Harvey's clone (buildFixCommit), which
+  // the live push rebuilds and pushes; the baseline itself when no fix commit was made (fixCommitNotMade says why).
+  worktreeCommit: string;
   baselineCommit: string; // pinned engagement commit
+  fixCommitDate?: string; // the fix commit's author and committer date, git's `<seconds> <offset>`; present exactly when there is one
+  fixCommitNotMade?: string;
   detectorBefore: DetectorRun; // from the original scan (fired: true)
   detectorAfter: DetectorRun; // must be fired: false
   clientChecks: CommandRun[]; // every discovered command, run or explicitly skipped

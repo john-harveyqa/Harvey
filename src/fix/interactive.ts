@@ -238,13 +238,15 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
     allowlist: input.allowlist,
     diffCap: input.diffCap,
     detectorAfter: (worktree) => rerunDetector(input.finding, worktree, undefined, { registry: input.registry }),
-    evidence: async (worktree, detectorAfter) => {
+    evidence: async (worktree, detectorAfter, fixCommit) => {
       linkNodeModules(input.targetDir, worktree);
       return buildVerificationEvidence(
         {
           findingId: input.finding.id,
           baselineCommit: input.baselineCommit,
-          worktreeCommit: input.baselineCommit, // the fixed source lived in a disposable worktree cut here
+          ...("commit" in fixCommit
+            ? { worktreeCommit: fixCommit.commit, fixCommitDate: fixCommit.date }
+            : { worktreeCommit: input.baselineCommit, fixCommitNotMade: fixCommit.notMade }),
           detectorBefore: detectorBefore(input.finding),
           detectorAfter,
           commands,
@@ -270,6 +272,7 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
     findingId: input.finding.id,
     worktreeCommit: input.baselineCommit,
     baselineCommit: input.baselineCommit,
+    fixCommitNotMade: "the diff was not applied and verified in Harvey's clone",
     detectorBefore: detectorBefore(input.finding),
     detectorAfter,
     clientChecks: [],

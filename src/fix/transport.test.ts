@@ -34,9 +34,11 @@ const plan: FixPlan = {
   verifyCommands: [], testPlan: "", tier: "cheap", risks: [],
 };
 
+const DIFF = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n";
+
 function evidence(green: boolean): VerificationEvidence {
   return {
-    findingId: "F-1", worktreeCommit: "w", baselineCommit: "base",
+    findingId: "F-1", worktreeCommit: "w", baselineCommit: "base", fixCommitDate: "0 +0000",
     detectorBefore: { detectorId: "M5 — Unused parameter", fired: true, output: "" },
     detectorAfter: { detectorId: "M5 — Unused parameter", fired: green ? false : true, output: "" },
     clientChecks: [], green, attempts: 1,
@@ -90,6 +92,11 @@ if (file === "git" && args[0] === "version") {
   process.stdout.write("git version 2.54.0\\n");
 } else if (file === "git" && args.includes("core.hooksPath")) {
   process.stdout.write("/dev/null\\n");
+} else if (file === "git" && args.includes("var")) {
+  // GitLab #2442: the push rebuilds the fix commit with the operator's identity, and pushes it only if it is the verified one.
+  process.stdout.write("Operator <operator@example.invalid> 0 +0000\\n");
+} else if (file === "git" && args.includes("commit-tree")) {
+  process.stdout.write("w\\n");
 } else if (file === "git" && args.includes("--absolute-git-dir")) {
   // 408-S1-1: the clone resolves the client checkout's git directory first, and clones only a top level.
   process.stdout.write(${JSON.stringify(targetCommon)} + "\\nfalse\\n");
@@ -131,13 +138,14 @@ describe("default PR process transport", () => {
     const operator = `${canary}OPERATOR`;
     const result = deliverFix(createClient({ targetDir: fixture.targetDir, dryRun: false }), {
       finding: payloadFinding, plan: payloadPlan, evidence: payloadEvidence,
-      operator, baseBranch: "main", summary, tiersUsed: ["cheap"],
+      operator, baseBranch: "main", summary, tiersUsed: ["cheap"], diff: DIFF,
     });
     const calls = fixture.calls();
     for (const call of calls) {
       expect(call.args.join("\n")).not.toContain(canary);
       expect(call.canaryInEnvironment).toBe(false);
-      if (call.file === "git") expect(call.stdin).toBe("");
+      // git's stdin carries only the fix commit's diff and its fixed message (GitLab #2442), never the finding's text.
+      if (call.file === "git") expect([DIFF, "Fix Harvey finding F-1\n", ""]).toContain(call.stdin);
     }
     const ghCalls = calls.filter((call) => call.file === "gh");
     expect(ghCalls).toHaveLength(1);
@@ -267,7 +275,7 @@ describe("deliverFix", () => {
   it("recommend-only for a non-green fix, with the evidence attached and no transport", () => {
     const { calls, run } = recorder();
     const client = createClient({ targetDir: "/x", dryRun: false, run });
-    const r = deliverFix(client, { finding, plan, evidence: evidence(false), operator: "jane", baseBranch: "main", summary: "Drop unused param", tiersUsed: ["cheap"] });
+    const r = deliverFix(client, { finding, plan, evidence: evidence(false), operator: "jane", baseBranch: "main", summary: "Drop unused param", tiersUsed: ["cheap"], diff: DIFF });
     expect(r.outcome).toBe("recommend-only");
     expect(r.evidence?.green).toBe(false);
     expect(calls).toHaveLength(0);
@@ -277,7 +285,7 @@ describe("deliverFix", () => {
     const { run } = recorder();
     const client = createClient({ targetDir: "/x", dryRun: false, run });
     const migPlan = { ...plan, blastRadius: { ...plan.blastRadius, files: ["supabase/migrations/001.sql"] } };
-    const r = deliverFix(client, { finding, plan: migPlan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "x", tiersUsed: ["cheap"] });
+    const r = deliverFix(client, { finding, plan: migPlan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "x", tiersUsed: ["cheap"], diff: DIFF });
     expect(r.outcome).toBe("aborted");
     expect(r.downgradeOrAbortReason).toContain("rollback-unsafe");
   });
@@ -287,25 +295,43 @@ describe("deliverFix", () => {
   it("under dry-run, a green fix names the branch, runs no command in the client checkout and withholds the PR", () => {
     const { calls, run } = recorder();
     const client = createClient({ targetDir: "/x", run }); // dry-run default
-    const r = deliverFix(client, { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "Drop unused param", tiersUsed: ["cheap"] });
+    const r = deliverFix(client, { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "Drop unused param", tiersUsed: ["cheap"], diff: DIFF });
     expect(r.outcome).toBe("recommend-only");
     expect(r.branch).toBe("harvey/fix/F-1");
     expect(r.downgradeOrAbortReason).toContain("withheld");
     expect(calls).toEqual([]);
   });
 
-  // GitLab #2413: one refspec push of the baseline; no `git branch` or `-u`, which wrote into the client's repository.
-  it("live, pushes the baseline to the fix branch with one refspec, writing nothing into the client's repository", () => {
-    const calls: { file: string; args: string[] }[] = [];
+  // GitLab #2413: one refspec push; no `git branch` or `-u`, which wrote into the client's repository. GitLab #2442: of the
+  // fix commit the evidence names, with the recipe it is rebuilt from, never of the baseline.
+  it("live, pushes the fix commit to the fix branch with one refspec, writing nothing into the client's repository", () => {
+    const calls: { file: string; args: string[]; input?: string }[] = [];
     // The self-check reads each repository's common directory: Harvey's own resolves to its checkout, the target's elsewhere.
-    const run: CommandRunner = (file, args, cwd) => {
-      calls.push({ file, args });
+    const run: CommandRunner = (file, args, cwd, input) => {
+      calls.push({ file, args, input });
+      if (file === "gh") return JSON.stringify({ url: prUrl, draft: true });
       return args[0] === "rev-parse" ? (cwd === "/x" ? tmpdir() : cwd) : "";
     };
     const client = createClient({ targetDir: "/x", dryRun: false, run });
-    expect(pushFixBranch(client, "harvey/fix/F-1", "base").pushed).toBe(true);
-    const writes = calls.filter((c) => c.file === "git" && c.args[0] !== "rev-parse").map((c) => c.args);
-    expect(writes).toEqual([["push", "origin", "base:refs/heads/harvey/fix/F-1"]]);
+    const r = deliverFix(client, { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: DIFF });
+    expect(r.branch).toBe("harvey/fix/F-1");
+    const writes = calls.filter((c) => c.file === "git" && c.args[0] !== "rev-parse");
+    expect(writes.map((c) => c.args)).toEqual([["push", "origin", "w:refs/heads/harvey/fix/F-1"]]);
+    expect(JSON.parse(writes[0]!.input!)).toEqual({ baseline: "base", diff: DIFF, message: "Fix Harvey finding F-1\n", date: "0 +0000" });
+  });
+
+  it("withholds the branch and the PR when the evidence names no fix commit, and refuses a live push without one", () => {
+    const { calls, run } = recorder();
+    const client = createClient({ targetDir: "/x", dryRun: false, run });
+    const noCommit: VerificationEvidence = { ...evidence(true), worktreeCommit: "base", fixCommitNotMade: "the operator's git identity is not set" };
+    delete noCommit.fixCommitDate;
+    const r = deliverFix(client, { finding, plan, evidence: noCommit,operator: "jane", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: DIFF });
+    expect(r.outcome).toBe("recommend-only");
+    expect(r.branch).toBeUndefined();
+    expect(r.downgradeOrAbortReason).toBe("no fix commit was made (the operator's git identity is not set), so there is nothing to push — draft PR withheld");
+    expect(calls).toEqual([]);
+    const selfCheck: CommandRunner = (_file, args, cwd) => (args[0] === "rev-parse" ? (cwd === "/x" ? tmpdir() : cwd) : "");
+    expect(() => pushFixBranch(createClient({ targetDir: "/x", dryRun: false, run: selfCheck }), "harvey/fix/F-1")).toThrow(/no fix commit/);
   });
 });
 
@@ -319,7 +345,7 @@ describe("deliverFix when gh is refused", () => {
       if (file === "gh") throw new Error("client-git: the push URL is not on the host gh sends its requests to");
       return args[0] === "rev-parse" ? (cwd === "/x" ? tmpdir() : cwd) : "";
     };
-    const r = deliverFix(createClient({ targetDir: "/x", dryRun: false, run }), { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "s", tiersUsed: ["cheap"] });
+    const r = deliverFix(createClient({ targetDir: "/x", dryRun: false, run }), { finding, plan, evidence: evidence(true), operator: "jane", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: DIFF });
     expect(r.outcome).toBe("recommend-only");
     expect(r.branch).toBe("harvey/fix/F-1");
     expect(r.prUrl).toBeUndefined();

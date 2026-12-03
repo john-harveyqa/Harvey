@@ -25,6 +25,11 @@ export function fixBranch(findingId: string): string {
   return `harvey/fix/${findingId}`;
 }
 
+/** The fix commit's message (GitLab #2442): fixed by the finding, so the live push rebuilds the commit the evidence names. */
+export function fixCommitMessage(findingId: string): string {
+  return `Fix Harvey finding ${findingId}\n`;
+}
+
 export function prTitle(finding: Finding, summary: string): string {
   return `[${finding.id}] ${summary}`;
 }
@@ -58,7 +63,7 @@ export function renderPrBody(result: FixResult, finding: Finding, operator: stri
 
   return `## Fixes finding ${finding.id} — ${finding.title}
 Severity: ${finding.severity} · Category: ${finding.category} · Confidence: ${finding.confidence}
-Engagement commit: ${ev?.baselineCommit ?? "(unpinned)"}
+Engagement commit: ${ev?.baselineCommit ?? "(unpinned)"}${ev?.fixCommitDate !== undefined ? `\nFix commit: ${ev.worktreeCommit}` : ""}
 
 ### What was wrong
 ${finding.evidence.trim()} — ${finding.impact.trim()}
