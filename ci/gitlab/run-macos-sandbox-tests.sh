@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # GitLab #2456: run on a macOS ARM64 host the tests that enforce the client-code sandbox (Seatbelt). Hosted Linux
-# CI skips them (`it.runIf(darwin)`, or a return before the sandboxed arm), so a regression in `seatbeltProfile`
-# went red only on a manual run on a Mac. A vitest run where those tests were skipped exits 0, so this script reads
-# the report and fails unless every test of the named describes passed and the host really starts a sandbox.
+# CI skips them (`it.runIf(seatbelt)`, or a return before the sandboxed arm), so a regression in `seatbeltProfile`
+# went red only on a manual run on a Mac. A vitest run where those tests were skipped exits 0, and a filter that
+# matches no file is dropped without a message, so this script names every file it expects, reads the JSON reports and
+# fails unless each file ran with every test passed and the host really starts a sandbox. Bash 3.2 compatible.
 set -euo pipefail
 
 test "${CI_PIPELINE_SOURCE:-}" = "schedule" -o "${CI_PIPELINE_SOURCE:-}" = "web" -o "${CI_PIPELINE_SOURCE:-}" = "api"
@@ -10,28 +11,79 @@ test "${CI_COMMIT_BRANCH:-}" = "${CI_DEFAULT_BRANCH:-}"
 test "$(/usr/bin/uname -s)" = "Darwin"
 test "$(/usr/bin/uname -m)" = "arm64"
 test -x /usr/bin/sandbox-exec
+test -x /usr/sbin/taskpolicy
 command -v jq >/dev/null
+
+# 430-S1-1: every Node step starts from an allowlisted environment, so no protected or runner-inherited variable
+# (RENOVATE_TOKEN, CI_JOB_TOKEN, the runner's own) reaches a pnpm lifecycle script or a test; 430-R1-3: at background
+# priority, as tools/local-yield.mjs measured is needed for the hosted CI VMs on this host.
+clean() {
+  /usr/sbin/taskpolicy -b /usr/bin/env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-en_US.UTF-8}" "$@"
+}
 
 # The sandbox must start the running Node under the profile; otherwise the guarded tests would return early and pass.
 kind_probe='import { detectKnipSandbox } from "./src/scan/knip-sandbox.ts"
 console.log(detectKnipSandbox().kind)'
-sandbox_kind=$(pnpm exec tsx -e "$kind_probe")
+sandbox_kind=$(clean ./node_modules/.bin/tsx -e "$kind_probe")
 test "$sandbox_kind" = "seatbelt" || { printf 'detectKnipSandbox() is "%s", not seatbelt: the sandboxed arms would not run\n' "$sandbox_kind" >&2; exit 1; }
+
+# 430-R1-1: the files are derived from the source, not listed by hand. A test file is a sandbox test when it names a
+# sandbox gate or imports a sandbox module; each one found is run, unless it is on the reviewed exclusion list below with its reason, so
+# a new seatbelt test file (for example src/sandbox-denials.test.ts) is picked up with no edit here.
+discover='from "[^"]*(client-sandbox|knip-sandbox)[^"]*"|clientSandbox\(|detectKnipSandbox\(|detectClientSandbox\(|SEATBELT|seatbeltProfile'
+# Reviewed exclusion (a file naming a gate that needs no Mac); it does not match today and is listed so a later import of
+# a gate there is a decision made here:
+#   src/client-child-env.test.ts  a static check that each child start is wrapped; it runs on Linux.
+excluded="src/client-child-env.test.ts"
+# Sandbox tests that name no gate: they check a sandboxed child's behaviour and only differ where one exists.
+#   src/pentest/next-auth-session.integration.test.ts  the sandboxed mint's read rule for linked packages (410-S1-1).
+named="src/pentest/next-auth-session.integration.test.ts"
+# quality-scan.test.ts holds the sandboxed arms among tests that need no sandbox, so it runs filtered by describe.
+quality_scan="src/cli/quality-scan.test.ts"
+describes=('(#2324)' '(#2349)' '(#2383)' '(!373 round 3)' '(!396 round 1)')
+pattern='\(#2324\)|\(#2349\)|\(#2383\)|\(!373 round 3\)|\(!396 round 1\)'
+
+for path in $excluded $named $quality_scan; do
+  test -f "$path" || { printf 'the reviewed file %s does not exist: update %s\n' "$path" "$0" >&2; exit 1; }
+done
+heavy=$(jq -r '.workloads[].testFile' src/heavy-test-workloads.json)
+test -n "$heavy"
+light_files=()
+heavy_files=()
+sandbox_candidates() {
+  grep -rlE "$discover" src --include='*.test.ts' || true
+  printf '%s\n' $named
+}
+candidates=$(sandbox_candidates | sort -u)
+for path in $candidates; do
+  case " $excluded $quality_scan " in *" $path "*) continue ;; esac
+  if printf '%s\n' "$heavy" | grep -qxF "$path"; then heavy_files+=("$path"); else light_files+=("$path"); fi
+done
+test "${#light_files[@]}" -gt 0
+printf 'sandbox test files: %s light, %s heavy, plus %s filtered\n' "${#light_files[@]}" "${#heavy_files[@]}" "$quality_scan"
 
 out="${CI_PROJECT_DIR:-$PWD}/.macos-sandbox-tests"
 rm -rf "$out"
 mkdir -p "$out"
 
-# The describes of quality-scan.test.ts that hold sandboxed arms; each is also required below to have run.
-describes=('(#2324)' '(#2349)' '(#2383)' '(!373 round 3)' '(!396 round 1)')
-pattern='\(#2324\)|\(#2349\)|\(#2383\)|\(!373 round 3\)|\(!396 round 1\)'
+clean pnpm exec vitest run "${light_files[@]}" --reporter=verbose --reporter=json --outputFile.json="$out/light.json"
+if [ "${#heavy_files[@]}" -gt 0 ]; then
+  clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "${heavy_files[@]}" --reporter=verbose --reporter=json --outputFile.json="$out/heavy.json"
+fi
+clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan" -t "$pattern" --reporter=verbose --reporter=json --outputFile.json="$out/quality-scan.json"
 
-pnpm exec vitest run src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts --reporter=verbose --reporter=json --outputFile.json="$out/light.json"
-HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run src/cli/quality-scan.test.ts -t "$pattern" --reporter=verbose --reporter=json --outputFile.json="$out/quality-scan.json"
-
-# Light files: every test runs on a Mac, so any skipped, todo or failed test is a reason to fail.
-jq -e '(.numFailedTests == 0) and (.numPendingTests == 0) and (.numTodoTests == 0) and (.numPassedTests > 0)' "$out/light.json" >/dev/null \
-  || { printf 'client-sandbox / knip-sandbox tests: a test failed or was skipped\n' >&2; exit 1; }
+# 430-R1-2: per file, a report entry whose name ends with the path, with a passing test and nothing else.
+check_file() {
+  jq -e --arg p "$2" '[.testResults[] | select(.name | endswith("/" + $p))] as $f
+    | ($f | length) == 1
+    and ([$f[0].assertionResults[] | select(.status == "passed")] | length) > 0
+    and ([$f[0].assertionResults[] | select(.status != "passed")] | length) == 0' "$1" >/dev/null \
+    || { printf 'no clean run of %s in %s: it was dropped, skipped, todo or failed\n' "$2" "$1" >&2; exit 1; }
+}
+for path in "${light_files[@]}"; do check_file "$out/light.json" "$path"; done
+if [ "${#heavy_files[@]}" -gt 0 ]; then
+  for path in "${heavy_files[@]}"; do check_file "$out/heavy.json" "$path"; done
+fi
 
 # quality-scan: tests outside the named describes are filtered out (reported skipped); inside them nothing may be skipped.
 jq -e '.numFailedTests == 0' "$out/quality-scan.json" >/dev/null || { printf 'quality-scan sandbox tests failed\n' >&2; exit 1; }
@@ -45,4 +97,4 @@ done
 jq -e '[.testResults[].assertionResults[] | select(.title | startswith("gives a configuration that lists processes")) | select(.status == "passed")] | length == 1' "$out/quality-scan.json" >/dev/null \
   || { printf 'the process-listing test (#2383) did not pass\n' >&2; exit 1; }
 
-printf 'macOS sandbox tests passed: sandbox kind %s, light files %s tests, quality-scan describes all ran\n' "$sandbox_kind" "$(jq .numPassedTests "$out/light.json")"
+printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, quality-scan describes all ran\n' "$sandbox_kind" "${#light_files[@]}" "${#heavy_files[@]}"

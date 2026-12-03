@@ -99,7 +99,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /78 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /88 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
   // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
@@ -255,7 +255,10 @@ mutation("macos-sandbox schedule kind dropped from the workflow (#2456)", (c) =>
 mutation("macos sandbox tests run from any schedule kind (#2456)", (c) => { c["macos:sandbox-tests"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /macos:sandbox-tests/);
 mutation("macos sandbox tests run on merge requests (#2456)", (c) => { c["macos:sandbox-tests"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /macos:sandbox-tests/);
 mutation("macos sandbox tests allowed to fail (#2456)", (c) => { c["macos:sandbox-tests"].allow_failure = true; }, /macos:sandbox-tests/);
-mutation("macos sandbox tests stop running the checker (#2456)", (c) => { c["macos:sandbox-tests"].script = ["pnpm install --frozen-lockfile --prefer-offline", "true"]; }, /macos:sandbox-tests/);
+mutation("macos sandbox tests stop running the checker (#2456)", (c) => { c["macos:sandbox-tests"].script = [c["macos:sandbox-tests"].script[0], "true"]; }, /macos:sandbox-tests/);
+mutation("macos sandbox install loses its process-local credential helper (430-S1-2)", (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace(/ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\S+ GIT_CONFIG_VALUE_0='[^']*'/, ""); }, /macos:sandbox-tests/);
+mutation("macos sandbox install writes the global git configuration (430-S1-2)", (c) => { c["macos:sandbox-tests"].script.unshift("git config --global url.x.insteadOf y"); }, /macos:sandbox-tests/);
+mutation("macos sandbox install runs from the inherited environment (430-S1-1)", (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace("env -i ", "env "); }, /macos:sandbox-tests/);
 mutation("light:verify stops running on the light schedule (#1613)", (c) => { c["light:verify"].rules.shift(); }, /light:verify first-match/);
 mutation("light:verify runs from any schedule kind (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /light:verify first-match/);
 mutation("light schedule leaves the default branch (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; }, /light:verify first-match/);

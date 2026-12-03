@@ -7,6 +7,24 @@ import { parseDocument } from "yaml";
 import { pathFilteredJobs, validateEffectivePipeline } from "./pipeline-semantics.mjs";
 
 const frozenCommit = "c432bb45a230b668d9ab0238eea61daead6704eb";
+// GitLab #2456, 430-S1-1 and 430-S1-2: the macOS job's install runs from an allowlisted environment, with the git
+// configuration of the runner's account switched off and a process-local credential helper that reads CI_JOB_TOKEN from
+// its environment, so the token reaches no argument list, file or log and no `git config --global` is ever run.
+const macosInstallLine = `env -i PATH="$PATH" HOME="$HOME" TMPDIR="\${TMPDIR:-/tmp}" LANG="\${LANG:-en_US.UTF-8}" CI_JOB_TOKEN="$CI_JOB_TOKEN" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.https://gitlab.com.helper GIT_CONFIG_VALUE_0='!f() { test "$1" = get && printf "username=gitlab-ci-token\\npassword=%s\\n" "$CI_JOB_TOKEN"; }; f' /usr/sbin/taskpolicy -b pnpm install --frozen-lockfile --prefer-offline`;
+// The script half: every pnpm call goes through clean() (allowlisted environment at background priority), the file list
+// is discovered from the source, each file is checked on its own, and git's configuration is never written.
+const cleanDefinition = 'clean() {\n  /usr/sbin/taskpolicy -b /usr/bin/env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-en_US.UTF-8}" "$@"\n}';
+function checkMacosSandboxScript(text) {
+  const code = text.split("\n").filter((line) => !/^\s*#/.test(line));
+  const body = code.join("\n");
+  if (!body.includes(cleanDefinition)) fail("macos sandbox script: clean() must run its command at background priority from an allowlisted environment");
+  for (const line of code) {
+    if (/\b(pnpm|tsx)\b/.test(line) && !/(^|[\s(])clean (HARVEY_HEAVY_CLI_TESTS=1 )?(pnpm |\.\/node_modules\/\.bin\/tsx )/.test(line)) fail(`macos sandbox script: a pnpm or tsx call outside clean(): ${line.trim()}`);
+  }
+  if (/git\s+config/.test(body)) fail("macos sandbox script writes git configuration");
+  if (!body.includes("grep -rlE \"$discover\" src --include='*.test.ts'")) fail("macos sandbox script no longer discovers its files from the source");
+  if (!body.includes('endswith("/" + $p)') || !body.includes("check_file()")) fail("macos sandbox script no longer checks each file on its own");
+}
 const exactScripts = new Map([
   // GitLab #1042: a job with two or more independent gates sources ci/gitlab/independent-gates.sh,
   // runs each through `gate <id>` so a failing one does not end the body, and closes with a
@@ -162,7 +180,7 @@ const exactScripts = new Map([
   ["ci:ready", ['echo "ci:ready played; light:verify, light:delivery and light:site-build now run on $CI_COMMIT_SHA (GitLab #2375)"']],
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
   // GitLab #2456: the macOS client-code sandbox tests, which hosted Linux skips.
-  ["macos:sandbox-tests", ["pnpm install --frozen-lockfile --prefer-offline", "ci/gitlab/run-macos-sandbox-tests.sh"]],
+  ["macos:sandbox-tests", [macosInstallLine, "ci/gitlab/run-macos-sandbox-tests.sh"]],
   ["deploy:production", ["ci/gitlab/deploy-production.sh"]],
 ]);
 // Node-image jobs keep package setup privileged but execute their entire body
@@ -528,7 +546,11 @@ expectRejected("light schedule kind dropped from the workflow", config, map, sou
 expectRejected("macos-sandbox schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(5, 1); });
 expectRejected("macos sandbox tests run from any schedule kind", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("macos sandbox tests run on merge requests", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
-expectRejected("macos sandbox tests stop running the checker", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script = ["pnpm install --frozen-lockfile --prefer-offline", "true"]; });
+expectRejected("macos sandbox tests stop running the checker", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script = [macosInstallLine, "true"]; });
+expectRejected("macos sandbox install loses its process-local credential helper", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace(/ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\S+ GIT_CONFIG_VALUE_0='[^']*'/, ""); });
+expectRejected("macos sandbox install writes the global git configuration", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script.unshift("git config --global url.x.insteadOf y"); });
+expectRejected("macos sandbox install runs from the inherited environment", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace("env -i ", "env "); });
+expectRejected("macos sandbox install shares its git configuration with the test phase", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script.unshift("export GIT_CONFIG_GLOBAL=/dev/null"); });
 expectRejected("light:verify stops running on the light schedule", config, map, sourceWorkflows, (c) => { c["light:verify"].rules.shift(); });
 expectRejected("light:verify runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("light schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; });
@@ -566,6 +588,24 @@ expectRejected("light:verify loses its resource group", config, map, sourceWorkf
 // the verdict that claims them; stripping the wrappers restores the first-failure masking shape.
 for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity", "schedule:coverage-light"]) {
   expectRejected(`${job} stops at its first failing gate`, config, map, sourceWorkflows, (c) => { c[job].script = [c[job].script[0].replace(/^gate [a-z0-9-]+ /gm, "").replace(/^gates_verdict .*\n/m, "").replace(/^source ci\/gitlab\/independent-gates\.sh\n/m, "")]; });
+}
+// GitLab #2456: the script is checked as text, in the green direction and with each guarantee removed.
+const macosScript = readFileSync("ci/gitlab/run-macos-sandbox-tests.sh", "utf8");
+checkMacosSandboxScript(macosScript);
+const scriptMutations = [
+  ["a node call without the allowlisted environment", (t) => t.replace('sandbox_kind=$(clean ./node_modules', 'sandbox_kind=$(./node_modules')],
+  ["background priority dropped", (t) => t.replace("/usr/sbin/taskpolicy -b /usr/bin/env -i", "/usr/bin/env -i")],
+  ["environment no longer an allowlist", (t) => t.replace("/usr/bin/env -i PATH", "/usr/bin/env PATH")],
+  ["global git configuration written", (t) => `${t}\ngit config --global url.x.insteadOf y\n`],
+  ["files no longer discovered", (t) => t.replace('grep -rlE "$discover" src', 'grep -rlE "$discover" nowhere')],
+  ["per-file check removed", (t) => t.replace("check_file()", "other_check()")],
+];
+for (const [label, mutate] of scriptMutations) {
+  configurationControls += 1;
+  const mutated = mutate(macosScript);
+  if (mutated === macosScript) fail(`validator negative control did not change the script: ${label}`);
+  try { checkMacosSandboxScript(mutated); } catch { continue; }
+  fail(`validator negative control did not fire: macos sandbox script, ${label}`);
 }
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
