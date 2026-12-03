@@ -206,6 +206,22 @@ describe("a Next.js dynamic segment in the replayed file's path", () => {
   });
 });
 
+// GitLab #2466 (425-R1-1): the re-run is rooted at a copy and its paths are written back under the client's root. A root
+// folder named with a replacement pattern (`$&`, `$$`, `$'`) is that root as written, not a pattern.
+describe("a client checkout folder named with a replacement pattern, replayed by runSemgrepOnFile", () => {
+  const SEMGREP = spawnSync("semgrep", ["--version"], { stdio: "ignore" }).status === 0;
+  it.skipIf(!SEMGREP).each(["acme$&co", "acme$$co", "acme$'co"])("writes %s back as itself", async (folder) => {
+    const root = join(scratch(), folder);
+    const file = join(root, "app", "route.ts");
+    mkdirSync(join(root, "app"), { recursive: true });
+    writeFileSync(file, ROUTE_TEXT);
+    const { result, failure } = await runSemgrepOnFile(file, root);
+    expect(failure).toBeUndefined();
+    expect(result.paths?.scanned).toEqual([file]);
+    expect((result.results ?? []).map((hit) => hit.path)).toEqual([file]);
+  });
+});
+
 describe("Semgrep's exec helpers refuse a path inside a client checkout (GitLab #2422)", () => {
   it("refuses the checkout, a directory and a file inside it, before starting Semgrep", async () => {
     const client = plantClient();

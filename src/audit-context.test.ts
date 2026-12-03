@@ -9,7 +9,7 @@ import { diffAgainstBaseline } from "./audit-diff.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { validateFindings, type AuditContext, type ReportMeta } from "./findings.js";
 import { createProducerExecutionReceipt } from "./producer-execution-receipt.js";
-import { hideHeldKeepingNames } from "./audit-runners.js";
+import { redactHeldKeepingNames } from "./audit-runners.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 
 const roots: string[] = [];
@@ -201,9 +201,11 @@ describe("fresh audit execution context", () => {
       const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, context));
       return html.match(/<section class="audit-context".*?<\/section>/s)?.[0] ?? "";
     };
+    const esc = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     const limitationRows = (html: string): string[] => html.match(/<div class="context-limit">.*?<\/div>/gs) ?? [];
-    function project() {
-      const options = fixture();
+    function project(folder = "target") {
+      const base = fixture();
+      const options = { ...base, target: join(base.root, folder) };
       mkdirSync(join(options.target, "src", "lib"), { recursive: true });
       writeFileSync(join(options.target, "src", "lib", "postgres.ts"), "export const postgresClient = 1;\n");
       writeFileSync(join(options.target, "src", "lib", "other.ts"), "export const unrelated = 1;\n");
@@ -241,7 +243,7 @@ describe("fresh audit execution context", () => {
     it.each([false, true])("gives back a reason the runner wrote under the `<target>` marker and never prints the root (reversed: %s)", (reversed) => {
       const options = project();
       const root = realpathSync(options.target);
-      const asRunnerWrites = (text: string) => relativizeRunPaths(hideHeldKeepingNames(text, root), root);
+      const asRunnerWrites = (text: string) => relativizeRunPaths(redactHeldKeepingNames(text, root), root);
       const reasons: [string, string][] = [
         ["M3", asRunnerWrites(`Surviving mutant in ${root}/src/lib/postgres.ts:12 (postgresClient)`)],
         ["M5", asRunnerWrites(`Surviving mutant in ${root}/src/lib/postgresql-x.ts:3`)],
@@ -263,6 +265,31 @@ describe("fresh audit execution context", () => {
       expect(html).toContain("<b>Reason:</b> Surviving mutant in &lt;target&gt;/src/lib/postgres.ts:12 ([REDACTED]Client)");
       // The section heading names `target.id`, the root itself: a separate matter, so only what follows it is checked.
       expect(html.replace(context.target.id, "")).not.toContain(root);
+    });
+
+    // A checkout folder named with a replacement pattern (`$$`, `$&`, `` $` ``, `$'`) must be written back as itself when the
+    // marker is put back for the rule; read as a pattern it spliced other text in and the root was no longer found. The
+    // runner's own text is the reference: a quote or backtick in the root splits the name there, so it hides the file name.
+    it.each(["acme$$co", "acme$'co", "acme$&co", "acme$`co"])("keeps `<target>` and never prints the root of a checkout folder named %s", (folder) => {
+      const options = project(folder);
+      const root = realpathSync(options.target);
+      const runner = relativizeRunPaths(redactHeldKeepingNames(`Surviving mutant in ${root}/src/lib/postgres.ts:12 (postgresClient)`, root), root);
+      expect(runner).toMatch(/^Surviving mutant in <target>\/src\/lib\/(?:postgres|\[REDACTED\])\.ts:12 \(\[REDACTED\]Client\)$/);
+      const capture = beginFreshAuditContext(options);
+      capture.observeModule("M8", notAssessed(runner));
+      const context = capture.finish([]);
+      expect(context.provenance!.moduleObservations[0]!.reason).toBe(runner);
+      expect(context.limitations).toContain(`M8 (.): ${runner}`);
+      const html = render(context);
+      const shown = [...limitationRows(html), ...(html.match(/<b>Reason:<\/b>[^<]*/g) ?? [])];
+      const mutant = shown.filter((text) => text.includes("Surviving mutant"));
+      expect(mutant.length).toBe(2);
+      for (const text of mutant) expect(text).toContain(esc(runner));
+      for (const text of shown) {
+        expect(text).not.toContain(options.root);
+        expect(text).not.toContain(root);
+        expect(text).not.toContain("acme");
+      }
     });
 
     it("does not print the target root when a held word is part of it", () => {

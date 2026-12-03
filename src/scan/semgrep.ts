@@ -1441,7 +1441,7 @@ function materializeLocalInjectionRemainderView(root: string, manifest: SemgrepR
 }
 
 function replaceRoot<T>(value: T, from: string, to: string): T {
-  if (typeof value === "string") return value.replaceAll(from, to) as T;
+  if (typeof value === "string") return value.replaceAll(from, () => to) as T;
   if (Array.isArray(value)) return value.map((item) => replaceRoot(item, from, to)) as T;
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, replaceRoot(item, from, to)])) as T;
   return value;

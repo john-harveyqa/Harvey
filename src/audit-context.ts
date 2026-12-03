@@ -7,7 +7,7 @@ import type { ProbeReport } from "./audit-runner.js";
 import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
-import { hideHeldKeepingNames } from "./audit-runners.js";
+import { redactHeldKeepingNames } from "./audit-runners.js";
 import { environmentCredentialValues, heldCredentials, redactSecrets } from "./secret-redact.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
 import { relativizeRunPaths } from "./terminal-text.js";
@@ -113,9 +113,9 @@ export function beginFreshAuditContext(options: {
   // whose root did not come out whole (a root part a held value or a pattern hid) is not trusted: the plain redactor
   // reads the original, as before.
   const keepingNames = (value: string): string => {
-    if (!value.includes("<target>")) return hideHeldKeepingNames(value, target);
-    const expanded = value.replaceAll("<target>", target);
-    const hidden = hideHeldKeepingNames(expanded, target);
+    if (!value.includes("<target>")) return redactHeldKeepingNames(value, target);
+    const expanded = value.replaceAll("<target>", () => target);
+    const hidden = redactHeldKeepingNames(expanded, target);
     if (hidden.split(target).length !== expanded.split(target).length) return safe(value);
     const marked = relativizeRunPaths(hidden, target);
     return marked.includes(target) ? safe(value) : marked;

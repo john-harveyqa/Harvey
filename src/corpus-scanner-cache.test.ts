@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -310,6 +310,23 @@ describe("content-addressed corpus scanner artifacts (#1871)", () => {
     const fresh = execute(["portable"], "mutation-detect-only");
     fresh.findings[0]!.evidence = `scanner config failed under ${rootB}/packages/app`;
     expect((await executeCorpusScanner({ ...cacheB, mode: "verify" }, () => fresh)).cache).toBe("recomputed");
+  });
+
+  // A checkout folder named with a replacement pattern is the root a hit is written back to, as itself.
+  it.each(["b$$x", "b$&x", "b$'x", "b$`x"])("materializes a current checkout named %s as written", async (folder) => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-corpus-scanner-dollar-"));
+    const rootA = mkdtempSync(join(tmpdir(), "harvey-corpus-target-a-"));
+    const parentB = mkdtempSync(join(tmpdir(), "harvey-corpus-target-b-"));
+    const rootB = join(parentB, folder);
+    mkdirSync(rootB);
+    dirs.push(dir, rootA, parentB);
+    const cacheA = options("mutation-detect-only", { dir, pathRoot: rootA });
+    const first = execute(["portable"], "mutation-detect-only");
+    first.findings[0]!.evidence = `scanner config failed under ${rootA}/packages/app`;
+    await executeCorpusScanner(cacheA, () => first);
+    const warm = await executeCorpusScanner({ ...cacheA, pathRoot: rootB }, () => execute(["must-not-run"], "mutation-detect-only"));
+    expect(warm.cache).toBe("hit");
+    expect(warm.findings[0]!.evidence).toBe(`scanner config failed under ${rootB}/packages/app`);
   });
 
   it("invalidates only the scanner whose implementation closure changed", async () => {
