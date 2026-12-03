@@ -1734,6 +1734,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     const SQL_A = "      select /* idx_a */ id from t", SQL_B = "      select /* idx_b */ id from t";
     const WEAK = { mode: "weak" };
     const NOTE_PARTED = "stop matching as the duplication engine compared them";
+    const NOTE_UNSURE = "only in part, together with text outside it, or against one with other text";
+    // 437-S1-1: 14 identical lines, the line that differs, then 6 identical lines (the security confirm pass's shape).
+    const cutOpen = (line: string): string => `${lines(14, (i) => `f(a${i});`)}\n${line}\n${lines(6, (i) => `g(b${i});`)}`;
     // GitLab #2477: five blocks of statements. jscpd reads the files last name first (MEASURED), so with C.java holding X Y Q
     // and B.java P Y Z it meets A.java's X Y Z last, matches X and Y to C.java and carries the clone on through B.java's Z:
     // the report names A.java and C.java, and A.java's text runs on past what C.java holds.
@@ -1783,7 +1786,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     // "parted": the copies part on jscpd's tokens, no file read holds the rest, and the rest is hidden under a sentence that
     // names no credential.
     // "prints": no statement names a credential, so nothing is hidden.
-    type Outcome = "name" | "kept" | "unpaired" | "parted" | "prints";
+    // "unsure": a matched token of jscpd's touches the value without a sure partner (437-S1-1), and it is hidden under the
+    // sentence that says so, which names no credential.
+    type Outcome = "name" | "kept" | "unpaired" | "parted" | "prints" | "unsure";
     const CASES: Array<[string, Outcome, string, string[], Record<string, unknown>?]> = [
       ["#2457 M1: a text block indented differently, the name in the other copy", "name", "java", [held(WIDE, "value"), held(NARROW, "password")]],
       ["#2457 M1c: the same indentation", "kept", "java", [held(WIDE, "value"), held(WIDE, "password")]],
@@ -1836,6 +1841,10 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       ["IP3 (#2474): X1n with a pattern that matches the ignored line", "name", "java", X1N_TEXTS, { ignorePattern: ["trace\\(\\d\\),"] }],
       ["IP4 (#2474): X2 in weak mode with a pattern that matches inside the text block", "kept", "java", X2_TEXTS, { mode: "weak", ignorePattern: ["idx_[ab]"] }],
       ["IP5 (#2474): three patterns, one matching nothing", "name", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["zz_none", "trace\\(\\d\\) \\+", "aa\\(1\\)"] }],
+      // 437-S1-1: in weak mode a pattern that cuts a string open leaves the rest of the line out as a comment, so
+      // `t("x//<value>")` and `t("x//")` matched on the one token `t("x`, and the value printed at 4bbaa2221.
+      ["S1-1 D4 (437-S1-1): weak mode, a pattern cutting a string open, the value returned by getSigningKey() in the other copy", "unsure", "ts", [cutOpen(`const cdn = t("x//${LATER}");`), cutOpen(`const cdn = t("x//"); export function getSigningKey() { return "${LATER}"; }`)], { mode: "weak", ignorePattern: ['t\\("x'] }],
+      ["S1-1 D1 (437-S1-1): weak mode, a pattern opening a string, the value under const password in the other copy", "unsure", "ts", [cutOpen(`const s = "x//${LATER}";`), cutOpen(`const s = "x//"; const password = "${LATER}";`)], { mode: "weak", ignorePattern: ['"x'] }],
       // Hidden as "unpaired" while a client ignorePattern left the quote without jscpd's tokens. GitLab #2474: the walk now
       // reads `trace(1) +` as the one token jscpd compared, and the value is hidden for the name its twin's statement holds.
       ["IP1 (#2464): a client ignorePattern, one more line before the value in the credential-named copy", "name", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["trace\\(\\d\\) \\+"] }],
@@ -1856,6 +1865,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       if (outcome !== "kept") expect(whole.some((evidence) => !evidence.startsWith(NOT_QUOTED) && evidence.includes("[REDACTED]"))).toBe(true);
       expect(all.some((evidence) => evidence.includes(NOTE_UNPAIRED))).toBe(outcome === "unpaired");
       expect(all.some((evidence) => evidence.includes(NOTE_PARTED))).toBe(outcome === "parted");
+      if (outcome === "unsure") expect(all.some((evidence) => evidence.includes(NOTE_UNSURE))).toBe(true);
     });
 
     // GitLab #2474, the control for the ignorePattern rows: no statement names a credential, so under the pattern the value

@@ -1,5 +1,5 @@
-#!/usr/bin/env node
-// GitLab #2474: jscpd with a client `ignorePattern` applied to every file it reads, whatever their order.
+// GitLab #2474: jscpd with a client `ignorePattern` applied to every file it reads, whatever their order. runJscpd
+// (src/scan/duplication.ts) starts it as a script of Harvey's own Node (437-R1-1).
 //
 // @jscpd/tokenizer 4.2.6 adds the patterns to a language's grammar only AFTER it has tokenized a file of that language
 // (createTokenMapBasedOnCode, dist/index.js:11934-11935), so the first file of each language in a run is read without

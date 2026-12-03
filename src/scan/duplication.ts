@@ -25,7 +25,8 @@ import { COMPARED_TOKENS_FILE } from "./jscpd-primed.mjs";
 // its bin script as an importable subpath).
 const JSCPD_BIN = join(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), "node_modules", ".bin", "jscpd");
 // GitLab #2474: what runJscpd starts. jscpd's own command line, with a client ignorePattern in every grammar before the
-// first file is read (src/scan/jscpd-primed.mjs).
+// first file is read (src/scan/jscpd-primed.mjs). 437-R1-1: started as a script of this process's own Node, so the
+// test-dependency tracer reads it as a Node child and records no untraced reader for it.
 const JSCPD_PRIMED = join(dirname(fileURLToPath(import.meta.url)), "jscpd-primed.mjs");
 
 interface JscpdRunOptions {
@@ -590,7 +591,8 @@ function ruleThroughConfig(configDir: string, targetDir: string, glob: string): 
 export type JscpdRun = JscpdReport & { settingsNotApplied: readonly string[] };
 
 export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
-  const bin = opts.jscpdBin ?? JSCPD_PRIMED;
+  // A caller's own program (tests pass a script) is started as it is.
+  const [bin, lead]: [string, string[]] = opts.jscpdBin !== undefined ? [opts.jscpdBin, []] : [process.execPath, [JSCPD_PRIMED]];
   // Keep the config coordinate and child cwd in the same canonical namespace. macOS exposes
   // tmpdir as /var/... while a child reports /private/var/...; mixing those aliases makes jscpd's
   // config-relative resolver treat a target-contained ignore as external and absolutize it.
@@ -660,7 +662,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     //     scanned tree, never an ancestor directory of wherever that tree happens to be checked out.
     execFileSync(
       bin,
-      [".", "--config", configPath, "--reporters", "json", "--output", outDir, "--threshold", "100", "--silent", "--noTips"],
+      [...lead, ".", "--config", configPath, "--reporters", "json", "--output", outDir, "--threshold", "100", "--silent", "--noTips"],
       { cwd: scanDir, stdio: ["ignore", "ignore", "pipe"], timeout: opts.timeoutMs, killSignal: "SIGKILL" },
     );
     const reportPath = join(outDir, "jscpd-report.json");
