@@ -5,9 +5,10 @@
 // and reads the client's tree and its installed packages from here.
 import { randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join, relative, isAbsolute, sep } from "node:path";
+import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { ClientSandboxRefusal, realOrSelf } from "./client-sandbox.js";
 import { readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
@@ -186,6 +187,53 @@ export function replaceChildFile(root: string, path: string, data: string | Buff
     rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+/**
+ * 431-R2-1: what Stryker itself reads from the folder it runs in, so the copy Harvey stages for it holds what a run in
+ * place would have had, declared build output (dist/, a TypeScript outDir) included. Mirrors @stryker-mutator/core 9.6.1
+ * (read 2026-12-03): dist/src/fs/project-reader.js leaves out ALWAYS_IGNORE, then the config's tempDirName,
+ * incrementalFile, htmlReporter.fileName and jsonReporter.fileName, then its ignorePatterns, matched entry by entry with
+ * its own minimatch (dot, flipNegate, nocase; a folder also matches its trailing-slash forms and, for a `!` rule, a
+ * partial match), a left-out folder not entered; dist/src/config/options-validator.js turns a deprecated `files` list into
+ * `["**", "!<file>", ...]` ahead of ignorePatterns. The defaults are the installed schema's. The matcher is the one that
+ * Stryker core resolves, so a pattern means here what it means to Stryker. `config` is the configuration Stryker would
+ * read in place (before Harvey redirects its outputs).
+ */
+const STRYKER_ALWAYS_IGNORE = ["node_modules", ".git", "*.tsbuildinfo", "/stryker.log", ".next", ".nuxt", ".svelte-kit"];
+
+interface StrykerRule { negate: boolean; match(path: string, partial?: boolean): boolean }
+
+export function strykerProjectInclude(root: string, config: Record<string, unknown> | undefined): (relativePath: string) => boolean {
+  const core = createRequire(import.meta.url).resolve("@stryker-mutator/core/package.json");
+  const { Minimatch } = createRequire(core)("minimatch") as { Minimatch: new (pattern: string, options: Record<string, boolean>) => StrykerRule };
+  const text = (value: unknown, fallback: string): string => (typeof value === "string" ? value : fallback);
+  const reporter = (key: string, fallback: string): string => text((config?.[key] as { fileName?: unknown } | undefined)?.fileName, fallback);
+  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
+  const files = Array.isArray(config?.files) ? ["**", ...strings(config.files).map((file) => (file.startsWith("!") ? file.slice(1) : `!${file}`))] : [];
+  const patterns = [
+    ...STRYKER_ALWAYS_IGNORE,
+    text(config?.tempDirName, ".stryker-tmp"),
+    text(config?.incrementalFile, "reports/stryker-incremental.json"),
+    reporter("htmlReporter", "reports/mutation/mutation.html"),
+    reporter("jsonReporter", "reports/mutation/mutation.json"),
+    ...files,
+    ...strings(config?.ignorePatterns),
+  ];
+  const rules = patterns.map((pattern) => new Minimatch(pattern, { dot: true, flipNegate: true, nocase: true }));
+  const matchesFile = (name: string, path: string, rule: StrykerRule): boolean => rule.match(name) || rule.match(path) || rule.match(`/${path}`);
+  const matchesFolder = (name: string, path: string, rule: StrykerRule): boolean =>
+    matchesFile(name, path, rule) || rule.match(`/${path}/`) || rule.match(`${path}/`) || (rule.negate && (rule.match(`/${path}`, true) || rule.match(path, true)));
+  return (relativePath) => {
+    if (relativePath === "") return true;
+    const folder = kindOf(join(root, relativePath)) === "folder";
+    const name = basename(relativePath);
+    let included = true;
+    for (const rule of rules) {
+      if (rule.negate !== included && (folder ? matchesFolder(name, relativePath, rule) : matchesFile(name, relativePath, rule))) included = rule.negate;
+    }
+    return included;
+  };
 }
 
 /**

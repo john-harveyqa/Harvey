@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -145,5 +145,51 @@ describe("installed Vitest/Stryker completed-test validity (#2089)", () => {
     // Negative control: if the old raw `Survived` classification were restored to scoring, this
     // exact count would be 2 and the integration assertion above would fail.
     expect(report.files["src/subject.ts"]!.mutants.filter((mutant) => mutant.status === "Survived")).toHaveLength(2);
+  });
+
+  // 431-R2-1: Stryker runs from a copy Harvey stages, which must hold what Stryker reads in place: a declared build output
+  // the source inventory leaves out of the scan's population (Vite's dist/, a package's TypeScript outDir) is still a file
+  // a suite can need. Each row's test reaches one; with the inventory's filter the copy lacks it and the dry run fails.
+  const BUILT_ROWS: Array<{ name: string; plant: (dir: string) => void; test: string }> = [
+    {
+      name: "a test that runs a built file under dist/",
+      plant: (dir) => {
+        const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { devDependencies: Record<string, string> };
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ ...manifest, devDependencies: { ...manifest.devDependencies, vite: "7.3.7" } }, null, 2));
+        mkdirSync(join(dir, "dist"));
+        writeFileSync(join(dir, "dist", "cli.js"), "export const answer = () => 42;\n");
+      },
+      test: 'import { expect, it } from "vitest";\nimport { answer } from "../dist/cli.js";\nit("runs the built cli", () => { expect(answer()).toBe(42); });\n',
+    },
+    {
+      name: "a test that imports a workspace package through its outDir",
+      plant: (dir) => {
+        const lib = join(dir, "packages", "lib");
+        mkdirSync(join(lib, "src"), { recursive: true });
+        mkdirSync(join(lib, "build"));
+        writeFileSync(join(lib, "package.json"), JSON.stringify({ name: "lib", type: "module", main: "build/index.js" }));
+        writeFileSync(join(lib, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "build" }, include: ["src"] }));
+        writeFileSync(join(lib, "src", "index.ts"), "export const libValue = 7;\n");
+        writeFileSync(join(lib, "build", "index.js"), "export const libValue = 7;\n");
+        symlinkSync(lib, join(dir, "node_modules", "lib"), "dir");
+      },
+      test: 'import { expect, it } from "vitest";\nimport { libValue } from "lib";\nit("imports the built workspace package", () => { expect(libValue).toBe(7); });\n',
+    },
+  ];
+
+  it.each(BUILT_ROWS)("runs Stryker from a copy that holds $name (431-R2-1)", ({ plant, test }) => {
+    const dir = copyFixture();
+    plant(dir);
+    writeFileSync(join(dir, "src", "built.test.ts"), test);
+    const artifactPath = join(mkdtempSync(join(tmpdir(), "harvey-runner-artifact-")), "m8.json");
+    dirs.push(dirname(artifactPath));
+    const cli = spawnSync(join(ROOT, "node_modules", ".bin", "tsx"), [join(ROOT, "src", "cli", "mutation-scan.ts"), dir, "--out", artifactPath], {
+      cwd: ROOT, encoding: "utf8", timeout: 25_000,
+    });
+    expect(cli.status).toBe(0);
+    const artifact = JSON.parse(readFileSync(artifactPath, "utf8")) as { rawReport?: StrykerReport; moduleRecord?: { note?: string }; executionReceipt?: CommandExecutionReceipt };
+    expect(artifact.rawReport, `CLI stderr:\n${cli.stderr.slice(-4000)}\nmoduleRecord: ${artifact.moduleRecord?.note}`).toBeTruthy();
+    expect(Object.keys(artifact.rawReport!.testFiles ?? {})).toContain("src/built.test.ts");
+    expect(artifact.executionReceipt?.outcome).toMatchObject({ state: "exited", exitCode: 0 });
   });
 });

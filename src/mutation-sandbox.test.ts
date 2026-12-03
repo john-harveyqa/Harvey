@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
 import { readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
-import { checkRunFolder, mirrorEveryNodeModules, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork } from "./mutation-sandbox.js";
+import { checkRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -159,6 +159,34 @@ describe("a run folder that is no longer the folder Harvey recorded (431-S2-1)",
     setRunFolderMovedHandler(() => { throw new Error("handled-2448"); });
     expect(() => checkRunFolder(run)).toThrow("handled-2448");
     expect(() => checkRunFolder(run)).toThrow(RunFolderMovedError);
+  });
+});
+
+// 431-R2-1: the copy staged for Stryker holds what Stryker 9.6.1's project reader reads in place.
+describe("Stryker's own file set (431-R2-1)", () => {
+  function tree(): string {
+    const { base } = fresh();
+    const root = join(base, "app");
+    for (const dir of ["src", "dist", "node_modules/x", ".next", "docs", "packages/lib/build", ".stryker-tmp", "reports/mutation"]) mkdirSync(join(root, dir), { recursive: true });
+    for (const file of ["src/a.ts", "dist/cli.js", "node_modules/x/i.js", ".next/b.js", "docs/d.md", "packages/lib/build/index.js", "app.tsbuildinfo", "stryker.log", ".stryker-tmp/t", "reports/mutation/mutation.json", "reports/keep.txt"]) writeFileSync(join(root, file), "");
+    return root;
+  }
+  const kept = (root: string, include: (path: string) => boolean): string[] =>
+    ["src", "src/a.ts", "dist", "dist/cli.js", "node_modules", ".next", "docs", "docs/d.md", "packages/lib/build/index.js", "app.tsbuildinfo", "stryker.log", ".stryker-tmp", "reports/mutation/mutation.json", "reports/keep.txt"]
+      .filter((path) => path.split("/").every((_, index, parts) => include(parts.slice(0, index + 1).join("/"))));
+
+  it("keeps declared build output and leaves out what Stryker leaves out", () => {
+    const root = tree();
+    expect(kept(root, strykerProjectInclude(root, undefined))).toEqual(["src", "src/a.ts", "dist", "dist/cli.js", "docs", "docs/d.md", "packages/lib/build/index.js", "reports/keep.txt"]);
+  });
+
+  it("applies the config's ignorePatterns, negations included, and turns a deprecated files list into them", () => {
+    const root = tree();
+    // As in Stryker, `dist/**` also matches the folder itself (`dist/`), so the folder is left out whole.
+    expect(kept(root, strykerProjectInclude(root, { ignorePatterns: ["docs", "dist/**"] }))).toEqual(["src", "src/a.ts", "packages/lib/build/index.js", "reports/keep.txt"]);
+    expect(kept(root, strykerProjectInclude(root, { ignorePatterns: ["**", "!src/**"] }))).toEqual(["src", "src/a.ts"]);
+    expect(kept(root, strykerProjectInclude(root, { files: ["src/**"] }))).toEqual(["src", "src/a.ts"]);
+    expect(kept(root, strykerProjectInclude(root, { tempDirName: "docs", jsonReporter: { fileName: "reports/keep.txt" } }))).toEqual(["src", "src/a.ts", "dist", "dist/cli.js", "packages/lib/build/index.js", ".stryker-tmp", "reports/mutation/mutation.json"]);
   });
 });
 

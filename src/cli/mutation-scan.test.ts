@@ -1682,6 +1682,47 @@ describe("mutation-scan dry-run failure always writes an artifact (#1284, child 
     expect(parsed.moduleRecord?.note).toMatch(/#503/);
   });
 
+  // 431-R2-1: Stryker's dry run first runs in the copy Harvey stages. M8-03 is the suite's only when the same dry run also
+  // fails in the checkout itself; this stand-in fails only in the staged copy (its working folder is the copy's `source`).
+  it("reports no M8-03 for a dry run that failed only in Harvey's staged copy, and says the checkout itself passed (431-R2-1)", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    const binDir = join(repo, "node_modules", ".bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "stryker"), `#!/usr/bin/env node
+const staged = require("node:path").basename(process.cwd()) === "source";
+if (staged) { process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tonly-in-the-copy-2448\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n"); process.exit(1); }
+process.stdout.write(process.argv.includes("--dryRunOnly") ? "Initial test run succeeded. Ran 1 tests\\n" : "unexpected full run\\n");
+process.exit(process.argv.includes("--dryRunOnly") ? 0 : 3);
+`);
+    chmodSync(join(binDir, "stryker"), 0o755);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding?: { id: string }; moduleRecord?: { status: string; note: string } };
+    expect(parsed.finding).toBeUndefined();
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain("only-in-the-copy-2448");
+    expect(parsed.moduleRecord?.note).toContain("passed in the checkout itself");
+  });
+
+  it("reports M8-03 only when the dry run fails in the checkout itself too, quoting that run (431-R2-1)", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    const binDir = join(repo, "node_modules", ".bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "stryker"), `#!/usr/bin/env node
+const where = require("node:path").basename(process.cwd()) === "source" ? "staged-2448" : "in-place-2448";
+process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tbroke-" + where + "\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
+process.exit(1);
+`);
+    chmodSync(join(binDir, "stryker"), 0o755);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding?: { id: string; evidence?: string }; moduleRecord?: { note: string } };
+    expect(parsed.finding?.id).toBe("M8-03");
+    expect(JSON.stringify(parsed.finding)).toContain("broke-in-place-2448");
+  });
+
   it("a crash with NO recognized dry-run-failure signature still writes a partial moduleRecord instead of a bare exit 1", async () => {
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
     // A target-owned Stryker config (not scaffolded by Harvey) crashing with output this CLI's

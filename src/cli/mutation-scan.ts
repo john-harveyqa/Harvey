@@ -116,7 +116,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
-import { checkRunFolder, findOnPath, makeRunFolder, mirrorEveryNodeModules, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
@@ -507,14 +507,20 @@ const mirrorSourceDependencies = (root: string, destination: string) => {
 // stopped on `EPERM ... sandbox-*/node_modules/.vite-temp/vitest.config.ts.timestamp-*.mjs`. In the copy every
 // node_modules folder is a mirror (mirrorEveryNodeModules, caches left out), so those writes land in the work folder.
 //
+// 431-R2-1: the copy holds the files Stryker itself would read from `dir` (strykerProjectInclude: everything but its
+// ALWAYS_IGNORE list and what the config `cfgPath` leaves out), not the source inventory's population, which leaves out
+// declared build output a suite can need (a test that runs dist/cli.js; a workspace package whose main points into its
+// outDir). The inventory still decides what M8 measures.
+//
 // #773: planTsconfigRewrites is pure (fixture-testable). A tsconfig whose extends/references chain leaves `dir` would
 // resolve against the copy's folder, so the chain is rewritten to absolute paths INTO the copy, as Stryker's own
 // preprocessor does in its sandbox (the copy is what that preprocessor now sees, and on TS7 it is bypassed altogether).
 // #1285 forbids writing into `dir` itself, even transiently.
-function stageStrykerSource(dir: string, workFolder: string): string {
+function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | undefined): string {
   const copy = join(workFolder, "source");
   mkdirSync(copy);
-  copySource(dir, copy);
+  const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readFileSync(cfgPath, "utf8")) : undefined;
+  copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config));
   // The same disclosure every disposable copy makes (mirrorSourceDependencies): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   const unresolved = mirrorEveryNodeModules(dir, copy);
@@ -879,7 +885,7 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
   // GitLab #2448 (431-R1-1): Stryker runs from a disposable copy of the root inside its work folder; see stageStrykerSource.
   let runCwd: string;
   try {
-    runCwd = stageStrykerSource(rootSuite.root, redirect.scratchRoot);
+    runCwd = stageStrykerSource(rootSuite.root, redirect.scratchRoot, rootCfgPath);
   } catch (error) {
     if (error instanceof SourceCopyError) return { degradeReason: error.message };
     throw error;
@@ -898,7 +904,8 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
   }
   assertTreePristine(pristineRoot, "#1285");
   if (run.executionFailure) return { degradeReason: run.executionFailure };
-  if (run.dryRunFailure) return { degradeReason: `root-scoped Stryker's initial dry run failed: ${run.dryRunFailure}${run.sandboxed ? `. ${SANDBOXED_SUITE_NOTE}` : ""}` };
+  // 431-R2-1: no finding comes of it either way; the reason says where the dry run ran.
+  if (run.dryRunFailure) return { degradeReason: `root-scoped Stryker's initial dry run failed in the copy of the workspace root Harvey staged for it: ${run.dryRunFailure}${run.sandboxed ? `. ${SANDBOXED_SUITE_NOTE}` : ""}` };
   if (run.ts7Crash) {
     return { degradeReason: `root-scoped Stryker crashed with the known Stryker/TypeScript-7 tsconfig-preprocessor incompatibility signature (#773: "parseConfigFileTextToJson is not a function") — a tooling gap, not a defect in the target` };
   }
@@ -1361,11 +1368,12 @@ interface StrykerRunResult {
  * `workFolder` is the folder redirectStrykerWritesOffTree made for this run, which holds the config and is the only
  * folder Stryker writes; `protectedRoot` is the client tree being measured (the target, or a workspace root).
  */
-function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string, protectedRoot: string): StrykerRunResult {
+function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string, protectedRoot: string, extraArgs: readonly string[] = []): StrykerRunResult {
   originalStrykerReportPath = undefined;
   strykerWorkFolder = workFolder;
   const strykerArgs = ["run"];
   if (cfgPath) strykerArgs.push(cfgPath);
+  strykerArgs.push(...extraArgs);
   if (concurrency) strykerArgs.push("--concurrency", concurrency);
   if (incremental) strykerArgs.push("--incremental");
 
@@ -1819,6 +1827,15 @@ let effectiveConfigPath = configPath ? resolve(configPath) : defaultConfigPath;
 registerProtectedInput(defaultConfigPath);
 registerProtectedInput(effectiveConfigPath);
 
+// 431-R2-1: M8's reason when Stryker's dry run failed in the copy Harvey staged and the confirming run in the checkout
+// itself did not fail the same way (`unconfirmed` says how it ended instead, when it did not pass).
+function stagedDryRunReason(staged: string, unconfirmed: string | undefined): string {
+  const there = unconfirmed === undefined
+    ? "passed in the checkout itself, so the failure came from Harvey's copy, not from the suite"
+    : `did not complete in the checkout itself (${unconfirmed}), so the failure is not confirmed as the suite's`;
+  return `Stryker's initial dry run failed in the copy of the checkout Harvey staged for it (first failure: ${staged}) and ${there}; no finding is reported against the suite. Provenance: MEASURED, both dry runs' own output. Falsifier: rerun M8; a dry run that passes in the staged copy is assessed, and one that fails in both is reported as a finding against the suite`;
+}
+
 function degradeExit(reason: string): never {
   emitAndExit(
     { moduleRecord: mutationNotRunModuleRecord(reason) },
@@ -1913,14 +1930,15 @@ if (reportPath) {
   // #773's bypass runs FIRST so a TS7 target with a non-JSON config still degrades naming the
   // incompatibility (the more specific diagnosis) rather than the redirect's; the redirect then
   // patches whichever config that step settled on.
-  const redirect = redirectStrykerWritesOffTree(applyTs7BypassIfNeeded(effectiveConfigPath, targetDir), "target", targetDir);
+  const strykerConfigPath = applyTs7BypassIfNeeded(effectiveConfigPath, targetDir);
+  const redirect = redirectStrykerWritesOffTree(strykerConfigPath, "target", targetDir);
   if ("blocked" in redirect) degradeExit(redirect.blocked);
   strykerScratchUsed = redirect.scratchRoot;
   // GitLab #2448 (431-R1-1): Stryker runs from a disposable copy of the target inside its work folder, with every
   // node_modules folder mirrored and a tsconfig chain that leaves the target rewritten (#773); see stageStrykerSource.
   let runCwd: string;
   try {
-    runCwd = stageStrykerSource(targetDir, redirect.scratchRoot);
+    runCwd = stageStrykerSource(targetDir, redirect.scratchRoot, strykerConfigPath);
   } catch (error) {
     if (error instanceof SourceCopyError) degradeExit(error.message);
     throw error;
@@ -1950,11 +1968,30 @@ if (reportPath) {
   if (run.dryRunFailure && run.sandboxed) {
     emitAndExit({ moduleRecord: sandboxedDryRunModuleRecord(run.dryRunFailure) }, `✗ Stryker's initial dry run failed inside Harvey's client-code sandbox: ${run.dryRunFailure}\nM8 coverage: partial (not assessed: the sandbox may have caused the failure; HARVEY_CLIENT_SANDBOX=unavailable reruns it without one).`);
   }
+  // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
+  // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still
+  // redirected off the tree); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
   if (run.dryRunFailure) {
-    emitAndExit(
-      { finding: dryRunFailureFinding(run.dryRunFailure, detectedEnv), moduleRecord: dryRunFailureModuleRecord(run.dryRunFailure, detectedEnv) },
-      `✗ Stryker's initial dry run failed — the target suite does not pass under the invoked env: ${run.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
-    );
+    const staged = run.dryRunFailure;
+    console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
+    let confirmation: StrykerRunResult;
+    try {
+      confirmation = runStryker(redirect.cfgPath, targetDir, redirect.scratchRoot, targetDir, ["--dryRunOnly"]);
+    } catch (error) {
+      if (!(error instanceof ClientSandboxRefusal)) throw error;
+      assertTreePristine(pristine, "#1285");
+      degradeExit(error.message);
+    }
+    strykerExecution = confirmation.execution;
+    assertTreePristine(pristine, "#1285");
+    if (confirmation.dryRunFailure) {
+      emitAndExit(
+        { finding: dryRunFailureFinding(confirmation.dryRunFailure, detectedEnv), moduleRecord: dryRunFailureModuleRecord(confirmation.dryRunFailure, detectedEnv) },
+        `✗ Stryker's initial dry run failed in Harvey's staged copy and again in the target itself — the target suite does not pass under the invoked env: ${confirmation.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
+      );
+    }
+    const passed = confirmation.execution.outcome.state === "exited" && confirmation.execution.outcome.exitCode === 0 && !confirmation.executionFailure && !confirmation.ts7Crash;
+    degradeExit(stagedDryRunReason(staged, passed ? undefined : confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`));
   }
   if (run.ts7Crash) {
     degradeExit(
