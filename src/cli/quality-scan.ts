@@ -1157,11 +1157,11 @@ for (const run of knipRuns) {
     // 436-R1-2, 436-R2-1: knip cites a binary at the file that runs it (a workflow, a config) and judges it against the
     // knip workspace that owns that file and then its ancestor workspaces, so "declared but not installed" is decided
     // there, not by the nearest package.json. A run whose workspace set is not known (an executable configuration may
-    // add members) gives main's answer: the row stays Confirmed.
-    if (report.issues.some((issue) => issue.binaries?.length) && !(run.graph && "unresolved" in run.graph.config)) {
+    // add members) is judged on the run folder alone: knip always treats it as a workspace and an ancestor of every file.
+    if (report.issues.some((issue) => issue.binaries?.length)) {
       const install = createInstallCheck({
         runDir: run.dir,
-        workspaceDirs: run.graph ? run.graph.members : discoverTargets(run.dir).apps.map((app) => app.path),
+        workspaceDirs: run.graph ? ("unresolved" in run.graph.config ? [] : run.graph.members) : discoverTargets(run.dir).apps.map((app) => app.path),
         readManifest: (path) => runTexts.read(path, KNIP_CITED_FILE_LIMIT, (loaded) => readFileInsideOrUndefined(boundary, loaded)),
         statLimit: KNIP_INSTALL_STAT_LIMIT,
       });

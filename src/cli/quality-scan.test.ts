@@ -3371,6 +3371,17 @@ describe("quality-scan CLI — M5 row wording and a report that cannot be read (
       expect(binaryRows((await scan(repo, fixture)).findings)).toEqual(["packages/utils/package.json Review/Info"]);
     }, 240_000);
 
+    // 436-R3-1: an executable knip.ts may add workspaces, so the set is unknown; the run folder is still a workspace and an
+    // ancestor of every file, so its uninstalled dependency demotes the row.
+    it("judges a run with an executable configuration on the run folder alone", async () => {
+      const { fixture, repo } = project({ scripts: { build: "tsc -p ." }, devDependencies: { typescript: "5.6.0" } },
+        { "knip.ts": 'export default { entry: ["src/index.ts"], project: ["src/**/*.ts"] };\n' });
+      rmSync(join(repo, "knip.json"));
+      const { findings } = await scan(repo, fixture, UNSANDBOXED);
+      expect(binaryRows(findings)).toEqual(["package.json Review/Info"]);
+      expect(findings.find((finding) => finding.title.startsWith("Unlisted binary/binaries"))?.evidence).toContain("provided by no installed dependency in package.json: tsc");
+    }, 240_000);
+
     it("keeps a binary Confirmed, as main prints it, when only a non-workspace package.json declares an uninstalled package", async () => {
       const { fixture, repo } = project({}, {
         "knip.json": JSON.stringify(SCRIPTS), "scripts/package.json": JSON.stringify({ type: "module", dependencies: { zx: "8.0.0" } }), "scripts/build.mjs": BUILD,
