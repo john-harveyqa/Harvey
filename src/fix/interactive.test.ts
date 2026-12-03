@@ -12,7 +12,7 @@
 // (skipped, green survives), and nothing was discoverable at all (rejected — never a vacuous pass).
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -244,21 +244,18 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     const c = corpus(clientRepo(src, "red"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
-    // GitLab #2383 (410-R1-3): inside Harvey's sandbox a baseline failure is not known to be the client's own (the
-    // sandbox refuses the network and every file outside the checkout), so there the check is held back from the verdict and
-    // the fix is not green. The contract below holds wherever the checks run with no sandbox: a host without one, or the
-    // operator's HARVEY_CLIENT_SANDBOX=unavailable.
+    // GitLab #2454: inside Harvey's sandbox the check is red for a code reason (it exits 1 whatever it may read), and
+    // the sandbox denied it nothing that control runs of the same runner with a no-op script were not denied, so it is
+    // treated as main treats it. The contract below also holds wherever the checks run with no sandbox: a host without
+    // one, or the operator's HARVEY_CLIENT_SANDBOX=unavailable.
     if (clientSandbox().kind === "seatbelt") {
       const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
-      expect(sandboxed.evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
-      expect(sandboxed.evidence.clientChecks[0]!.outputTail).toContain("client suite was already failing");
-      expect(sandboxed.green).toBe(false);
-      // 410-R2-1: the reason names what happened, not a missing verify script the project has.
-      expect(sandboxed.rejectReason).toContain("1 client check(s) were not-verified-in-sandbox");
-      expect(sandboxed.rejectReason).toContain("failed on the baseline inside Harvey's sandbox");
-      expect(sandboxed.rejectReason).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
-      expect(sandboxed.rejectReason).toContain("HARVEY_CLIENT_SANDBOX=unavailable");
-      expect(sandboxed.rejectReason).not.toContain("no client verify command");
+      const check = sandboxed.evidence.clientChecks[0]!;
+      expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "client-code" });
+      expect(check.skipped).toBe("pre-existing-failure-on-baseline");
+      expect(check.outputTail).toContain("client suite was already failing");
+      expect(check.outputTail).toContain("the client's code already failed it, so it is not held against the fix");
+      expect(sandboxed.green).toBe(true);
       vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
     }
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -271,6 +268,39 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     } finally {
       logged.mockRestore();
       vi.unstubAllEnvs();
+    }
+  });
+
+  // GitLab #2454: the other cause. The suite passes wherever it may read a file outside the checkout, so its failure inside
+  // the sandbox is the sandbox's: the check stays not-verified-in-sandbox, and the reason names the denied read.
+  it("a check that fails on the baseline only because the sandbox denied it stays not-verified-in-sandbox, naming the denied operation", async () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "harvey-2454-outside-")));
+    partials.push(outside);
+    const shared = join(outside, "shared-fixture.txt");
+    writeFileSync(shared, "fixture\n");
+    const src = readCalibration(M5_FILE);
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": `require("node:fs").readFileSync(${JSON.stringify(shared)}, "utf8");\nconsole.log("client suite ok");\n` });
+    const diff = capturePatch(c, M5_FILE, dropParam(src));
+    if (clientSandbox().kind === "seatbelt") {
+      const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      const check = sandboxed.evidence.clientChecks[0]!;
+      expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "sandbox-denial" });
+      expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining([`file-read-data ${shared}`]));
+      expect(check.skipped).toBe("not-verified-in-sandbox");
+      expect(check.outputTail).toContain("the sandbox denied it what a control run of the same runner with a script that does nothing was not denied: ");
+      expect(check.outputTail).toContain(`file-read-data ${shared}`);
+      expect(sandboxed.green).toBe(false);
+      expect(sandboxed.rejectReason).toContain("npm run test (failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout, and the sandbox denied it beyond a control run: ");
+      expect(sandboxed.rejectReason).toContain(`file-read-data ${shared}`);
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    }
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      expect(ingest.evidence.clientChecks[0]!.exitCode).toBe(0);
+      expect(ingest.green).toBe(true);
+    } finally {
+      logged.mockRestore();
     }
   });
 

@@ -264,6 +264,85 @@ describe("buildVerificationEvidence", () => {
   });
 });
 
+// GitLab #2454: a check that fails on the baseline inside the sandbox is the client's own failure only when the sandbox
+// denied it nothing control runs of the same runner (its script replaced by one that does nothing) were not denied.
+describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
+  const MANIFEST = `${JSON.stringify({ name: "client", scripts: { verify: "vitest run" } }, null, 2)}\n`;
+  const denial = (process: string, pid: number, operation: string, target: string) => ({ process, pid, operation, target });
+  const noise = (base: number) => [denial("node", base, "file-read-data", "/dev/dtracehelper"), denial("sh", base + 1, "file-read-data", "/dev/dtracehelper"), denial("node", base + 2, "file-read-data", "/dev/dtracehelper")];
+  /** A runner that answers as the sandbox did: the control (its script is the no-op one) passes with `control`, the check fails with `check`. */
+  function sandboxRunner(root: string, check: CommandRun["denials"], control: { exitCode: number; denials?: CommandRun["denials"] } = { exitCode: 0, denials: { denials: noise(1) } }) {
+    const calls: { script: unknown; observeDenials: boolean | undefined }[] = [];
+    const run = async (command: string, cwd: string, _runCopy: string, options?: { observeDenials?: boolean }): Promise<CommandRun> => {
+      const script = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, unknown> }).scripts.verify;
+      calls.push({ script, observeDenials: options?.observeDenials });
+      return script === "node -e 0"
+        ? { command, cwd, exitCode: control.exitCode, durationMs: 1, outputTail: "", sandboxed: true, ...(control.denials ? { denials: control.denials } : {}) }
+        : { command, cwd, exitCode: 1, durationMs: 1, outputTail: "suite failed", sandboxed: true, ...(check ? { denials: check } : {}) };
+    };
+    return { calls, run };
+  }
+  const evidence = async (commands: DiscoveredCommand[], baseline: Map<string, CommandRun>) => buildVerificationEvidence(
+    { findingId: "F", baselineCommit: "b", worktreeCommit: "w", detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: cleanDetector, commands, baseline },
+    "/fixed",
+    async (command, cwd) => ({ command, cwd, exitCode: 0, durationMs: 1, outputTail: "ok" }),
+  );
+  const packageCheck: DiscoveredCommand[] = [{ command: "pnpm run verify", workspace: "", source: "package.json (root)" }];
+
+  it("treats a failure the sandbox denied nothing extra as the client's own, as main does, and restores the manifest", async () => {
+    const root = scratch({ "package.json": MANIFEST });
+    const { calls, run } = sandboxRunner(root, { denials: noise(100) });
+    const baseline = await runBaseline(packageCheck, root, run);
+    expect(calls).toEqual([{ script: "vitest run", observeDenials: true }, { script: "node -e 0", observeDenials: true }, { script: "node -e 0", observeDenials: true }]);
+    expect(readFileSync(join(root, "package.json"), "utf8")).toBe(MANIFEST);
+    const ev = await evidence(packageCheck, baseline);
+    expect(ev.clientChecks[0]).toMatchObject({ skipped: "pre-existing-failure-on-baseline", sandboxCause: { cause: "client-code" } });
+    expect(ev.clientChecks[0]!.outputTail).toContain("the client's code already failed it, so it is not held against the fix");
+    expect(ev.clientChecks[0]).not.toHaveProperty("denials");
+    expect(ev.green).toBe(true);
+  });
+
+  it("holds back a failure the sandbox denied something the controls were not denied, naming it", async () => {
+    const root = scratch({ "package.json": MANIFEST });
+    const { run } = sandboxRunner(root, { denials: [...noise(100), denial("node", 102, "network-bind", "local:*:0")] });
+    const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+    expect(ev.clientChecks[0]).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "sandbox-denial", denied: ["network-bind local:*:0"] } });
+    expect(ev.clientChecks[0]!.outputTail).toContain("was not denied: network-bind local:*:0. The check was not run on the fix");
+    expect(ev.green).toBe(false);
+  });
+
+  it("keeps the strict outcome, saying why, when there is no deterministic signal", async () => {
+    // The report stream did not attach for the check.
+    const unattached = scratch({ "package.json": MANIFEST });
+    let ev = await evidence(packageCheck, await runBaseline(packageCheck, unattached, sandboxRunner(unattached, { unobserved: "the sandbox's report stream (log stream) printed no header within 10 s" }).run));
+    expect(ev.clientChecks[0]).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown" } });
+    expect(ev.clientChecks[0]!.outputTail).toContain("Harvey has no deterministic signal of whether the sandbox caused the failure (the sandbox's report stream (log stream) printed no header within 10 s)");
+    expect(ev.green).toBe(false);
+    // A workflow step has no package script to put a control run in place of.
+    const workflow: DiscoveredCommand[] = [{ command: "make test", workspace: "", source: "ci-workflow (ci.yml)" }];
+    const ci = scratch({ "package.json": MANIFEST });
+    const ciRunner = sandboxRunner(ci, { denials: noise(100) });
+    ev = await evidence(workflow, await runBaseline(workflow, ci, ciRunner.run));
+    expect(ciRunner.calls).toHaveLength(1);
+    expect(ev.clientChecks[0]!.outputTail).toContain("no deterministic signal of whether the sandbox caused the failure (the check is not a package script");
+    expect(ev.green).toBe(false);
+    // A run the runner did not watch at all.
+    const unwatched = scratch({ "package.json": MANIFEST });
+    ev = await evidence(packageCheck, await runBaseline(packageCheck, unwatched, sandboxRunner(unwatched, undefined).run));
+    expect(ev.clientChecks[0]!.outputTail).toContain("(the run was not watched for what the sandbox denied it)");
+    expect(ev.green).toBe(false);
+  });
+
+  it("holds back a failure whose runner also fails inside the sandbox with a no-op script", async () => {
+    const root = scratch({ "package.json": MANIFEST });
+    const blocked = { denials: [denial("node", 1, "file-read-data", "/opt/homebrew/etc/npmrc")] };
+    const { run } = sandboxRunner(root, blocked, { exitCode: 1, denials: blocked });
+    const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+    expect(ev.clientChecks[0]!.outputTail).toContain("the same runner with a script that does nothing also failed inside the sandbox, which denied it: file-read-data /opt/homebrew/etc/npmrc");
+    expect(ev.green).toBe(false);
+  });
+});
+
 describe("detectRunner — the client's own runner, read off the lockfile (#1272)", () => {
   const dirs: string[] = [];
   afterEach(() => {

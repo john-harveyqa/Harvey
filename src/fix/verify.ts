@@ -9,6 +9,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { clientChildEnv } from "../client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun } from "../client-sandbox.js";
+import type { DenialObservation, SandboxedFailureCause } from "../sandbox-denials.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
 import { environmentCredentialValues, redactSecretsTail } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
@@ -20,13 +21,18 @@ export interface CommandRun {
   durationMs: number;
   outputTail: string; // last ~50 lines, secrets-scrubbed
   // "not-verified-in-sandbox" (GitLab #2383, 410-R1-3): Harvey's sandbox stood between the command and a verdict. It
-  // was not started (`notRun`), or it failed on the baseline while sandboxed, where a denial by the sandbox and a
-  // failure of the client's own are not told apart. Unlike the other two kinds it withholds green (computeGreen).
+  // was not started (`notRun`), or it failed on the baseline while sandboxed and the sandbox denied it something a
+  // control run was not denied, or the cause is not known (`sandboxCause`, GitLab #2454). Unlike the other two kinds it
+  // withholds green (computeGreen).
   skipped?: "needs-ci" | "pre-existing-failure-on-baseline" | "not-verified-in-sandbox";
   /** The command ran inside the client-code sandbox. */
   sandboxed?: true;
   /** Harvey did not start the command, and why. */
   notRun?: string;
+  /** What the sandbox denied this run, when the caller watched it (verify-harness `observeDenials`); never in the evidence. */
+  denials?: DenialObservation;
+  /** GitLab #2454: why a sandboxed baseline run failed (runBaseline). */
+  sandboxCause?: SandboxedFailureCause;
 }
 
 /**
@@ -171,7 +177,8 @@ export const observedClientCommandConcurrency = (): number => peakClientCommands
 // interface would reach every service this machine already runs, so a suite that starts its own server is verified
 // only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1 for the run. A command Harvey does not start (the
 // sandbox did not start on macOS, 410-S1-3, or a folder is not one it may open) comes back with `notRun`.
-export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: RunCopy): Promise<CommandRun> {
+// GitLab #2454: `denialMessage` tags the sandbox's reports of this run (src/sandbox-denials.ts reads them).
+export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: RunCopy, options: { denialMessage?: string } = {}): Promise<CommandRun> {
   if (process.platform === "win32") {
     throw new SecretInArgvError("client verification: Windows command transport is unavailable; refusing to expose the program in shell argv (#1778).");
   }
@@ -194,7 +201,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   try {
     sandboxed = sandboxedClientRun(sandbox, {
       checkout: runCopy?.root ?? cwd, checkoutIsRunCopy: runCopy !== undefined, network: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK === "1" ? "loopback" : "none",
-      readTrees: linkedPackages, treeBounds: linkedPackages,
+      readTrees: linkedPackages, treeBounds: linkedPackages, ...(options.denialMessage === undefined ? {} : { denialMessage: options.denialMessage }),
     }, shell, shellArgs);
   } catch (error) {
     if (error instanceof ClientSandboxRefusal) return notRun(error.message);

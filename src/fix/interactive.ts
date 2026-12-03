@@ -141,6 +141,14 @@ function affectedWorkspaces(targetDir: string, files: string[]): string[] {
   return [...out].sort();
 }
 
+/** Why a check that failed on the baseline inside the sandbox has no verdict (GitLab #2454). */
+function sandboxedBaselineFailure(cause: CommandRun["sandboxCause"]): string {
+  const where = "failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout";
+  if (cause?.cause === "sandbox-denial") return `${where}, and the sandbox denied it ${cause.runnerFailed ? "even its runner with a no-op script" : "beyond a control run"}: ${cause.denied.join(", ")}`;
+  if (cause?.cause === "unknown") return `${where}; whether the sandbox caused it has no deterministic signal: ${cause.reason}`;
+  return where;
+}
+
 // A workflow `run:` step carrying a GitHub expression (`${{ secrets.X }}`, `${{ matrix.y }}`) has no
 // meaning outside Actions, so it is recorded skipped:"needs-ci" rather than run locally and failed
 // for a reason that is not the fix's fault (§2.2).
@@ -296,7 +304,7 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
           : failedChecks.length > 0
             ? `the detector is clean but the client's own checks FAIL after the fix: ${failedChecks.map((c) => `${c.command} (exit ${c.exitCode})`).join(", ")}`
             : unverified.length > 0
-              ? `the detector is clean but ${unverified.length} client check(s) were not-verified-in-sandbox, so the client half has no verdict: ${unverified.map((c) => `${c.command} (${c.notRun !== undefined ? `not run: ${c.notRun}` : "failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout"})`).join("; ")}. ${unverified.some((c) => c.notRun === undefined) ? "For a check that failed inside the sandbox, HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server. " : ""}HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox`
+              ? `the detector is clean but ${unverified.length} client check(s) were not-verified-in-sandbox, so the client half has no verdict: ${unverified.map((c) => `${c.command} (${c.notRun !== undefined ? `not run: ${c.notRun}` : sandboxedBaselineFailure(c.sandboxCause)})`).join("; ")}. ${unverified.some((c) => c.notRun === undefined) ? "For a check that failed inside the sandbox, HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server. " : ""}HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox`
             : `no client verify command could be discovered under ${input.targetDir} — the §2.1 client half cannot be evidenced, so this fix is not verifiable green (add a verify/check/ci/test script, or a pull_request-triggered workflow, to the target)`;
 
   return {

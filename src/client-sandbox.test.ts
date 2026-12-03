@@ -62,6 +62,17 @@ describe("seatbeltProfile (GitLab #2349, #2383)", () => {
     ]);
   });
 
+  // GitLab #2454: every deny rule carries the run's tag, so src/sandbox-denials.ts reads that run's reports and no other's.
+  it("tags every deny rule with the run's message only when asked, and changes nothing else", () => {
+    const access = { readTrees: ["/c"], readFiles: [], writeTrees: [], writeFiles: [], withoutLocalState: ["/c"] };
+    const plain = seatbeltProfile(access);
+    const tagged = seatbeltProfile({ ...access, denialMessage: "harvey-denials-x-run" });
+    const denies = (profile: string): string[] => profile.split("\n").filter((line) => line.startsWith("(deny"));
+    expect(denies(plain)).toHaveLength(4);
+    expect(denies(tagged)).toEqual(denies(plain).map((line) => `${line.slice(0, -1)} (with message "harvey-denials-x-run"))`));
+    expect(tagged.split("\n").filter((line) => !line.startsWith("(deny"))).toEqual(plain.split("\n").filter((line) => !line.startsWith("(deny")));
+  });
+
   it("refuses a path holding a control character, and a checkout whose state it cannot name in a pattern", () => {
     expect(() => seatbeltProfile({ readTrees: ["/a\nb"], readFiles: [], writeTrees: [], writeFiles: [] })).toThrow("control character");
     expect(() => seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: [], writeFiles: [], withoutLocalState: ['/a"b'] })).toThrow("double quote");
