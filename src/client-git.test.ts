@@ -8,11 +8,13 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync } from "./client-git.js";
+import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { runGate } from "./fix/gate.js";
+import type { FixPlan } from "./fix/plan.js";
 import { createClient, deliverFix, openDraftPr, pushFixBranch } from "./fix/transport.js";
+import type { VerificationEvidence } from "./fix/verify.js";
 import { withBaselineWorktree } from "./fix/verify-harness.js";
 import type { Finding } from "./findings.js";
 import { readNamesSafe } from "./fs-walk.js";
@@ -167,6 +169,8 @@ else if (argv.includes("core.hooksPath") && ${honours}) process.stdout.write("/d
 else if (argv.includes("--get-regexp")) process.exit(1);
 `;
 
+/** An operator identity in the variables git reads before its configuration (GitLab #2442). */
+const OPERATOR_IDENTITY = { GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" };
 const PATCH = "diff --git a/data/x.pr b/data/x.pr\n--- a/data/x.pr\n+++ b/data/x.pr\n@@ -1 +1 @@\n-process-filtered\n+process-filtered!\n";
 
 /** Whether this git runs hooks declared in configuration (`hook.<name>.command`), measured, not assumed from a version. */
@@ -753,13 +757,25 @@ describe("Harvey's git call sites in a client checkout run nothing it names (Git
   it("the fix tier's executeFixDiff: clone, checkout, apply --check and apply in Harvey's clone", async () => {
     const client = plantClient();
     const baseline = setup(client.repo, "rev-parse", "HEAD").trim();
-    const execution = await executeFixDiff("F-2348", PATCH, {
-      targetDir: client.repo,
-      baselineCommit: baseline,
-      allowlist: ["data/**"],
-      detectorAfter: () => ({ detectorId: "fixture", fired: false, output: "" }),
-    });
+    // GitLab #2442: an operator identity, so the fix commit is made in the clone too.
+    const saved = Object.fromEntries(Object.keys(OPERATOR_IDENTITY).map((name) => [name, process.env[name]]));
+    Object.assign(process.env, OPERATOR_IDENTITY);
+    let execution: Awaited<ReturnType<typeof executeFixDiff>>;
+    try {
+      execution = await executeFixDiff("F-2348", PATCH, {
+        targetDir: client.repo,
+        baselineCommit: baseline,
+        allowlist: ["data/**"],
+        detectorAfter: () => ({ detectorId: "fixture", fired: false, output: "" }),
+      });
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
     expect(execution.outcome, JSON.stringify(execution)).toBe("diff-verified");
+    expect(execution.fixCommit, JSON.stringify(execution)).toHaveProperty("commit");
     expect(client.ran()).toEqual([]);
     expect(setup(client.repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
   });
@@ -785,8 +801,8 @@ describe("Harvey's git call sites in a client checkout run nothing it names (Git
     const result = deliverFix(createClient({ targetDir: client.repo }), {
       finding: { id: "F-2348", title: "t", severity: "Low", confidence: "Confirmed", category: "Maintainability", taxonomy: "M5 — Unused parameter", location: "src/a.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 1, safety: 1 },
       plan: { findingId: "F-2348", severity: "Low", category: "Maintainability", mode: "auto", detectorId: "M5 — Unused parameter", approach: "a", blastRadius: { files: ["src/a.ts"], createdFiles: [], symbols: [], callers: [], behaviorPreserving: true, estimatedChangedLines: 1 }, verifyCommands: [], testPlan: "", tier: "cheap", risks: [] },
-      evidence: { findingId: "F-2348", worktreeCommit: "w", baselineCommit: baseline, detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, clientChecks: [], green: true, attempts: 1 },
-      operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"],
+      evidence: { findingId: "F-2348", worktreeCommit: "w", baselineCommit: baseline, fixCommitDate: "0 +0000", detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, clientChecks: [], green: true, attempts: 1 },
+      operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: PATCH,
     });
     expect(result.branch).toBe("harvey/fix/F-2348");
     expect(readNamesSafe(victim)).toEqual([]);
@@ -840,17 +856,37 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       ["core.fsmonitor", `${join(bin, "mark")} fsmonitor`],
       ["hook.pp.event", "pre-push"],
       ["hook.pp.command", `${join(bin, "mark")} hookcfg-pre-push`],
+      // GitLab #2442: the fix commit takes the operator's identity, never the client's, and is not signed.
+      ["user.name", "Client Name"],
+      ["user.email", "client@example.invalid"],
+      ["commit.gpgSign", "true"],
+      ["gpg.program", `${join(bin, "mark")} gpg`],
       ...(options.ssh === false ? [] : [["core.sshCommand", clientSsh]]),
       ...(options.insteadOf ? [["protocol.ext.allow", "always"], [`url.ext::${ext}.pushInsteadOf`, remoteUrl(remote)]] : []),
     ] as const) setup(repo, "config", key, value);
     hook(join(repo, ".git", "hooks"), "pre-push", marker);
     const operatorConfig = join(root, "operator.gitconfig");
-    writeFileSync(operatorConfig, `[core]\n\tsshCommand = ${operatorSsh}\n[ssh]\n\tvariant = simple\n[credential]\n\thelper = !${operatorCredential}\n[http]\n\tsslVerify = false\n`);
+    writeFileSync(operatorConfig, `[core]\n\tsshCommand = ${operatorSsh}\n[ssh]\n\tvariant = simple\n[credential]\n\thelper = !${operatorCredential}\n[http]\n\tsslVerify = false\n[user]\n\tname = Operator\n\temail = operator@example.invalid\n`);
     writeFileSync(marker, "");
-    const operator = { HOME: root, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: operatorConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_SSH: undefined, GIT_SSH_COMMAND: undefined, GIT_SSH_VARIANT: undefined, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: undefined, SSH_ASKPASS: undefined, GH_REPO: undefined, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2413" };
+    const operator = { HOME: root, XDG_CONFIG_HOME: undefined, GIT_CONFIG_GLOBAL: operatorConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_SSH: undefined, GIT_SSH_COMMAND: undefined, GIT_SSH_VARIANT: undefined, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: undefined, SSH_ASKPASS: undefined, GH_REPO: undefined, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2413", GIT_AUTHOR_NAME: undefined, GIT_AUTHOR_EMAIL: undefined, GIT_COMMITTER_NAME: undefined, GIT_COMMITTER_EMAIL: undefined, EMAIL: undefined };
     return { repo, remote, base: setup(repo, "rev-parse", "HEAD").trim(), marker, operator, ran: () => readFileSync(marker, "utf8").split("\n").filter(Boolean) };
   }
   const sshUrl = (remote: string): string => `ssh://harvey.invalid${remote}`;
+  const FIX_DIFF = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n";
+  /** The fix commit of FIX_DIFF on the client's baseline, made as the fix tier makes it, in a clone of the client's repository. */
+  const fixOf = (client: PushClient): { commit: string; baseline: string; diff: string; message: string; date: string } => {
+    const clone = join(scratch(), "fix");
+    const recipe = { baseline: client.base, diff: FIX_DIFF, message: "Fix Harvey finding F-2413\n", date: "1764633600 +0000" };
+    return withEnv(client.operator, () => {
+      cloneClientRepository(client.repo, clone, { shared: true, checkout: false });
+      return { ...recipe, commit: buildFixCommit(clone, recipe) };
+    });
+  };
+  /** The pushed fix branch: its commit, parent, author, committer and a.ts, read in the remote. */
+  const pushedBranch = (client: PushClient): { commit: string; parent: string; author: string; committer: string; file: string } => {
+    const [commit = "", parent = "", author = "", committer = ""] = setup(client.remote, "log", "-1", "--format=%H%n%P%n%an <%ae>%n%cn <%ce>", "refs/heads/harvey/fix/F-2413").trim().split("\n");
+    return { commit, parent, author, committer, file: setup(client.remote, "show", "refs/heads/harvey/fix/F-2413:a.ts") };
+  };
 
   it("pushes the fix branch from Harvey's clone with the operator's ssh, and runs none of the client's hooks, transports or helpers", () => {
     // Reachable without the change: the client's ssh, receive-pack and pre-push hook, or its push rewrite to ext::.
@@ -862,9 +898,10 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(rewritten.ran()).toEqual(expect.arrayContaining(["ext", "hook-pre-push"]));
 
     const client = pushClient(sshUrl, { insteadOf: true });
-    const result = withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", client.base));
+    const fix = fixOf(client);
+    const result = withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix));
     expect(result).toEqual({ pushed: true });
-    expect(setup(client.remote, "rev-parse", "refs/heads/harvey/fix/F-2413").trim()).toBe(client.base);
+    expect(pushedBranch(client)).toEqual({ commit: fix.commit, parent: client.base, author: "Operator <operator@example.invalid>", committer: "Operator <operator@example.invalid>", file: "export const a = 2;\n" });
     // Only the operator's own ssh ran, and it saw no HARVEY_* variable.
     expect(client.ran()).toEqual(["operator-ssh harvey=0"]);
     // Nothing was written into the client's repository: no local branch, no upstream, no remote-tracking ref.
@@ -875,7 +912,7 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
   it("refuses a push URL that is not https or ssh before running anything, naming no URL", () => {
     for (const url of [(remote: string) => remote, (remote: string) => `file://${remote}`, () => "ext::sh -c touch% /tmp/x", () => "http://127.0.0.1:1/acme/app.git", () => "-oProxyCommand=x:acme/app.git"]) {
       const client = pushClient(url, { ssh: false });
-      const attempt = (): unknown => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", client.base));
+      const attempt = (): unknown => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", { commit: client.base, baseline: client.base, diff: FIX_DIFF, message: "m\n", date: "0 +0000" }));
       expect(attempt).toThrow(/push URL is not an https or ssh URL/);
       expect(client.ran()).toEqual([]);
     }
@@ -900,7 +937,8 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       expect(reachable.ran()).toContain("client-credential");
 
       const client = pushClient(httpsUrl, { ssh: false });
-      expect(() => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", client.base))).toThrow();
+      const fix = fixOf(client);
+      expect(() => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix))).toThrow();
       expect(client.ran()).toContain("operator-credential");
       expect(client.ran().filter((line) => line !== "operator-credential")).toEqual([]);
     } finally {
@@ -982,21 +1020,82 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     }
   });
 
-  it("delivers a verified fix end to end through the default runner: push, then the draft pull request", () => {
+  /** executeFixDiff of FIX_DIFF on the client's baseline, with the operator's environment, and the evidence it gives. */
+  const verifiedFix = async (client: PushClient): Promise<VerificationEvidence> => {
+    const saved = Object.fromEntries(Object.keys(client.operator).map((name) => [name, process.env[name]]));
+    const restore = (values: Record<string, string | undefined>): void => {
+      for (const [name, value] of Object.entries(values)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    };
+    restore(client.operator);
+    try {
+      const execution = await executeFixDiff("F-2413", FIX_DIFF, { targetDir: client.repo, baselineCommit: client.base, allowlist: ["**"], detectorAfter: () => ({ detectorId: "d", fired: false, output: "" }) });
+      const fix = execution.fixCommit ?? { notMade: `no fix commit: ${JSON.stringify(execution)}` };
+      return {
+        findingId: "F-2413", baselineCommit: client.base,
+        ...("commit" in fix ? { worktreeCommit: fix.commit, fixCommitDate: fix.date } : { worktreeCommit: client.base, fixCommitNotMade: fix.notMade }),
+        detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, clientChecks: [], green: true, attempts: 1,
+      };
+    } finally {
+      restore(saved);
+    }
+  };
+  const FIX_PLAN: FixPlan = { findingId: "F-2413", severity: "Low", category: "Maintainability", mode: "auto", detectorId: "M5 — Unused parameter", approach: "a", blastRadius: { files: ["a.ts"], createdFiles: [], symbols: [], callers: [], behaviorPreserving: true, estimatedChangedLines: 1 }, verifyCommands: [], testPlan: "", tier: "cheap", risks: [] };
+
+  // GitLab #2442: the branch used to be the unchanged baseline, so GitHub refused the pull request ("No commits between").
+  it("delivers a verified fix end to end through the default runner: the fix commit's branch, then the draft pull request", async () => {
     const client = pushClient(sshUrl);
     const bin = join(dirname(client.repo), "gh-bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "gh repo=$GH_REPO" >> '${client.marker}'\ncat > /dev/null\necho '{"url":"https://github.com/acme/app/pull/8","draft":true}'\n`);
     chmodSync(join(bin, "gh"), 0o755);
+    const evidence = await verifiedFix(client);
+    expect(evidence.fixCommitNotMade).toBeUndefined();
+    expect(evidence.worktreeCommit).toMatch(/^[0-9a-f]{40,64}$/);
+    expect(evidence.worktreeCommit).not.toBe(client.base);
+    // Making the fix commit ran nothing the client's checkout names (its gpg.program included).
+    expect(client.ran()).toEqual([]);
     const delivered = withEnv({ ...client.operator, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, GH_REPO: "github.com/acme/app" }, () => deliverFix(createClient({ targetDir: client.repo, dryRun: false }), {
-      finding: FIX_FINDING,
-      plan: { findingId: "F-2413", severity: "Low", category: "Maintainability", mode: "auto", detectorId: "M5 — Unused parameter", approach: "a", blastRadius: { files: ["a.ts"], createdFiles: [], symbols: [], callers: [], behaviorPreserving: true, estimatedChangedLines: 1 }, verifyCommands: [], testPlan: "", tier: "cheap", risks: [] },
-      evidence: { findingId: "F-2413", worktreeCommit: "w", baselineCommit: client.base, detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: { detectorId: "d", fired: false, output: "" }, clientChecks: [], green: true, attempts: 1 },
-      operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"],
+      finding: FIX_FINDING, plan: FIX_PLAN, evidence, operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: FIX_DIFF,
     }));
-    expect(delivered.outcome).toBe("pr-opened");
+    expect(delivered.outcome, delivered.downgradeOrAbortReason).toBe("pr-opened");
     expect(delivered.prUrl).toBe("https://github.com/acme/app/pull/8");
     expect(client.ran()).toEqual(["operator-ssh harvey=0", "gh repo=github.com/acme/app"]);
+    // The pushed branch is the commit the evidence names: the verified diff on the baseline, as the operator, not the client.
+    expect(pushedBranch(client)).toEqual({ commit: evidence.worktreeCommit, parent: client.base, author: "Operator <operator@example.invalid>", committer: "Operator <operator@example.invalid>", file: "export const a = 2;\n" });
+    expect(setup(client.remote, "cat-file", "commit", evidence.worktreeCommit)).not.toMatch(/^gpgsig/m);
+  });
+
+  it("pushes nothing when the commit rebuilt for the push is not the verified one, and makes none without an operator identity", async () => {
+    const client = pushClient(sshUrl);
+    const evidence = await verifiedFix(client);
+    const deliver = (input: { evidence: VerificationEvidence; diff: string }, env: Record<string, string | undefined> = {}) => withEnv({ ...client.operator, GH_REPO: "github.com/acme/app", ...env }, () => deliverFix(createClient({ targetDir: client.repo, dryRun: false }), {
+      finding: FIX_FINDING, plan: FIX_PLAN, operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], ...input,
+    }));
+    // Another diff, another date, another operator identity: each rebuilds a different commit, and the push is refused.
+    for (const [label, input, env] of [
+      ["diff", { evidence, diff: FIX_DIFF.replace("a = 2", "a = 3") }, {}],
+      ["date", { evidence: { ...evidence, fixCommitDate: "1764633600 +0000" }, diff: FIX_DIFF }, {}],
+      ["identity", { evidence, diff: FIX_DIFF }, { GIT_AUTHOR_NAME: "Someone Else" }],
+    ] as const) {
+      expect(() => deliver(input, env), label).toThrow(/^client-git: the fix commit rebuilt from the baseline and the verified diff is [0-9a-f]+, not the verified/);
+    }
+    expect(client.ran()).toEqual([]);
+    expect(spawnSync("git", ["-C", client.remote, "rev-parse", "--verify", "--quiet", "refs/heads/harvey/fix/F-2413"], { env: SETUP_ENV(), encoding: "utf8" }).stdout).toBe("");
+
+    // No identity in the operator's configuration or environment: no fix commit, and the evidence says why.
+    writeFileSync(client.operator.GIT_CONFIG_GLOBAL!, "");
+    const anonymous = await verifiedFix(client);
+    expect(anonymous.worktreeCommit).toBe(client.base);
+    expect(anonymous.fixCommitDate).toBeUndefined();
+    expect(anonymous.fixCommitNotMade).toMatch(/^the operator's git identity is not set/);
+    const withheld = deliver({ evidence: anonymous, diff: FIX_DIFF });
+    expect(withheld.outcome).toBe("recommend-only");
+    expect(withheld.branch).toBeUndefined();
+    expect(withheld.downgradeOrAbortReason).toMatch(/^no fix commit was made \(the operator's git identity is not set/);
+    expect(client.ran()).toEqual([]);
   });
 });
 
@@ -1221,7 +1320,7 @@ describe("a partial-clone client checkout", () => {
       try {
         if (mode === "clone") cloneClientRepository(client.target, destination, { shared: true, checkout: false });
         else if (mode === "fix") await checkoutClientCommit(client.target, destination, "HEAD");
-        else pushClientCommit(client.target, "HEAD", "harvey/fix/F-408");
+        else pushClientCommit(client.target, "0".repeat(40), { baseline: "HEAD", diff: "", message: "m\n", date: "0 +0000" }, "harvey/fix/F-408");
         outcome = "completed";
       } catch (error) {
         outcome = error instanceof Error ? error.message : String(error);

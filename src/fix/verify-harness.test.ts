@@ -1,7 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { clientSandbox } from "../client-sandbox.js";
+import { readNamesSafe } from "../fs-walk.js";
 import type { CommandRun, DetectorRun } from "./verify.js";
 import { disposeCorpus, materialize } from "./materialize-calibration.js";
 import {
@@ -261,6 +264,160 @@ describe("buildVerificationEvidence", () => {
       failRun,
     );
     expect(ev.green).toBe(false);
+  });
+});
+
+// GitLab #2454: a check that fails on the baseline inside the sandbox is the client's own failure only when the sandbox
+// denied it nothing control runs of the same runner (its script started by a shell that does nothing) were not denied.
+describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
+  const MANIFEST = `${JSON.stringify({ name: "client", scripts: { verify: "vitest run" } }, null, 2)}\n`;
+  const denial = (process: string, pid: number, operation: string, target: string) => ({ process, pid, operation, target });
+  const noise = (base: number) => [denial("node", base, "file-read-data", "/dev/dtracehelper"), denial("sh", base + 1, "file-read-data", "/dev/dtracehelper"), denial("node", base + 2, "file-read-data", "/dev/dtracehelper")];
+  interface Call { control: boolean; observeDenials: boolean | undefined; shell?: string; manifest: string }
+  /**
+   * A runner that answers as the sandbox did: a control (started with a script shell) passes with `control`, the check
+   * fails with `check`. Each call records the bytes of `watched` at that moment, the file a manifest link leads to.
+   */
+  function sandboxRunner(root: string, check: CommandRun["denials"], control: { exitCode: number; denials?: CommandRun["denials"]; ignoresShell?: true } = { exitCode: 0, denials: { denials: noise(1) } }, watched = join(root, "package.json")) {
+    const calls: Call[] = [];
+    const run = async (command: string, cwd: string, _runCopy: string, options?: { observeDenials?: boolean; scriptShell?: string }): Promise<CommandRun> => {
+      const isControl = options?.scriptShell !== undefined;
+      calls.push({ control: isControl, observeDenials: options?.observeDenials, manifest: readFileSync(watched, "utf8"), ...(isControl ? { shell: readFileSync(options.scriptShell!, "utf8") } : {}) });
+      // A runner that used the control shell printed its proof; one that ignores it (424-R2-1) ran the client script.
+      const proof = isControl && control.ignoresShell !== true ? /^echo (\S+)$/m.exec(readFileSync(options.scriptShell!, "utf8"))?.[1] ?? "" : "suite output";
+      return isControl
+        ? { command, cwd, exitCode: control.exitCode, durationMs: 1, outputTail: `> verify\n${proof}\n`, sandboxed: true, ...(control.denials ? { denials: control.denials } : {}) }
+        : { command, cwd, exitCode: 1, durationMs: 1, outputTail: "suite failed", sandboxed: true, ...(check ? { denials: check } : {}) };
+    };
+    return { calls, run };
+  }
+  const evidence = async (commands: DiscoveredCommand[], baseline: Map<string, CommandRun>) => buildVerificationEvidence(
+    { findingId: "F", baselineCommit: "b", worktreeCommit: "w", detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: cleanDetector, commands, baseline },
+    "/fixed",
+    async (command, cwd) => ({ command, cwd, exitCode: 0, durationMs: 1, outputTail: "ok" }),
+  );
+  const packageCheck: DiscoveredCommand[] = [{ command: "pnpm run verify", workspace: "", source: "package.json (root)" }];
+  const harveyFiles = (root: string): string[] => readNamesSafe(root).filter((name) => name.startsWith(".harvey-control-shell-"));
+
+  it("treats a failure the sandbox denied nothing extra as the client's own, as main does, touching no client file", async () => {
+    const root = scratch({ "package.json": MANIFEST });
+    const { calls, run } = sandboxRunner(root, { denials: noise(100) });
+    const baseline = await runBaseline(packageCheck, root, run);
+    const control = { control: true, observeDenials: true, manifest: MANIFEST, shell: expect.stringMatching(/^#!\/bin\/sh\necho harvey-control-[0-9a-f-]{36}\nexec node -e 0\n$/) };
+    expect(calls).toEqual([{ control: false, observeDenials: true, manifest: MANIFEST }, control, control]);
+    // Each control has its own one-time proof.
+    expect(calls[1]!.shell).not.toBe(calls[2]!.shell);
+    expect(harveyFiles(root)).toEqual([]);
+    const ev = await evidence(packageCheck, baseline);
+    expect(ev.clientChecks[0]).toMatchObject({ skipped: "pre-existing-failure-on-baseline", sandboxCause: { cause: "client-code" } });
+    expect(ev.clientChecks[0]!.outputTail).toContain("the client's code already failed it, so it is not held against the fix");
+    expect(ev.clientChecks[0]).not.toHaveProperty("denials");
+    expect(JSON.stringify(ev)).not.toMatch(/harvey-control-[0-9a-f]/);
+    expect(ev.green).toBe(true);
+  });
+
+  // 424-S1-1, 424-R1-2: the control used to swap the script in package.json through whatever link the client committed,
+  // with Harvey's own file access, so a link to a file outside the clone had that file rewritten during the control runs.
+  it("changes no file a committed link leads to, whether the manifest or the workspace folder is the link", async () => {
+    const outside = scratch({ "operator.json": MANIFEST, "ws/package.json": MANIFEST });
+    const manifestLink = scratch({});
+    symlinkSync(join(outside, "operator.json"), join(manifestLink, "package.json"));
+    const folderLink = scratch({});
+    symlinkSync(join(outside, "ws"), join(folderLink, "ws"));
+    for (const [root, commands, watched] of [
+      [manifestLink, packageCheck, join(outside, "operator.json")],
+      [folderLink, [{ command: "npm run verify", workspace: "ws", source: "package.json (ws)" }], join(outside, "ws", "package.json")],
+    ] as const) {
+      const { calls, run } = sandboxRunner(root, { denials: noise(100) }, undefined, watched);
+      await runBaseline([...commands], root, run);
+      expect(calls.map((call) => call.manifest), root).toEqual([MANIFEST, MANIFEST, MANIFEST]);
+      expect(readFileSync(watched, "utf8")).toBe(MANIFEST);
+    }
+  });
+
+  it("holds back a failure the sandbox denied something the controls were not denied, naming it", async () => {
+    const root = scratch({ "package.json": MANIFEST });
+    const { run } = sandboxRunner(root, { denials: [...noise(100), denial("node", 102, "network-bind", "local:*:0")] });
+    const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+    expect(ev.clientChecks[0]).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "sandbox-denial", denied: ["network-bind (a network address)"] } });
+    expect(ev.clientChecks[0]!.outputTail).toContain("was not denied: network-bind (a network address). The check was not run on the fix");
+    expect(ev.green).toBe(false);
+  });
+
+  // 424-S1-2: a denial's target is a path the denied process named: the operator's home, Harvey's temporary folder, or text
+  // the client's code chose. Neither reaches the evidence line nor the cause the reject reason is built from.
+  it("names no machine-local path and no credential-shaped text from a denial", async () => {
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    const root = scratch({ "package.json": MANIFEST });
+    const inside = join(realpathSync(root), "secrets", credential);
+    const { run } = sandboxRunner(root, { denials: [...noise(100), denial("node", 102, "file-read-data", join(homedir(), ".gitconfig")), denial("node", 102, "file-read-data", inside), denial("node", 102, "file-read-data", `/tmp/${credential}`)] });
+    const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+    const check = ev.clientChecks[0]!;
+    const shown = `${check.outputTail}\n${JSON.stringify(check.sandboxCause)}`;
+    for (const raw of [homedir(), credential, realpathSync(root), tmpdir()]) expect(shown, raw).not.toContain(raw);
+    expect(check.sandboxCause).toMatchObject({ cause: "sandbox-denial" });
+    expect(shown).toContain("file-read-data (a path outside the checkout)");
+    expect(shown).toContain("file-read-data secrets/");
+  });
+
+  it("keeps the strict outcome, saying why, when there is no deterministic signal", async () => {
+    // The report stream did not attach for the check.
+    const unattached = scratch({ "package.json": MANIFEST });
+    let ev = await evidence(packageCheck, await runBaseline(packageCheck, unattached, sandboxRunner(unattached, { unobserved: "the sandbox's report stream (log stream) printed no header within 10 s" }).run));
+    expect(ev.clientChecks[0]).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown" } });
+    expect(ev.clientChecks[0]!.outputTail).toContain("Harvey has no deterministic signal of whether the sandbox caused the failure (the sandbox's report stream (log stream) printed no header within 10 s)");
+    expect(ev.green).toBe(false);
+    // A workflow step, and a yarn script (yarn has no script-shell setting), have no control run.
+    for (const command of [{ command: "make test", workspace: "", source: "ci-workflow (ci.yml)" }, { command: "yarn run verify", workspace: "", source: "package.json (root)" }]) {
+      const ci = scratch({ "package.json": MANIFEST });
+      const ciRunner = sandboxRunner(ci, { denials: noise(100) });
+      ev = await evidence([command], await runBaseline([command], ci, ciRunner.run));
+      expect(ciRunner.calls, command.command).toHaveLength(1);
+      expect(ev.clientChecks[0]!.outputTail).toContain("no deterministic signal of whether the sandbox caused the failure (the check is not an npm or pnpm package script");
+      expect(ev.green).toBe(false);
+    }
+    // A run the runner did not watch at all.
+    const unwatched = scratch({ "package.json": MANIFEST });
+    ev = await evidence(packageCheck, await runBaseline(packageCheck, unwatched, sandboxRunner(unwatched, undefined).run));
+    expect(ev.clientChecks[0]!.outputTail).toContain("(the run was not watched for what the sandbox denied it)");
+    expect(ev.green).toBe(false);
+  });
+
+  // 424-R2-1: MEASURED by the round-2 review, pnpm 11.1.3 with `shellEmulator: true` ran the client's script instead of the
+  // control shell, so the "control" was the check again: red controls read as "even a no-op failed", and passing ones
+  // could have read as the client's own failure. A control without its shell's proof is no control.
+  it("keeps the strict outcome when a control's output lacks its shell's proof, whether the control failed or passed", async () => {
+    for (const exitCode of [1, 0]) {
+      const root = scratch({ "package.json": MANIFEST });
+      const { calls, run } = sandboxRunner(root, { denials: noise(100) }, { exitCode, denials: { denials: noise(1) }, ignoresShell: true });
+      const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+      const check = ev.clientChecks[0]!;
+      expect(check, String(exitCode)).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown", reason: expect.stringContaining("the runner did not start the package script with Harvey's control shell") } });
+      expect(check.outputTail).not.toContain("also failed inside the sandbox");
+      expect(check.outputTail).not.toMatch(/harvey-control-[0-9a-f]/);
+      expect(calls.filter((call) => call.control)).toHaveLength(1);
+      expect(ev.green).toBe(false);
+    }
+  });
+
+  it("holds back a failure whose runner also fails inside the sandbox with a no-op script", async () => {
+    const root = scratch({ "package.json": MANIFEST });
+    const blocked = { denials: [denial("node", 1, "file-read-data", "/opt/homebrew/etc/npmrc")] };
+    const { run } = sandboxRunner(root, blocked, { exitCode: 1, denials: blocked });
+    const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+    expect(ev.clientChecks[0]!.outputTail).toContain("the same runner with a script that does nothing also failed inside the sandbox, which denied it: file-read-data (a path outside the checkout)");
+    expect(ev.green).toBe(false);
+  });
+
+  // 424-S1-3: a run that throws used to leave its `log stream` child running for good. A NUL in the command (a workflow
+  // step can carry one) makes runCommand throw after the watch is attached.
+  it.runIf(clientSandbox().kind === "seatbelt")("leaves no report stream behind when the run throws", async () => {
+    const streams = (): string[] => spawnSync("pgrep", ["-P", String(process.pid), "-f", "log stream"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    const before = streams().length;
+    const root = scratch({ "package.json": MANIFEST });
+    await expect(runBaseline([{ command: "make\0test", workspace: "", source: "ci-workflow (ci.yml)" }], root)).rejects.toThrow(/NUL/);
+    for (let i = 0; i < 40 && streams().length > before; i++) await new Promise((wake) => setTimeout(wake, 50));
+    expect(streams()).toHaveLength(before);
   });
 });
 

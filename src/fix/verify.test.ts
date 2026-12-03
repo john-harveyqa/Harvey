@@ -120,14 +120,16 @@ describe("runCommand", () => {
         expect(run).toMatchObject({ command, cwd: dir, exitCode: 0 });
         expect(run.outputTail).toBe(`${literal}\ncwd=${dir}\nparent=\n`);
       }
-      expect(spawn).toHaveBeenCalledTimes(2);
-      for (const result of vi.mocked(spawn).mock.results) {
+      // GitLab #2454: under the sandbox the baseline run is also watched by `log stream`, which holds no client value.
+      const clientSpawns = vi.mocked(spawn).mock.calls.map((call, i) => ({ call, result: vi.mocked(spawn).mock.results[i]! })).filter(({ call }) => call[0] !== "/usr/bin/log");
+      expect(clientSpawns).toHaveLength(2);
+      for (const { result } of clientSpawns) {
         expect(result.type).toBe("return");
         const child = result.value as ReturnType<typeof spawn>;
         expect(child.spawnargs).not.toContain(command);
         expect(child.spawnargs.join("\n")).not.toContain("synthetic-client-value-1778");
       }
-      for (const call of vi.mocked(spawn).mock.calls) {
+      for (const { call } of clientSpawns) {
         const options = typeof call[1] === "object" && !Array.isArray(call[1]) ? call[1] : call[2];
         expect(options).toEqual(expect.objectContaining({
           cwd: dir,

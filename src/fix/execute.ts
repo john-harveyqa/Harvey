@@ -15,9 +15,10 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join } from "node:path";
-import { checkoutClientCommit, runClientGitAsync } from "../client-git.js";
+import { buildFixCommit, checkoutClientCommit, runClientGitAsync } from "../client-git.js";
 import { verifySuggestedFix } from "../trackers/fix-diff.js";
 import { blastRadiusOf, checkBlastRadius, parseDiffFacts, type DiffCap } from "./rails.js";
+import { fixCommitMessage } from "./result.js";
 import type { DetectorRun, VerificationEvidence } from "./verify.js";
 
 // "diff-verified" is the only success, and it still means an INERT diff on disk — never an applied
@@ -42,7 +43,12 @@ export interface FixExecution {
   // client checks included, assembled INSIDE the applied worktree (#1272). Absent ⇒ the client half
   // was never gathered here, which computeGreen refuses to score as green.
   evidence?: VerificationEvidence;
+  // GitLab #2442: present when the diff was applied for the detector re-run. The fix commit (the diff committed on the
+  // baseline in the clone, before any client command ran there) and its date, or why none was made.
+  fixCommit?: FixCommit;
 }
+
+export type FixCommit = { commit: string; date: string } | { notMade: string };
 
 interface ExecuteOptions {
   targetDir: string; // the client checkout — a git repo, never this one
@@ -62,7 +68,7 @@ interface ExecuteOptions {
   // commands actually executed against the fixed source, scored against a baseline. Runs only when
   // `detectorAfter` also ran, because green needs both halves and the assembler takes the detector
   // result as an input. Absent ⇒ the client half was not gathered and `evidence` is absent with it.
-  evidence?: (worktreeDir: string, detectorAfter: DetectorRun) => VerificationEvidence | Promise<VerificationEvidence>;
+  evidence?: (worktreeDir: string, detectorAfter: DetectorRun, fixCommit: FixCommit) => VerificationEvidence | Promise<VerificationEvidence>;
 }
 
 // stderr is piped, not inherited: the client repo's git chatter (a failed rev-parse) is this module's
@@ -122,7 +128,7 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   try {
     await git(opts.targetDir, ["rev-parse", "--verify", `${opts.baselineCommit}^{commit}`]);
   } catch {
-    return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in ${opts.targetDir}` };
+    return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in the target checkout` };
   }
 
   // GitLab #2348: a clone Harvey makes, not a worktree of the client's repository. A `worktree add` there ran the
@@ -146,21 +152,36 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
     // baseline. Apply the diff for real, then re-run the detector against the fixed source. The worktree
     // is disposed in the finally, so no revert is needed.
     let detectorAfter: DetectorRun | undefined;
+    let fixCommit: FixCommit | undefined;
     if (opts.detectorAfter) {
       await applyDiff(worktree, diff);
+      fixCommit = commitFix(worktree, findingId, diff, opts.baselineCommit);
       detectorAfter = await opts.detectorAfter(worktree);
     }
-    const evidence = detectorAfter && opts.evidence ? await opts.evidence(worktree, detectorAfter) : undefined;
+    const evidence = detectorAfter && fixCommit && opts.evidence ? await opts.evidence(worktree, detectorAfter, fixCommit) : undefined;
     return {
       ...base,
       outcome: "diff-verified",
       verification: result.detail,
       ...(detectorAfter ? { detectorAfter } : {}),
       ...(evidence ? { evidence } : {}),
+      ...(fixCommit ? { fixCommit } : {}),
     };
   } finally {
     // The clone is Harvey's own directory: removing it touches nothing of the client's repository.
     rmSync(worktree, { recursive: true, force: true });
+  }
+}
+
+// The date is whole seconds in UTC, so the recipe the evidence records rebuilds the same commit at push time.
+function commitFix(clone: string, findingId: string, diff: string, baseline: string): FixCommit {
+  const date = `${Math.floor(Date.now() / 1000)} +0000`;
+  try {
+    return { commit: buildFixCommit(clone, { baseline, diff, message: fixCommitMessage(findingId), date }), date };
+  } catch (error) {
+    // Only the launcher's own reason is kept: git's stderr would name machine-local paths.
+    const message = error instanceof Error ? error.message : String(error);
+    return { notMade: message.startsWith("client-git: ") ? message.slice("client-git: ".length) : "git did not commit the diff on the baseline in Harvey's clone" };
   }
 }
 

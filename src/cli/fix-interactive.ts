@@ -236,6 +236,7 @@ const delivered = deliverFix(client, {
   baseBranch,
   summary: finding.title,
   tiersUsed,
+  diff: readFileSync(resolve(last.diffPath), "utf8"),
 });
 
 mkdirSync(outDir, { recursive: true });

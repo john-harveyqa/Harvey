@@ -111,6 +111,8 @@ interface SeatbeltAccess {
   withoutLocalState?: string[];
   /** `loopback`: bind, accept and connect on the loopback interface. Default: no network at all. */
   network?: "none" | "loopback";
+  /** GitLab #2454: a tag every deny rule's reports carry (`with message`), so src/sandbox-denials.ts reads this run's. */
+  denialMessage?: string;
 }
 
 // The operating system folders Node reads, by name (373-S1-1): not /usr/local, which holds an Intel Homebrew or the
@@ -164,6 +166,7 @@ function ancestors(path: string): string[] {
  */
 export function seatbeltProfile(access: SeatbeltAccess): string {
   const list = (kind: "subpath" | "literal", paths: string[]): string => [...new Set(paths)].map((path) => `(${kind} ${sbString(path)})`).join(" ");
+  const reported = access.denialMessage === undefined ? "" : ` (with message ${sbString(access.denialMessage)})`;
   const trees = [...SYSTEM_READ_TREES, ...access.readTrees];
   const files = [...DEVICE_FILES, ...access.readFiles];
   const onTheWay = [...ROOT_LINKS, ...[...trees, ...files, ...access.writeTrees, ...access.writeFiles, ...(access.metadataTrees ?? [])].flatMap(ancestors)];
@@ -177,7 +180,7 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
     // Every dot entry of a node_modules folder is closed, then the two that hold packages and programs are opened:
     // `.bin`, and pnpm's `.pnpm` with its package folders (their names hold an `@`) and its own node_modules.
     return [
-      `(deny file-read-data (regex #"^${at}/(.*/)?\\.git/.*$") (regex #"${modules}/\\.[^/]+(/.*)?$"))`,
+      `(deny file-read-data (regex #"^${at}/(.*/)?\\.git/.*$") (regex #"${modules}/\\.[^/]+(/.*)?$")${reported})`,
       `(allow file-read-data (regex #"^${at}/(.*/)?\\.git/info/exclude$") (regex #"${modules}/\\.bin(/.*)?$") (regex #"${modules}/\\.pnpm$") (regex #"${modules}/\\.pnpm/([^/]*@[^/]*|node_modules)(/.*)?$"))`,
     ];
   });
@@ -186,19 +189,19 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
     : [];
   return [
     "(version 1)",
-    "(deny default)",
+    `(deny default${reported})`,
     "(allow process-fork)",
     "(allow process-exec)",
     "(allow signal (target same-sandbox))",
     "(allow sysctl-read)",
-    "(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))",
-    "(deny process-info*)",
+    `(deny sysctl-read (sysctl-name-prefix "kern.proc")${reported})`,
+    `(deny process-info*${reported})`,
     "(allow process-info* (target same-sandbox))",
     `(allow file-read-metadata (literal "/") ${list("subpath", [...trees, ...LINKED_PROGRAM_TREES, ...(access.metadataTrees ?? [])])} ${list("literal", [...files, ...onTheWay])})`,
     `(allow file-read* (literal "/") ${list("subpath", trees)} ${list("literal", files)})`,
     ...localState,
     `(allow file-write* (literal "/dev/null") ${list("subpath", access.writeTrees)} ${list("literal", access.writeFiles)})`,
-    ...(pinned.length > 0 ? [`(deny file-write-unlink file-write-create ${list("literal", pinned)})`] : []),
+    ...(pinned.length > 0 ? [`(deny file-write-unlink file-write-create ${list("literal", pinned)}${reported})`] : []),
     "(allow file-ioctl (literal \"/dev/null\"))",
     ...network,
     "",
@@ -328,6 +331,14 @@ interface ClientRunRequest {
   treeBounds?: string[];
   /** The operator's environment, for the toolchain folders it names. */
   parent?: Readonly<Record<string, string | undefined>>;
+  /** SeatbeltAccess.denialMessage (GitLab #2454). */
+  denialMessage?: string;
+  /**
+   * GitLab #2454 (424-S1-1): a file in `checkout` Harvey wrote, which npm and pnpm start the package script with
+   * instead of /bin/sh (`script-shell`), so a control run swaps no file of the client's. Only under the sandbox. Granted
+   * as npm_config_script_shell, pnpm_config_script_shell and pnpm_config_shell_emulator=false (424-R2-1).
+   */
+  scriptShell?: string;
 }
 
 interface ClientRun {
@@ -417,10 +428,13 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       writeFiles: [],
       metadataTrees: extraMetadata,
       network: request.network,
+      ...(request.denialMessage === undefined ? {} : { denialMessage: request.denialMessage }),
     }));
     const corepack = toolchain.find((path) => path.endsWith(join("node", "corepack")));
     const command = seatbeltCommand(profilePath, file, args);
-    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}) }, sandboxed: true, cleanup };
+    // 424-R2-1: pnpm's shell emulator ignores script-shell (a client's pnpm-workspace.yaml can turn it on), so it is off.
+    const shell: Record<string, string> = request.scriptShell === undefined ? {} : { npm_config_script_shell: request.scriptShell, pnpm_config_script_shell: request.scriptShell, pnpm_config_shell_emulator: "false" };
+    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}), ...shell }, sandboxed: true, cleanup };
   } catch (error) {
     cleanup();
     throw error;

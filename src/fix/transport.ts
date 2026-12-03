@@ -9,13 +9,13 @@
 // a verified-green result, and `--dry-run` (the default) withholds every push.
 
 import { execFileSync } from "node:child_process";
-import { operatorGhEnv, pushClientCommit, runClientGit } from "../client-git.js";
+import { operatorGhEnv, pushClientCommit, runClientGit, type FixCommitRecipe } from "../client-git.js";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
-import { fixBranch, prTitle, renderPrBody, type FixResult } from "./result.js";
+import { fixBranch, fixCommitMessage, prTitle, renderPrBody, type FixResult } from "./result.js";
 import { checkPushRef, isDenied, isProtectedBranch } from "./rails.js";
 import type { VerificationEvidence } from "./verify.js";
 
@@ -29,8 +29,9 @@ const defaultRunner: CommandRunner = (file, args, cwd, input) => {
     // the live push runs from a clone Harvey makes, with the operator's credentials and none of the client's configuration.
     if (args[0] !== "push") return runClientGit(cwd, args, input === undefined ? {} : { input }).trim();
     const refspec = args.length === 3 && args[1] === "origin" ? /^([^:]+):refs\/heads\/(.+)$/.exec(args[2]!) : null;
-    if (!refspec) throw new Error(`the transport pushes only \`push origin <source>:refs/heads/<branch>\`, not \`git ${args.join(" ")}\``);
-    pushClientCommit(cwd, refspec[1]!, refspec[2]!);
+    // GitLab #2442: the push's input is the recipe the fix commit is rebuilt from (pushFixBranch).
+    if (!refspec || input === undefined) throw new Error(`the transport pushes only \`push origin <fix commit>:refs/heads/<branch>\` with the fix commit's recipe, not \`git ${args.join(" ")}\``);
+    pushClientCommit(cwd, refspec[1]!, JSON.parse(input) as FixCommitRecipe, refspec[2]!);
     return "";
   }
   // GitLab #2413: gh names the repository through GH_REPO and starts in the filesystem root, so it reads no repository
@@ -98,15 +99,22 @@ function assertRefPushable(client: GitGhClient, ref: string): void {
   if (isProtectedBranch(branch, client.protectedBranches)) throw new Error(`refusing push to protected branch: ${branch}`);
 }
 
-// A live push of `baselineCommit` (or of the client's own `ref`, when none is given) to the remote branch `ref`.
-// GitLab #2413: one refspec push writes nothing into the client's repository: no local branch (the former `git branch`),
-// no upstream setting (`-u`) and no remote-tracking ref.
-export function pushFixBranch(client: GitGhClient, ref: string, baselineCommit?: string): { pushed: boolean; reason?: string } {
+/** The fix commit the evidence names, and the recipe it is rebuilt from where it is pushed (GitLab #2442). */
+interface FixCommitToPush extends FixCommitRecipe {
+  commit: string;
+}
+
+// A live push of the fix commit to the remote branch `ref`. GitLab #2442: it used to push the baseline, so the branch held
+// none of the verified change. GitLab #2413: one refspec push writes nothing into the client's repository: no local
+// branch (the former `git branch`), no upstream setting (`-u`) and no remote-tracking ref.
+export function pushFixBranch(client: GitGhClient, ref: string, fix?: FixCommitToPush): { pushed: boolean; reason?: string } {
   assertRefPushable(client, ref);
   if (client.dryRun) return { pushed: false, reason: "--dry-run: push withheld" };
   assertNotHarveyItself(client);
+  if (fix === undefined) throw new Error("refusing a push with no fix commit: the branch would hold none of the verified change");
   const branch = ref.replace(/^refs\/heads\//, "");
-  client.run("git", ["push", "origin", `${baselineCommit ?? branch}:refs/heads/${branch}`], client.targetDir);
+  const { commit, ...recipe } = fix;
+  client.run("git", ["push", "origin", `${commit}:refs/heads/${branch}`], client.targetDir, JSON.stringify(recipe));
   return { pushed: true };
 }
 
@@ -172,6 +180,7 @@ interface DeliverInput {
   baseBranch: string; // client's default branch
   summary: string; // imperative PR-title summary
   tiersUsed: FixPlan["tier"][];
+  diff: string; // the verified diff: with the evidence's baseline and fix commit date, what the fix commit is rebuilt from
 }
 
 // Turn a verified fix into a draft PR (or an honest recommend-only). A PR is opened ONLY when the
@@ -194,9 +203,16 @@ export function deliverFix(client: GitGhClient, input: DeliverInput): FixResult 
     return { ...base, outcome: "aborted", downgradeOrAbortReason: `rollback-unsafe path in fix: ${unsafe}` };
   }
 
+  // GitLab #2442: a branch without the fix commit would hold only the baseline, under a body that says it holds the fix.
+  if (evidence.fixCommitDate === undefined) {
+    const reason = `no fix commit was made (${evidence.fixCommitNotMade ?? "the evidence names none"}), so there is nothing to push`;
+    railEvents.push(reason);
+    return { ...base, downgradeOrAbortReason: `${reason} — draft PR withheld` };
+  }
+
   const ref = fixBranchRef(client, finding.id);
   const body = renderPrBody({ ...base, outcome: "pr-opened", branch: ref }, finding, input.operator);
-  const push = pushFixBranch(client, ref, evidence.baselineCommit);
+  const push = pushFixBranch(client, ref, { commit: evidence.worktreeCommit, baseline: evidence.baselineCommit, diff: input.diff, message: fixCommitMessage(finding.id), date: evidence.fixCommitDate });
   if (!push.pushed) {
     railEvents.push(push.reason ?? "push withheld");
     return { ...base, branch: ref, downgradeOrAbortReason: `${push.reason} — draft PR withheld pending a live run` };

@@ -5,15 +5,18 @@
 // VerificationEvidence whose `green` is DECIDED by computeGreen — no caller asserts it. Paired with the
 // detector re-run (§2.3, src/fix/detector-rerun.ts): green needs both halves.
 
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { checkoutClientCommit } from "../client-git.js";
-import { clientSandbox } from "../client-sandbox.js";
+import { clientSandbox, realOrSelf } from "../client-sandbox.js";
+import { randomUUID } from "node:crypto";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
+import { classifySandboxedFailure, newDenialTag, watchSandboxDenials, type DenialObservation, type SandboxedFailureCause } from "../sandbox-denials.js";
 import {
   computeGreen,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   runCommand,
   type CommandRun,
   type DetectorRun,
@@ -31,8 +34,16 @@ export interface DiscoveredCommand {
   discoveryFailure?: string; // fail-closed evidence when an admitted workflow cannot be inspected
 }
 
-/** Runs one client command in `cwd`, inside the disposable checkout `runCopy` Harvey made (GitLab #2383). */
-type Runner = (command: string, cwd: string, runCopy: string) => Promise<CommandRun>;
+/**
+ * Runs one client command in `cwd`, inside the disposable checkout `runCopy` Harvey made (GitLab #2383); with
+ * `observeDenials`, a sandboxed run also says what the sandbox denied it (GitLab #2454).
+ */
+type Runner = (command: string, cwd: string, runCopy: string, options?: RunOptions) => Promise<CommandRun>;
+/** `scriptShell`: the shell npm and pnpm start the package script with, for a control run (controlRuns). */
+interface RunOptions {
+  observeDenials?: boolean;
+  scriptShell?: string;
+}
 // 410-S1-1: the node_modules links Harvey made, by the checkout it made them in. A node_modules link in a checkout that
 // is not here came with the client's commit, and runCommand refuses to run beside it.
 const linkedByHarvey = new Map<string, string>();
@@ -40,13 +51,39 @@ const linkedByHarvey = new Map<string, string>();
 // link or leads out of the operator's checkout. The operator's working tree is client content too: a pulled commit can
 // replace the installed folder with a link to anywhere. The client's commands are not run beside that.
 const notLinked = new Map<string, string>();
-const sandboxedRunner: Runner = (command, cwd, runCopy) => {
+const sandboxedRunner: Runner = async (command, cwd, runCopy, options) => {
   const refused = notLinked.get(resolve(runCopy));
-  if (refused !== undefined) return Promise.resolve({ command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${refused}`, notRun: refused });
-  return runCommand(command, cwd, undefined, { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) });
+  if (refused !== undefined) return { command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${refused}`, notRun: refused };
+  const copy = { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) };
+  const shell = options?.scriptShell === undefined ? {} : { scriptShell: options.scriptShell };
+  if (options?.observeDenials !== true || clientSandbox().kind !== "seatbelt") return runCommand(command, cwd, undefined, copy, shell);
+  // GitLab #2454: the stream is attached before the command starts, and read once every report of the run has arrived.
+  // 424-S1-3: a run that throws ends the watch too.
+  const tag = newDenialTag();
+  const watch = await watchSandboxDenials(tag, DEFAULT_COMMAND_TIMEOUT_MS);
+  let run: CommandRun;
+  try {
+    run = await runCommand(command, cwd, undefined, copy, { denialMessage: tag.run, ...shell });
+  } catch (error) {
+    if (!("unobserved" in watch)) watch.cancel();
+    throw error;
+  }
+  const denials = "unobserved" in watch ? watch : await watch.finish();
+  return run.sandboxed ? { ...run, denials } : run;
 };
 
-const SANDBOX_BASELINE_NOTE = "[harvey] this check failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout. Harvey does not tell a failure the sandbox caused from one the client's code already had, so the check was not run on the fix and the fix is not reported verified. HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server; HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox.";
+const SANDBOX_LEVERS = "HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server; HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox.";
+
+/** The evidence line for a check that failed on the baseline inside the sandbox, by its cause (GitLab #2454). */
+function sandboxBaselineNote(cause: SandboxedFailureCause | undefined): string {
+  if (cause?.cause === "client-code") return `[harvey] this check failed on the baseline inside Harvey's sandbox, and ${cause.evidence}: the client's code already failed it, so it is not held against the fix.`;
+  const why = cause === undefined
+    ? "Harvey has no record of what the sandbox denied it"
+    : cause.cause === "sandbox-denial"
+      ? `${cause.runnerFailed ? "the same runner with a script that does nothing also failed inside the sandbox, which denied it" : "the sandbox denied it what a control run of the same runner with a script that does nothing was not denied"}: ${cause.denied.join("; ")}`
+      : `Harvey has no deterministic signal of whether the sandbox caused the failure (${cause.reason})`;
+  return `[harvey] this check failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout, and ${why}. The check was not run on the fix and the fix is not reported verified. ${SANDBOX_LEVERS}`;
+}
 
 function readScripts(dir: string): Record<string, string> | undefined {
   const p = join(dir, "package.json");
@@ -236,13 +273,67 @@ function extractRunCommands(yaml: string, file: string): DiscoveredCommand[] {
 // Serial WITHIN one baseline root on purpose: these commands share a single worktree (and its linked
 // node_modules), so overlapping them would have two builds writing the same caches. Cross-component
 // overlap is the scheduler's job (§4 maxClientChecks), not this loop's.
+// GitLab #2454: each run is watched for what the sandbox denies it, and a sandboxed failure is classified against control
+// runs (classifySandboxedFailure), which share the root and so run in the same serial order.
 export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: string, run: Runner = sandboxedRunner): Promise<Map<string, CommandRun>> {
   const m = new Map<string, CommandRun>();
   for (const c of commands) {
     if (c.discoveryFailure) continue;
-    m.set(cmdKey(c), await run(c.command, join(baselineRoot, c.workspace), baselineRoot));
+    const { denials, ...result } = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
+    if (result.sandboxed && result.exitCode !== 0 && result.notRun === undefined) {
+      const controls = denials === undefined ? undefined : await controlRuns(c, baselineRoot, run);
+      result.sandboxCause = denials === undefined
+        ? { cause: "unknown", reason: "the run was not watched for what the sandbox denied it" }
+        : typeof controls === "string" ? { cause: "unknown", reason: controls } : classifySandboxedFailure(denials, controls ?? [], realOrSelf(baselineRoot));
+    }
+    m.set(cmdKey(c), result);
   }
   return m;
+}
+
+/**
+ * The shell a control run's runner starts the package script with: it ignores the script, prints `proof` (424-R2-1: the
+ * one-time sign that the runner used this shell and not the client's script) and starts a Node that does nothing.
+ */
+const controlShell = (proof: string): string => `#!/bin/sh\necho ${proof}\nexec node -e 0\n`;
+const CONTROL_RUNS = 2;
+
+/**
+ * Control runs for a check that failed inside the sandbox: the same command in the same checkout and folder, with the
+ * runner told to start the package script with controlShell, so the runner's own denials (its configuration, its
+ * lookups, starting a shell and Node) are drawn again and only the check's script differs. 424-S1-1: no file the client
+ * committed is opened or changed (an earlier swap of the script in package.json wrote through a link the client
+ * committed); the shell is a new file in Harvey's own clone root, created exclusively (an existing name or link is
+ * refused) and removed afterwards. npm and pnpm read `script-shell` from the environment (MEASURED 2026-12-02 inside the
+ * client profile: npm 11 and pnpm 11 ran the shell instead of the script); yarn and bun have no such setting, so a check
+ * they run, like one that is not a package script, has no control run.
+ *
+ * 424-R2-1: a runner can still ignore `script-shell` and run the client's script: MEASURED by the round-2 review, pnpm
+ * 11.1.3 did with `shellEmulator: true` in the client's pnpm-workspace.yaml (and used the shell again with
+ * pnpm_config_shell_emulator=false, which sandboxedClientRun now sets). So each control prints a one-time proof from its
+ * shell, and a control whose output lacks it ran something else: there is then no control, and the cause is unknown.
+ * The proof is in no evidence: a control's output is read here and dropped.
+ */
+async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<{ exitCode: number; observation: DenialObservation }[] | string> {
+  if (!c.source.startsWith("package.json") || !/^(?:pnpm|npm) run \S+$/.test(c.command)) return "the check is not an npm or pnpm package script, so no control run of its runner exists to compare its denials with";
+  const controls: { exitCode: number; observation: DenialObservation }[] = [];
+  for (let i = 0; i < CONTROL_RUNS; i++) {
+    const proof = `harvey-control-${randomUUID()}`;
+    const shell = join(baselineRoot, `.harvey-control-shell-${randomUUID()}`);
+    try {
+      writeFileSync(shell, controlShell(proof), { mode: 0o755, flag: "wx" });
+    } catch {
+      return "Harvey's control-run shell was not written into its clone";
+    }
+    try {
+      const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true, scriptShell: shell });
+      if (!control.outputTail.includes(proof)) return "the runner did not start the package script with Harvey's control shell (a setting of the project's, such as pnpm's shellEmulator, can override it), so the control run ran something else and nothing compares the check's denials with a no-op";
+      controls.push({ exitCode: control.exitCode, observation: control.denials ?? { unobserved: "the control run was not watched for what the sandbox denied it" } });
+    } finally {
+      rmSync(shell, { force: true });
+    }
+  }
+  return controls;
 }
 
 // A freshly-cut worktree has no node_modules, so every discovered `pnpm run <script>` would fail
@@ -296,6 +387,8 @@ interface EvidenceInputs {
   findingId: string;
   baselineCommit: string;
   worktreeCommit: string;
+  fixCommitDate?: string;
+  fixCommitNotMade?: string;
   detectorBefore: DetectorRun;
   detectorAfter: DetectorRun; // from rerunDetector against the fixed worktree (§2.3)
   commands: DiscoveredCommand[];
@@ -330,10 +423,13 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
     }
     const baselineRun = inputs.baseline.get(cmdKey(c));
     if (baselineRun && baselineRun.exitCode !== 0) {
-      // 410-R1-3: only a baseline failure outside the sandbox is known to be the client's own.
+      // 410-R1-3: a baseline failure outside the sandbox is the client's own. GitLab #2454: so is one inside it that the
+      // sandbox denied nothing a control run was not denied; any other sandboxed failure withholds green, naming why.
       if (baselineRun.notRun !== undefined) clientChecks.push({ ...baselineRun, cwd, skipped: "not-verified-in-sandbox" });
-      else if (baselineRun.sandboxed) clientChecks.push({ ...baselineRun, cwd, skipped: "not-verified-in-sandbox", outputTail: `${baselineRun.outputTail}\n${SANDBOX_BASELINE_NOTE}` });
-      else clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
+      else if (baselineRun.sandboxed) {
+        const ownFailure = baselineRun.sandboxCause?.cause === "client-code";
+        clientChecks.push({ ...baselineRun, cwd, skipped: ownFailure ? "pre-existing-failure-on-baseline" : "not-verified-in-sandbox", outputTail: `${baselineRun.outputTail}\n${sandboxBaselineNote(baselineRun.sandboxCause)}` });
+      } else clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
       continue;
     }
     const fixedRun = await run(c.command, cwd, fixedRoot);
@@ -344,6 +440,8 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
     findingId: inputs.findingId,
     worktreeCommit: inputs.worktreeCommit,
     baselineCommit: inputs.baselineCommit,
+    ...(inputs.fixCommitDate === undefined ? {} : { fixCommitDate: inputs.fixCommitDate }),
+    ...(inputs.fixCommitNotMade === undefined ? {} : { fixCommitNotMade: inputs.fixCommitNotMade }),
     detectorBefore: inputs.detectorBefore,
     detectorAfter: inputs.detectorAfter,
     clientChecks,

@@ -12,7 +12,7 @@
 // (skipped, green survives), and nothing was discoverable at all (rejected — never a vacuous pass).
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -63,6 +63,7 @@ const NPM = "npm";
 const created: MaterializedCorpus[] = [];
 const partials: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const c of created.splice(0)) disposeCorpus(c);
   for (const dir of partials.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -107,8 +108,16 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const c = corpus(clientRepo(src, "ok"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
+    for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
     const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
     expect(ingest.execution.outcome).toBe("diff-verified");
+    // GitLab #2442: the evidence names the fix commit beside the baseline: the verified diff, committed on it as the operator.
+    expect(ingest.evidence.baselineCommit).toBe(c.commit);
+    expect(ingest.evidence.worktreeCommit).toMatch(/^[0-9a-f]{40,64}$/);
+    expect(ingest.evidence.worktreeCommit).not.toBe(c.commit);
+    expect(ingest.evidence.fixCommitDate).toMatch(/^\d+ \+0000$/);
+    expect(ingest.evidence.fixCommitNotMade).toBeUndefined();
+    expect(ingest.execution.fixCommit).toEqual({ commit: ingest.evidence.worktreeCommit, date: ingest.evidence.fixCommitDate });
     expect(ingest.evidence.detectorAfter.notRun).toBeUndefined(); // the detector really re-ran
     expect(ingest.evidence.detectorAfter.fired).toBe(false); // and it stopped firing
     // The client half is EVIDENCE now, not an empty array: the discovered command really ran.
@@ -123,13 +132,16 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const { calls, run } = recorder({ "gh api --method POST repos/{owner}/{repo}/pulls": JSON.stringify({ url: "https://github.com/acme/app/pull/1", draft: true }) });
     const client = createClient({ targetDir: c.dir, dryRun: false, run });
     const delivered = deliverFix(client, {
-      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"],
+      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"], diff,
     });
     expect(delivered.outcome).toBe("pr-opened");
     expect(delivered.prUrl).toBe("https://github.com/acme/app/pull/1");
     const gh = calls.find((x) => x.file === "gh");
     expect(JSON.parse(gh!.input!).draft).toBe(true); // draft only — the operator flips it to ready
     expect(gh?.args.includes("merge")).toBe(false);
+    // GitLab #2442: the branch is the fix commit, and the PR body names it beside the engagement commit.
+    expect(calls.find((x) => x.args[0] === "push")?.args).toEqual(["push", "origin", `${ingest.evidence.worktreeCommit}:refs/heads/harvey/fix/${finding.id}`]);
+    expect(JSON.parse(gh!.input!).body).toContain(`Engagement commit: ${c.commit}\nFix commit: ${ingest.evidence.worktreeCommit}\n`);
   });
 
   it("a WRONG diff (applies clean but leaves the detector firing) is REJECTED, and the transport is never reached", async () => {
@@ -150,10 +162,23 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const { calls, run } = recorder();
     const client = createClient({ targetDir: c.dir, dryRun: false, run });
     const delivered = deliverFix(client, {
-      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"],
+      finding, plan, evidence: ingest.evidence, operator: "op", baseBranch: "main", summary: finding.title, tiersUsed: ["cheap"], diff,
     });
     expect(delivered.outcome).toBe("recommend-only");
     expect(calls.some((x) => x.file === "gh")).toBe(false); // no PR command issued at all
+  });
+
+  // 424-S2-1: the reject reason reaches the client handoff, so it names no local path and goes through the shared
+  // redaction: here a credential-shaped baseline name the operator mistyped, which the abort reason quotes.
+  it("a reject reason names no checkout path and shows no credential-shaped text", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus(clientRepo(src, "ok"));
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    const ingest = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: credential, allowlist: ["app/**"], runner: NPM });
+    expect(ingest.rejected).toBe(true);
+    expect(ingest.rejectReason).toContain("not found in the target checkout");
+    expect(ingest.rejectReason).not.toContain(credential);
+    expect(ingest.rejectReason).not.toContain(c.dir);
   });
 
   it("a diff touching a denylisted path is rails-blocked, the detector is never re-run, and the result is rejected", async () => {
@@ -232,21 +257,32 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     const c = corpus(clientRepo(src, "red"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
-    // GitLab #2383 (410-R1-3): inside Harvey's sandbox a baseline failure is not known to be the client's own (the
-    // sandbox refuses the network and every file outside the checkout), so there the check is held back from the verdict and
-    // the fix is not green. The contract below holds wherever the checks run with no sandbox: a host without one, or the
-    // operator's HARVEY_CLIENT_SANDBOX=unavailable.
+    // GitLab #2454: inside Harvey's sandbox the check is red for a code reason (it exits 1 whatever it may read), and
+    // the sandbox denied it nothing that control runs of the same runner with a no-op script were not denied, so it is
+    // treated as main treats it. The contract below also holds wherever the checks run with no sandbox: a host without
+    // one, or the operator's HARVEY_CLIENT_SANDBOX=unavailable.
     if (clientSandbox().kind === "seatbelt") {
       const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
-      expect(sandboxed.evidence.clientChecks[0]!.skipped).toBe("not-verified-in-sandbox");
-      expect(sandboxed.evidence.clientChecks[0]!.outputTail).toContain("client suite was already failing");
-      expect(sandboxed.green).toBe(false);
-      // 410-R2-1: the reason names what happened, not a missing verify script the project has.
-      expect(sandboxed.rejectReason).toContain("1 client check(s) were not-verified-in-sandbox");
-      expect(sandboxed.rejectReason).toContain("failed on the baseline inside Harvey's sandbox");
-      expect(sandboxed.rejectReason).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
-      expect(sandboxed.rejectReason).toContain("HARVEY_CLIENT_SANDBOX=unavailable");
-      expect(sandboxed.rejectReason).not.toContain("no client verify command");
+      const check = sandboxed.evidence.clientChecks[0]!;
+      expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "client-code" });
+      expect(check.skipped).toBe("pre-existing-failure-on-baseline");
+      expect(check.outputTail).toContain("client suite was already failing");
+      expect(check.outputTail).toContain("the client's code already failed it, so it is not held against the fix");
+      expect(sandboxed.green).toBe(true);
+      // 424-R2-1: the same red suite under pnpm, with the client's pnpm-workspace.yaml turning on pnpm's shell emulator,
+      // which runs the client's script instead of the control shell unless Harvey turns it off for the controls. Then
+      // the controls ran Harvey's shell (its proof arrived), so the cause is a comparison, not "no control". This fixture
+      // has no installed dependencies, so pnpm's first run (the check) also runs its own install, which the controls
+      // after it skip; that difference is held strict (GitLab #2489), so the verdict itself is not asserted here.
+      const p = corpus({ ...clientRepo(src, "red"), "pnpm-workspace.yaml": "shellEmulator: true\n" });
+      const viaPnpm = await ingestFixDiff({ finding, diff: capturePatch(p, M5_FILE, dropParam(src)), targetDir: p.dir, baselineCommit: p.commit, allowlist: ["app/**"], runner: "pnpm" });
+      const pnpmCheck = viaPnpm.evidence.clientChecks[0]!;
+      expect(pnpmCheck.command).toBe("pnpm run test");
+      expect(pnpmCheck.outputTail).toContain("client suite was already failing");
+      expect(pnpmCheck.sandboxCause, pnpmCheck.outputTail).toBeDefined();
+      expect(pnpmCheck.sandboxCause?.cause === "unknown" ? pnpmCheck.sandboxCause.reason : "").not.toContain("did not start the package script with Harvey's control shell");
+      expect(pnpmCheck.sandboxCause).not.toHaveProperty("runnerFailed");
+      expect(JSON.stringify(viaPnpm)).not.toMatch(/harvey-control-[0-9a-f]/);
       vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
     }
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -260,6 +296,70 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
       logged.mockRestore();
       vi.unstubAllEnvs();
     }
+  });
+
+  // GitLab #2454: the other cause. The suite passes wherever it may read a file outside the checkout, so its failure inside
+  // the sandbox is the sandbox's: the check stays not-verified-in-sandbox, and the reason names the denied read.
+  it("a check that fails on the baseline only because the sandbox denied it stays not-verified-in-sandbox, naming the denied operation", async () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "harvey-2454-outside-")));
+    partials.push(outside);
+    const shared = join(outside, "shared-fixture.txt");
+    writeFileSync(shared, "fixture\n");
+    const src = readCalibration(M5_FILE);
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": `require("node:fs").readFileSync(${JSON.stringify(shared)}, "utf8");\nconsole.log("client suite ok");\n` });
+    const diff = capturePatch(c, M5_FILE, dropParam(src));
+    if (clientSandbox().kind === "seatbelt") {
+      const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      const check = sandboxed.evidence.clientChecks[0]!;
+      expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "sandbox-denial" });
+      expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining(["file-read-data (a path outside the checkout)"]));
+      expect(check.skipped).toBe("not-verified-in-sandbox");
+      expect(check.outputTail).toContain("the sandbox denied it what a control run of the same runner with a script that does nothing was not denied: ");
+      expect(check.outputTail).toContain("file-read-data (a path outside the checkout)");
+      expect(sandboxed.green).toBe(false);
+      expect(sandboxed.rejectReason).toContain("npm run test (failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout, and the sandbox denied it beyond a control run: ");
+      expect(sandboxed.rejectReason).toContain("file-read-data (a path outside the checkout)");
+      // 424-S1-2: Harvey's own evidence line and the reason do not name the denied path (the suite's own output still may).
+      const harveyLines = check.outputTail.split("\n").filter((line) => line.startsWith("[harvey]")).join("\n");
+      for (const text of [harveyLines, sandboxed.rejectReason ?? ""]) expect(text).not.toContain(outside);
+      vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    }
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+      expect(ingest.evidence.clientChecks[0]!.exitCode).toBe(0);
+      expect(ingest.green).toBe(true);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  // 434-R1-1: the profile denies replacing a write root (GitLab #2506). A suite that removes its whole TMPDIR fails on that
+  // rule, so the failure is the sandbox's: it must come out not-verified-in-sandbox, never pre-existing-failure-on-baseline,
+  // which it would if that rule's reports carried no run tag. Sandboxed hosts only: the suite refuses to delete any folder
+  // that is not a sandbox run's own, so it never removes an operator's temporary folder. It empties the folder by hand and
+  // then removes it: fs.rmSync also reads the disk's free space, which the sandbox denies too (MEASURED 2026-12-03), and
+  // that unrelated denial would hold the check back even with the write-root rule untagged, so the row would prove nothing.
+  it.runIf(clientSandbox().kind === "seatbelt")("a check that removes its whole TMPDIR under the sandbox stays not-verified-in-sandbox", async () => {
+    const src = readCalibration(M5_FILE);
+    const suite = [
+      "const fs = require(\"node:fs\");",
+      "const t = process.env.TMPDIR ?? \"\";",
+      "if (!t.includes(\"harvey-client-run-\")) { console.error(\"not a sandbox run folder\"); process.exit(3); }",
+      "const wipe = (dir) => { for (const name of fs.readdirSync(dir)) { const p = `${dir}/${name}`; if (fs.lstatSync(p).isDirectory()) { wipe(p); fs.rmdirSync(p); } else fs.unlinkSync(p); } };",
+      "try { wipe(t); fs.rmdirSync(t); } catch (error) { console.error(`client suite could not clean up: ${error.code}`); process.exit(1); }",
+      "console.log(\"client suite ok\");",
+      "",
+    ].join("\n");
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": suite });
+    const sandboxed = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+    const check = sandboxed.evidence.clientChecks[0]!;
+    expect(check.outputTail).not.toContain("not a sandbox run folder");
+    expect(check.outputTail).toContain("client suite could not clean up: EPERM");
+    expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
+    expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
+    expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining(["file-write-unlink (a path outside the checkout)"]));
+    expect(sandboxed.green).toBe(false);
   });
 
   // 410-R3-1: an operator checkout whose node_modules is a link (a store inside the checkout here; a shared install
