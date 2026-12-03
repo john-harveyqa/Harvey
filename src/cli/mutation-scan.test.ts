@@ -23,7 +23,7 @@ import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandEx
 import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
 import { sandboxNotAssessedModuleRecord, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
-import { CHILD_FILE_BYTE_LIMIT, STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
+import { STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
@@ -2735,10 +2735,10 @@ logging.listen(() => {
     expect(artifact.moduleRecord.note).not.toContain(target);
   });
 
-  // 431-R3-2: a report refused for its size says so; one the run left as a link keeps the link reason. The large report is
-  // sparse, so no data is written; Harvey refuses it from its size before reading it.
+  // 431-R3-2: a report refused for its size says so; one the run left as a link keeps the link reason. The operator's lower
+  // bound (HARVEY_M8_CHILD_FILE_BYTE_LIMIT) stands in for the default, so the report crossing it is a few KiB.
   it.each([
-    { name: "larger than the bound", plant: `fs.truncateSync(file, ${CHILD_FILE_BYTE_LIMIT + 1});`, says: `is larger than ${CHILD_FILE_BYTE_LIMIT} bytes`, never: "a link, a FIFO or a folder" },
+    { name: "larger than the bound", plant: "fs.truncateSync(file, 4097);", says: "is larger than 4096 bytes", never: "a link, a FIFO or a folder" },
     { name: "a link", plant: `fs.rmSync(file); fs.symlinkSync("/dev/null", file);`, says: "a link, a FIFO or a folder", never: "is larger than" },
   ])("gives a Stryker report that is $name its own reason (431-R3-2)", async ({ plant, says, never }) => {
     const { target } = sandboxFixture();
@@ -2750,7 +2750,7 @@ fs.writeFileSync(file, "{}");
 ${plant}
 process.exit(0);
 `);
-    const { status, out } = await runCli(target, []);
+    const { status, out } = await runCli(target, [], { HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" });
     expect(status).toBe(0);
     const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
     expect(note).toContain(says);

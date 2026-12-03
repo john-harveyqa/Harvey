@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
 import { FileTooLargeError, readBytesInside, readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { constants as bufferLimits } from "node:buffer";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -102,11 +102,12 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
 
   // !431 fix round 2 (item 5): a child can leave a file of any size; one over the bound is refused, not read. Sparse, so the
   // test writes no data.
-  it("refuses a file larger than CHILD_FILE_BYTE_LIMIT and reads a smaller one read in several chunks", () => {
+  // A small bound stands in for the default, so the test reads kilobytes, never the default's half gigabyte.
+  it("refuses a file larger than the bound and reads a smaller one read in several chunks", () => {
     const { run } = fresh();
     writeFileSync(join(run, "huge.json"), "");
-    truncateSync(join(run, "huge.json"), CHILD_FILE_BYTE_LIMIT + 1);
-    expect(() => readChildFile(run, join(run, "huge.json"))).toThrow(FileTooLargeError);
+    truncateSync(join(run, "huge.json"), 4097);
+    expect(() => readChildFile(run, join(run, "huge.json"), 4096)).toThrow(FileTooLargeError);
     writeFileSync(join(run, "small.json"), "x".repeat(2 * 1024 * 1024 + 3));
     expect(readChildFile(run, join(run, "small.json"))).toHaveLength(2 * 1024 * 1024 + 3);
   });
@@ -115,12 +116,15 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
   // refused for its size is told apart from one refused for what it is.
   it("bounds at the longest decodable text, reads a file at the bound and refuses one byte more, with its own reason", () => {
     expect(CHILD_FILE_BYTE_LIMIT).toBe(bufferLimits.MAX_STRING_LENGTH);
+    expect(childFileByteLimit({})).toBe(CHILD_FILE_BYTE_LIMIT);
+    expect(childFileByteLimit({ HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" })).toBe(4096);
+    for (const value of ["0", "-1", "1.5", "lots", String(CHILD_FILE_BYTE_LIMIT + 1)]) expect(childFileByteLimit({ HARVEY_M8_CHILD_FILE_BYTE_LIMIT: value })).toBe(CHILD_FILE_BYTE_LIMIT);
     const { run } = fresh();
     writeFileSync(join(run, "edge.json"), "x".repeat(3 * 1024 * 1024));
     expect(readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024)).toHaveLength(3 * 1024 * 1024);
     expect(() => readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024 - 1)).toThrow(FileTooLargeError);
     const planted = "is a link, a FIFO or a folder";
-    expect(childFileRefusal(new FileTooLargeError("x"), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report is larger than ${CHILD_FILE_BYTE_LIMIT} bytes, the longest text Node.js can decode, so Harvey did not read it`);
+    expect(childFileRefusal(new FileTooLargeError("x", 4096), "Stryker's mutation report", planted)).toBe("Stryker's mutation report is larger than 4096 bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it");
     expect(childFileRefusal(new RefusedTargetFileError("x"), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report ${planted}`);
   });
 

@@ -160,13 +160,23 @@ function holdingRunFolder(path: string): string | undefined {
 export const CHILD_FILE_BYTE_LIMIT = bufferLimits.MAX_STRING_LENGTH;
 
 /**
+ * The bound in force: CHILD_FILE_BYTE_LIMIT, or a lower one the operator sets in HARVEY_M8_CHILD_FILE_BYTE_LIMIT (a positive
+ * whole number of bytes; anything else, or a value at or above the default, leaves the default). It can only lower the
+ * bound, so the tests that cross it read a few KiB, not half a gigabyte.
+ */
+export function childFileByteLimit(env: Readonly<Record<string, string | undefined>> = process.env): number {
+  const asked = Number(env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT);
+  return Number.isSafeInteger(asked) && asked > 0 && asked < CHILD_FILE_BYTE_LIMIT ? asked : CHILD_FILE_BYTE_LIMIT;
+}
+
+/**
  * 431-R3-2: the client-legible reason a child's file was not read. `subject` names it ("Stryker's mutation report"); a
  * file refused for its size gets its own reason, and only a refusal for what the file is (a link, a FIFO, a folder, or a
  * path out of the run folder) gets `planted`.
  */
 export function childFileRefusal(error: RefusedTargetFileError, subject: string, planted: string): string {
   return error instanceof FileTooLargeError
-    ? `${subject} is larger than ${CHILD_FILE_BYTE_LIMIT} bytes, the longest text Node.js can decode, so Harvey did not read it`
+    ? `${subject} is larger than ${error.limit} bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it`
     : `${subject} ${planted}`;
 }
 
@@ -178,15 +188,15 @@ export function childFileRefusal(error: RefusedTargetFileError, subject: string,
  * and the real path is held to the folder Harvey recorded, not to `root` resolved again, which the child could have
  * replaced. A `root` no run folder holds (a file the child never wrote) is held to `root` itself.
  */
-export function readChildBytes(root: string, path: string): Buffer {
+export function readChildBytes(root: string, path: string, maxBytes = childFileByteLimit()): Buffer {
   const folder = holdingRunFolder(root);
   if (folder !== undefined) checkRunFolder(folder);
   if (!within(root, path) || kindOf(path) !== "file") throw new RefusedTargetFileError("not read: it is not a regular file inside the run folder");
-  return readBytesInside(folder ?? root, path, CHILD_FILE_BYTE_LIMIT);
+  return readBytesInside(folder ?? root, path, maxBytes);
 }
 
-export function readChildFile(root: string, path: string): string {
-  return readChildBytes(root, path).toString("utf8");
+export function readChildFile(root: string, path: string, maxBytes = childFileByteLimit()): string {
+  return readChildBytes(root, path, maxBytes).toString("utf8");
 }
 
 /**
