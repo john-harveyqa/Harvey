@@ -496,7 +496,7 @@ function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Fi
 const CITED_FILE_LIMIT = 16;
 // A dependency or vendored file is not the project's own source, so it vouches for no name (411-S1-2).
 const DEPENDENCY_DIRECTORY = /(?:^|\/)(?:node_modules|vendor|third_party|bower_components|site-packages|\.venv|venv|\.pnpm-store|\.git)(?:\/|$)/;
-function hideHeldKeepingNames(text: string, targetDir: string): string {
+export function hideHeldKeepingNames(text: string, targetDir: string): string {
   const held = heldCredentials();
   if (held.length === 0) return redactSecrets(text, held);
   const cited = new Set<string>();

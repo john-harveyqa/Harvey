@@ -595,13 +595,13 @@ describe("a method of a guard's exported class (GitLab #1932)", () => {
 describe("a local binding of a guard call (GitLab #1934)", () => {
   const ALIAS_REASON = /^changes a use of `\w+`, a local binding of a call to `\w+` \(`src\/secret-(?:redact|argv)\.ts`\)$/;
 
-  it("puts the removal of audit-context.ts's safe(report.reason) in the security pass, and only the new rule does", () => {
+  it("puts the removal of audit-context.ts's safeKeepingNames(report.reason) in the security pass, and only the new rule does", () => {
     const path = "src/audit-context.ts";
-    const diff = lineDiff(path, "reason: safe(report.reason)", (l) => l.replace("safe(report.reason)", "report.reason"));
+    const diff = lineDiff(path, "reason: safeKeepingNames(report.reason)", (l) => l.replace("safeKeepingNames(report.reason)", "report.reason"));
     expect(read(path)).toMatch(/const safe = \(value: string\): string => redactSecrets\(/);
     expect(tierWith(noGuards, diff, checkoutSource)).toMatchObject({ tier: "medium" });
     expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, checkoutSource)).toEqual([]);
-    expect(tierWith(INPUTS, diff, checkoutSource)).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a use of `safe`, a local binding of a call to `redactSecrets`") }] });
+    expect(tierWith(INPUTS, diff, checkoutSource)).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a use of `safeKeepingNames`, a local binding of a call to `redactSecrets`") }] });
     expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, checkoutSource, INPUTS)).toEqual([{ path, reason: expect.stringMatching(ALIAS_REASON) }]);
   });
 
