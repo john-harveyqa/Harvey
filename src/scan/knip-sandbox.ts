@@ -419,11 +419,13 @@ const KNIP_NAME_LIMIT = 512;
 type MachineValue = "path" | "host";
 
 const MACHINE_WITHHELD = "[a value of the audit machine, withheld]";
-// A value at least this long is distinctive enough to be matched anywhere in a name; a shorter one (`/tmp`, `/root`,
-// `/app`, a host called `mbp`) only where it stands apart, so `src/root/x` and `@/app/page` are not withheld.
+// A value at least this long is distinctive enough to be matched wherever it starts in a name; a shorter one (`/tmp`,
+// `/root`, `/app`, a host called `mbp`) only where it stands apart, so `src/root/x`, `@/app/page` and Next.js's
+// `(marketing)/app/page` are not withheld (423 round 1, (b)). A path ends at a folder boundary either way, so a home
+// folder `/Users/dev` does not withhold `/api/users/developer` (423 round 1, (a)).
 const MACHINE_VALUE_ANYWHERE = 8;
-const BEFORE_SHORT_VALUE = "[\\p{L}\\p{M}\\p{N}_.~@-]";
-const AFTER_SHORT_VALUE = "[\\p{L}\\p{M}\\p{N}_]";
+const BEFORE_SHORT_VALUE = "[\\p{L}\\p{M}\\p{N}_.~@)\\]}#+$%!&*-]";
+const AFTER_VALUE = "[\\p{L}\\p{M}\\p{N}_]";
 
 /**
  * A spelling-insensitive form: compatibility forms (a fullwidth `／`) folded, invisible characters (a zero-width space
@@ -431,6 +433,29 @@ const AFTER_SHORT_VALUE = "[\\p{L}\\p{M}\\p{N}_]";
  */
 function foldSpelling(text: string): string {
   return text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase().normalize("NFKC");
+}
+
+/**
+ * 423-S1-2: the same folder written another way the system reads alike: `\` as `/`, doubled `/`, `.` parts, and a
+ * `name/..` pair, resolved in one pass over the parts (a stack, so a forged name of nested pairs costs its length once).
+ * A `..` at the start of a relative path is kept, so the client's `../x` keeps its shape. Names are matched in this form
+ * and as folded, so resolving a pair never hides a value the name spells as written.
+ */
+function pathSpelling(text: string): string {
+  const parts: string[] = [];
+  let rooted = false;
+  text.replaceAll("\\", "/").split("/").forEach((part, index) => {
+    if (index === 0 && part === "") rooted = true;
+    else if (part === "" || part === ".") return;
+    else if (part !== "..") parts.push(part);
+    else if (parts.length > 0 && parts.at(-1) !== "..") parts.pop();
+    else if (!rooted) parts.push(part);
+  });
+  return `${rooted ? "/" : ""}${parts.join("/")}`;
+}
+
+function escapedPattern(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }
 
 /**
@@ -443,19 +468,21 @@ function foldSpelling(text: string): string {
 export function machineValueMatcher(paths: readonly string[], hosts: readonly string[]): (name: string) => MachineValue | undefined {
   const values: Array<{ kind: MachineValue; folded: string }> = [];
   const add = (kind: MachineValue, value: string): void => {
-    const folded = foldSpelling(kind === "path" ? value.replace(/\/+$/, "") : value);
-    if (folded !== "" && !values.some((known) => known.kind === kind && known.folded === folded)) values.push({ kind, folded });
+    const folded = kind === "path" ? pathSpelling(foldSpelling(value)) : foldSpelling(value);
+    if (folded !== "" && folded !== "/" && !values.some((known) => known.kind === kind && known.folded === folded)) values.push({ kind, folded });
   };
   for (const path of paths) for (const value of [path, realOrSelf(path)]) add("path", value);
   for (const host of hosts) for (const value of [host, host.split(".")[0] ?? ""]) add("host", value);
   const tests = values.map(({ kind, folded }) => {
-    if (folded.length >= MACHINE_VALUE_ANYWHERE) return { kind, spelt: (name: string) => name.includes(folded) };
-    const pattern = new RegExp(`(?<!${BEFORE_SHORT_VALUE})${folded.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}(?!${AFTER_SHORT_VALUE})`, "u");
+    if (kind === "host" && folded.length >= MACHINE_VALUE_ANYWHERE) return { kind, spelt: (name: string) => name.includes(folded) };
+    const before = folded.length >= MACHINE_VALUE_ANYWHERE ? "" : `(?<!${BEFORE_SHORT_VALUE})`;
+    const pattern = new RegExp(`${before}${escapedPattern(folded)}(?!${AFTER_VALUE})`, "u");
     return { kind, spelt: (name: string) => pattern.test(name) };
   });
   return (name) => {
     const folded = foldSpelling(name);
-    const found = tests.filter(({ spelt }) => spelt(folded));
+    const forms = [folded, pathSpelling(folded)];
+    const found = tests.filter(({ spelt }) => forms.some(spelt));
     if (found.length === 0) return undefined;
     return found.some(({ kind }) => kind === "path") ? "path" : "host";
   };
@@ -479,6 +506,8 @@ export function machineValueMatcher(paths: readonly string[], hosts: readonly st
  * cited file holds, since a project file holding one was written on the audit machine (build output), not by the client.
  * A name spelling the host name is treated as a held credential is: kept only when the cited file holds it, so a host
  * called `localhost` or `server` does not blank the client's own names.
+ * 423-S1-1, 423-R1-1: a file entry or issue whose path is absolute or spells a machine path is dropped and counted with
+ * the rest: such a path would be the M5 row's title and location.
  */
 export const KNIP_SEARCH_LIMIT = 64 * 1024 * 1024;
 
@@ -489,8 +518,9 @@ export function verifiedKnipReport<R extends { files: string[]; issues: Array<{ 
   redact: (name: string) => string,
   machine: (name: string) => MachineValue | undefined = () => undefined,
 ): { report: R; dropped: number } {
-  const files = report.files.filter((path) => exists(path));
-  const issues = report.issues.filter((issue) => exists(issue.file));
+  const placed = (path: string): boolean => !isAbsolute(path) && machine(path) !== "path" && exists(path);
+  const files = report.files.filter(placed);
+  const issues = report.issues.filter((issue) => placed(issue.file));
   let searched = 0;
   class SearchLimit extends Error {}
   const name = (value: string, held: string | undefined): string => {

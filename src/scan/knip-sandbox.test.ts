@@ -507,6 +507,54 @@ describe("machineValueMatcher and verifiedKnipReport's machine values (GitLab #2
     const { report } = verifiedKnipReport({ files: [], issues: [{ file: "big.ts", exports: [{ name: "operator-host" }] }] }, () => true, () => undefined, (name) => name, machineValueMatcher([], ["operator-host"]));
     expect(report.issues).toEqual([{ file: "big.ts", exports: [{ name: WITHHELD }] }]);
   });
+
+  // 423-S1-2: the operator's home folder written as an equivalent path got through whole.
+  it.each([
+    ["a doubled slash", "/Users//operator"],
+    ["a `.` part", "/Users/./operator"],
+    ["a `name/..` pair", "/Users/x/../operator"],
+    ["nested pairs", "/Users/a/b/../../operator/client"],
+    ["backslashes", "\\Users\\operator"],
+    ["mixed separators after text", "home: \\\\Users\\./operator\\"],
+    ["a pair before it, as written", "a/../Users/operator"],
+    ["a trailing slash", "/USERS/OPERATOR/"],
+  ])("finds a path written with %s", (_form, name) => {
+    expect(machineValueMatcher(["/Users/operator"], [])(name)).toBe("path");
+  });
+
+  it("keeps the client's relative imports and route folders that a short machine path's letters occur in", () => {
+    const machine = machineValueMatcher(["/app", "/tmp", "/Users/operator"], []);
+    for (const name of ["../x", "./x", "../../packages/ui/x", "../app/x", "./app/x", "src/./app/x", "src/a/../app/x", "../tmp", "./operator", "users/operator-like"]) {
+      expect(machine(name), name).toBeUndefined();
+    }
+  });
+
+  // 423 round 1 (b): Next.js route groups, dynamic segments and other folder characters before a short machine path.
+  it("keeps a short machine path that follows a folder character", () => {
+    const machine = machineValueMatcher(["/app"], []);
+    for (const name of ["(marketing)/app/page", "[id]/app", "{a}/app", "#/app", "+/app", "$/app", "%/app", "!/app", "&/app", "*/app"]) expect(machine(name), name).toBeUndefined();
+    for (const name of ["(/app)", "x /app/page", "=/app", ":/app"]) expect(machine(name), name).toBe("path");
+  });
+
+  // 423 round 1 (a): a long machine path matched only up to a folder boundary.
+  it("finds a long machine path only where it ends at a folder boundary", () => {
+    const machine = machineValueMatcher(["/Users/dev"], []);
+    for (const name of ["/api/users/developer", "../users/devices", "/Users/dev_x"]) expect(machine(name), name).toBeUndefined();
+    for (const name of ["/Users/dev", "/Users/dev/x", "x/Users/dev.bak", "/Users/dev-old", "@/Users/dev"]) expect(machine(name), name).toBe("path");
+  });
+
+  // 423-S1-1, 423-R1-1: the report's file fields went through no check, so a project file named by the run folder's
+  // real path, left absolute, became an M5 row's title and location.
+  it("drops and counts a file entry or issue whose path is absolute or spells a machine path, and keeps the client's own", () => {
+    const files = new Set(["src/a.ts", "../packages/ui/x.ts", "/private/work/target/src/a.ts", "../../../private/work/target/src/a.ts"]);
+    const machine = machineValueMatcher(["/private/work/target"], []);
+    const { report, dropped } = verifiedKnipReport({
+      files: ["src/a.ts", "/private/work/target/src/a.ts", "../packages/ui/x.ts", "../../../private/work/target/src/a.ts"],
+      issues: [{ file: "/private/work/target/src/a.ts", exports: [] }, { file: "src/a.ts", exports: [{ name: "a" }] }, { file: "../../../private/work/target/src/a.ts", exports: [] }],
+    }, (path) => files.has(path), () => "export const a = 1;\n", (name) => name, machine);
+    expect(report).toEqual({ files: ["src/a.ts", "../packages/ui/x.ts"], issues: [{ file: "src/a.ts", exports: [{ name: "a" }] }] });
+    expect(dropped).toBe(4);
+  });
 });
 
 describe("readChildFile (373-S1-3)", () => {

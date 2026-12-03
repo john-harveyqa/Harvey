@@ -6,15 +6,30 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { statSafe } from "../fs-walk.js";
 
+/** How many `..` parts a relative path starts with. */
+function climbs(rel: string): number {
+  let count = 0;
+  for (const part of rel.split(sep)) {
+    if (part !== "..") break;
+    count += 1;
+  }
+  return count;
+}
+
 /**
- * Rewrites every path of `report` that resolves inside `runDir` to its one canonical spelling: relative to `runDir`,
- * with `/` separators and no `.` or `..` parts. A path that resolves outside `runDir` is left as written for
- * refuseKnipReportOutside, which runs first and refuses it.
+ * Rewrites every path of `report` to its one canonical spelling: relative to the run folder, with `/` separators and no
+ * `.` parts, and `..` parts only at the start. refuseKnipReportOutside runs first, so a path that reaches here is inside
+ * the boundary as written or by its real path; it is written relative to whichever of `runDir` and its real path
+ * `realRunDir` it climbs least from, which climbs no higher than the boundary.
+ * 423-S1-1, 423-R1-1: a report path naming a project file by the run folder's real path (a target given through a link,
+ * or any target under macOS's /tmp or /var/folders) was left absolute, and the audited folder's absolute path became an
+ * M5 row's title; it is now relative. verifiedKnipReport drops any path still absolute.
  */
-export function normalizeKnipReportPaths(report: { files: string[]; issues: Array<{ file: string }> }, runDir: string): void {
+export function normalizeKnipReportPaths(report: { files: string[]; issues: Array<{ file: string }> }, runDir: string, realRunDir: string = runDir): void {
   const canonical = (path: string): string => {
-    const rel = relative(runDir, resolve(runDir, path));
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return path;
+    const forms = [runDir, realRunDir].map((base) => relative(base, resolve(base, path))).filter((rel) => !isAbsolute(rel));
+    if (forms.length === 0) return path;
+    const rel = forms.reduce((best, form) => (climbs(form) < climbs(best) ? form : best));
     return rel === "" ? path : rel.split(sep).join("/");
   };
   report.files = report.files.map(canonical);

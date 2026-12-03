@@ -50,7 +50,7 @@ import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { createCitedFileReader, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
 import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
-import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
+import { realOrSelf, seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
@@ -643,7 +643,7 @@ function execKnip(
     refuseKnipReportOutside(report, dir, boundary);
     // 414-R4-2, 414-S4-1: one canonical spelling per file, so the text cache below is keyed by the file, not by how
     // the report wrote its name.
-    normalizeKnipReportPaths(report, dir);
+    normalizeKnipReportPaths(report, dir, realOrSelf(dir));
     // GitLab #2371, 396-R1-2: the configuration can write this report itself. Names the project holds are kept as written;
     // any other name is redacted, and a result naming no file in the project is dropped and counted.
     const statSafeOrUndefined = (path: string): ReturnType<typeof statSafe> => {
