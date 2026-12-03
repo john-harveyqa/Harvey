@@ -22,6 +22,8 @@ interface NodeModulesMirror {
   unresolvedWorkspacePkgs: string[];
 }
 
+const TOOL_CACHE = /^\.(?:cache|vite|vite-temp)$/;
+
 // A symlink is a workspace package when its real path lives inside the target tree but outside
 // node_modules — i.e. it points at first-party source the copy already mirrors.
 function classifyLink(real: string, targetDir: string): { workspaceRel: string } | undefined {
@@ -87,6 +89,10 @@ export function mirrorNodeModules(targetDir: string, copyDir: string): NodeModul
     symlinkSync(src, dest, stat.isDirectory() ? "dir" : "file");
   };
 
-  for (const entry of readNamesSafe(targetNM)) linkEntry(entry);
+  // GitLab #2448: the folders Vite and other tools write their caches and bundled configs into are left out, as the
+  // workspace runner's copy leaves them out, so the copy's run makes its own instead of writing through a link into the
+  // target's node_modules. MEASURED 2026-12-02 (macOS 27, Vitest 3.2.7): with the target's `.vite-temp` linked in, the
+  // sandboxed native vitest failed with "failed to load config", its bundled config write denied in the target.
+  for (const entry of readNamesSafe(targetNM)) if (!TOOL_CACHE.test(entry)) linkEntry(entry);
   return mirror;
 }

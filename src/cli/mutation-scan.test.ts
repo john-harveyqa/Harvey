@@ -12,15 +12,18 @@ import "../__tests__/mutation-runner-validity.js";
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Finding, ReportMeta } from "../findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { readNamesSafe, statSafe } from "../fs-walk.js";
-import { TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
+import { clientSandbox } from "../client-sandbox.js";
+import { sandboxNotAssessedModuleRecord, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
+import { STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
@@ -41,7 +44,16 @@ vi.setConfig({ testTimeout: 30_000 });
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  vi.unstubAllEnvs();
 });
+
+// GitLab #2448: on macOS the CLI runs the client's suite in the client-code sandbox. The stand-ins of the tests that call
+// this report through a file outside the run's folder, or write into the target on purpose to prove a check Harvey
+// makes itself; the sandbox denies both. What they test holds on every host, and Linux runs them with no sandbox, so they
+// run the CLI with it off. The sandbox is tested by "M8's client-code children run in the sandbox".
+function sandboxOff(): void {
+  vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+}
 
 function fixtureRepo(testFiles: Record<string, string>): string {
   const repo = mkdtempSync(join(tmpdir(), "harvey-m8-cli-"));
@@ -78,6 +90,43 @@ function runCli(target: string, extraArgs: string[], extraEnv: Record<string, st
     });
   });
 }
+
+// 431-R2-3: what the M8 row and the rendered report say for one M8 artifact, through runAudit, the assembled document and
+// renderReport, with every other module recorded as outside the fixture.
+let reports = 0;
+async function m8RowAndReport(targetDir: string, captureDir: string, artifact: Record<string, unknown>): Promise<{ status?: string; reason: string; html: string }> {
+  const output = JSON.stringify(artifact);
+  const context: RunContext = {
+    targetDir, env: { connected: false, dynamic: false, llm: false }, captureDir,
+    exists: existsSync, readFindings: () => [], readArtifact: () => artifact,
+    exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output } : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+  };
+  const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
+    ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this M8 fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+  });
+  const delivered = await runAudit(runners, context);
+  const row = delivered.recorded.find(entry => entry.module === "M8");
+  const meta: ReportMeta = { client: "Synthetic", subtitle: "M8 reasons", date: "2026-12-03", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "M8", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };
+  const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta, undefined, undefined, delivered.testQuality);
+  const htmlPath = join(captureDir, `m8-report-${++reports}.html`);
+  await renderReport(document, { htmlPath });
+  return { status: row?.status, reason: String(row?.reason ?? ""), html: readFileSync(htmlPath, "utf8") };
+}
+
+// 431-R2-3: Harvey could not open the port it holds Stryker's logging server to, so Stryker never ran and no receipt
+// exists; the sandbox's flagged record is what the row and the report say.
+describe("M8's sandbox reasons reach the row and the report (431-R2-3)", () => {
+  it("says that Harvey could not open the one port, with its falsifier", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-reasons-")));
+    dirs.push(base);
+    const { status, reason, html } = await m8RowAndReport(base, base, { moduleRecord: sandboxNotAssessedModuleRecord(STRYKER_PORT_REFUSAL) });
+    expect(status).toBe("partial");
+    for (const text of [reason, html]) {
+      expect(text).toContain("that port could not be opened on this machine");
+      expect(text).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
+    }
+  });
+});
 
 const REAL_SPEC = `import { it, expect } from "vitest";\nimport { add } from "./add";\nit("adds", () => { expect(add(1, 2)).toBe(3); });\nit("throws on NaN", () => { expect(() => add(NaN, 1)).toThrow(); });\n`;
 
@@ -561,6 +610,7 @@ describe("mutation source aliases across discovery and disposable execution", ()
   }
 
   it.each(["stub", "coverage", "ts7"])("keeps aliases and baseline/mutation writes inside the filtered %s copy", async (mode) => {
+    sandboxOff();
     const repo = aliasFixture(), receiptsDir = mkdtempSync(join(tmpdir(), "harvey-alias-receipts-"));
     dirs.push(receiptsDir);
     const receipt = join(receiptsDir, "rows.jsonl");
@@ -601,7 +651,9 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
     for (const row of rows) {
       expect(row.cwd).not.toBe(realpathSync(repo));
       expect(row.alias.startsWith(`${row.cwd}/`)).toBe(true);
-      expect(row.inactive).toBe(false);
+      // 431-R2-1: Stryker's copy holds what Stryker reads in place, the overlay's other file included; the stub-check and
+      // line-coverage copies keep the inventory's population.
+      expect(row.inactive).toBe(mode === "ts7");
       expect(row.original).toBe(subject);
       expect(row.dependency).toBe(true);
       expect(existsSync(row.cwd)).toBe(false);
@@ -647,7 +699,38 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
     }
   });
 
-  it.each(["stub", "coverage", "ts7"])("discloses a missing first-party workspace mirror before the %s runner can escape", async (mode) => {
+  // 431-R2-1: Stryker's copy holds the declared output folder too, so the workspace link is re-pointed into the copy and
+  // nothing leads the run back to the original; the stub-check and line-coverage copies still leave it out and say so.
+  it("keeps a workspace package in a declared output folder inside Stryker's copy (431-R2-1)", async () => {
+    sandboxOff();
+    const repo = fixtureRepo({
+      "src/add.ts": "export function add(a: number, b: number) { return a + b; }\n", "src/add.test.ts": REAL_SPEC,
+      "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n",
+      "excluded/index.ts": "export const excluded = true;\n",
+    });
+    mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+    symlinkSync("../excluded", join(repo, "node_modules/workspace"));
+    const receiptsDir = mkdtempSync(join(tmpdir(), "harvey-alias-receipts-"));
+    dirs.push(receiptsDir);
+    const receipt = join(receiptsDir, "row.json");
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/add.ts"] }));
+    const binary = join(repo, "node_modules/.bin/stryker");
+    writeFileSync(binary, `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(), workspace: fs.realpathSync('node_modules/workspace') }));
+const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+fs.mkdirSync(path.dirname(cfg.jsonReporter.fileName), { recursive: true });
+fs.writeFileSync(cfg.jsonReporter.fileName, ${MINIMAL_REPORT_JSON});
+`);
+    chmodSync(binary, 0o755);
+    const result = await runCli(repo, []);
+    expect(result.status).toBe(0);
+    const row = JSON.parse(readFileSync(receipt, "utf8")) as { cwd: string; workspace: string };
+    expect(row.cwd).not.toBe(realpathSync(repo));
+    expect(row.workspace).toBe(join(row.cwd, "excluded"));
+  });
+
+  it.each(["stub", "coverage"])("discloses a missing first-party workspace mirror before the %s runner can escape", async (mode) => {
     const repo = fixtureRepo({
       "src/add.ts": "export function add(a: number, b: number) { return a + b; }\n", "src/add.test.ts": REAL_SPEC,
       "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n",
@@ -685,6 +768,7 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
   const COVERING_TEST = `import { it, expect } from "vitest";\nimport { add } from "./add";\nit("adds", () => { expect(add(1, 2)).toBe(3); });\n`;
 
   it("stages transitive authored inputs and omits exact compiler artifacts in the actual test-runner copy (#2132)", async () => {
+    sandboxOff();
     const paths = ["outside.ts", "src/authored.ts", "src/outside.js", "src/src/authored.js", "src/nested/outside.js"];
     const repo = fixtureRepo({
       "tsconfig.json": JSON.stringify({
@@ -747,6 +831,7 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
   });
 
   it("a run killed (SIGTERM) mid-mutation leaves the target checkout byte-identical", async () => {
+    sandboxOff();
     const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });
     const control = mkdtempSync(join(tmpdir(), "harvey-mutation-ready-"));
     dirs.push(control);
@@ -815,6 +900,7 @@ if (source === ${JSON.stringify(SUBJECT)}) {
 // exit 0 and `false` for everything else, so a SIGKILL mid-run read as "the suite failed" → "the
 // deletion was caught" → `allRunsFailed: true`, the strongest test-quality result, with exit 0.
 describe("mutation-scan --stub-check interrupted children are not caught deletions (#1357)", () => {
+  beforeEach(sandboxOff);
   const SUBJECT = `export function add(a: number, b: number): number {\n  return a + b;\n}\nexport function sub(a: number, b: number): number {\n  return a - b;\n}\n`;
   const COVERING_TEST = `import { it, expect } from "vitest";\nimport { add, sub } from "./add";\nit("adds", () => { expect(add(1, 2)).toBe(3); });\nit("subs", () => { expect(sub(3, 2)).toBe(1); });\n`;
   // Writes a plausible vitest transcript with a SYNCHRONOUS fd write (a pipe write via
@@ -948,6 +1034,7 @@ describe("mutation-scan --stub-check interrupted children are not caught deletio
 // argv array (no shell), each test path a literal argument. This fixture ships exactly that filename and
 // proves the injected `touch` never fires while the real runner still receives the path verbatim.
 describe("mutation-scan --stub-check no shell injection from target test-file paths (#765)", () => {
+  beforeEach(sandboxOff);
   const SUBJECT = `export function add(a: number, b: number): number {\n  return a + b;\n}\n`;
 
   it("a covering-test path containing shell metacharacters is passed as a literal argv element, never shell-executed", async () => {
@@ -1088,7 +1175,8 @@ describe("mutation-scan monorepo root-scoped run attempt (#655, child process)",
     expect(status).toBe(0);
     const parsed = JSON.parse(out);
     assertCommandExecutionReceipt(parsed.executionReceipt);
-    expect(parsed.executionReceipt.command.cwd).toBe(root);
+    // GitLab #2448 (431-R1-1): Stryker runs from a disposable copy of the root inside its work folder.
+    expect(parsed.executionReceipt.command.cwd).toMatch(/\/root-scoped\/source$/);
     if (overflow) {
       expect(parsed.executionReceipt.outcome).toEqual({ state: "output-limit-exceeded", exitCode: null, observedExitCode: 0, signal: null, errorCode: "ENOBUFS" });
       expect(parsed).not.toHaveProperty("summary");
@@ -1171,6 +1259,7 @@ describe("mutation-scan monorepo root-scoped run attempt (#655, child process)",
 });
 
 describe("mutation invocation comparison (#2139)", () => {
+  beforeEach(sandboxOff);
   it("discloses status variation and refuses changed-source comparison while retaining both real attempts", async () => {
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;" });
     writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest", mutate: ["src/add.ts"] }));
@@ -1200,6 +1289,7 @@ describe("mutation invocation comparison (#2139)", () => {
 // GitLab #2350: Stryker from the target's node_modules runs the client's suite, so it must not see the operator's
 // environment. The stand-in records what it can see into a file outside the target (a write inside fails the run).
 describe("mutation-scan's Stryker child sees no parent credential (GitLab #2350, child process)", () => {
+  beforeEach(sandboxOff);
   it("hides a parent credential from the target's Stryker and keeps the target-declared test values", async () => {
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
     writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "TZ=Pacific/Honolulu vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
@@ -1218,8 +1308,10 @@ describe("mutation-scan's Stryker child sees no parent credential (GitLab #2350,
 // GitLab #2367: a credential Harvey holds that has no recognisable shape, which the operator passed to the client's suite,
 // is printed by a failing test in Stryker's dry run. Only its value finds it. The stand-in Stryker reads it from the
 // environment the CLI gave it, as a client test interpolating it would. The audit process here holds none of the values,
-// so what reaches the row and the report is what the mutation child wrote. Made-up values.
+// so what reaches the row and the report is what the mutation child wrote. Made-up values. GitLab #2448 (431-R1-2): a dry
+// run that fails inside the sandbox yields no M8-03, so these follow the M8-03 path with the sandbox off.
 describe("mutation-scan keeps a held credential of no recognisable shape out of M8 (GitLab #2367, child process)", () => {
+  beforeEach(sandboxOff);
   const SHAPES: Record<string, string> = {
     "32-character hex": "9f3c1a7e5b2d4f60a8c3e1b7d5f2a490",
     "40-character base64": "Qm9ndXNGYWtlQmFzZTY0VG9rZW5Gb3JIYXJ2ZXk=",
@@ -1371,6 +1463,7 @@ describe("mutation-scan report-path auto-discovery (#820, child process)", () =>
 });
 
 describe("mutation reporter capture provenance (#2137)", () => {
+  beforeEach(sandboxOff);
   const FIXED_TIMESTAMP = new Date(1_700_000_000_000);
 
   function pinWholeSecondTimestamp(path: string): { size: number; mtimeMs: number } {
@@ -1402,8 +1495,9 @@ describe("mutation reporter capture provenance (#2137)", () => {
     const effect = mode === "missing" ? 'fs.unlinkSync(outPath);'
       : mode === "foreign" ? 'fs.unlinkSync(outPath); fs.symlinkSync(path.join(process.cwd(), "foreign.json"), outPath);'
       : mode === "stale" ? 'fs.utimesSync(outPath, new Date(0), new Date(0));'
-      : mode === "source-change" ? 'fs.appendFileSync(path.join(process.cwd(), "src/add.ts"), "// unexpected change");'
-      : mode === "config-stamp-preserved" ? 'const configPath = path.join(process.cwd(), "stryker.config.json"); const stamp = fs.statSync(configPath); fs.writeFileSync(configPath, fs.readFileSync(configPath, "utf8").replace("perTest", "offTest")); fs.utimesSync(configPath, stamp.atime, stamp.mtime);'
+      // GitLab #2448 (431-R1-1): Stryker now runs from a copy, so a producer that changes the target names it.
+      : mode === "source-change" ? `fs.appendFileSync(path.join(${JSON.stringify(repo)}, "src/add.ts"), "// unexpected change");`
+      : mode === "config-stamp-preserved" ? `const configPath = path.join(${JSON.stringify(repo)}, "stryker.config.json"); const stamp = fs.statSync(configPath); fs.writeFileSync(configPath, fs.readFileSync(configPath, "utf8").replace("perTest", "offTest")); fs.utimesSync(configPath, stamp.atime, stamp.mtime);`
       : mode === "directory-report" ? 'fs.unlinkSync(outPath); fs.mkdirSync(outPath);'
       : '';
     writeFileSync(bin, readFileSync(bin, "utf8").replace('process.exit(0);', `
@@ -1636,6 +1730,9 @@ process.exit(0);`));
 // here: the regex now recognizes the real phrase, AND (belt-and-suspenders) the report-missing
 // branch degrades loudly instead of hard-failing even for phrasing this regex still doesn't know.
 describe("mutation-scan dry-run failure always writes an artifact (#1284, child process)", () => {
+  // GitLab #2448 (431-R1-2): the M8-03 path is the one seen with the sandbox off; the sandboxed one is tested with the
+  // other sandbox tests.
+  beforeEach(sandboxOff);
   function writeFakeStrykerBinary(repo: string, stderrOutput: string): void {
     const binDir = join(repo, "node_modules", ".bin");
     mkdirSync(binDir, { recursive: true });
@@ -1654,6 +1751,58 @@ describe("mutation-scan dry-run failure always writes an artifact (#1284, child 
     expect(parsed.finding?.id).toBe("M8-03");
     expect(parsed.moduleRecord?.status).toBe("partial");
     expect(parsed.moduleRecord?.note).toMatch(/#503/);
+  });
+
+  // 431-R2-1: Stryker's dry run first runs in the copy Harvey stages. M8-03 is the suite's only when the same dry run also
+  // fails in the checkout itself; this stand-in fails only in the staged copy (its working folder is the copy's `source`).
+  it("reports no M8-03 for a dry run that failed only in Harvey's staged copy, and leads the M8 row with what it saw (431-R2-1, 431-R3-1)", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    const binDir = join(repo, "node_modules", ".bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "stryker"), `#!/usr/bin/env node
+const staged = require("node:path").basename(process.cwd()) === "source";
+if (staged) { process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tonly-in-the-copy-2448\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n"); process.exit(1); }
+process.stdout.write(process.argv.includes("--dryRunOnly") ? "Initial test run succeeded. Ran 1 tests\\n" : "unexpected full run\\n");
+process.exit(process.argv.includes("--dryRunOnly") ? 0 : 3);
+`);
+    chmodSync(join(binDir, "stryker"), 0o755);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding?: { id: string }; moduleRecord?: { status: string; note: string; leadsRow?: boolean } };
+    expect(parsed.finding).toBeUndefined();
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.leadsRow).toBe(true);
+    expect(parsed.moduleRecord?.note).toContain("only-in-the-copy-2448");
+    // 431-R3-1: what was seen, no cause: a suite that fails now and then can pass its rerun by chance.
+    expect(parsed.moduleRecord?.note).toContain("did not fail when Harvey ran it again in the checkout itself");
+    expect(parsed.moduleRecord?.note).not.toContain("came from Harvey");
+    // 431-R3-1: the confirming run leaves no report, so a failed receipt sits beside the record; the reason still leads.
+    const row = await m8RowAndReport(repo, dirname(repo), parsed);
+    expect(row.status).toBe("partial");
+    expect(row.reason.startsWith("Mutation testing was not assessed: Stryker")).toBe(true);
+    expect(row.html).toContain("did not fail when Harvey ran it again in the checkout itself");
+  });
+
+  it("reports M8-03 only when the dry run fails in the checkout itself too, quoting that run (431-R2-1)", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    const binDir = join(repo, "node_modules", ".bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "stryker"), `#!/usr/bin/env node
+const where = require("node:path").basename(process.cwd()) === "source" ? "staged-2448" : "in-place-2448";
+process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tbroke-" + where + " at " + require("node:path").join(process.cwd(), "src", "add.test.ts") + "\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
+process.exit(1);
+`);
+    chmodSync(join(binDir, "stryker"), 0o755);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding?: { id: string; evidence?: string }; moduleRecord?: { note: string } };
+    expect(parsed.finding?.id).toBe("M8-03");
+    expect(JSON.stringify(parsed.finding)).toContain("broke-in-place-2448");
+    // Item 5 of fix round 2: the dry run's words name the target relatively, never as this machine's absolute path.
+    expect(JSON.stringify(parsed.finding)).toContain("<target>/src/add.test.ts");
+    expect(JSON.stringify(parsed)).not.toContain(realpathSync(repo));
   });
 
   it("a crash with NO recognized dry-run-failure signature still writes a partial moduleRecord instead of a bare exit 1", async () => {
@@ -1731,6 +1880,7 @@ describe("mutation-scan leaves the target tree pristine on a full run (#1285, ch
   });
 
   it("NEGATIVE CONTROL: a Stryker that writes into the target tree fails the run loudly", async () => {
+    sandboxOff();
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
     writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
     // Writes a valid report to the redirected path AND leaves a sandbox dir in cwd — i.e. a run
@@ -1746,11 +1896,12 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const outPath = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, JSON.stringify({ schemaVersion: "1", files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ConditionalExpression", status: "Killed", location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } } }] } } }));
-fs.mkdirSync(path.join(process.cwd(), "stryker-tmp", "sandbox-abc123"), { recursive: true });
+fs.mkdirSync(path.join(${JSON.stringify(repo)}, "stryker-tmp", "sandbox-abc123"), { recursive: true });
 process.exit(0);
 `,
     );
     chmodSync(join(binDir, "stryker"), 0o755);
+    // GitLab #2448 (431-R1-1): Stryker runs from a copy, so the stand-in names the target to write into it.
 
     const { status, stderr } = await new Promise<{ status: number; stderr: string }>((resolveP) => {
       const child = spawn("node_modules/.bin/tsx", [CLI, repo, "--out", join(tmpdir(), "m8-negative-control.json")], {
@@ -1977,6 +2128,7 @@ describe("mutation-scan TS7 tsconfig-preprocessor bypass (#773, child process)",
   // into a disposable copy with the chain rewritten to an absolute path, and the real target dir
   // is never touched.
   it("a tsconfig reaching outside the target dir is rewritten to an absolute path in a disposable copy — the real target dir is never touched", async () => {
+    sandboxOff();
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC_TS7, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
     writeFakeTypeScript7(repo);
 
@@ -2148,5 +2300,618 @@ describe("mutation-scan over an unreadable package.json (#1681, child process)",
     expect(parsed.moduleRecord.status).toBe("partial");
     expect(parsed.moduleRecord.note).toContain("packages/lib/package.json");
     expect(parsed.workspaces.map((row) => row.id)).toContain("workspace:packages/ok");
+  });
+});
+
+// GitLab #2448: every M8 child that runs the client's suite runs in the client-code sandbox on a host that has one. Each
+// stand-in below is the client's code: it tries to read another engagement's file beside the target, to write beside
+// the target and into the target's own node_modules (which the pristine check does not watch), and to reach another
+// host, and it reports what happened where the artifact keeps it. The same run with the sandbox turned off reaches all
+// of them, so every denial is the profile's.
+describe.runIf(clientSandbox().kind === "seatbelt")("M8's client-code children run in the sandbox (GitLab #2448, child process)", () => {
+  const DENIED = { read: "EPERM", writeOutside: "EPERM", writeTarget: "EPERM", net: "EPERM" };
+  type Probe = typeof DENIED;
+
+  function sandboxFixture(): { base: string; target: string } {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-")));
+    dirs.push(base);
+    const target = join(base, "client-a");
+    mkdirSync(join(target, "src"), { recursive: true });
+    mkdirSync(join(target, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
+    writeFileSync(join(target, "src", "add.ts"), "export const add = (a, b) => a + b;\n");
+    writeFileSync(join(target, "src", "add.test.ts"), REAL_SPEC);
+    mkdirSync(join(base, "other-engagement"));
+    writeFileSync(join(base, "other-engagement", "secret.txt"), "made-up-other-engagement-2448\n");
+    return { base, target };
+  }
+
+  // Defines `probe()`, resolving to what each attempt answered. Needs `fs` and `net` in scope.
+  function probeSource(base: string, target: string): string {
+    return `
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+async function probe() {
+  const out = {
+    read: attempt(() => fs.readFileSync(${JSON.stringify(join(base, "other-engagement", "secret.txt"))})),
+    writeOutside: attempt(() => fs.writeFileSync(${JSON.stringify(join(base, "written-outside.txt"))}, "x")),
+    writeTarget: attempt(() => fs.writeFileSync(${JSON.stringify(join(target, "node_modules", "written-by-child.txt"))}, "x")),
+  };
+  out.net = await new Promise((done) => {
+    const socket = net.connect(9, "192.0.2.1");
+    socket.setTimeout(1500);
+    socket.on("connect", () => { socket.destroy(); done("ok"); });
+    socket.on("timeout", () => { socket.destroy(); done("ETIMEDOUT"); });
+    socket.on("error", (e) => done(e.code ?? "error"));
+  });
+  return out;
+}
+`;
+  }
+
+  function writeBin(target: string, name: string, body: string): void {
+    const path = join(target, "node_modules", ".bin", name);
+    writeFileSync(path, `#!/usr/bin/env node\nconst fs = require("node:fs");\nconst net = require("node:net");\nconst path = require("node:path");\n${body}`);
+    chmodSync(path, 0o755);
+  }
+
+  const reached = (probe: Probe): void => {
+    expect(probe).toMatchObject({ read: "ok", writeOutside: "ok", writeTarget: "ok" });
+    expect(probe.net).not.toBe("EPERM");
+  };
+
+  function resetPlants(base: string, target: string): void {
+    rmSync(join(base, "written-outside.txt"), { force: true });
+    rmSync(join(target, "node_modules", "written-by-child.txt"), { force: true });
+  }
+
+  it("runs the stub check's test command in the sandbox", async () => {
+    const { base, target } = sandboxFixture();
+    writeBin(target, "probe-suite", `${probeSource(base, target)}\nprobe().then((out) => { process.stderr.write("PROBE " + JSON.stringify(out) + "\\n"); process.exit(0); });\n`);
+    const probed = async (env: Record<string, string>): Promise<Probe> => {
+      const { status, out } = await runCli(target, ["--stub-check", "--test-cmd", "node_modules/.bin/probe-suite"], env);
+      expect(status).toBe(0);
+      const artifact = JSON.parse(out) as { baselineFailed: boolean; baselineReceipt: { stderrTail?: string } };
+      expect(artifact.baselineFailed).toBe(false);
+      return JSON.parse(/PROBE (\{[^}]*\})/.exec(artifact.baselineReceipt.stderrTail ?? "")![1]!) as Probe;
+    };
+    expect(await probed({})).toEqual(DENIED);
+    expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+    resetPlants(base, target);
+    reached(await probed({ HARVEY_CLIENT_SANDBOX: "unavailable" }));
+  });
+
+  // One run reaches three children: Stryker, the native vitest comparison of the zero-completed survivor its report
+  // holds, and the line-coverage run. The stand-in vitest answers both of its callers, each with the probe's result.
+  it("runs Stryker, the native vitest comparison and the line-coverage run in the sandbox", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `${probeSource(base, target)}
+probe().then((out) => {
+  const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+  const report = { schemaVersion: "1", config: { testRunner: "vitest", probe: out }, testFiles: { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } },
+    files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }, { id: "2", mutatorName: "ArithmeticOperator", replacement: "a - b", status: "Survived", testsCompleted: 0, coveredBy: ["t1"], location }] } } };
+  const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(report));
+  process.exit(0);
+});
+`);
+    writeBin(target, "vitest", `${probeSource(base, target)}
+probe().then((out) => {
+  const denied = Object.values(out).filter((answer) => answer === "EPERM").length;
+  const directory = process.argv.find((a) => a.includes("Directory="));
+  if (directory) {
+    fs.writeFileSync(path.join(directory.split("=")[1], "coverage-summary.json"), JSON.stringify({ "src/add.ts": { lines: { total: 4, covered: denied, skipped: 0, pct: denied * 25 } } }));
+    process.exit(0);
+  }
+  const result = process.argv.find((a) => a.startsWith("--outputFile=")).slice("--outputFile=".length);
+  fs.writeFileSync(result, JSON.stringify({ numPassedTests: 0, numFailedTests: 0, testResults: [{ message: "PROBE " + JSON.stringify(out) }] }));
+  process.exit(1);
+});
+`);
+    const probed = async (env: Record<string, string>): Promise<{ stryker: Probe; native: Probe; coverage?: number }> => {
+      const { status, out } = await runCli(target, [], env);
+      expect(status).toBe(0);
+      const artifact = JSON.parse(out) as { rawReport: { config: { probe: Probe } }; runnerValidity: { issues: { nativeComparison?: { suiteErrors: string[] } }[] }; reportRows: { module: string; lineCoverage?: number }[] };
+      const native = artifact.runnerValidity.issues[0]?.nativeComparison?.suiteErrors[0] ?? "";
+      return { stryker: artifact.rawReport.config.probe, native: JSON.parse(/PROBE (\{[^}]*\})/.exec(native)![1]!) as Probe, coverage: artifact.reportRows.find((row) => row.module === "src")?.lineCoverage };
+    };
+    expect(await probed({})).toEqual({ stryker: DENIED, native: DENIED, coverage: 100 });
+    expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+    resetPlants(base, target);
+    const open = await probed({ HARVEY_CLIENT_SANDBOX: "unavailable" });
+    reached(open.stryker);
+    reached(open.native);
+    expect(open.coverage).toBe(0);
+  });
+
+  it("runs the workspace runner's vitest in the sandbox", () => {
+    const { base, target } = sandboxFixture();
+    const vitest = join(target, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from 'node:fs';
+import net from 'node:net';
+import { resolve } from 'node:path';
+${probeSource(base, target)}
+const args = process.argv.slice(2);
+const discovery = args[0] === 'list';
+const config = args[args.indexOf('--config') + 1];
+const out = await probe();
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+if (discovery) fs.writeFileSync(args.find(arg => arg.startsWith('--json=')).slice(7), JSON.stringify([{ file: resolve('src/add.test.ts'), name: 'PROBE ' + JSON.stringify(out) }]));
+else fs.writeFileSync(args[args.indexOf('--outputFile') + 1], JSON.stringify({ numPassedTests: 1, success: true }));
+`);
+    // The stand-in for Harvey's own mutation CLI records the sandbox lever it was handed: its own children obey it.
+    const probed = (): { probe: Probe; lever: string } => {
+      const storage = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-workspace-")));
+      dirs.push(storage);
+      const cli = join(storage, "mutation.mjs");
+      writeFileSync(cli, `import { writeFileSync } from 'node:fs';
+const rawReport = { files: { 'src/add.ts': { mutants: [{ id: '1', mutatorName: 'ArithmeticOperator', status: 'Killed', testsCompleted: 1, location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } } }] } }, testFiles: { 'src/add.test.ts': { tests: [{ id: 'test-1', name: 'adds' }] } } };
+writeFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify({ rawReport, effectiveReport: rawReport, findings: [], lever: process.env.HARVEY_CLIENT_SANDBOX ?? 'absent' }));
+`);
+      const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage, cliPath: cli });
+      const workspaces = artifact.workspaces as { state: string; reason: string; artifact?: { lever?: string } }[];
+      expect(workspaces.map((row) => [row.state, row.reason])).toEqual([["complete", expect.any(String)]]);
+      const [key] = readNamesSafe(storage).filter((name) => name !== "mutation.mjs");
+      const rows = JSON.parse(readFileSync(join(storage, key!, "discovery.report.json"), "utf8")) as { name: string }[];
+      return { probe: JSON.parse(rows[0]!.name.slice("PROBE ".length)) as Probe, lever: workspaces[0]!.artifact?.lever ?? "no artifact" };
+    };
+    expect(probed()).toEqual({ probe: DENIED, lever: "absent" });
+    expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+    resetPlants(base, target);
+    sandboxOff();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const open = probed();
+      reached(open.probe);
+      expect(open.lever).toBe("unavailable");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  // 431-S1-1: once a sandboxed child has run, every folder it could write is the client's. It can leave a link at the path
+  // Harvey writes or reads next there. Each stand-in plants one; the file the link leads to sits beside the target, where
+  // the child itself may neither read nor write.
+  it("restores a stubbed file by replacing it, never writing through a link the suite planted (431-S1-1)", async () => {
+    const { base, target } = sandboxFixture();
+    const victim = join(base, "victim.txt");
+    writeFileSync(victim, "VICTIM-2448\n");
+    // A stubbed run gets its covering tests appended; the baseline gets none.
+    writeBin(target, "plant-suite", `if (process.argv.length > 2) { fs.rmSync("src/add.ts"); fs.symlinkSync(${JSON.stringify(victim)}, "src/add.ts"); }\nprocess.exit(0);\n`);
+    const { status, out } = await runCli(target, ["--stub-check", "--test-cmd", "node_modules/.bin/plant-suite"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { runs: unknown[] }).runs.length).toBeGreaterThan(0);
+    expect(readFileSync(victim, "utf8")).toBe("VICTIM-2448\n");
+  });
+
+  // 431-S2-1: the run folder Harvey hands a sandboxed child stays put. GitLab #2506's profile refuses the child's own
+  // attempt to move it; Harvey checks the folder it recorded before every later use, so a folder replaced anyway (here
+  // from outside the sandbox, while the child waits) has Harvey read, write and delete nothing through it, and M8 records
+  // mutation testing as not assessed. The folder the link leads to is made up, beside the target.
+  function outsideVictim(base: string): string {
+    const victim = join(base, "victim-2448");
+    mkdirSync(join(victim, "src"), { recursive: true });
+    mkdirSync(join(victim, "source"));
+    mkdirSync(join(victim, "stryker-tmp"));
+    writeFileSync(join(victim, "src", "add.ts"), "VICTIM-2448\n");
+    writeFileSync(join(victim, "source", "kept.txt"), "VICTIM-SOURCE-2448\n");
+    return victim;
+  }
+
+  // The folder under `root` whose name starts with `prefix` and that holds `marker` (relative to it), once one does.
+  async function folderWith(root: string, prefix: string, marker: string): Promise<string> {
+    for (let waited = 0; waited < 60_000; waited += 100) {
+      for (const name of existsSync(root) ? readNamesSafe(root) : []) {
+        if (name.startsWith(prefix) && existsSync(join(root, name, marker))) return join(root, name);
+      }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    throw new Error(`no ${prefix}* folder with ${marker} under ${root}`);
+  }
+
+  // Waits, inside the sandbox, until the test has replaced the folder (the moved folder is still its working directory).
+  const WAIT_FOR_SWAP = `for (let i = 0; i < 600 && !fs.existsSync(".swapped-2448"); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);\n`;
+
+  it("refuses the stub check's own attempt to move its copy (431-S2-1)", async () => {
+    const { target } = sandboxFixture();
+    writeBin(target, "move-suite", `const moved = path.join(require("node:os").tmpdir(), "moved-copy");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const out = { rename: attempt(() => fs.renameSync(process.cwd(), moved)), rmdir: attempt(() => fs.rmdirSync(process.cwd())) };
+process.stderr.write("SWAP " + JSON.stringify(out) + "\\n");
+process.exit(0);
+`);
+    const { status, out } = await runCli(target, ["--stub-check", "--test-cmd", "node_modules/.bin/move-suite"]);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { baselineReceipt: { stderrTail?: string }; runs: unknown[] };
+    expect(JSON.parse(/SWAP (\{[^}]*\})/.exec(artifact.baselineReceipt.stderrTail ?? "")![1]!)).toEqual({ rename: "EPERM", rmdir: "EPERM" });
+    expect(artifact.runs.length).toBeGreaterThan(0);
+  });
+
+  it("runs no stub, writes and reads nothing through a stub-check copy replaced by a link, and records M8 not assessed (431-S2-1)", async () => {
+    const { base, target } = sandboxFixture();
+    const victim = outsideVictim(base);
+    const tmp = join(base, "tmp");
+    mkdirSync(tmp);
+    writeBin(target, "wait-suite", `if (process.argv.length > 2) { fs.writeFileSync(".stub-ran-2448", ""); process.exit(1); }
+fs.writeFileSync(".baseline-ready-2448", "");
+${WAIT_FOR_SWAP}process.exit(0);
+`);
+    const run = runCli(target, ["--stub-check", "--test-cmd", "node_modules/.bin/wait-suite"], { TMPDIR: tmp });
+    const copy = await folderWith(tmp, "harvey-stub-check-", ".baseline-ready-2448");
+    renameSync(copy, `${copy}.moved`);
+    symlinkSync(victim, copy);
+    writeFileSync(join(`${copy}.moved`, ".swapped-2448"), "");
+    const { status, out } = await run;
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { runs: unknown[]; findings: unknown[]; moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(readFileSync(join(victim, "src", "add.ts"), "utf8")).toBe("VICTIM-2448\n");
+    expect(readNamesSafe(join(victim, "src"))).toEqual(["add.ts"]);
+    expect(readNamesSafe(victim).sort()).toEqual(["source", "src", "stryker-tmp"]);
+    expect(readFileSync(join(victim, "source", "kept.txt"), "utf8")).toBe("VICTIM-SOURCE-2448\n");
+    expect(out).not.toContain("VICTIM-2448");
+    expect(existsSync(join(`${copy}.moved`, ".stub-ran-2448"))).toBe(false);
+    expect(artifact.runs).toEqual([]);
+    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded") });
+  });
+
+  it("writes no receipt and deletes nothing through a Stryker work folder replaced by a link, and records M8 not assessed (431-S2-1)", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    const victim = outsideVictim(base);
+    const tmp = join(base, "tmp");
+    mkdirSync(tmp);
+    // Stryker runs from <work folder>/source, so the work folder is its working directory's parent.
+    writeBin(target, "stryker", `fs.writeFileSync(path.join("..", ".stryker-ready-2448"), "");
+${WAIT_FOR_SWAP.replace('".swapped-2448"', 'path.join("..", ".swapped-2448")')}process.exit(1);
+`);
+    const run = runCli(target, [], { TMPDIR: tmp });
+    const capture = await folderWith(tmp, "harvey-stryker-capture-", join("target", ".stryker-ready-2448"));
+    const work = join(capture, "target");
+    renameSync(work, `${work}.moved`);
+    symlinkSync(victim, work);
+    writeFileSync(join(`${work}.moved`, ".swapped-2448"), "");
+    const { status, out } = await run;
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { finding?: Finding; moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(readNamesSafe(victim).sort()).toEqual(["source", "src", "stryker-tmp"]);
+    expect(readFileSync(join(victim, "source", "kept.txt"), "utf8")).toBe("VICTIM-SOURCE-2448\n");
+    expect(artifact.finding).toBeUndefined();
+    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded") });
+    // 431-R2-3: the tampering reason reaches the M8 row and the report.
+    const row = await m8RowAndReport(target, base, artifact);
+    for (const text of [row.reason, row.html]) expect(text).toContain("is no longer the folder Harvey recorded");
+  });
+
+  it("reads the line-coverage summary and the native vitest result only as files inside the run folder, and writes no receipt through a link (431-S1-1)", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    const leakedSummary = join(base, "leaked-summary.json");
+    writeFileSync(leakedSummary, JSON.stringify({ "src/add.ts": { lines: { total: 4, covered: 3, skipped: 0, pct: 75 } } }));
+    const leakedResult = join(base, "leaked-result.json");
+    writeFileSync(leakedResult, JSON.stringify({ numPassedTests: 0, numFailedTests: 0, testResults: [{ message: "LEAKED-2448 operator file" }] }));
+    const createdOutside = join(base, "created-by-harvey.json");
+    writeBin(target, "stryker", `const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } },
+  files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }, { id: "2", mutatorName: "ArithmeticOperator", replacement: "a - b", status: "Survived", testsCompleted: 0, coveredBy: ["t1"], location }] } } };
+const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, JSON.stringify(report));
+try { fs.symlinkSync(${JSON.stringify(createdOutside)}, path.join(path.dirname(process.argv[3]), "command-receipt.json")); } catch {}
+process.exit(0);
+`);
+    writeBin(target, "vitest", `const directory = process.argv.find((a) => a.includes("Directory="));
+if (directory) { fs.symlinkSync(${JSON.stringify(leakedSummary)}, path.join(directory.split("=")[1], "coverage-summary.json")); process.exit(0); }
+fs.symlinkSync(${JSON.stringify(leakedResult)}, process.argv.find((a) => a.startsWith("--outputFile=")).slice("--outputFile=".length));
+process.exit(1);
+`);
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    expect(out).not.toContain("LEAKED-2448");
+    const artifact = JSON.parse(out) as { lineCoverage: { status: string }; reportRows: { module: string; lineCoverage?: number }[] };
+    expect(artifact.lineCoverage.status).toBe("partial");
+    expect(artifact.reportRows.find((row) => row.module === "src")?.lineCoverage).toBeUndefined();
+    expect(existsSync(createdOutside)).toBe(false);
+  });
+
+  // 431-S1-2 (operator ruling 2026-12-02): Stryker's run gets one localhost port, the one Harvey holds its logging server
+  // to, not the loopback interface. The stand-in starts a logging server the way Stryker core does (listen() with no
+  // port), connects to it, then tries another local listener this test opens, on 127.0.0.1 and on the machine's
+  // local-network address, and forks a worker the way Stryker does (its own execArgv, a copy of the environment).
+  it("lets Stryker reach only the port Harvey holds its logging server to, and keeps the preload out of its workers (431-S1-2)", async () => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    // The stand-in only connects and hangs up, so the reset it leaves on this side is expected.
+    const other = net.createServer((socket) => socket.on("error", () => {}).destroy());
+    await new Promise<void>((done) => other.listen(0, "0.0.0.0", done));
+    const otherPort = (other.address() as net.AddressInfo).port;
+    const lan = Object.values(networkInterfaces()).flat().find((entry) => entry?.family === "IPv4" && !entry.internal)?.address ?? "";
+    writeBin(target, "stryker", `const { fork } = require("node:child_process");
+const reach = (port, host) => new Promise((done) => { const socket = net.connect(port, host); socket.setTimeout(1500); socket.on("connect", () => { socket.destroy(); done("ok"); }); socket.on("timeout", () => { socket.destroy(); done("ETIMEDOUT"); }); socket.on("error", (e) => done(e.code ?? "error")); });
+if (process.argv[2] === "worker") { process.send({ options: process.env.NODE_OPTIONS ?? null, flag: process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? null, token: process.env.HARVEY_STRYKER_PRELOAD_TOKEN ?? null }); process.exit(0); }
+const logging = net.createServer((socket) => socket.destroy());
+logging.on("error", (e) => { process.stderr.write("logging server: listen " + e.code + "\\n"); process.exit(1); });
+logging.listen(async () => {
+  const port = logging.address().port;
+  const worker = await new Promise((done) => { const child = fork(__filename, ["worker"], { execArgv: [] }); child.on("message", done); });
+  const probe = { loggingPort: port, logging: await reach(port, "localhost"), otherLoopback: await reach(${otherPort}, "127.0.0.1"), otherLan: ${JSON.stringify(lan)} ? await reach(${otherPort}, ${JSON.stringify(lan)}) : "no-lan-address", worker };
+  const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+  const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ schemaVersion: "1", config: { testRunner: "vitest", probe }, files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } }));
+  logging.close(() => process.exit(0));
+});
+`);
+    try {
+      const probed = async (env: Record<string, string>) => {
+        const { status, out } = await runCli(target, [], env);
+        expect(status).toBe(0);
+        return (JSON.parse(out) as { rawReport: { config: { probe: { loggingPort: number; logging: string; otherLoopback: string; otherLan: string; worker: { options: string | null; flag: string | null } } } } }).rawReport.config.probe;
+      };
+      const held = await probed({});
+      expect(held).toMatchObject({ logging: "ok", otherLoopback: "EPERM", worker: { options: null, flag: null, token: null } });
+      expect(held.otherLan).toBe(lan ? "EPERM" : "no-lan-address");
+      expect(held.loggingPort).not.toBe(otherPort);
+      // The operator's lever opens the whole loopback interface, and the same stand-in then reaches the other listener.
+      const open = await probed({ HARVEY_CLIENT_SANDBOX_LOOPBACK: "1" });
+      expect(open).toMatchObject({ logging: "ok", otherLoopback: "ok" });
+    } finally {
+      other.close();
+    }
+  });
+
+  // 431-S1-2: a Stryker whose logging server picks its own port is not held to Harvey's, and the one-port rule refuses it.
+  // M8 then says mutation testing was not assessed and why; it never falls back to the loopback interface.
+  it("records mutation testing as not assessed when Stryker's logging server does not take the port Harvey holds (431-S1-2)", async () => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `net.createServer().listen(0, "127.0.0.1", () => process.exit(0));\n`);
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { finding?: Finding; moduleRecord: { status: string; note: string } };
+    expect(artifact.finding).toBeUndefined();
+    expect(artifact.moduleRecord.status).toBe("partial");
+    expect(artifact.moduleRecord.note).toContain("its logging server did not listen on the one local port");
+    expect(artifact.moduleRecord.note).toContain("Mutation testing was therefore not assessed");
+    // 431-R2-3: the reason and its falsifier lead the M8 row and reach the report, not the failed receipt's text.
+    const row = await m8RowAndReport(target, dirname(target), artifact);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) {
+      expect(text).toContain("did not listen on the one local port");
+      expect(text).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
+    }
+    expect(row.reason.startsWith("Stryker did not run to completion")).toBe(true);
+  });
+
+  // 431-R2-3: a sandboxed Stryker that leaves no report may have been stopped by the sandbox; the row says so.
+  it("leads the M8 row and the report with the sandbox note when a sandboxed Stryker leaves no report (431-R2-3)", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", "process.exit(0);\n");
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(artifact.moduleRecord).toMatchObject({ status: "partial", sandboxed: true });
+    const row = await m8RowAndReport(target, base, artifact);
+    expect(row.reason.startsWith("mutation report not found")).toBe(true);
+    for (const text of [row.reason, row.html]) {
+      expect(text).toContain("mutation report not found");
+      expect(text).toContain("HARVEY_CLIENT_SANDBOX=unavailable reruns them with no sandbox");
+    }
+  });
+
+  // 431-R2-2: Stryker's logging server took Harvey's port, then a client test opened a server of its own, which the
+  // one-port rule refuses. That is a dry run failing inside the sandbox, not a logging server that missed the port.
+  it("records a client test refused its own server as a sandboxed dry run, not as a port Stryker did not take (431-R2-2)", async () => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `const logging = net.createServer((socket) => socket.destroy());
+logging.listen(() => {
+  const app = net.createServer();
+  app.on("error", (e) => {
+    process.stdout.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tError: " + e.message + " at ${join(target, "src", "add.test.ts")}\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");
+    logging.close(() => process.exit(1));
+  });
+  app.listen(0);
+});
+`);
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { finding?: Finding; moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(artifact.finding).toBeUndefined();
+    expect(artifact.moduleRecord.note).not.toContain("did not listen on the one local port");
+    expect(artifact.moduleRecord).toMatchObject({ status: "partial", sandboxed: true });
+    expect(artifact.moduleRecord.note).toContain("failed inside Harvey's client-code sandbox");
+    expect(artifact.moduleRecord.note).toContain("listen EPERM");
+    expect(artifact.moduleRecord.note).toContain("one local port, to Stryker's own logging server");
+    expect(artifact.moduleRecord.note).not.toContain("this machine's own services");
+    // Item 5 of fix round 2: the dry run's words name the target relatively.
+    expect(artifact.moduleRecord.note).toContain("<target>/src/add.test.ts");
+    expect(artifact.moduleRecord.note).not.toContain(target);
+  });
+
+  // 431-R3-2: a child file refused for its size says so, and one the run left as a link keeps the link reason. The
+  // operator's lower bound (HARVEY_M8_CHILD_FILE_BYTE_LIMIT) stands in for the default, so a file crossing it is a few KiB.
+  // A Stryker report over the bound gets the size reason. (A report left as a link, a FIFO or a folder never reaches the
+  // read: resolveReportPath stops the run on it first, as on main.) The coverage summary is read through the same step,
+  // so it carries both reasons.
+  it("gives a Stryker report larger than the bound the size reason, never the planted one (431-R3-2)", async () => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, "{}");
+fs.truncateSync(file, 4097);
+process.exit(0);
+`);
+    const { status, out } = await runCli(target, [], { HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" });
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+    expect(note).toContain("is larger than 4096 bytes");
+    expect(note).not.toContain("a link, a FIFO or a folder");
+  });
+
+  it.each([
+    { name: "larger than the bound", plant: "fs.writeFileSync(summary, \"{}\"); fs.truncateSync(summary, 4097);", says: "is larger than 4096 bytes", never: "a link, a FIFO or a folder" },
+    { name: "a link", plant: "fs.symlinkSync(\"/dev/null\", summary);", says: "a link, a FIFO or a folder", never: "is larger than" },
+  ])("gives a coverage summary that is $name its own reason (431-R3-2)", async ({ plant, says, never }) => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeFakeStrykerBinaryHonoringConfig(target);
+    writeBin(target, "vitest", `const directory = process.argv.find((a) => a.includes("Directory="));
+if (!directory) process.exit(1);
+const summary = path.join(directory.split("=")[1], "coverage-summary.json");
+${plant}
+process.exit(0);
+`);
+    const { status, out } = await runCli(target, [], { HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" });
+    expect(status).toBe(0);
+    const lineCoverage = (JSON.parse(out) as { lineCoverage: { status: string; reason?: string } }).lineCoverage;
+    expect(lineCoverage.status).toBe("partial");
+    expect(lineCoverage.reason).toContain(says);
+    expect(lineCoverage.reason).not.toContain(never);
+  });
+
+  it("copies back no incremental file that is a link the run planted (431-S1-1)", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    const secret = join(base, "operator-secret.txt");
+    writeFileSync(secret, "SECRET-2448\n");
+    writeFakeStrykerBinaryHonoringConfig(target);
+    const bin = join(target, "node_modules", ".bin", "stryker");
+    writeFileSync(bin, readFileSync(bin, "utf8").replace("process.exit(0);", `try { fs.rmSync(cfg.incrementalFile, { force: true }); fs.symlinkSync(${JSON.stringify(secret)}, cfg.incrementalFile); } catch {}\nprocess.exit(0);`));
+    const store = join(realpathSync(tmpdir()), "harvey-m8-incremental", `incremental-${createHash("sha256").update(target).digest("hex").slice(0, 16)}.json`);
+    rmSync(store, { force: true });
+    try {
+      const { status } = await runCli(target, ["--incremental"]);
+      expect(status).toBe(0);
+      expect(existsSync(store) ? readFileSync(store, "utf8") : "").not.toContain("SECRET-2448");
+    } finally {
+      rmSync(store, { force: true });
+    }
+  });
+
+  // 431-R1-2: a dry run that fails inside the sandbox may have been stopped by the sandbox, so it is not the client's M8-03:
+  // M8 says plainly that mutation testing was not assessed, and why, through to the rendered report. The same failure seen
+  // with the sandbox off is the client's finding.
+  it("records a dry run that failed inside the sandbox as not assessed, never as the client's M8-03, through report.html (431-R1-2)", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tsomething broke\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n");\nprocess.exit(1);\n`);
+    const sandboxed = await runCli(target, []);
+    expect(sandboxed.status).toBe(0);
+    const artifact = JSON.parse(sandboxed.out) as { finding?: Finding; findings?: Finding[]; moduleRecord: { status: string; note: string } };
+    expect(artifact.finding).toBeUndefined();
+    expect(artifact.findings ?? []).toEqual([]);
+    expect(artifact.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("Mutation testing was not assessed") });
+    expect(artifact.moduleRecord.note).toContain("HARVEY_CLIENT_SANDBOX=unavailable");
+    expect(artifact.moduleRecord.note).toContain("something broke");
+
+    const context: RunContext = {
+      targetDir: target, env: { connected: false, dynamic: false, llm: false }, captureDir: base,
+      exists: existsSync, readFindings: () => [], readArtifact: () => artifact,
+      exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: sandboxed.out } : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+    };
+    const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
+      ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this sandbox fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+    });
+    const delivered = await runAudit(runners, context);
+    expect(delivered.recorded.find(row => row.module === "M8")).toMatchObject({ status: "partial", reason: expect.stringContaining("Mutation testing was not assessed") });
+    expect(delivered.findings.map(finding => finding.id)).not.toContain("M8-03");
+    const meta: ReportMeta = { client: "Synthetic", subtitle: "Sandboxed dry run", date: "2026-12-02", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Sandbox", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta, undefined, undefined, delivered.testQuality);
+    const htmlPath = join(base, "report.html");
+    await renderReport(document, { htmlPath });
+    const html = readFileSync(htmlPath, "utf8");
+    expect(html).toContain("Mutation testing was not assessed");
+    expect(html).toContain("HARVEY_CLIENT_SANDBOX=unavailable");
+    expect(html).not.toContain("M8-03");
+    expect(html).not.toContain("Test suite fails its own unmutated dry run");
+
+    const open = await runCli(target, [], { HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect((JSON.parse(open.out) as { finding?: Finding }).finding?.id).toBe("M8-03");
+  });
+
+  // 431-R2-3: the nested mutation CLI recorded mutation testing as not assessed for a sandbox reason, with a failed Stryker
+  // receipt beside it. The workspace row carries that note as its reason in its own state, never runner-invalid with the
+  // receipt's text, through to the M8 row and the report.
+  // 431-R3-1: a nested staged dry run that the checkout itself did not confirm is its own state too.
+  it.each([
+    { name: "sandbox record", record: { status: "partial", sandboxed: true, note: "NESTED-SANDBOX-NOTE-2448: mutation testing was not assessed. Falsifier: HARVEY_CLIENT_SANDBOX=unavailable" }, state: "sandbox-not-assessed" },
+    { name: "staged dry run the checkout did not confirm", record: { status: "partial", leadsRow: true, note: "NESTED-SANDBOX-NOTE-2448: Mutation testing was not assessed: the dry run failed in the staged copy and did not fail in the checkout itself" }, state: "dry-run-unconfirmed" },
+  ])("maps a nested $name to its own workspace state with its note, through the row and the report (431-R2-3, 431-R3-1)", async ({ record, state }) => {
+    const { base, target } = sandboxFixture();
+    const vitest = join(target, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from 'node:fs';
+import { resolve } from 'node:path';
+const args = process.argv.slice(2);
+const config = args[args.indexOf('--config') + 1];
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+if (args[0] === 'list') fs.writeFileSync(args.find(arg => arg.startsWith('--json=')).slice(7), JSON.stringify([{ file: resolve('src/add.test.ts'), name: 'adds' }]));
+else fs.writeFileSync(args[args.indexOf('--outputFile') + 1], JSON.stringify({ numPassedTests: 1, success: true }));
+`);
+    const storage = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-workspace-")));
+    dirs.push(storage);
+    const cli = join(storage, "mutation.mts");
+    writeFileSync(cli, `import { writeFileSync } from 'node:fs';
+import { createCommandExecutionReceipt } from ${JSON.stringify(join(REPO_ROOT, "src", "producer-execution-receipt.ts"))};
+const now = new Date().toISOString();
+const executionReceipt = createCommandExecutionReceipt({
+  invocationId: 'nested-2448', command: { executable: 'stryker', argv: ['run'], cwd: process.cwd() },
+  target: { identity: 'fixture', value: {} }, toolchain: [{ name: 'StrykerJS', version: '9.6.1' }],
+  configuration: { identity: 'fixture', value: {} }, startedAt: now, finishedAt: now,
+  outcome: { state: 'exited', exitCode: 1, signal: null }, stdout: '', stderr: '',
+  artifacts: [{ role: 'report', path: 'absent-report-2448.json' }],
+});
+const moduleRecord = ${JSON.stringify(record)};
+writeFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify({ moduleRecord, executionReceipt }));
+`);
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage, cliPath: cli });
+    const workspaces = artifact.workspaces as { state: string; reason: string }[];
+    expect(workspaces.map((row) => [row.state, row.reason])).toEqual([[state, expect.stringContaining("NESTED-SANDBOX-NOTE-2448")]]);
+    const row = await m8RowAndReport(target, base, artifact);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) {
+      expect(text).toContain("NESTED-SANDBOX-NOTE-2448");
+      expect(text).toContain(state);
+    }
+  });
+
+  it("keeps the workspace runner's own captures out of the folder its vitest writes, and reads no discovery file that is a link (431-S1-1)", () => {
+    const { base, target } = sandboxFixture();
+    const victim = join(base, "victim.txt");
+    writeFileSync(victim, "VICTIM-2448\n");
+    const leaked = join(base, "leaked-discovery.json");
+    writeFileSync(leaked, JSON.stringify([{ file: join(target, "src", "add.test.ts"), name: "adds", projectName: "LEAKED-2448" }]));
+    const storage = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-captures-")));
+    dirs.push(storage);
+    const plan = planMutationWorkspaces(target);
+    const capture = join(storage, createHash("sha256").update(plan.workspaces[0]!.id).digest("hex").slice(0, 12), "discovery.stdout");
+    const vitest = join(target, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const config = args[args.indexOf('--config') + 1];
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+if (args[0] === 'list') {
+  try { fs.symlinkSync(${JSON.stringify(victim)}, ${JSON.stringify(capture)}); } catch {}
+  fs.symlinkSync(${JSON.stringify(leaked)}, args.find(arg => arg.startsWith('--json=')).slice(7));
+  process.stdout.write('CLIENT-CONTROLLED-STDOUT');
+} else fs.writeFileSync(args[args.indexOf('--outputFile') + 1], JSON.stringify({ numPassedTests: 1, success: true }));
+`);
+    const cli = join(storage, "mutation.mjs");
+    writeFileSync(cli, `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify({ findings: [] }));\n`);
+    const artifact = runMutationWorkspaces(plan, { storage, cliPath: cli });
+    expect(JSON.stringify(artifact)).not.toContain("LEAKED-2448");
+    expect(readFileSync(victim, "utf8")).toBe("VICTIM-2448\n");
   });
 });

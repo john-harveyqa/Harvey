@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1371,6 +1371,33 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
       for (const text of [JSON.stringify(result.recorded.find(entry => entry.module === "M8")), JSON.stringify(result.testQuality), JSON.stringify(document), html]) expect(text).not.toContain(declared);
     } finally {
       setDeclaredCredentials([]);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2448 (431-S1-3): the line-coverage reason names the folder the coverage tool ran in, and the scope note quotes
+  // runner text; both reach the client's test-quality block, so neither may carry the operator's absolute path.
+  it("M8 writes the target folder as <target> in the test-quality block's line-coverage reason and scope note, through report.html", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mutation-tq-paths-")));
+    const target = join(dir, "engagements", "made-up-client");
+    try {
+      const artifact = {
+        summary: { overall: { mutationScore: 50, killed: 1, totalMutants: 2 } }, reportRows: [], scope: { verified: true, scoped: false, note: "whole repo" },
+        runnerValidity: { schemaVersion: 1, status: "uncheckable", issues: [{ file: "src/a.ts", mutantId: "1", reason: `Runner reported Survived with 0 completed tests. Native vitest could not load ${target}/vitest.config.ts` }] },
+        lineCoverage: { status: "partial", reason: `vitest --coverage could not stage a disposable copy of ${target}/apps/web: ENOSPC` },
+      };
+      const context = ctx({ targetDir: target, captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      expect(result.testQuality?.lineCoverage.reason).toContain("disposable copy of <target>/apps/web");
+      expect(result.testQuality?.scopeNote).toContain("could not load <target>/vitest.config.ts");
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta, undefined, undefined, result.testQuality);
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("Line coverage not generated:");
+      expect(html).toContain("disposable copy of &lt;target&gt;/apps/web");
+      for (const text of [JSON.stringify(result.testQuality), JSON.stringify(document), html]) expect(text).not.toContain(dir);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

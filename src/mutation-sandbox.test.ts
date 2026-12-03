@@ -1,0 +1,248 @@
+// GitLab #2448: the M8 sandbox helpers that hold on every host. The sandboxed children themselves are tested on macOS in
+// src/cli/mutation-scan.test.ts ("M8's client-code children run in the sandbox").
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, lstatSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { seatbeltProfile } from "./client-sandbox.js";
+import { readBytesInside, readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { constants as bufferLimits } from "node:buffer";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+function fresh(): { base: string; run: string; outside: string } {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-mutation-sandbox-")));
+  dirs.push(base);
+  const run = join(base, "run");
+  mkdirSync(run);
+  recordRunFolder(run);
+  const outside = join(base, "outside.txt");
+  writeFileSync(outside, "OUTSIDE-2448\n");
+  return { base, run, outside };
+}
+
+// 431-S1-2 (operator ruling 2026-12-02): one Harvey-chosen port by default, all of loopback only on the operator's lever.
+describe("Stryker's network (431-S1-2)", () => {
+  it("is the logging port unless the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1", () => {
+    expect(strykerNetwork({})).toBe("logging-port");
+    expect(strykerNetwork({ HARVEY_CLIENT_SANDBOX_LOOPBACK: "0" })).toBe("logging-port");
+    expect(strykerNetwork({ HARVEY_CLIENT_SANDBOX_LOOPBACK: "1" })).toBe("loopback");
+  });
+
+  it("opens one localhost port for accept and connect, no bind, and refuses a port that is not one", () => {
+    const access = { readTrees: [], readFiles: [], writeTrees: [], writeFiles: [] };
+    const rules = (profile: string): string[] => profile.split("\n").filter((line) => line.includes("network-"));
+    expect(rules(seatbeltProfile({ ...access, network: { loopbackPort: 47811 } }))).toEqual(['(allow network-inbound (local ip "localhost:47811"))', '(allow network-outbound (remote ip "localhost:47811"))']);
+    expect(rules(seatbeltProfile({ ...access, network: "none" }))).toEqual([]);
+    expect(rules(seatbeltProfile({ ...access, network: "loopback" }))).toHaveLength(3);
+    for (const loopbackPort of [0, 65536, 1.5, -1]) expect(() => seatbeltProfile({ ...access, network: { loopbackPort } })).toThrow("loopback port");
+  });
+
+  it("says in client-legible words that mutation testing was not assessed, with provenance and falsifier", () => {
+    for (const reason of [STRYKER_PORT_REFUSAL, STRYKER_PORT_NOT_HELD]) {
+      expect(reason).toContain("Mutation testing was therefore not assessed");
+      expect(reason).toContain("Provenance: MEASURED");
+      expect(reason).toContain("Falsifier:");
+      expect(reason).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
+    }
+  });
+
+  // The preload in a Node process given Harvey's socket as fd 3: the first listen() with no port takes the socket, a later
+  // one is untouched, and its own --require leaves NODE_OPTIONS, so a process this one starts does not load it.
+  it("holds the first portless listen() to the inherited socket, once, and leaves no trace for the processes it starts", async () => {
+    const { base } = fresh();
+    const preload = join(base, "preload.cjs");
+    writeFileSync(preload, STRYKER_LOGGING_PRELOAD);
+    const socket = await openStrykerLoggingSocket();
+    if ("refused" in socket) throw new Error(socket.refused);
+    const flag = `--require="${preload}"`;
+    const script = `const net = require("node:net");
+const first = net.createServer(); first.listen(() => {
+  const second = net.createServer(); second.listen(() => {
+    const child = require("node:child_process").spawnSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify({ options: process.env.NODE_OPTIONS ?? null, flag: process.env.HARVEY_STRYKER_PRELOAD_FLAG ?? null, token: process.env.HARVEY_STRYKER_PRELOAD_TOKEN ?? null }))"], { encoding: "utf8" });
+    process.stdout.write(JSON.stringify({ first: first.address().port, second: second.address().port, child: JSON.parse(child.stdout) }));
+    first.close(); second.close();
+  });
+});`;
+    const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe", socket.fd], env: { PATH: process.env.PATH, NODE_OPTIONS: flag, HARVEY_STRYKER_PRELOAD_FLAG: flag, HARVEY_STRYKER_PRELOAD_TOKEN: "token-2448" } });
+    expect(run.status, run.stderr).toBe(0);
+    const seen = JSON.parse(run.stdout) as { first: number; second: number; child: { options: string | null; flag: string | null; token: string | null } };
+    expect(seen.first).toBe(socket.port);
+    expect(seen.second).not.toBe(socket.port);
+    expect(seen.child).toEqual({ options: null, flag: null, token: null });
+    // 431-R2-2: the preload says, once, that the port was held, with this run's token.
+    expect(run.stderr.split(`${STRYKER_PORT_HELD_MARKER} token-2448`)).toHaveLength(2);
+  });
+
+  // 431-R2-2: a refused listen is Stryker's own only when the preload did not report holding the port.
+  it("decides that the port was not held only from a refused listen with no held line for this run", () => {
+    const refused = "Error: listen EPERM: operation not permitted 0.0.0.0";
+    expect(strykerPortNotHeld(refused, "t1")).toBe(true);
+    expect(strykerPortNotHeld(`${STRYKER_PORT_HELD_MARKER} t1\n${refused}`, "t1")).toBe(false);
+    expect(strykerPortNotHeld(`${STRYKER_PORT_HELD_MARKER} forged\n${refused}`, "t1")).toBe(true);
+    expect(strykerPortNotHeld("Something went wrong in the initial test run", "t1")).toBe(false);
+  });
+});
+
+// 431-S1-1: a folder a sandboxed child could write is the child's after it ran.
+describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
+  it("reads a regular file there, and refuses a link, even one that stays inside the folder", () => {
+    const { run, outside } = fresh();
+    writeFileSync(join(run, "report.json"), "{}");
+    expect(readChildFile(run, join(run, "report.json"))).toBe("{}");
+    symlinkSync(outside, join(run, "linked.json"));
+    expect(() => readChildFile(run, join(run, "linked.json"))).toThrow(RefusedTargetFileError);
+    symlinkSync(join(run, "report.json"), join(run, "inner.json"));
+    expect(() => readChildFile(run, join(run, "inner.json"))).toThrow(RefusedTargetFileError);
+    expect(() => readChildFile(run, join(run, "absent.json"))).toThrow(RefusedTargetFileError);
+  });
+
+  // !431 fix round 2 (item 5): a child can leave a file of any size; one over the bound is refused, not read. Sparse, so the
+  // test writes no data.
+  // A small bound stands in for the default, so the test reads kilobytes, never the default's half gigabyte.
+  it("refuses a file larger than the bound and reads a smaller one read in several chunks", () => {
+    const { run } = fresh();
+    writeFileSync(join(run, "huge.json"), "");
+    truncateSync(join(run, "huge.json"), 4097);
+    expect(() => readChildFile(run, join(run, "huge.json"), 4096)).toThrow(expect.objectContaining({ limit: 4096 }));
+    writeFileSync(join(run, "small.json"), "x".repeat(2 * 1024 * 1024 + 3));
+    expect(readChildFile(run, join(run, "small.json"))).toHaveLength(2 * 1024 * 1024 + 3);
+  });
+
+  // 431-R3-2: the bound is the parse limit main's readFileSync had, so no report main could read is lost, and a file
+  // refused for its size is told apart from one refused for what it is.
+  it("bounds at the longest decodable text, reads a file at the bound and refuses one byte more, with its own reason", () => {
+    expect(CHILD_FILE_BYTE_LIMIT).toBe(bufferLimits.MAX_STRING_LENGTH);
+    expect(childFileByteLimit({})).toBe(CHILD_FILE_BYTE_LIMIT);
+    expect(childFileByteLimit({ HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" })).toBe(4096);
+    for (const value of ["0", "-1", "1.5", "lots", String(CHILD_FILE_BYTE_LIMIT + 1)]) expect(childFileByteLimit({ HARVEY_M8_CHILD_FILE_BYTE_LIMIT: value })).toBe(CHILD_FILE_BYTE_LIMIT);
+    const { run } = fresh();
+    writeFileSync(join(run, "edge.json"), "x".repeat(3 * 1024 * 1024));
+    expect(readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024)).toHaveLength(3 * 1024 * 1024);
+    expect(() => readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024 - 1)).toThrow(expect.objectContaining({ limit: 3 * 1024 * 1024 - 1 }));
+    const planted = "is a link, a FIFO or a folder";
+    expect(childFileRefusal(Object.assign(new RefusedTargetFileError("x"), { limit: 4096 }), "Stryker's mutation report", planted)).toBe("Stryker's mutation report is larger than 4096 bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it");
+    expect(childFileRefusal(new RefusedTargetFileError("x"), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report ${planted}`);
+  });
+
+  it("refuses a regular file reached through a folder link that leads out of the run folder", () => {
+    const { base, run } = fresh();
+    mkdirSync(join(base, "elsewhere"));
+    writeFileSync(join(base, "elsewhere", "report.json"), "{}");
+    symlinkSync(join(base, "elsewhere"), join(run, "reports"));
+    expect(() => readChildFile(run, join(run, "reports", "report.json"))).toThrow(RefusedTargetFileError);
+  });
+
+  it("replaces a link left at the path it writes instead of writing through it", () => {
+    const { run, outside } = fresh();
+    symlinkSync(outside, join(run, "add.ts"));
+    replaceChildFile(run, join(run, "add.ts"), "export const add = 1;\n");
+    expect(readFileSync(outside, "utf8")).toBe("OUTSIDE-2448\n");
+    expect(lstatSync(join(run, "add.ts")).isFile()).toBe(true);
+    expect(readFileSync(join(run, "add.ts"), "utf8")).toBe("export const add = 1;\n");
+  });
+
+  it("refuses to write into a folder that now leads out of the run folder", () => {
+    const { base, run } = fresh();
+    mkdirSync(join(base, "elsewhere"));
+    symlinkSync(join(base, "elsewhere"), join(run, "src"));
+    expect(() => replaceChildFile(run, join(run, "src", "add.ts"), "x")).toThrow(RefusedTargetFileError);
+    expect(() => readFileSync(join(base, "elsewhere", "add.ts"))).toThrow();
+  });
+});
+
+// 431-S2-1: a sandboxed child could replace the folder it was handed (GitLab #2506 now denies that in the profile). Harvey
+// checks the folder it recorded before each use, so a replaced one is refused and nothing it leads to is read or written.
+describe("a run folder that is no longer the folder Harvey recorded (431-S2-1)", () => {
+  function swapped(): { run: string; victim: string } {
+    const { base, run } = fresh();
+    writeFileSync(join(run, "report.json"), "{}");
+    const victim = join(base, "victim");
+    mkdirSync(join(victim, "src"), { recursive: true });
+    writeFileSync(join(victim, "report.json"), "VICTIM-2448");
+    renameSync(run, join(base, "run.moved"));
+    symlinkSync(victim, run);
+    return { run, victim };
+  }
+
+  it("refuses a read, a write and the check itself once the folder is a link, and touches nothing the link leads to", () => {
+    const { run, victim } = swapped();
+    expect(runFolderIntact(run)).toBe(false);
+    expect(() => checkRunFolder(run)).toThrow(RunFolderMovedError);
+    expect(() => readChildFile(run, join(run, "report.json"))).toThrow(RUN_FOLDER_MOVED);
+    expect(() => replaceChildFile(run, join(run, "src", "add.ts"), "x")).toThrow(RunFolderMovedError);
+    expect(readNamesSafe(join(victim, "src"))).toEqual([]);
+  });
+
+  it("refuses another folder made at the recorded path", () => {
+    const { base, run } = fresh();
+    renameSync(run, join(base, "run.moved"));
+    mkdirSync(run);
+    expect(runFolderIntact(run)).toBe(false);
+    expect(() => readChildFile(run, join(run, "report.json"))).toThrow(RunFolderMovedError);
+  });
+
+  it("passes the folder it recorded, and is never intact for a folder it did not record", () => {
+    const { base, run } = fresh();
+    expect(checkRunFolder(run)).toBe(run);
+    const unrecorded = join(base, "unrecorded");
+    mkdirSync(unrecorded);
+    expect(runFolderIntact(unrecorded)).toBe(false);
+    expect(() => recordRunFolder(join(base, "absent"))).toThrow();
+  });
+
+  it("hands the first moved folder to the handler once, then throws", () => {
+    const { run } = swapped();
+    setRunFolderMovedHandler(() => { throw new Error("handled-2448"); });
+    expect(() => checkRunFolder(run)).toThrow("handled-2448");
+    expect(() => checkRunFolder(run)).toThrow(RunFolderMovedError);
+  });
+});
+
+// 431-R2-1: the copy staged for Stryker holds what Stryker 9.6.1's project reader reads in place.
+describe("Stryker's own file set (431-R2-1)", () => {
+  function tree(): string {
+    const { base } = fresh();
+    const root = join(base, "app");
+    for (const dir of ["src", "dist", "node_modules/x", ".next", "docs", "packages/lib/build", ".stryker-tmp", "reports/mutation"]) mkdirSync(join(root, dir), { recursive: true });
+    for (const file of ["src/a.ts", "dist/cli.js", "node_modules/x/i.js", ".next/b.js", "docs/d.md", "packages/lib/build/index.js", "app.tsbuildinfo", "stryker.log", ".stryker-tmp/t", "reports/mutation/mutation.json", "reports/keep.txt"]) writeFileSync(join(root, file), "");
+    return root;
+  }
+  const kept = (root: string, include: (path: string) => boolean): string[] =>
+    ["src", "src/a.ts", "dist", "dist/cli.js", "node_modules", ".next", "docs", "docs/d.md", "packages/lib/build/index.js", "app.tsbuildinfo", "stryker.log", ".stryker-tmp", "reports/mutation/mutation.json", "reports/keep.txt"]
+      .filter((path) => path.split("/").every((_, index, parts) => include(parts.slice(0, index + 1).join("/"))));
+
+  it("keeps declared build output and leaves out what Stryker leaves out", () => {
+    const root = tree();
+    expect(kept(root, strykerProjectInclude(root, undefined))).toEqual(["src", "src/a.ts", "dist", "dist/cli.js", "docs", "docs/d.md", "packages/lib/build/index.js", "reports/keep.txt"]);
+  });
+
+  it("applies the config's ignorePatterns, negations included, and turns a deprecated files list into them", () => {
+    const root = tree();
+    // As in Stryker, `dist/**` also matches the folder itself (`dist/`), so the folder is left out whole.
+    expect(kept(root, strykerProjectInclude(root, { ignorePatterns: ["docs", "dist/**"] }))).toEqual(["src", "src/a.ts", "packages/lib/build/index.js", "reports/keep.txt"]);
+    expect(kept(root, strykerProjectInclude(root, { ignorePatterns: ["**", "!src/**"] }))).toEqual(["src", "src/a.ts"]);
+    expect(kept(root, strykerProjectInclude(root, { files: ["src/**"] }))).toEqual(["src", "src/a.ts"]);
+    expect(kept(root, strykerProjectInclude(root, { tempDirName: "docs", jsonReporter: { fileName: "reports/keep.txt" } }))).toEqual(["src", "src/a.ts", "dist", "dist/cli.js", "packages/lib/build/index.js", ".stryker-tmp", "reports/mutation/mutation.json"]);
+  });
+});
+
+// 431-R1-1: Stryker runs from a copy whose node_modules folders are mirrors, so tool caches land in the copy.
+describe("mirrorEveryNodeModules (431-R1-1)", () => {
+  it("mirrors the root's and each package's node_modules as real folders, leaving tool caches and nested installs out", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["node_modules/vitest", "node_modules/.vite-temp", "node_modules/.vite", "node_modules/.cache", "packages/a/node_modules/zod", "packages/a/node_modules/zod/node_modules/inner"]) mkdirSync(join(source, dir), { recursive: true });
+    const copy = join(base, "copy");
+    mkdirSync(join(copy, "packages", "a"), { recursive: true });
+    mirrorEveryNodeModules(source, copy);
+    expect(lstatSync(join(copy, "node_modules")).isDirectory()).toBe(true);
+    expect(lstatSync(join(copy, "node_modules", "vitest")).isSymbolicLink()).toBe(true);
+    for (const cache of [".vite-temp", ".vite", ".cache"]) expect(() => lstatSync(join(copy, "node_modules", cache))).toThrow();
+    expect(lstatSync(join(copy, "packages", "a", "node_modules")).isDirectory()).toBe(true);
+    expect(lstatSync(join(copy, "packages", "a", "node_modules", "zod")).isSymbolicLink()).toBe(true);
+  });
+});

@@ -4,8 +4,9 @@
 //     package-manager cache corepack reads, Homebrew's program folders), named system folders and the run's own folder;
 //   - file writes limited to a folder Harvey creates for that one run and deletes after it, and to a checkout only when
 //     the caller says that checkout is a copy Harvey made for the run;
-//   - no network. A caller may open the loopback interface instead, and then the child reaches every service this
-//     machine already runs (see seatbeltProfile); no caller does so unless the operator asks;
+//   - no network. A caller may open one localhost port Harvey chose (M8's Stryker run, for the logging server Harvey
+//     holds it to; GitLab #2448), or, only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1, the whole loopback
+//     interface, and then the child reaches every service this machine already runs (see seatbeltProfile);
 //   - no view of another process: its command line, its existence, or a signal to it.
 // src/scan/knip-sandbox.ts builds knip's profile from the same rules (GitLab #2349). Where the host has no sandbox
 // (Linux, GitLab #2368) the child runs as before, with the bounded environment of src/client-child-env.ts only, and the
@@ -109,11 +110,16 @@ interface SeatbeltAccess {
    * client-visible text (knip, GitLab #2412).
    */
   withoutLocalState?: string[];
-  /** `loopback`: bind, accept and connect on the loopback interface. Default: no network at all. */
-  network?: "none" | "loopback";
+  /**
+   * `loopback`: bind, accept and connect on the loopback interface. `{ loopbackPort }`: accept and connect on that one
+   * localhost port only, no bind (the listening socket is Harvey's, inherited; GitLab #2448). Default: no network at all.
+   */
+  network?: ClientNetwork;
   /** GitLab #2454: a tag every deny rule's reports carry (`with message`), so src/sandbox-denials.ts reads this run's. */
   denialMessage?: string;
 }
+
+export type ClientNetwork = "none" | "loopback" | { loopbackPort: number };
 
 // The operating system folders Node reads, by name (373-S1-1): not /usr/local, which holds an Intel Homebrew or the
 // official installer's prefix with its npmrc, and not the whole of /dev, which holds the operator's terminals.
@@ -143,7 +149,11 @@ function ancestors(path: string): string[] {
  * address only as `*` or `localhost` ("host must be * or localhost in network address" for 127.0.0.1), and
  * `localhost` matched this machine's own LAN address and a bind on 0.0.0.0. So a child with loopback reaches every
  * service already listening on this machine: a local database with password-less login, another tool's local port, a DNS
- * forwarder on port 53 that resolves public names. It is an operator's choice per run, never a default.
+ * forwarder on port 53 that resolves public names. It is the operator's choice per run (HARVEY_CLIENT_SANDBOX_LOOPBACK=1),
+ * never a default. `{ loopbackPort }` opens one port instead (MEASURED 2026-12-03 on GitLab #2448: with
+ * `(remote ip "localhost:<port>")` a connect to that port answered and one to another local port was refused; a port
+ * range and port 0 are refused by sandbox-exec). Seatbelt's `localhost` still matches this machine's LAN address on that
+ * port, so the child reaches whatever listens on that port there too: for M8's Stryker run, Harvey's own socket.
  *
  * Process isolation (GitLab #2383, carried from #2371). MEASURED 2026-12-01 on macOS 27 with a raw sysctl(2) call from
  * /usr/bin/perl inside the profile: with `(allow sysctl-read)` alone, kern.procargs2, kern.procargs, kern.proc.pid and
@@ -184,9 +194,13 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
       `(allow file-read-data (regex #"^${at}/(.*/)?\\.git/info/exclude$") (regex #"${modules}/\\.bin(/.*)?$") (regex #"${modules}/\\.pnpm$") (regex #"${modules}/\\.pnpm/([^/]*@[^/]*|node_modules)(/.*)?$"))`,
     ];
   });
+  const port = typeof access.network === "object" ? access.network.loopbackPort : undefined;
+  if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) throw new Error("a loopback port must be an integer from 1 to 65535");
   const network = access.network === "loopback"
     ? ["(allow network-bind (local ip \"localhost:*\"))", "(allow network-inbound (local ip \"localhost:*\"))", "(allow network-outbound (remote ip \"localhost:*\"))"]
-    : [];
+    : port !== undefined
+      ? [`(allow network-inbound (local ip "localhost:${port}"))`, `(allow network-outbound (remote ip "localhost:${port}"))`]
+      : [];
   return [
     "(version 1)",
     `(deny default${reported})`,
@@ -318,7 +332,7 @@ interface ClientRunRequest {
   checkout: string;
   /** True only when `checkout` is a copy Harvey made for this run: the child may then write into it. */
   checkoutIsRunCopy: boolean;
-  network: "none" | "loopback";
+  network: ClientNetwork;
   /** Further folders the child may read: the client's installed packages a run copy links to. */
   readTrees?: string[];
   /** Folders whose entries may be named and followed as links, their contents unread (SeatbeltAccess.metadataTrees). */

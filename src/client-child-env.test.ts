@@ -73,19 +73,21 @@ const BUILDERS = new Set(["clientChildEnv", "knipChildEnv"]);
  * was measured and what was only read is in each issue).
  */
 type Sandboxing = "seatbelt" | { issue: number; why: string };
-const M8_SUITE: Sandboxing = { issue: 2448, why: "not wrapped yet: mutation-scan already keeps its writes out of the checkout, so the profile must be told its redirected work folders and disposable copies, and the heavy M8 tests run under it" };
 const INSTALL: Sandboxing = { issue: 2449, why: "an install needs a registry on another host and writes node_modules; which hosts and credentials it gets is undecided" };
 const STAND_UP: Sandboxing = { issue: 2450, why: "not wrapped yet: the app binds a port and reaches the disposable stack, and the build writes where it runs; no stand-up or build has been run under the profile" };
 const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandboxing }> = {
   "src/fix/verify.ts#runCommand.<callback:Promise:0>": { runs: "the client's verify commands (its CI steps, test and build scripts) through /bin/sh", grants: "HARVEY_CLIENT_VERIFY_COMMAND, the program itself", sandbox: "seatbelt" },
   "src/cli/mutation-scan.ts#attemptRootScopedRun.<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker at its workspace root (its .npmrc, lifecycle scripts)", grants: "nothing", sandbox: INSTALL },
   "src/cli/mutation-scan.ts#<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker into the target", grants: "nothing", sandbox: INSTALL },
-  "src/cli/mutation-scan.ts#runSuite": { runs: "the client's test runner (stub check)", grants: "the TZ/LANG/LC_ALL values the target declares for its suite (detectTestEnv)", sandbox: M8_SUITE },
-  "src/cli/mutation-scan.ts#runStryker": { runs: "Stryker from the client's node_modules, running its suite", grants: "the target-declared test values", sandbox: M8_SUITE },
-  "src/cli/mutation-scan.ts#runLineCoverage": { runs: "the client's test runner under coverage", grants: "the target-declared test values", sandbox: M8_SUITE },
-  "src/cli/mutation-scan.ts#compareMutantWithNativeVitest": { runs: "the client's vitest", grants: "the target-declared test values", sandbox: M8_SUITE },
-  "src/mutation-workspace-runner.ts#command": { runs: "a workspace's vitest discovery and baseline, and Harvey's mutation CLI that runs its tests", grants: "the workspace-declared test values, CI=true, and TSX_TSCONFIG_PATH for Harvey's own CLI", sandbox: M8_SUITE },
-  "src/journey-run-exec.ts#spawnBoundedJourneyTask.<callback:Promise:0>": { runs: "the client's end-to-end suite", grants: "the environment admission built (src/journey-run-admission.ts): toolchain PATH, a task TMPDIR, fixed CI/colour/locale values, HOME and browser caches, operator-approved names, the report path", sandbox: { issue: 2451, why: "Chromium does not start under the profile" } },
+  // GitLab #2448: the marker tests of these five are in src/cli/mutation-scan.test.ts ("M8's client-code children run in
+  // the sandbox"). The workspace runner's Harvey CLI branch runs outside the sandbox by design (it reads Harvey's
+  // checkout) and sandboxes the client children it starts at their own spawns, runStryker and compareMutantWithNativeVitest.
+  "src/cli/mutation-scan.ts#runSuite": { runs: "the client's test runner (stub check)", grants: "the TZ/LANG/LC_ALL values the target declares for its suite (detectTestEnv)", sandbox: "seatbelt" },
+  "src/cli/mutation-scan.ts#runStryker": { runs: "Stryker from the client's node_modules, running its suite", grants: "the target-declared test values", sandbox: "seatbelt" },
+  "src/cli/mutation-scan.ts#runLineCoverage": { runs: "the client's test runner under coverage", grants: "the target-declared test values", sandbox: "seatbelt" },
+  "src/cli/mutation-scan.ts#compareMutantWithNativeVitest": { runs: "the client's vitest", grants: "the target-declared test values", sandbox: "seatbelt" },
+  "src/mutation-workspace-runner.ts#command": { runs: "a workspace's vitest discovery and baseline, and Harvey's mutation CLI that runs its tests", grants: "the workspace-declared test values, CI=true, and TSX_TSCONFIG_PATH for Harvey's own CLI", sandbox: "seatbelt" },
+  "src/journey-run-exec.ts#spawnBoundedJourneyTask.<callback:Promise:0>": { runs: "the client's end-to-end suite", grants: "the environment admission built (src/journey-run-admission.ts): toolchain PATH, a task TMPDIR, fixed CI/colour/locale values, HOME and browser caches, operator-approved names, the report path", sandbox: { issue: 2451, why: "not wired in: the headless shell starts under the profile with its own rendezvous mach name opened (MEASURED on GitLab #2451), but that browser mode is not in the profile yet, an admitted non-loopback origin needs an operator decision, and the suite's output folder is not yet redirected out of the checkout" } },
   "src/pentest/live-standup.ts#createLiveStandUp.runApp": { runs: "the target's start script (and, through the stand-up's sh, its install and build)", grants: "the disposable stack's app values (Supabase URL and keys, local service URLs, a forced custom-auth secret), PORT, HOSTNAME, CI", sandbox: STAND_UP },
   "src/pentest/prisma-standup.ts#createPrismaLiveStandUp.runApp": { runs: "the target's start script (and its install, build and Prisma CLI through sh)", grants: "the disposable database URL in every name the app reads, NEXTAUTH_SECRET, .env.example placeholders, a forced custom-auth secret, PORT, HOSTNAME, CI", sandbox: STAND_UP },
   "src/pentest/next-auth-session.ts#mintNextAuthSession": { runs: "node -e resolving the target's own next-auth", grants: "HARVEY_MINT_NEXTAUTH_SECRET, the signing secret", sandbox: "seatbelt" },
@@ -393,7 +395,7 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
       }
     }
     expect(problems).toEqual([]);
-    expect(sandboxed, "the rows marked sandboxed; a new one needs its marker test").toBe(3);
+    expect(sandboxed, "the rows marked sandboxed; a new one needs its marker test").toBe(8);
   });
 
   it("builds the environment of every wrapper call that starts a client program", () => {

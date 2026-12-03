@@ -317,7 +317,8 @@
         "src/fs-walk.ts",
         "src/source-inventory.ts",
         "src/client-child-env.ts",
-        "src/client-sandbox.ts"
+        "src/client-sandbox.ts",
+        "src/mutation-sandbox.ts"
       ]
     },
     {
@@ -496,6 +497,7 @@
         "src/mutation-scan.ts",
         "src/mutation-workspace.ts",
         "src/mutation-workspace-runner.ts",
+        "src/mutation-sandbox.ts",
         "src/package-manager.ts",
         "src/pentest/",
         "src/perf-scan.ts",
@@ -613,6 +615,7 @@
         "src/mutation-scan.ts",
         "src/mutation-workspace.ts",
         "src/mutation-workspace-runner.ts",
+        "src/mutation-sandbox.ts",
         "src/package-manager.ts",
         "src/pentest/",
         "src/perf-scan.ts",
