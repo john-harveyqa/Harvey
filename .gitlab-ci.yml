@@ -843,7 +843,7 @@ macos:arm64-capability-preflight:
 # harvey-macos-arm64 (ci/gitlab/run-macos-sandbox-tests.sh): every test file under src/ that imports a sandbox module or
 # calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile, an import
 # of client-sandbox or knip-sandbox), found by the script from the source, except the one exclusion it lists
-# (src/client-child-env.test.ts, a static check); the mint's integration test that names no gate; and the sandboxed
+# (src/client-child-env.test.ts, a static check); the mint's integration test and src/cli/fix-execute.test.ts, which the script names because they hold sandbox arms without a gate import; and the sandboxed
 # describes of src/cli/quality-scan.test.ts. It fails when the host starts no sandbox, when discovery finds nothing or
 # misses src/client-sandbox.test.ts or src/scan/knip-sandbox.test.ts, or when any such file is missing from the run or has
 # a skipped, todo or failed test. It rides its own weekly HARVEY_SCHEDULE_KIND=macos-sandbox

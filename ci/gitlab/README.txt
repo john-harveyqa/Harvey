@@ -393,8 +393,9 @@ The weekly night HARVEY_SCHEDULE_KIND=macos-sandbox schedule runs macos:sandbox-
 ARM64 shell runner tagged harvey-macos-arm64. It runs every test file under src/ that imports a sandbox module or
 calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile), which
 the script finds from the source, so a new Seatbelt test file needs no edit here (today src/client-sandbox.test.ts,
-src/scan/knip-sandbox.test.ts, src/fix/verify.test.ts, src/fix/interactive.test.ts, src/cli/fix-execute.test.ts and
-src/pentest/next-auth-session.test.ts); one test file that names no gate, src/pentest/next-auth-session.integration.test.ts;
+src/scan/knip-sandbox.test.ts, src/fix/verify.test.ts, src/fix/verify-harness.test.ts, src/fix/interactive.test.ts,
+src/sandbox-denials.test.ts and src/pentest/next-auth-session.test.ts); two test files that name no gate and are listed
+in the script, src/pentest/next-auth-session.integration.test.ts and the heavy src/cli/fix-execute.test.ts;
 and the sandboxed describes of src/cli/quality-scan.test.ts (#2324, #2349, #2383, !373 round 3, !396 round 1), all of
 which hosted Linux skips or runs without the sandbox. The one reviewed exclusion is src/client-child-env.test.ts, a
 static check. ci/gitlab/run-macos-sandbox-tests.sh fails the job when the host does not start a sandbox, when discovery
@@ -407,7 +408,7 @@ priority, and the install gets a process-local CI_JOB_TOKEN credential helper (4
 .macos-sandbox-tests/ (the vitest reports) for 30 days;
 HARVEY_RUN_JOB=macos-sandbox runs it on demand from a web or API pipeline on main. It is never in a merge-request
 pipeline. If no runner carries the tag, its pipeline stays pending, so the sweep reads the schedule's last run
-(see the proposed wording in the merge request for docs/runbooks/sweep-supervisor-checks.md). The dependencies and freshness
+(docs/runbooks/sweep-supervisor-checks.md, "At sweep start"). The dependencies and freshness
 schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
 stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
 changes the runtime table or that check, so the table's age never blocks an unrelated one. Scheduled and

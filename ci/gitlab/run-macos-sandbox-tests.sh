@@ -40,7 +40,10 @@ discover='from "[^"]*(client-sandbox|knip-sandbox)[^"]*"|clientSandbox\(|detectK
 excluded="src/client-child-env.test.ts"
 # Sandbox tests that name no gate: they check a sandboxed child's behaviour and only differ where one exists.
 #   src/pentest/next-auth-session.integration.test.ts  the sandboxed mint's read rule for linked packages (410-S1-1).
-named="src/pentest/next-auth-session.integration.test.ts"
+#   src/cli/fix-execute.test.ts  no longer imports a gate, but its heavy test "records the pre-existing baseline failure
+#                                for EVERY fix that shares the command" classifies a sandboxed baseline only on a Mac.
+# A file listed here that does not exist fails the job (the loop over $excluded $named below).
+named="src/pentest/next-auth-session.integration.test.ts src/cli/fix-execute.test.ts"
 # quality-scan.test.ts holds the sandboxed arms among tests that need no sandbox, so it runs filtered by describe.
 quality_scan="src/cli/quality-scan.test.ts"
 describes='(#2324)
