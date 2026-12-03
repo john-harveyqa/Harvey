@@ -58,12 +58,17 @@ describe.runIf(clientSandbox().kind === "seatbelt")("the report stream's lifetim
     const before = logStreamChildren().length;
     const watch = await watchSandboxDenials(newDenialTag(), 60_000);
     if ("unobserved" in watch) throw new Error(watch.unobserved);
-    const started = logStreamChildren();
-    expect(started).toHaveLength(before + 1);
-    const args = started.at(-1)!.args;
+    // Cancelled whatever the assertions find, so a failing run leaves no stream behind either.
+    let args = "";
+    try {
+      const started = logStreamChildren();
+      expect(started).toHaveLength(before + 1);
+      args = started.at(-1)!.args;
+    } finally {
+      watch.cancel();
+    }
     expect(args).toContain("--timeout 2m");
     expect(args).toContain('ENDSWITH "<…>"');
-    watch.cancel();
     for (let i = 0; i < 40 && logStreamChildren().length > before; i++) await new Promise((wake) => setTimeout(wake, 50));
     expect(logStreamChildren()).toHaveLength(before);
   });
