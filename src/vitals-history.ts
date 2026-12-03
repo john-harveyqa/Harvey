@@ -23,7 +23,8 @@ import { cloneClientRepository, lazyFetchRefusal, runClientGit } from "./client-
 import type { Finding } from "./findings.js";
 import { isPermissionError, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
-import { gitProbeRefusal, gitRefusalSummary } from "./scan/git-probe.js";
+import { gitProbeRefusal } from "./scan/git-probe.js";
+import { gitRefusalSummary } from "./scan/git-refusal.js";
 import type { UnassessedAlias } from "./scan/scan-scope.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
 

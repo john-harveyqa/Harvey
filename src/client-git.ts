@@ -34,6 +34,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
+import { gitRefusalSummary } from "./scan/git-refusal.js";
 
 const GIT = "git";
 // 398-S2-1: a clone's upload-pack runs in the client's repository, and git strips GIT_CONFIG_COUNT from its environment,
@@ -381,15 +382,44 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
   return env;
 }
 
-const run = (argv: string[], env: Record<string, string>, options: ClientGitOptions = {}): string => execFileSync(GIT, argv, {
-  cwd: neutralCwd(),
-  env,
-  encoding: "utf8",
-  stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.stderr ?? "pipe"],
-  ...(options.input === undefined ? {} : { input: options.input }),
-  ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }),
-  ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-}) ?? "";
+// GitLab #2494: git echoes a client's own configuration value in its refusal, and Node puts a failed child's whole stderr
+// in the thrown error's message and on its enumerable fields, which an uncaught throw, a log line or a copied
+// `error.message` then prints. The error a caller sees names the subcommand and carries git's first line through the same
+// redaction every probe uses (src/scan/git-refusal.ts); the raw `stderr` and `stdout` stay readable for the callers that
+// classify a failure by them (gitProbeRefusal) but are not enumerable, so they print nowhere by themselves.
+function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }): Error {
+  const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
+  const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
+  const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${gitRefusalSummary(first, repo)}`), { code: failure.status ?? failure.signal });
+  if (typeof failure.status === "number") Object.assign(error, { status: failure.status });
+  return Object.defineProperties(error, { stderr: { value: failure.stderr, enumerable: false }, stdout: { value: failure.stdout, enumerable: false } });
+}
+
+const subcommandOf = (argv: readonly string[]): string => argv[argv.indexOf("-C") + 2] ?? "command";
+
+const run = (argv: string[], env: Record<string, string>, options: ClientGitOptions = {}): string => {
+  try {
+    return execFileSync(GIT, argv, {
+      cwd: neutralCwd(),
+      env,
+      encoding: "utf8",
+      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.stderr ?? "pipe"],
+      ...(options.input === undefined ? {} : { input: options.input }),
+      ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }),
+      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
+    }) ?? "";
+  } catch (error) {
+    throw summarized(error, argv[argv.indexOf("-C") + 1] ?? "", subcommandOf(argv));
+  }
+};
+
+/** What execFileSync threw, as the error a caller may print: see `refusal`. A child that never ran is returned as it was. */
+function summarized(error: unknown, repo: string, label: string): unknown {
+  const failure = error as { status?: number | null; signal?: string | null; code?: string; stderr?: unknown; stdout?: unknown };
+  // A child that never ran (ENOENT, a refused spawn) has no git text to hide, and callers match on its code.
+  if (failure.stderr === undefined || failure.stderr === null) return error;
+  return refusal(repo, label, { status: failure.status ?? failure.code, signal: failure.signal ?? null, stderr: String(failure.stderr), stdout: String(failure.stdout ?? "") });
+}
 
 /** The directory holding the `.git` entry git discovers from `path`, or undefined when there is none. */
 function checkoutOf(path: string): string | undefined {
@@ -487,8 +517,7 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
     child.on("close", (status, signal) => {
       const [stdout, stderr] = [Buffer.concat(out).toString("utf8"), Buffer.concat(err).toString("utf8")];
       if (status === 0 && !overflow) return done(stdout);
-      const reason = overflow ? "output passed maxBuffer" : `exit ${status ?? signal}`;
-      fail(Object.assign(new Error(`Command failed: git ${argv.join(" ")} (${reason})\n${stderr}`), { code: status ?? signal, stdout, stderr }));
+      fail(refusal(repo, subcommandOf(argv), { status, signal, stderr, stdout, ...(overflow ? { note: "output passed maxBuffer" } : {}) }));
     });
     if (options.input !== undefined) {
       child.stdin?.on("error", () => {});
@@ -511,7 +540,11 @@ export function cloneClientRepository(source: string, destination: string, optio
   const lazyFetch = lazyFetchRefusalAt(gitDir, operator);
   if (lazyFetch) throw new Error(lazyFetch);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
-  execFileSync(GIT, cloneArgv(gitDir, destination, flags), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    execFileSync(GIT, cloneArgv(gitDir, destination, flags), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    throw summarized(error, gitDir, "clone");
+  }
   OWN_CLONES.push(real(resolve(destination)));
   return gitDir;
 }

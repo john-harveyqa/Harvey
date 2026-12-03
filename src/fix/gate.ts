@@ -20,7 +20,8 @@
 // findings-to-tickets stamped when it filed the ticket.
 
 import { runClientGit } from "../client-git.js";
-import { gitProbeRefusal, gitRefusalSummary } from "../scan/git-probe.js";
+import { gitProbeRefusal } from "../scan/git-probe.js";
+import { gitRefusalSummary } from "../scan/git-refusal.js";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { gitProbeRefusal, gitRefusalSummary } from "./git-probe.js";
+import { gitProbeRefusal } from "./git-probe.js";
+import { gitRefusalSummary } from "./git-refusal.js";
 
 // GitLab #1663: `git rev-parse` on a non-repository prints "fatal: not a git repository" to its
 // stderr, which a probe that EXPECTS that answer must not forward. But git also fails for reasons
