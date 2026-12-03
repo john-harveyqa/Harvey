@@ -1,0 +1,214 @@
+import { execFile, execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inspect } from "node:util";
+import ts from "typescript";
+import { afterEach, describe, expect, it } from "vitest";
+import { runClientGit, runClientGitAsync } from "./client-git.js";
+import { gitProbeRefusal } from "./scan/git-probe.js";
+
+// GitLab #2494: git echoes a client's own configuration value in its refusal ("bad numeric config value '<value>' for
+// 'index.threads'"), and Node puts a failed child's whole stderr in the thrown error's message and its fields. A scan CLI
+// that let such an error reach its default handler, or printed `error.stderr`, wrote the client's value to the operator's
+// terminal and, through a child's output, into a not-assessed reason. Every value below is made up and lives only in a
+// repository this test creates.
+const ROOT = new URL("..", import.meta.url).pathname;
+const TSX = join(ROOT, "tools/harvey-tsx");
+const CREDENTIAL = "lettersonlypassword";
+const roots: string[] = [];
+afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
+
+const scratch = (): string => { const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-refusal-text-"))); roots.push(root); return root; };
+// Each variant is a configuration value git reads at a different point, so a different command fails: rev-parse (the
+// launcher's own configuration read and the probes), `ls-files` after rev-parse succeeded (index.threads), and `log`.
+function plantedRepo(root: string, key: string, value: string): string {
+  const dir = join(root, "client repo");
+  mkdirSync(dir);
+  execFileSync("git", ["init", "-q", dir]);
+  // A tracked file, added before the value is set: git reads `index.threads` only for an index that has entries.
+  writeFileSync(join(dir, "a.txt"), "one\n");
+  execFileSync("git", ["add", "a.txt"], { cwd: dir });
+  execFileSync("git", ["config", key, value], { cwd: dir });
+  return dir;
+}
+const OBJECT_FORMAT = ["extensions.objectformat", `/srv/a: password: ${CREDENTIAL}`] as const;
+const INDEX_THREADS = ["index.threads", `password: ${CREDENTIAL}`] as const;
+
+interface Run { stdout: string; stderr: string; status: number | null }
+function child(script: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<Run> {
+  return new Promise((resolve) => {
+    execFile(TSX, [script, ...args], { encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+      resolve({ stdout, stderr, status: error === null ? 0 : typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : null });
+    });
+  });
+}
+const cli = (name: string): string => join(ROOT, "src/cli", name);
+const hiddenValue = (text: string): void => {
+  expect(text).not.toContain(CREDENTIAL);
+  expect(text).not.toContain("/srv/a");
+};
+// An error's text names no repository path either; a CLI's own banner may print the path its operator typed.
+const hidden = (text: string, dir: string): void => {
+  hiddenValue(text);
+  expect(text).not.toContain(dir);
+};
+
+describe("the error runClientGit throws prints no part of git's stderr (GitLab #2494)", () => {
+  const everyWayToPrint = (error: unknown): string[] => {
+    const failure = error as Error & Record<string, unknown>;
+    return [failure.message, String(error), failure.stack ?? "", inspect(error, { depth: 6 }), JSON.stringify(error, Object.getOwnPropertyNames(error).filter((name) => name !== "stderr" && name !== "stdout" && name !== "output")), JSON.stringify(Object.entries(failure))];
+  };
+
+  it.each([
+    ["the launcher's own configuration read", OBJECT_FORMAT],
+    ["a command after the launcher's read", INDEX_THREADS],
+  ] as const)("runClientGit, %s", (_where, [key, value]) => {
+    const dir = plantedRepo(scratch(), key, value);
+    let thrown: unknown;
+    try { runClientGit(dir, key === "index.threads" ? ["ls-files", "-z"] : ["rev-parse", "--show-toplevel"]); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(Error);
+    for (const text of everyWayToPrint(thrown)) hidden(text, dir);
+    // The callers that classify a failure by git's text still get it.
+    expect(String((thrown as { stderr: unknown }).stderr)).toContain("fatal: ");
+    expect(Object.keys(thrown as object)).not.toContain("stderr");
+    expect(gitProbeRefusal(thrown)).toContain("fatal: ");
+    expect((thrown as Error).message).toMatch(/^git (?:rev-parse|ls-files|config) failed \(exit 128\): (?:fatal|error): /);
+  });
+
+  it("runClientGitAsync, a command after the launcher's read", async () => {
+    const dir = plantedRepo(scratch(), ...INDEX_THREADS);
+    const thrown: unknown = await runClientGitAsync(dir, ["ls-files", "-z"]).then(() => undefined, (error: unknown) => error);
+    expect(thrown).toBeInstanceOf(Error);
+    for (const text of everyWayToPrint(thrown)) hidden(text, dir);
+    expect(String((thrown as { stderr: unknown }).stderr)).toContain("fatal: ");
+    expect(Object.keys(thrown as object)).not.toContain("stderr");
+  });
+
+  it("still tells a non-repository from a refusal, and carries the exit status", () => {
+    const dir = join(scratch(), "plain");
+    mkdirSync(dir);
+    let thrown: unknown;
+    try { runClientGit(dir, ["rev-parse", "--show-toplevel"], { stderr: "pipe" }); } catch (error) { thrown = error; }
+    // Outside a repository git's own "not a git repository" is the expected answer, and nothing in the error hides that.
+    const refusal = gitProbeRefusal(thrown);
+    expect(refusal === undefined || /not a git repository/.test(refusal)).toBe(true);
+    expect((thrown as { status?: number }).status).toBe(128);
+  });
+});
+
+// The CLIs, each in a child, exactly as an operator runs them. Each failed on main with the planted value on stderr.
+describe("a scan CLI prints no part of a refusal git echoes from a client's configuration (GitLab #2494)", () => {
+  it("hotspot-scan's reduced tier prints the redacted summary and still says why M3 has no ranking", async () => {
+    const root = scratch();
+    const home = join(root, "home");
+    mkdirSync(home);
+    const dir = plantedRepo(root, ...OBJECT_FORMAT);
+    const run = await child(cli("hotspot-scan.ts"), [dir, "--out", join(root, "M3.json")], { HOME: home });
+    expect(run.status).toBe(1);
+    hiddenValue(run.stderr);
+    expect(run.stderr).toMatch(/✗ M3 reduced tier: vitals plugin unavailable AND `git log` failed/);
+    expect(run.stderr).toMatch(/(?:fatal|error): /);
+    expect(run.stderr).toContain("M3 cannot produce a hotspot ranking with neither vitals nor git history");
+  });
+
+  it("genai-admission-census --local lets no raw refusal reach the default handler", async () => {
+    const root = scratch();
+    const dir = plantedRepo(root, ...OBJECT_FORMAT);
+    const run = await child(cli("genai-admission-census.ts"), ["--local", dir]);
+    expect(run.status).not.toBe(0);
+    hiddenValue(run.stderr);
+    expect(run.stderr).toMatch(/git (?:config|rev-parse|log) failed \(exit 128\): (?:fatal|error): /);
+  });
+
+  // The repository passes `rev-parse` and fails `ls-files`, so the refusal is raised after the probe that already prints
+  // a summary: the throw is the whole report of the failure.
+  it("static-detect names a failed `git ls-files` without the client's value", async () => {
+    const root = scratch();
+    const dir = plantedRepo(root, ...INDEX_THREADS);
+    const run = await child(cli("static-detect.ts"), [dir, "--out", join(root, "findings.json")]);
+    expect(run.status).not.toBe(0);
+    hiddenValue(run.stderr);
+    expect(run.stderr).toMatch(/git ls-files failed \(exit 128\): (?:fatal|error): /);
+  });
+
+  // run-audit starts quick-scan as a child and quotes its output in a not-assessed reason (audit-runners.ts childFailure):
+  // what the child prints is what the client's report can carry.
+  it("quick-scan, whose output run-audit quotes in a not-assessed reason, names the failure without the value", async () => {
+    const root = scratch();
+    const dir = plantedRepo(root, ...INDEX_THREADS);
+    const run = await child(cli("quick-scan.ts"), ["--dir", dir, "--json", "--out", join(root, "report.json")]);
+    expect(run.status).not.toBe(0);
+    hiddenValue(run.stdout + run.stderr);
+    expect(run.stderr).toMatch(/git ls-files failed \(exit 128\): (?:fatal|error): /);
+  });
+});
+
+// Whole tree: the places that read a thrown git error's raw fields. `.stderr`, `.stdout` and `.output` on anything but
+// `process` give the client's text back to a caller, so each is reviewed: it classifies a failure (never printed), or it
+// passes every line through gitRefusalSummary first. A new read, or a read that moved to a printing caller, fails here.
+describe("no first-party caller of the git launcher prints a failed git child's raw fields (GitLab #2494)", () => {
+  const LAUNCHER_CALLS = /\b(?:runClientGit|runClientGitAsync|cloneClientRepository|checkoutClientCommit)\b/;
+  const REVIEWED: Record<string, { count: number; why: string }> = {
+    "src/cli/hotspot-scan.ts#stderr": { count: 6, why: "the Vitals plugin's Python children (version check, report, coupling re-run), not git; the git log failure prints gitRefusalSummary" },
+    "src/pentest/live-standup.ts#stderr": { count: 2, why: "supabase, docker and npm child output through the run-isolation runner, not git; its two git reads print gitRefusalSummary" },
+    "src/pentest/live-standup.ts#stdout": { count: 2, why: "the same runner" },
+    "src/pentest/live-standup.ts#output": { count: 1, why: "the same runner's result" },
+    "src/cli/verified-source-policy.ts#stderr":{ count: 1, why: "startsWith('fatal: not a git repository') only; the thrown SourceCopyError carries the summarised cause" },
+    "src/trackers/fix-diff.ts#stderr": { count: 1, why: "`git apply` writes, so client-git runs it only in a clone Harvey made, which copies none of the client's configuration: there is no client value for git to echo" },
+    "src/trackers/fix-diff.ts#stdout": { count: 1, why: "the same clone, when git wrote its failure to stdout" },
+  };
+
+  // The handlers of a failure: every `catch` and every promise rejection handler in a file that calls the launcher (a
+  // wrapper such as verified-source-policy's `git()` hides the call from a narrower rule). A read in one is a read of a
+  // thrown error, and the reviewed rows say which of them are not git's.
+  function rawFieldReads(path: string, text: string): string[] {
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+    const handlers: ts.Node[] = [];
+    const collect = (node: ts.Node): void => {
+      if (ts.isCatchClause(node)) handlers.push(node);
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const name = node.expression.name.text;
+        if (name === "then" && node.arguments[1]) handlers.push(node.arguments[1]);
+        if (name === "catch" && node.arguments[0]) handlers.push(node.arguments[0]);
+      }
+      ts.forEachChild(node, collect);
+    };
+    collect(source);
+    const found: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node) && ["stderr", "stdout", "output"].includes(node.name.text)) {
+        const receiver = node.expression;
+        if (!(ts.isIdentifier(receiver) && receiver.text === "process")) found.push(`${path}#${node.name.text}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    for (const handler of handlers) visit(handler);
+    return found;
+  }
+
+  const files = (): string[] => execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "src"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    .split("\0").filter((path) => /\.(?:ts|mts)$/.test(path) && !/\.test\.|\.d\.ts$|\/__fixtures__\/|\/__tests__\//.test(path) && path !== "src/client-git.ts");
+
+  it("reads a launcher child's raw output only where a reviewer judged it safe", () => {
+    const found = new Map<string, number>();
+    let inspected = 0;
+    for (const path of files()) {
+      let text: string;
+      try { text = readFileSync(join(ROOT, path), "utf8"); } catch { continue; }
+      if (!LAUNCHER_CALLS.test(text)) continue;
+      inspected++;
+      for (const key of rawFieldReads(path, text)) found.set(key, (found.get(key) ?? 0) + 1);
+    }
+    expect(inspected).toBeGreaterThanOrEqual(8);
+    const unreviewed = [...found].filter(([key, count]) => count > (REVIEWED[key]?.count ?? 0)).map(([key, count]) => `${key} x${count}`);
+    const stale = Object.entries(REVIEWED).filter(([key, entry]) => (found.get(key) ?? 0) < entry.count).map(([key]) => key);
+    expect(unreviewed, "a raw .stderr/.stdout/.output read next to a launcher call: pass it through gitRefusalSummary, or review it here").toEqual([]);
+    expect(stale, "a reviewed read that no longer exists: remove its row").toEqual([]);
+  });
+
+  it("sees a raw read (the scanner's own failing direction)", () => {
+    const sample = 'import { runClientGit } from "./client-git.js";\ntry { runClientGit(d, ["log"]); } catch (e) { console.error(e.stderr); process.stderr.write("x"); }\n';
+    expect(rawFieldReads("src/sample.ts", sample)).toEqual(["src/sample.ts#stderr"]);
+  });
+});
