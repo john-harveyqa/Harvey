@@ -201,7 +201,7 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
     `(allow file-read* (literal "/") ${list("subpath", trees)} ${list("literal", files)})`,
     ...localState,
     `(allow file-write* (literal "/dev/null") ${list("subpath", access.writeTrees)} ${list("literal", access.writeFiles)})`,
-    ...(pinned.length > 0 ? [`(deny file-write-unlink file-write-create ${list("literal", pinned)})`] : []),
+    ...(pinned.length > 0 ? [`(deny file-write-unlink file-write-create ${list("literal", pinned)}${reported})`] : []),
     "(allow file-ioctl (literal \"/dev/null\"))",
     ...network,
     "",

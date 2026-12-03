@@ -334,6 +334,28 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     }
   });
 
+  // 434-R1-1: the profile denies replacing a write root (GitLab #2506). A suite that removes its whole TMPDIR fails on that
+  // rule, so the failure is the sandbox's: it must come out not-verified-in-sandbox, never pre-existing-failure-on-baseline,
+  // which it would if that rule's reports carried no run tag. Sandboxed hosts only: the suite refuses to delete any folder
+  // that is not a sandbox run's own, so it never removes an operator's temporary folder.
+  it.runIf(clientSandbox().kind === "seatbelt")("a check that removes its whole TMPDIR under the sandbox stays not-verified-in-sandbox", async () => {
+    const src = readCalibration(M5_FILE);
+    const suite = [
+      "const t = process.env.TMPDIR ?? \"\";",
+      "if (!t.includes(\"harvey-client-run-\")) { console.error(\"not a sandbox run folder\"); process.exit(3); }",
+      "require(\"node:fs\").rmSync(t, { recursive: true, force: true });",
+      "console.log(\"client suite ok\");",
+      "",
+    ].join("\n");
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": suite });
+    const sandboxed = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+    const check = sandboxed.evidence.clientChecks[0]!;
+    expect(check.outputTail).not.toContain("not a sandbox run folder");
+    expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
+    expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
+    expect(sandboxed.green).toBe(false);
+  });
+
   // 410-R3-1: an operator checkout whose node_modules is a link (a store inside the checkout here; a shared install
   // linked into a worktree is the same shape). On main it verifies green. Refusing the link is containment only where the
   // commands run sandboxed, so with no sandbox it is linked and run as on main; under the sandbox it is refused, and the
