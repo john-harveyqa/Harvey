@@ -2448,6 +2448,17 @@ describe("mergeJscpdReports (#505)", () => {
     expect(merged.statistics.total.duplicatedLines).toBe(25);
   });
 
+  // GitLab #2469: one workspace whose credential-file listing failed hides every preview of the merge, in either order.
+  it("keeps a failed credential-file listing of any one run, whatever the other runs listed", () => {
+    const listed: JscpdReport = { statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 1 } }, duplicates: [], credentialFilesInTarget: ["config/secrets.ts"] };
+    const unlisted: JscpdReport = { statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 1 } }, duplicates: [], credentialFilesUnlisted: true };
+    for (const runs of [[listed, unlisted], [unlisted, listed]]) {
+      expect(mergeJscpdReports(runs).credentialFilesUnlisted).toBe(true);
+      expect(mergeJscpdReports(runs).credentialFilesInTarget).toBeUndefined();
+    }
+    expect(mergeJscpdReports([listed, listed]).credentialFilesUnlisted).toBeUndefined();
+  });
+
   it("merging zero reports (every workspace gapped out) yields an empty, valid report", () => {
     const merged = mergeJscpdReports([]);
     expect(merged.duplicates).toEqual([]);

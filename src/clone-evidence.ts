@@ -1808,7 +1808,7 @@ interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRe
  * a 6-line block in `api-keys/stripe.ts` and at the top of two longer files gave a 7-line clone that named the keys
  * file and a 21-line clone between the other two, and with only the longer one given its values printed.
  */
-export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }, skipped?: readonly string[], ignored: readonly string[] = []): Array<CloneQuote | undefined> {
+export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }, skipped?: readonly string[] | "unlisted", ignored: readonly string[] = []): Array<CloneQuote | undefined> {
   const byPath = pathVerdicts(clones, meter);
   const quotes = clones.map((clone, index) => quoteCodeClone(clone.fragment, clone.format, byPath[index] !== 0));
   if (source !== undefined) quoteFromFiles(clones, quotes, byPath, source, meter, skipped, ignored);
@@ -1817,7 +1817,7 @@ export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource
 }
 
 /** Replaces, in `quotes`, the quote of each clone whose two files `source` reads with what the files show. */
-function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }, skipped: readonly string[] | undefined, ignored: readonly string[]): void {
+function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }, skipped: readonly string[] | "unlisted" | undefined, ignored: readonly string[]): void {
   const uses = new Map<string, Array<{ clone: number; second: boolean }>>();
   const planned: number[] = [];
   clones.forEach((clone, index) => {
@@ -2005,16 +2005,19 @@ const FORMAT_OF_EXTENSION: ReadonlyMap<string, string> = new Map(
  * `source`), so a number past 2^53 or with trailing zeros is the text the code copy has. A clone that copies one of
  * them hides every literal, as it does for a file of its own whose path names a credential. A file that is not read
  * (over the limit, gone, not read through as source, not valid JSON, or past the cap) is `unread`, and every literal of
- * every clone is hidden, since what the file holds is not known. A hash is the whole match, so a short value shared by
+ * every clone is hidden, since what the file holds is not known; so is every literal when the files could not be listed
+ * (`skipped` is "unlisted", GitLab #2469). A hash is the whole match, so a short value shared by
  * chance hides a quote it need not: the quote loses text, never the finding. Credential-named files jscpd did compare
  * are not read here: a UI component under `auth/` shares most of its strings with ordinary components, and hiding on
  * those would blank most previews (MEASURED 2026-12-01 on the pins, see the MR).
  */
 function literalsOfSkippedCredentialFiles(
-  any: boolean, skipped: readonly string[] | undefined, ignored: readonly string[], source: CloneSource, meter: { steps: number },
+  any: boolean, skipped: readonly string[] | "unlisted" | undefined, ignored: readonly string[], source: CloneSource, meter: { steps: number },
 ): { hashes: Set<number>; unread: boolean } {
   const out = { hashes: new Set<number>(), unread: false };
   if (!any || skipped === undefined) return out;
+  // GitLab #2469: the credential-named files could not be listed, so what they hold is not known.
+  if (skipped === "unlisted") { out.unread = true; return out; }
   let read = 0;
   for (const [name, isIgnored] of [...skipped.map((name) => [name, false] as const), ...ignored.map((name) => [name, true] as const)]) {
     if (!readForValues(name)) continue;

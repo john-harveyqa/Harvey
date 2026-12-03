@@ -268,14 +268,20 @@ function comparedTokens(name: string, text: string, how: CloneComparison): reado
   }
 }
 
-/** Whether a listed name, links followed, is a file whose real path is inside the scan directory (GitLab #2446: a link out of the target is not read). */
+/**
+ * Whether a listed name, links followed, is a file whose real path is inside the scan directory (GitLab #2446: a link out
+ * of the target is not read). True when its real path cannot be resolved (GitLab #2469): the file stays listed, its read
+ * fails, and every clone is hidden, where dropping it would leave its values unchecked.
+ */
 function insideTarget(scanDir: string, name: string): boolean {
+  let real: string;
   try {
-    const inside = relative(scanDir, realpathSync(join(scanDir, name)));
-    return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+    real = realpathSync(join(scanDir, name));
   } catch {
-    return false;
+    return true;
   }
+  const inside = relative(scanDir, real);
+  return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
 }
 
 /**
@@ -287,8 +293,11 @@ function insideTarget(scanDir: string, name: string): boolean {
  * supported format when it sets none). A file the target's rules, the client's ignore, pattern or format setting, or
  * Harvey's globs left out is not in it (credentialFilesIgnoredByTarget lists the target's rules' share), so "considered
  * and not compared" means over the limits (or under the minimum), and the listing walks only what jscpd walked; a name whose real path (a link followed) is outside
- * the target is dropped, since the read refuses it and that must not hide every clone. Undefined when that fast-glob or the
- * tokenizer fails to load or the listing throws: the caller then has no such list.
+ * the target is dropped, since the read refuses it and that must not hide every clone; a name whose real path cannot be
+ * resolved is kept, so its failed read hides every clone. Undefined when that fast-glob or the tokenizer fails to load or
+ * the listing throws (a folder made unreadable after jscpd's run, a throw in the name rule): runJscpd then records the
+ * listing as failed, and every literal of every clone quoted from its files is hidden (GitLab #2469: no list here turned
+ * that hiding off for the whole target, with nothing in the report).
  */
 function credentialFilesInTarget(scanDir: string, configDir: string, honoured: Record<string, unknown>, ignore: readonly string[]): string[] | undefined {
   try {
@@ -667,7 +676,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     return {
       ...report,
       settingsNotApplied: notApplied,
-      ...(credentialFiles !== undefined ? { credentialFilesInTarget: credentialFiles } : {}),
+      ...(credentialFiles !== undefined ? { credentialFilesInTarget: credentialFiles } : { credentialFilesUnlisted: true as const }),
       ...(ignoredByTarget !== undefined ? { credentialFilesIgnoredByTarget: ignoredByTarget } : {}),
       credentialCheckClientExcludes: clientExcludes,
     };
