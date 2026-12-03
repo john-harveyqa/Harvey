@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import type { AuditModule } from "./audit-coverage.js";
@@ -501,20 +501,30 @@ function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Fi
 // passed over, so a long output before the citation no longer uses the limit up.
 const CITED_FILE_LIMIT = 16;
 // A dependency or vendored file is not the project's own source: it vouches for no name, and a name that is such a path
-// is not kept as the project's own path (411-S1-2). Judged case-insensitively, as macOS reads `Node_Modules`, on the path
-// as written and on its real path inside the target (GitLab #2460: a link into `node_modules` is the dependency's file).
+// is not kept as the project's own path (411-S1-2). Judged case-insensitively, as macOS reads `Node_Modules`, on the part
+// of the path below the target root, as written and as its real path (GitLab #2460: a link into `node_modules` is the
+// dependency's file). The folders the target is checked out under are not part of it (432-R1-1): a target under
+// `.../Vendor/app` is the project, not a vendored copy.
 const DEPENDENCY_DIRECTORY = /(?:^|\/)(?:node_modules|bower_components|jspm_packages|\.yarn|\.pnpm-store|vendor|third_party|site-packages|dist-packages|__pypackages__|\.venv|venv|\.tox|Pods|Carthage|\.git)(?:\/|$)/i;
 // A Python virtual environment of any folder name (`env/`) holds a `pyvenv.cfg` at its top.
 const VIRTUAL_ENVIRONMENT_MARKER = "pyvenv.cfg";
-function inDependency(name: string, targetDir: string, realRoot: string | undefined): boolean {
-  if (DEPENDENCY_DIRECTORY.test(name)) return true;
-  if (realRoot === undefined) return false;
-  let real: string;
-  try {
-    real = realpathSync(isAbsolute(name) ? name : join(targetDir, name));
-  } catch {
-    return false;
+// The written name with the target root taken off when it starts with it; a name outside the target is tested whole.
+function writtenInDependency(name: string, targetDir: string, realRoot: string | undefined): boolean {
+  if (isAbsolute(name)) {
+    const prefix = [targetDir, realRoot].map((root) => root === undefined ? undefined : root.endsWith(sep) ? root : root + sep).find((root) => root !== undefined && name.startsWith(root));
+    if (prefix !== undefined) return DEPENDENCY_DIRECTORY.test(name.slice(prefix.length));
   }
+  return DEPENDENCY_DIRECTORY.test(name);
+}
+function realPathOf(name: string, targetDir: string): string | undefined {
+  try {
+    return realpathSync(isAbsolute(name) ? name : join(targetDir, name));
+  } catch {
+    return undefined;
+  }
+}
+// `real` judged by its place below the real target root: a dependency folder there, or a virtual environment around it.
+function realInDependency(real: string, realRoot: string): boolean {
   const rel = relative(realRoot, real);
   if (DEPENDENCY_DIRECTORY.test(rel.split(sep).join("/"))) return true;
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
@@ -527,18 +537,29 @@ function inDependency(name: string, targetDir: string, realRoot: string | undefi
   }
   return false;
 }
+function inDependency(name: string, targetDir: string, realRoot: string | undefined): boolean {
+  if (writtenInDependency(name, targetDir, realRoot)) return true;
+  if (realRoot === undefined) return false;
+  const real = realPathOf(name, targetDir);
+  return real !== undefined && realInDependency(real, realRoot);
+}
 // A citation is looked up only when its first segment is an entry of the target root, so the timings, versions, URLs
-// and absolute paths of a long output cost a set lookup each rather than a file-system call.
+// and absolute paths of a long output cost a set lookup each rather than a file-system call. It is read in its normal
+// form (`./src/f.ts`, `src//f.ts` and `src/./f.ts` are `src/f.ts`), and a file reached by several spellings or links
+// is looked up and counted once, by its real path (432-R1-2).
 function vouchingFiles(text: string, targetDir: string, realRoot: string | undefined): string[] {
   const files: string[] = [];
   const seen = new Set<string>();
+  const seenReal = new Set<string>();
   let rootNames: ReadonlySet<string> | undefined;
   for (const match of text.matchAll(/[\w@./-]+/g)) {
-    const path = citedPath(match[0]);
-    if (seen.has(path) || !(path.includes("/") || path.includes("."))) continue;
+    const written = citedPath(match[0]);
+    if (!(written.includes("/") || written.includes("."))) continue;
+    const path = posix.normalize(written);
+    if (seen.has(path)) continue;
     seen.add(path);
     rootNames ??= rootEntryNames(targetDir);
-    if (!rootNames.has(path.replace(/^(?:\.\/)+/, "").split("/")[0]!)) continue;
+    if (!rootNames.has(path.split("/")[0]!)) continue;
     const rel = relative(targetDir, join(targetDir, path));
     if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
     let size: number | undefined;
@@ -548,8 +569,11 @@ function vouchingFiles(text: string, targetDir: string, realRoot: string | undef
     } catch {
       continue;
     }
-    if (size === undefined || size > CLIENT_FILE_LIMIT || inDependency(path, targetDir, realRoot)) continue;
-    if (clientFileText(targetDir, path) === undefined) continue;
+    if (size === undefined || size > CLIENT_FILE_LIMIT || realRoot === undefined || writtenInDependency(path, targetDir, realRoot)) continue;
+    const real = realPathOf(path, targetDir);
+    if (real === undefined || seenReal.has(real)) continue;
+    seenReal.add(real);
+    if (realInDependency(real, realRoot) || clientFileText(targetDir, path) === undefined) continue;
     files.push(path);
     if (files.length >= CITED_FILE_LIMIT) break;
   }
@@ -572,8 +596,19 @@ export function redactHeldKeepingNames(text: string, targetDir: string): string 
     realRoot = undefined;
   }
   const vouches = ownNameVouching(held, targetDir).holds(vouchingFiles(text, targetDir, realRoot));
-  // The real path is resolved only for a name that would otherwise stay, so a long run of names costs no lookup each.
-  return redactSecretsKeepingNames(text, held, (name) => !DEPENDENCY_DIRECTORY.test(name) && vouches(name) && !inDependency(name, targetDir, realRoot));
+  // One answer per name for this call (432-R1-2): the name walk asks for every occurrence, and each answer costs file
+  // lookups. Within a call a hidden answer stays hidden (the search budget only shrinks) and a kept one is remembered by
+  // the vouching itself, so the first answer is the one every later occurrence would get. The map lives only for this call, so no name vouched here is
+  // kept in another call or for another target.
+  const answers = new Map<string, boolean>();
+  return redactSecretsKeepingNames(text, held, (name) => {
+    let kept = answers.get(name);
+    if (kept === undefined) {
+      kept = !writtenInDependency(name, targetDir, realRoot) && vouches(name) && !inDependency(name, targetDir, realRoot);
+      answers.set(name, kept);
+    }
+    return kept;
+  });
 }
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
 

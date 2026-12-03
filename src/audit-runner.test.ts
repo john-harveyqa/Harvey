@@ -2803,6 +2803,19 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
           expect(reason).toContain("(src/lib/postgres.ts:3) postgresClient");
         }
       });
+      // 432-R1-1: the folders the target is checked out under are not part of the judgment. Each parent is its own
+      // temporary folder, since `Vendor` and `vendor` are one folder on a case-insensitive filesystem.
+      it.each(["Vendor", "Pods", "vendor", "node_modules"])("keeps the project's own path when the target is checked out under a folder named %s", async (parent) => {
+        const outer = mkdtempSync(join(tmpdir(), "own-names-parent-"));
+        made.push(outer);
+        const dir = join(outer, parent, "app");
+        mkdirSync(join(dir, "src/lib"), { recursive: true });
+        writeFileSync(join(dir, "src/lib/postgres.ts"), "export const postgresClient = 1;\n");
+        for (const reason of await both(dir, `failed in ${dir}/src/lib/postgres.ts:12`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("<target>/src/lib/postgres.ts:12");
+          expect(reason).not.toContain(parent);
+        }
+      });
       it("keeps the name a project file holds, even in a folder named env that is not a virtual environment", async () => {
         for (const reason of await both(dependencyTarget(), "at Client (src/env/client.ts:12) postgresClient", { SUPABASE_DB_URL: LOCAL_URL })) {
           expect(reason).toContain("(src/env/client.ts:12) postgresClient");
@@ -2828,6 +2841,20 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       it("keeps the name when the file is cited as ./src/lib/postgres.ts", async () => {
         for (const reason of await both(target(), `${timings}\nError in ./src/lib/postgres.ts:12 (postgresClient)`, { SUPABASE_DB_URL: LOCAL_URL })) {
           expect(reason).toContain("./src/lib/postgres.ts:12 (postgresClient)");
+        }
+      });
+      // 432-R1-2: one file cited 16 ways (spellings, or links to it) is one file, so it does not use the limit up.
+      it.each([
+        ["16 spellings", () => Array.from({ length: 16 }, (_, i) => `src/${"./".repeat(i)}lib/own.ts:1`)],
+        ["16 links", (dir: string) => Array.from({ length: 16 }, (_, i) => {
+          symlinkSync(join(dir, "src/lib/own.ts"), join(dir, `src/lib/alias-${i}.ts`));
+          return `src/lib/alias-${i}.ts:1`;
+        })],
+      ])("keeps the name cited after one project file cited as %s", async (_case, cite) => {
+        const dir = target();
+        writeFileSync(join(dir, "src/lib/own.ts"), "export const n = 1;\n");
+        for (const reason of await both(dir, `${cite(dir).join("\n")}\nError in src/lib/postgres.ts:12 (postgresClient)`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("src/lib/postgres.ts:12 (postgresClient)");
         }
       });
       it("still counts at most 16 files that can vouch, in the order they are cited", async () => {

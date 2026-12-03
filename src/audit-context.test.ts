@@ -353,6 +353,23 @@ describe("fresh audit execution context", () => {
       }
     });
 
+    // 432-R1-1: a checkout under a folder named like a dependency folder is still the project; the context puts the root
+    // back before it redacts, so the folders above the root must not be judged there either.
+    it.each(["Vendor/app", "Pods/app", "vendor/app"])("keeps the project's path in the capture and the report for a checkout under %s", (folder) => {
+      const options = project(folder);
+      const root = realpathSync(options.target);
+      const runner = relativizeRunPaths(redactHeldKeepingNames(`Surviving mutant in ${root}/src/lib/postgres.ts:12`, root), root);
+      expect(runner).toBe("Surviving mutant in <target>/src/lib/postgres.ts:12");
+      const capture = beginFreshAuditContext(options);
+      capture.observeModule("M8", notAssessed(runner));
+      const context = capture.finish([]);
+      expect(context.provenance!.moduleObservations[0]!.reason).toBe(runner);
+      expect(context.limitations).toContain(`M8 (.): ${runner}`);
+      const html = render(context);
+      expect(html).toContain(`<b>Reason:</b> ${esc(runner)}`);
+      expect(html).toContain(`<b>Scope limitation</b> M8 (.): ${esc(runner)}`);
+    });
+
     it("falls back to the plain redactor when a short secret the held list lacks occurs in the text", () => {
       vi.stubEnv("API_TOKEN", "dev");
       const options = project();
