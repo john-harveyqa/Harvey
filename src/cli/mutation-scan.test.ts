@@ -2735,26 +2735,47 @@ logging.listen(() => {
     expect(artifact.moduleRecord.note).not.toContain(target);
   });
 
-  // 431-R3-2: a report refused for its size says so; one the run left as a link keeps the link reason. The operator's lower
-  // bound (HARVEY_M8_CHILD_FILE_BYTE_LIMIT) stands in for the default, so the report crossing it is a few KiB.
-  it.each([
-    { name: "larger than the bound", plant: "fs.truncateSync(file, 4097);", says: "is larger than 4096 bytes", never: "a link, a FIFO or a folder" },
-    { name: "a link", plant: `fs.rmSync(file); fs.symlinkSync("/dev/null", file);`, says: "a link, a FIFO or a folder", never: "is larger than" },
-  ])("gives a Stryker report that is $name its own reason (431-R3-2)", async ({ plant, says, never }) => {
+  // 431-R3-2: a child file refused for its size says so, and one the run left as a link keeps the link reason. The
+  // operator's lower bound (HARVEY_M8_CHILD_FILE_BYTE_LIMIT) stands in for the default, so a file crossing it is a few KiB.
+  // A Stryker report over the bound gets the size reason. (A report left as a link, a FIFO or a folder never reaches the
+  // read: resolveReportPath stops the run on it first, as on main.) The coverage summary is read through the same step,
+  // so it carries both reasons.
+  it("gives a Stryker report larger than the bound the size reason, never the planted one (431-R3-2)", async () => {
     const { target } = sandboxFixture();
     writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
     writeBin(target, "stryker", `const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
 fs.mkdirSync(path.dirname(file), { recursive: true });
 fs.writeFileSync(file, "{}");
-${plant}
+fs.truncateSync(file, 4097);
 process.exit(0);
 `);
     const { status, out } = await runCli(target, [], { HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" });
     expect(status).toBe(0);
     const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
-    expect(note).toContain(says);
-    expect(note).not.toContain(never);
+    expect(note).toContain("is larger than 4096 bytes");
+    expect(note).not.toContain("a link, a FIFO or a folder");
+  });
+
+  it.each([
+    { name: "larger than the bound", plant: "fs.writeFileSync(summary, \"{}\"); fs.truncateSync(summary, 4097);", says: "is larger than 4096 bytes", never: "a link, a FIFO or a folder" },
+    { name: "a link", plant: "fs.symlinkSync(\"/dev/null\", summary);", says: "a link, a FIFO or a folder", never: "is larger than" },
+  ])("gives a coverage summary that is $name its own reason (431-R3-2)", async ({ plant, says, never }) => {
+    const { target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeFakeStrykerBinaryHonoringConfig(target);
+    writeBin(target, "vitest", `const directory = process.argv.find((a) => a.includes("Directory="));
+if (!directory) process.exit(1);
+const summary = path.join(directory.split("=")[1], "coverage-summary.json");
+${plant}
+process.exit(0);
+`);
+    const { status, out } = await runCli(target, [], { HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" });
+    expect(status).toBe(0);
+    const lineCoverage = (JSON.parse(out) as { lineCoverage: { status: string; reason?: string } }).lineCoverage;
+    expect(lineCoverage.status).toBe("partial");
+    expect(lineCoverage.reason).toContain(says);
+    expect(lineCoverage.reason).not.toContain(never);
   });
 
   it("copies back no incremental file that is a link the run planted (431-S1-1)", async () => {
