@@ -22,7 +22,8 @@ import type { Finding, ReportMeta } from "../findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
-import { TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
+import { sandboxNotAssessedModuleRecord, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
+import { STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
@@ -89,6 +90,43 @@ function runCli(target: string, extraArgs: string[], extraEnv: Record<string, st
     });
   });
 }
+
+// 431-R2-3: what the M8 row and the rendered report say for one M8 artifact, through runAudit, the assembled document and
+// renderReport, with every other module recorded as outside the fixture.
+let reports = 0;
+async function m8RowAndReport(targetDir: string, captureDir: string, artifact: Record<string, unknown>): Promise<{ status?: string; reason: string; html: string }> {
+  const output = JSON.stringify(artifact);
+  const context: RunContext = {
+    targetDir, env: { connected: false, dynamic: false, llm: false }, captureDir,
+    exists: existsSync, readFindings: () => [], readArtifact: () => artifact,
+    exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output } : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+  };
+  const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
+    ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this M8 fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+  });
+  const delivered = await runAudit(runners, context);
+  const row = delivered.recorded.find(entry => entry.module === "M8");
+  const meta: ReportMeta = { client: "Synthetic", subtitle: "M8 reasons", date: "2026-12-03", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "M8", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };
+  const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta, undefined, undefined, delivered.testQuality);
+  const htmlPath = join(captureDir, `m8-report-${++reports}.html`);
+  await renderReport(document, { htmlPath });
+  return { status: row?.status, reason: String(row?.reason ?? ""), html: readFileSync(htmlPath, "utf8") };
+}
+
+// 431-R2-3: Harvey could not open the port it holds Stryker's logging server to, so Stryker never ran and no receipt
+// exists; the sandbox's flagged record is what the row and the report say.
+describe("M8's sandbox reasons reach the row and the report (431-R2-3)", () => {
+  it("says that Harvey could not open the one port, with its falsifier", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-reasons-")));
+    dirs.push(base);
+    const { status, reason, html } = await m8RowAndReport(base, base, { moduleRecord: sandboxNotAssessedModuleRecord(STRYKER_PORT_REFUSAL) });
+    expect(status).toBe("partial");
+    for (const text of [reason, html]) {
+      expect(text).toContain("that port could not be opened on this machine");
+      expect(text).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
+    }
+  });
+});
 
 const REAL_SPEC = `import { it, expect } from "vitest";\nimport { add } from "./add";\nit("adds", () => { expect(add(1, 2)).toBe(3); });\nit("throws on NaN", () => { expect(() => add(NaN, 1)).toThrow(); });\n`;
 
@@ -2499,6 +2537,9 @@ ${WAIT_FOR_SWAP.replace('".swapped-2448"', 'path.join("..", ".swapped-2448")')}p
     expect(readFileSync(join(victim, "source", "kept.txt"), "utf8")).toBe("VICTIM-SOURCE-2448\n");
     expect(artifact.finding).toBeUndefined();
     expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded") });
+    // 431-R2-3: the tampering reason reaches the M8 row and the report.
+    const row = await m8RowAndReport(target, base, artifact);
+    for (const text of [row.reason, row.html]) expect(text).toContain("is no longer the folder Harvey recorded");
   });
 
   it("reads the line-coverage summary and the native vitest result only as files inside the run folder, and writes no receipt through a link (431-S1-1)", async () => {
@@ -2593,6 +2634,31 @@ logging.listen(async () => {
     expect(artifact.moduleRecord.status).toBe("partial");
     expect(artifact.moduleRecord.note).toContain("its logging server did not listen on the one local port");
     expect(artifact.moduleRecord.note).toContain("Mutation testing was therefore not assessed");
+    // 431-R2-3: the reason and its falsifier lead the M8 row and reach the report, not the failed receipt's text.
+    const row = await m8RowAndReport(target, dirname(target), artifact);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) {
+      expect(text).toContain("did not listen on the one local port");
+      expect(text).toContain("HARVEY_CLIENT_SANDBOX_LOOPBACK=1");
+    }
+    expect(row.reason.startsWith("Stryker did not run to completion")).toBe(true);
+  });
+
+  // 431-R2-3: a sandboxed Stryker that leaves no report may have been stopped by the sandbox; the row says so.
+  it("leads the M8 row and the report with the sandbox note when a sandboxed Stryker leaves no report (431-R2-3)", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", "process.exit(0);\n");
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(artifact.moduleRecord).toMatchObject({ status: "partial", sandboxed: true });
+    const row = await m8RowAndReport(target, base, artifact);
+    expect(row.reason.startsWith("mutation report not found")).toBe(true);
+    for (const text of [row.reason, row.html]) {
+      expect(text).toContain("mutation report not found");
+      expect(text).toContain("HARVEY_CLIENT_SANDBOX=unavailable reruns them with no sandbox");
+    }
   });
 
   // 431-R2-2: Stryker's logging server took Harvey's port, then a client test opened a server of its own, which the
@@ -2680,6 +2746,49 @@ logging.listen(() => {
 
     const open = await runCli(target, [], { HARVEY_CLIENT_SANDBOX: "unavailable" });
     expect((JSON.parse(open.out) as { finding?: Finding }).finding?.id).toBe("M8-03");
+  });
+
+  // 431-R2-3: the nested mutation CLI recorded mutation testing as not assessed for a sandbox reason, with a failed Stryker
+  // receipt beside it. The workspace row carries that note as its reason in its own state, never runner-invalid with the
+  // receipt's text, through to the M8 row and the report.
+  it("maps a nested sandbox record to its own workspace state with its note, through the row and the report (431-R2-3)", async () => {
+    const { base, target } = sandboxFixture();
+    const vitest = join(target, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from 'node:fs';
+import { resolve } from 'node:path';
+const args = process.argv.slice(2);
+const config = args[args.indexOf('--config') + 1];
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+if (args[0] === 'list') fs.writeFileSync(args.find(arg => arg.startsWith('--json=')).slice(7), JSON.stringify([{ file: resolve('src/add.test.ts'), name: 'adds' }]));
+else fs.writeFileSync(args[args.indexOf('--outputFile') + 1], JSON.stringify({ numPassedTests: 1, success: true }));
+`);
+    const storage = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-workspace-")));
+    dirs.push(storage);
+    const cli = join(storage, "mutation.mts");
+    writeFileSync(cli, `import { writeFileSync } from 'node:fs';
+import { createCommandExecutionReceipt } from ${JSON.stringify(join(REPO_ROOT, "src", "producer-execution-receipt.ts"))};
+const now = new Date().toISOString();
+const executionReceipt = createCommandExecutionReceipt({
+  invocationId: 'nested-2448', command: { executable: 'stryker', argv: ['run'], cwd: process.cwd() },
+  target: { identity: 'fixture', value: {} }, toolchain: [{ name: 'StrykerJS', version: '9.6.1' }],
+  configuration: { identity: 'fixture', value: {} }, startedAt: now, finishedAt: now,
+  outcome: { state: 'exited', exitCode: 1, signal: null }, stdout: '', stderr: '',
+  artifacts: [{ role: 'report', path: 'absent-report-2448.json' }],
+});
+const moduleRecord = { status: 'partial', sandboxed: true, note: 'NESTED-SANDBOX-NOTE-2448: mutation testing was not assessed. Falsifier: HARVEY_CLIENT_SANDBOX=unavailable' };
+writeFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify({ moduleRecord, executionReceipt }));
+`);
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage, cliPath: cli });
+    const workspaces = artifact.workspaces as { state: string; reason: string }[];
+    expect(workspaces.map((row) => [row.state, row.reason])).toEqual([["sandbox-not-assessed", expect.stringContaining("NESTED-SANDBOX-NOTE-2448")]]);
+    const row = await m8RowAndReport(target, base, artifact);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) {
+      expect(text).toContain("NESTED-SANDBOX-NOTE-2448");
+      expect(text).toContain("sandbox-not-assessed");
+    }
   });
 
   it("keeps the workspace runner's own captures out of the folder its vitest writes, and reads no discovery file that is a link (431-S1-1)", () => {

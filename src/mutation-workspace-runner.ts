@@ -15,7 +15,7 @@ import { detectDryRunFailure, detectTestEnv, mutationCommandFailureReason, mutat
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
-type State = "complete" | "bounded" | "no-production" | "no-tests" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid";
+type State = "complete" | "bounded" | "no-production" | "no-tests" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed";
 interface WorkspaceResult {
   id: string;
   state: State;
@@ -312,6 +312,10 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     // Stryker receipt of a child that itself completed.
     const childFailure = mutationCommandFailureReason(run.receipt);
     if (childFailure) return stop("runner-invalid", `Mutation child: ${childFailure}`);
+    // 431-R2-3: a nested record the client-code sandbox caused is its own state, with its note (the reason and its
+    // falsifier) as the reason, never runner-invalid with the failed receipt's text.
+    const nested = artifact?.moduleRecord as { sandboxed?: unknown; note?: unknown } | undefined;
+    if (nested?.sandboxed === true && typeof nested.note === "string") return stop("sandbox-not-assessed", nested.note);
     const executionFailure = mutationExecutionFailureReason(artifact);
     if (executionFailure) {
       const specific = specificStrykerState(artifact, `${run.stdout}\n${run.stderr}`);
@@ -341,7 +345,10 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (workspace.runner !== "vitest") return stop("runner-invalid", "Stryker executed the supported runner and retained its test/report population; independent native related-test baseline verification is supported for Vitest only. Other runner populations remain explicitly unverified");
     result.unassessedSources = result.unassessedSources.filter(path => !result.reportedSources.includes(path));
     return stop(result.unassessedSources.length ? "bounded" : "complete", `${result.reportedSources.length} production files reported; ${result.relatedTests.length || observedTests.length} related test files; ${result.unassessedSources.length} production files remain unassessed`);
-  } catch (error) { return stop("discovery-failed", error instanceof Error ? error.message : String(error)); }
+  } catch (error) {
+    if (error instanceof ClientSandboxRefusal) return stop("sandbox-not-assessed", error.message);
+    return stop("discovery-failed", error instanceof Error ? error.message : String(error));
+  }
   finally { if (runFolderIntact(child)) rmSync(child, { recursive: true, force: true }); }
 }
 

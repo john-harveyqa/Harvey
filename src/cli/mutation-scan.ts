@@ -829,7 +829,7 @@ if (detectedEnv.length) {
 // root's own runner with mutate globs scoped to this app — the #623 gap disclosure is the fallback
 // when that isn't possible, not the only outcome. Never called under --detect-only (which must
 // never invoke Stryker, #470) or --stub-check (a different, non-Stryker measurement tier).
-function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ancestors: AncestorTestSignals[]): { reportPath: string; refConfigPath: string } | { degradeReason: string } {
+function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ancestors: AncestorTestSignals[]): { reportPath: string; refConfigPath: string } | { degradeReason: string; sandboxed?: true } {
   registerProtectedRoot(rootSuite.root);
   for (const destination of [outPath, scopeOutPath]) if (destination) assertOutputDoesNotAliasTarget(destination);
   const rootPkg = ancestors.find((a) => a.dir === rootSuite.root)?.pkg;
@@ -900,19 +900,23 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
     run = runStryker(redirect.cfgPath, runCwd, redirect.scratchRoot, rootSuite.root);
   } catch (err) {
     assertTreePristine(pristineRoot, "#1285");
-    return { degradeReason: (err as Error).message };
+    // 431-R2-3: a refusal of the client-code sandbox is the sandbox's reason, flagged so it leads the M8 row.
+    return { degradeReason: (err as Error).message, ...(err instanceof ClientSandboxRefusal ? { sandboxed: true as const } : {}) };
   }
   assertTreePristine(pristineRoot, "#1285");
-  if (run.executionFailure) return { degradeReason: run.executionFailure };
+  if (run.executionFailure) return { degradeReason: run.executionFailure, ...(run.portNotHeld ? { sandboxed: true as const } : {}) };
   // 431-R2-1: no finding comes of it either way; the reason says where the dry run ran.
-  if (run.dryRunFailure) return { degradeReason: `root-scoped Stryker's initial dry run failed in the copy of the workspace root Harvey staged for it: ${run.dryRunFailure}${run.sandboxed ? `. ${SANDBOXED_SUITE_NOTE}` : ""}` };
+  if (run.dryRunFailure) return { degradeReason: `root-scoped Stryker's initial dry run failed in the copy of the workspace root Harvey staged for it: ${run.dryRunFailure}${run.sandboxed ? `. ${SANDBOXED_SUITE_NOTE}` : ""}`, ...(run.sandboxed ? { sandboxed: true as const } : {}) };
   if (run.ts7Crash) {
     return { degradeReason: `root-scoped Stryker crashed with the known Stryker/TypeScript-7 tsconfig-preprocessor incompatibility signature (#773: "parseConfigFileTextToJson is not a function") — a tooling gap, not a defect in the target` };
   }
 
   const rawReportPath = resolveReportPath(redirect.cfgPath, runCwd, redirect.scratchRoot);
   originalStrykerReportPath = rawReportPath;
-  if (!existsSync(rawReportPath)) return { degradeReason: `root-scoped Stryker run produced no report at ${rawReportPath} (see the Stryker output above)` };
+  if (!existsSync(rawReportPath)) {
+    const reason = `root-scoped Stryker run produced no report at ${rawReportPath} (see the Stryker output above)`;
+    return clientSandbox().kind === "seatbelt" ? { degradeReason: `${reason}. ${SANDBOXED_SUITE_NOTE}`, sandboxed: true } : { degradeReason: reason };
+  }
 
   let rawReport: StrykerReport;
   try {
@@ -1014,7 +1018,7 @@ if (!reportPath) {
         // OUTPUT", and a client report only ever sees the artifact, never this process's stderr.
         const baseRecord = rootWorkspaceTestModuleRecord(rootSuite);
         const moduleRecord = attempt
-          ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.` }
+          ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.`, ...("sandboxed" in attempt && attempt.sandboxed ? { sandboxed: true } : {}) }
           : baseRecord;
         const output = { finding: rootWorkspaceTestFinding(rootSuite), moduleRecord, ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) };
         const json = JSON.stringify(output, null, 2);
@@ -1210,7 +1214,7 @@ if (stubCheck) {
   } catch (error) {
     if (!(error instanceof SourceCopyError || error instanceof ClientSandboxRefusal || error instanceof RefusedTargetFileError)) throw error;
     assertTreePristine(pristineBefore, "#600");
-    stubJson = JSON.stringify({ runs: [], findings: [], moduleRecord: mutationNotRunModuleRecord(error.message) }, null, 2);
+    stubJson = JSON.stringify({ runs: [], findings: [], moduleRecord: error instanceof ClientSandboxRefusal ? sandboxNotAssessedModuleRecord(error.message) : mutationNotRunModuleRecord(error.message) }, null, 2);
     console.error(`M8 stub-check did not run: ${error.message}`);
   } finally {
     // Best-effort: a killed process can't run this either, but that only leaks a scratch temp
@@ -1840,6 +1844,12 @@ function stagedDryRunReason(staged: string, unconfirmed: string | undefined): st
   return `Stryker's initial dry run failed in the copy of the checkout Harvey staged for it (first failure: ${staged}) and ${there}; no finding is reported against the suite. Provenance: MEASURED, both dry runs' own output. Falsifier: rerun M8; a dry run that passes in the staged copy is assessed, and one that fails in both is reported as a finding against the suite`;
 }
 
+// 431-R2-3: M8 not assessed for a reason the client-code sandbox caused, flagged (sandboxNotAssessedModuleRecord) so the
+// readers of the record lead with it rather than with the failed receipt's generic text.
+function sandboxExit(note: string): never {
+  emitAndExit({ moduleRecord: sandboxNotAssessedModuleRecord(note) }, `✗ M8 mutation tier was not assessed: ${note}`);
+}
+
 function degradeExit(reason: string): never {
   emitAndExit(
     { moduleRecord: mutationNotRunModuleRecord(reason) },
@@ -1958,7 +1968,7 @@ if (reportPath) {
   } catch (error) {
     if (!(error instanceof ClientSandboxRefusal)) throw error;
     assertTreePristine(pristine, "#1285");
-    degradeExit(error.message);
+    sandboxExit(error.message);
   }
   strykerExecution = run.execution;
   strykerPhases = run.phases;
@@ -1966,6 +1976,7 @@ if (reportPath) {
   // Before the degrade branches, not after: a crashed or dry-run-failed Stryker is exactly when a
   // half-written sandbox would be left behind, so that exit must not skip the check.
   assertTreePristine(pristine, "#1285");
+  if (run.executionFailure && run.portNotHeld) sandboxExit(run.executionFailure);
   if (run.executionFailure) degradeExit(run.executionFailure);
   // 431-R1-2: a dry run that failed inside the client-code sandbox may have failed because of the sandbox, so it is not
   // reported as the client's M8-03; M8 records that mutation testing was not assessed, and why.
@@ -2018,7 +2029,8 @@ if (!existsSync(resolvedReportPath)) {
     ? `the scaffolded ${scaffolded.runner} Stryker run produced no report at ${resolvedReportPath} (see the Stryker output above)`
     : `mutation report not found at ${resolvedReportPath} — Stryker exited without producing one and no dry-run failure signature was recognized (see the Stryker output above; pass --report <path> if Stryker wrote it elsewhere)`;
   // GitLab #2448: a sandboxed Stryker that stops before its report may have been stopped by the sandbox.
-  degradeExit(strykerExecution && clientSandbox().kind === "seatbelt" ? `${reason}. ${SANDBOXED_SUITE_NOTE}` : reason);
+  if (strykerExecution && clientSandbox().kind === "seatbelt") sandboxExit(`${reason}. ${SANDBOXED_SUITE_NOTE}`);
+  degradeExit(reason);
 }
 
 // 431-S1-1: a report this run's Stryker wrote is read only as a regular file inside its work folder.

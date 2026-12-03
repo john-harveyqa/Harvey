@@ -886,9 +886,10 @@ const mutationVerdict = (
   try {
     const parsed = (typeof input === "string" ? JSON.parse(input) : input) as { moduleRecord?: { note?: string; noSuite?: boolean; sandboxed?: boolean }; summary?: unknown };
     const executionReason = mutationExecutionFailureReason(parsed);
-    // GitLab #2448 (431-R1-2): a dry run that failed inside the client-code sandbox carries no M8-03, so its note is the
-    // only place the client reads that mutation testing was not assessed and why; it leads the row.
-    if (executionReason && parsed.moduleRecord?.sandboxed && typeof parsed.moduleRecord.note === "string") return { kind: "partial", note: `${parsed.moduleRecord.note} ${executionReason}` };
+    // GitLab #2448 (431-R1-2, 431-R2-3): a record the client-code sandbox caused (a sandboxed dry run, Stryker's port
+    // rule, a report a sandboxed run did not leave, a run folder that moved) carries no finding, so its note is the only
+    // place the client reads that mutation testing was not assessed and why; it leads the row whenever it is flagged.
+    if (parsed.moduleRecord?.sandboxed && typeof parsed.moduleRecord.note === "string") return { kind: "partial", note: [parsed.moduleRecord.note, executionReason].filter(Boolean).join(" ") };
     if (executionReason) return { kind: "partial", note: executionReason };
     const runnerReason = mutationRunnerValidityReason(parsed);
     if (runnerReason) return { kind: "partial", note: [parsed.moduleRecord?.note, runnerReason].filter(Boolean).join(" ") };
