@@ -80,8 +80,8 @@ import {
   type KnipReport,
 } from "../quality-scan.js";
 
-// node_modules/.bin shims (not require.resolve — jscpd/knip's package.json
-// "exports" maps don't expose their bin scripts as importable subpaths).
+// node_modules/.bin shim (not require.resolve — knip's package.json "exports" map doesn't expose
+// its bin script as an importable subpath). jscpd is started by runJscpd's own default (GitLab #2474).
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const knipBin = join(repoRoot, "node_modules", ".bin", "knip");
 

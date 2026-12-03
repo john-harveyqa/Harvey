@@ -77,10 +77,9 @@ export function primeOnFirstRead(tokenizer, primed = () => {}) {
 /**
  * Writes, in `outDir`, the tokens jscpd compared in each file its report there names (read as the run read them: the
  * format from the run's tables, `tokenize`, the run's mode function), with the SHA-256 of the text read, under the
- * report's own names. Each file is
- * `{ sha256, types, formats, tokens }`, `tokens` four numbers a token: its type and format as indexes into `types` and
- * `formats`, its start and its end. A file that cannot be read or tokenized is left out. Nothing is written when there
- * is no report.
+ * report's own names. Each file is `{ sha256, types, formats, tokens }`, `tokens` four numbers a token: its type and
+ * format as indexes into `types` and `formats`, its start and its end. A file whose read or tokenizing throws is left
+ * out. Nothing is written when there is no report.
  */
 export function writeComparedTokens(tokenizer, options, outDir) {
   const reportPath = join(outDir, "jscpd-report.json");

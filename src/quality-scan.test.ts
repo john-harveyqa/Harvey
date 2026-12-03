@@ -1830,14 +1830,14 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       // The third file is not read through (its brackets do not pair), so where the rest came from is not known.
       ["#2477 chain, the third file not read through", "parted", "java", chained("getSigningKey", "}\n")],
       ["#2477 chain, the third file not read through and no credential name in any file", "parted", "java", chained("label", "}\n")],
-      // Hidden as "unpaired" while a client ignorePattern left the quote without jscpd's tokens. GitLab #2474: the walk now
-      // reads `trace(1) +` as the one token jscpd compared, and the value is hidden for the name its twin's statement holds.
       // GitLab #2474: more shapes under a client ignorePattern. Each file order and clone order is read (evidenceOf).
       ["IP1r (#2474): the matched line in the value's own copy", "name", "java", [`${summed(WIDE, "value", "+")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["trace\\(\\d\\) \\+"] }],
       ["IP2 (#2474): a pattern that matches every string, the value included", "name", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ['"[^"]*"'] }],
       ["IP3 (#2474): X1n with a pattern that matches the ignored line", "name", "java", X1N_TEXTS, { ignorePattern: ["trace\\(\\d\\),"] }],
       ["IP4 (#2474): X2 in weak mode with a pattern that matches inside the text block", "kept", "java", X2_TEXTS, { mode: "weak", ignorePattern: ["idx_[ab]"] }],
       ["IP5 (#2474): three patterns, one matching nothing", "name", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["zz_none", "trace\\(\\d\\) \\+", "aa\\(1\\)"] }],
+      // Hidden as "unpaired" while a client ignorePattern left the quote without jscpd's tokens. GitLab #2474: the walk now
+      // reads `trace(1) +` as the one token jscpd compared, and the value is hidden for the name its twin's statement holds.
       ["IP1 (#2464): a client ignorePattern, one more line before the value in the credential-named copy", "name", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["trace\\(\\d\\) \\+"] }],
     ];
     it.each(CASES)("%s: %s", (_what, outcome, extension, texts, config) => {
