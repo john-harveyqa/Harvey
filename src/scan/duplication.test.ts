@@ -1374,10 +1374,14 @@ describe("cloneSourceIn hands over the tokens jscpd compared (GitLab #2457, #246
     expect(compared("Build", text, { ...HOW, formatsNames: { java: ["Build"] } })!.length).toBeGreaterThan(10);
   });
 
-  it("has no reading for a format jscpd tokenizes another way, nor for a name it files under no format", () => {
+  // GitLab #2474 left quoting under a pattern as it was: the patterns stay in the grammars of the module that read them, so
+  // this process does not read them, and quoting on jscpd's reading under a pattern is GitLab #2517 (three attempts on
+  // !437 each printed a value main hid). So there is no reading, and the quote hides what it has no partner for.
+  it("has no reading under a client ignorePattern, nor for a format jscpd tokenizes another way", () => {
     const [name, , text] = SAMPLES[0]!;
+    expect(compared(name, text, { ...HOW, ignorePattern: ["trace\\(\\d\\)"] })).toBeUndefined();
+    expect(compared(name, text, { ...HOW, ignorePattern: ["zz_matches_nothing"] })).toBeUndefined();
     for (const other of ["a.vue", "a.astro", "a.svelte", "a.md"]) expect(compared(other, "<script>\nconst a = 1;\n</script>\n")).toBeUndefined();
-    for (const other of ["a.vue", "a.md"]) expect(compared(other, "<script>\nconst a = 1;\n</script>\n", { ...HOW, ignorePattern: ["const"] })).toBeUndefined();
     expect(compared("a.unknown-extension", text)).toBeUndefined();
     expect(compared(name, text)).toBeDefined();
   });
@@ -1386,10 +1390,9 @@ describe("cloneSourceIn hands over the tokens jscpd compared (GitLab #2457, #246
   // file (createTokenMapBasedOnCode, dist/index.js:11934-11935), so on its own jscpd reads the first file of each language
   // in a run without them and every later one with them (MEASURED 2026-12-02: `function:trace punctuation:( number:1
   // punctuation:) operator:+` first, `ignore_pattern_0:trace(1) +` after). runJscpd starts jscpd through
-  // src/scan/jscpd-primed.mjs, whose primeOnFirstRead fills every grammar first, and whose process writes the tokens it
-  // compared for the files its report names. Asked of jscpd's own Tokenizer in a child process, as the detector asks it,
-  // for each text as the first file of a run and as a later one: the two readings are equal and hold the patterns. And
-  // comparedTokens, given a real runJscpd report of the text and a copy of it, hands over the same tokens for each copy.
+  // src/scan/jscpd-primed.mjs, whose primeOnFirstRead fills every grammar first. Asked of jscpd's own Tokenizer in a child
+  // process, as the detector asks it, for each text as the first file of a run and as a later one: the two readings are
+  // equal and hold the patterns.
   const PATTERNS: Array<[string, string[]]> = [
     ["A.java", ["trace\\(\\d\\) \\+"]],
     ["A.java", ["zz_matches_nothing", '"Zk9"', "0x1F"]],
@@ -1398,7 +1401,7 @@ describe("cloneSourceIn hands over the tokens jscpd compared (GitLab #2457, #246
     // Not `className="row"`: prism reads the whole JSX tag as one token first, so a pattern inside it never applies.
     ["a.tsx", ["const t ="]],
   ];
-  it.each(PATTERNS)("%s under %j: jscpd's run reads the first file and a later one alike, and comparedTokens reads the same", (name, ignorePattern) => {
+  it.each(PATTERNS)("%s under %j: jscpd's run reads the first file and a later one alike, with the patterns", (name, ignorePattern) => {
     const text = SAMPLES.find(([sample]) => sample === name)![2];
     const format = SAMPLES.find(([sample]) => sample === name)![1];
     const primed = join(dirname(fileURLToPath(import.meta.url)), "jscpd-primed.mjs");
@@ -1421,29 +1424,12 @@ describe("cloneSourceIn hands over the tokens jscpd compared (GitLab #2457, #246
     const matching = ignorePattern.filter((pattern) => new RegExp(pattern).test(text)).length;
     expect(new Set(first.filter((token) => token.type.startsWith("ignore_pattern_")).map((token) => token.type)).size).toBe(matching);
     expect(matching).toBeGreaterThan(0);
-    const extension = name.slice(name.indexOf("."));
-    const target = mkdtempSync(join(tmpdir(), "harvey-2474-tokens-"));
-    try {
-      for (const copy of [`a${extension}`, `b${extension}`]) writeFileSync(join(target, copy), text);
-      writeFileSync(join(target, ".jscpd.json"), JSON.stringify({ ignorePattern, minTokens: 5, minLines: 1 }));
-      const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => 2 });
-      expect(report.duplicates.length).toBeGreaterThanOrEqual(1);
-      const how = report.duplicates[0]!.compared!;
-      // The tokens stay out of the report's JSON.
-      expect(JSON.stringify(how)).not.toContain("recorded");
-      for (const copy of [`a${extension}`, `b${extension}`]) {
-        const mine = cloneSourceIn(target).compared!(copy, text, how)!.map(({ type, value, format: filed, range }) => ({ type, value, format: filed, range: [...range] }));
-        expect(mine).toEqual(first);
-        // Not for a text other than the one jscpd read.
-        expect(cloneSourceIn(target).compared!(copy, `${text} `, how)).toBeUndefined();
-      }
-    } finally {
-      rmSync(target, { recursive: true, force: true });
-    }
-    // This process's own tokenizer still reads the text without the patterns.
-    expect(compared(name, text)!.some((token) => token.type.startsWith("ignore_pattern_"))).toBe(false);
-    // And a comparison that carries no recorded tokens has no reading under a pattern.
-    expect(compared(name, text, { ...HOW, ignorePattern })).toBeUndefined();
+    // Without the priming, the first reading differs: the patterns reach the grammar only after it.
+    const unprimed = spawnSync(process.execPath, ["-e", script.replace("if (!primeOnFirstRead(tokenizer)) process.exit(3);", ""), finder, primed, text, format, JSON.stringify(ignorePattern)], { encoding: "utf8", timeout: 60_000 });
+    expect(unprimed.status, unprimed.stderr).toBe(0);
+    const [plainFirst, plainSecond] = JSON.parse(unprimed.stdout) as [unknown[], unknown[]];
+    expect(plainSecond).toEqual(second);
+    expect(plainFirst).not.toEqual(plainSecond);
   });
 });
 

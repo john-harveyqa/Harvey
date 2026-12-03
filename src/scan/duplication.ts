@@ -6,20 +6,18 @@
 // #931 and are load-bearing, so they travel with the code rather than being summarised.
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
-import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken, type RecordedTokens } from "../clone-evidence.js";
+import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken } from "../clone-evidence.js";
 import { credentialPathName } from "../credential-name.js";
 import { boundedGlobFileSystem, readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { type IgnoredCredentialFiles, JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
-import { COMPARED_TOKENS_FILE } from "./jscpd-primed.mjs";
 
 // node_modules/.bin shim (not require.resolve — jscpd's package.json "exports" map doesn't expose
 // its bin script as an importable subpath).
@@ -249,14 +247,17 @@ const JSCPD_OWN_TOKENIZER: ReadonlySet<string> = new Set(["vue", "astro", "svelt
  * GitLab #2457, #2464: the tokens jscpd compared in one file, for the clone quote's walk of two copies (CloneSource.compared).
  * They are jscpd's own: @jscpd/tokenizer's `tokenize` over the text under the format its getFormatByFile gives the name with
  * the client's tables, less the tokens @jscpd/core's own mode function leaves out, as createTokenMapBasedOnCode does
- * (dist/index.js:11934). Under a client `ignorePattern` they are the ones jscpd's own process wrote for the file
- * (recordedTokens, GitLab #2474). Undefined, so that the quote hides what it has no partner for, when the format has a
- * tokenizer of its own, the modules did not load, tokenizing throws, a token does not lie where it says (each token's
- * text is checked against the file at its range), or the run wrote no tokens for the text read.
+ * (dist/index.js:11934). Undefined, so that the quote hides what it has no partner for, when:
+ *   - the client set an `ignorePattern`. Since GitLab #2474 jscpd's run reads every file with the patterns
+ *     (src/scan/jscpd-primed.mjs), but they stay in the grammars of the module that read them, so reading them here would
+ *     change the grammar for every later scan in this process; and quoting on such a reading is GitLab #2517, where three
+ *     attempts on !437 each printed a value main hid.
+ *   - the format has a tokenizer of its own, the modules did not load, tokenizing throws, or a token does not lie where it
+ *     says (each token's text is checked against the file at its range).
  * The cost is what jscpd already spent: the same tokenizer over the same text, inside the run this process waited for.
  */
 function comparedTokens(name: string, text: string, how: CloneComparison): readonly ComparedToken[] | undefined {
-  if (how.ignorePattern.length > 0) return recordedTokens(how.recorded?.get(name), text);
+  if (how.ignorePattern.length > 0) return undefined;
   const { tokenizer, core } = jscpdOwn();
   if (typeof tokenizer?.getFormatByFile !== "function" || typeof tokenizer.tokenize !== "function" || typeof core?.getModeHandler !== "function") return undefined;
   try {
@@ -266,45 +267,6 @@ function comparedTokens(name: string, text: string, how: CloneComparison): reado
     const tokens = (tokenizer.tokenize as (code: string, format: string) => ComparedToken[])(text, format);
     if (!tokens.every((token) => typeof token.value === "string" && text.startsWith(token.value, token.range[0]) && token.range[1] === token.range[0] + token.value.length)) return undefined;
     return tokens.filter((token) => keeps(token));
-  } catch {
-    return undefined;
-  }
-}
-
-/** The tokens of one file as jscpd's process wrote them (writeComparedTokens), when the text read is the text it read. */
-function recordedTokens(file: RecordedTokens | undefined, text: string): readonly ComparedToken[] | undefined {
-  if (file === undefined || file.tokens.length % 4 !== 0 || createHash("sha256").update(text).digest("hex") !== file.sha256) return undefined;
-  const tokens: ComparedToken[] = [];
-  for (let at = 0; at < file.tokens.length; at += 4) {
-    const type = file.types[file.tokens[at]!], format = file.formats[file.tokens[at + 1]!], start = file.tokens[at + 2]!, end = file.tokens[at + 3]!;
-    if (typeof type !== "string" || typeof format !== "string" || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > text.length) return undefined;
-    tokens.push({ type, value: text.slice(start, end), format, range: [start, end] });
-  }
-  return tokens;
-}
-
-// The largest file of recorded tokens read: COMPARED_TOKEN_LIMIT tokens at about 22 characters each, with room.
-const RECORDED_BYTES = 100_000_000;
-
-/**
- * GitLab #2474: the tokens jscpd's process wrote beside its report (src/scan/jscpd-primed.mjs, writeComparedTokens), by
- * the report's file names as runJscpd writes them. Undefined when there is no such file, it is over RECORDED_BYTES, or it
- * is not what that function writes; the quote then hides what it has no partner for.
- */
-function readRecordedTokens(outDir: string, scanDir: string): Map<string, RecordedTokens> | undefined {
-  const path = join(outDir, COMPARED_TOKENS_FILE);
-  const size = statSafe(path)?.size;
-  if (size === undefined || size > RECORDED_BYTES) return undefined;
-  try {
-    const files = (JSON.parse(readFileSync(path, "utf8")) as { files?: unknown }).files;
-    if (typeof files !== "object" || files === null) return undefined;
-    const isList = (value: unknown, item: string): boolean => Array.isArray(value) && value.every((entry) => typeof entry === item);
-    const recorded = new Map<string, RecordedTokens>();
-    for (const [name, file] of Object.entries(files as Record<string, Partial<RecordedTokens>>)) {
-      if (typeof file?.sha256 !== "string" || !isList(file.types, "string") || !isList(file.formats, "string") || !isList(file.tokens, "number")) return undefined;
-      recorded.set(relative(scanDir, resolve(scanDir, name)), file as RecordedTokens);
-    }
-    return recorded;
   } catch {
     return undefined;
   }
@@ -708,12 +670,6 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       formatsExts: honoured.formatsExts,
       formatsNames: honoured.formatsNames,
     };
-    // GitLab #2474: under an ignorePattern, the tokens jscpd's process wrote. Not enumerable, so a copy of the report
-    // written as JSON does not carry them.
-    if (compared.ignorePattern.length > 0) {
-      const recorded = readRecordedTokens(outDir, scanDir);
-      if (recorded !== undefined) Object.defineProperty(compared, "recorded", { value: recorded, enumerable: false });
-    }
     for (const dup of report.duplicates) dup.compared = compared;
     // GitLab #2446: the target's credential-named files, listed once jscpd's run is over.
     const credentialFiles = credentialFilesInTarget(scanDir, outDir, honoured, ignoreEntries);
