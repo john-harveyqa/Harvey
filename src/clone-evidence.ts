@@ -1156,9 +1156,10 @@ export function readCodeClone(fragment: string, format: string | undefined, mete
 //     that a matched token lies in is the same literal as the one its partner lies in.
 //   - The reading is checked, not trusted: jscpd found the two starts by a frame of `minTokens` equal tokens, so a walk
 //     that agrees on fewer than that many was not made on what jscpd compared. Then, and when the caller has no such
-//     reading (a client `ignorePattern`, whose effect in jscpd depends on the order it read the files in; a tokenizer
-//     that did not load), every literal of the quoted copy from the point where this module's own walk stops is hidden,
-//     under a sentence that names no credential.
+//     reading (a tokenizer that did not load), every literal of the quoted copy from the point where this module's own
+//     walk stops is hidden, under a sentence that names no credential. A client `ignorePattern` gave no reading until
+//     GitLab #2474, as jscpd applied it to every file but the first of each language; runJscpd now has jscpd apply it to
+//     every file, and the caller reads the same tokens.
 //   - Main's walk (sameLiterals) still runs, unchanged, and what it joins stays joined: the new walk only ever adds
 //     to what is hidden.
 //   - The fragment's last token, and any token jscpd left out, was compared with no token of the other copy, so no
@@ -1192,7 +1193,11 @@ export interface CloneComparison {
   ignorePattern: readonly string[];
   formatsExts?: unknown;
   formatsNames?: unknown;
+  /** GitLab #2474: under an `ignorePattern`, the tokens the run's own process compared, by file (runJscpd). */
+  readonly recorded?: ReadonlyMap<string, RecordedTokens>;
 }
+/** The tokens jscpd compared in one file, four numbers a token (type and format as indexes into the lists, start, end), and the SHA-256 of the text it read. */
+export interface RecordedTokens { sha256: string; types: readonly string[]; formats: readonly string[]; tokens: readonly number[] }
 /** One token jscpd compared: its type, its text, the format it is filed under, and where it lies in its file. */
 export interface ComparedToken { type: string; value: string; format: string; range: readonly [number, number] }
 /**

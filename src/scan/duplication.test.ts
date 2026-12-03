@@ -1374,31 +1374,125 @@ describe("cloneSourceIn hands over the tokens jscpd compared (GitLab #2457, #246
     expect(compared("Build", text, { ...HOW, formatsNames: { java: ["Build"] } })!.length).toBeGreaterThan(10);
   });
 
-  it("has no reading under a client ignorePattern, nor for a format jscpd tokenizes another way", () => {
+  it("has no reading for a format jscpd tokenizes another way, nor for a name it files under no format", () => {
     const [name, , text] = SAMPLES[0]!;
-    expect(compared(name, text, { ...HOW, ignorePattern: ["trace\\(\\d\\)"] })).toBeUndefined();
     for (const other of ["a.vue", "a.astro", "a.svelte", "a.md"]) expect(compared(other, "<script>\nconst a = 1;\n</script>\n")).toBeUndefined();
+    for (const other of ["a.vue", "a.md"]) expect(compared(other, "<script>\nconst a = 1;\n</script>\n", { ...HOW, ignorePattern: ["const"] })).toBeUndefined();
     expect(compared("a.unknown-extension", text)).toBeUndefined();
+    expect(compared(name, text)).toBeDefined();
   });
 
-  // The reason there is no reading under an ignorePattern, MEASURED 2026-12-02 on @jscpd/tokenizer 4.2.6: it adds the
-  // patterns to the language's grammar after it has tokenized a file, so one text reads differently as the first file of
-  // a run and as a later one. Asked of jscpd in a child process, as the patterns stay in the grammar of the process that
-  // asked. When this row fails because the two readings are equal, jscpd's order no longer matters and comparedTokens can
-  // read the patterns.
-  it("jscpd itself reads one text two ways under an ignorePattern: as the first file of a run, and as a later one", () => {
+  // GitLab #2474: @jscpd/tokenizer 4.2.6 adds a client's patterns to a language's grammar only after it has tokenized a
+  // file (createTokenMapBasedOnCode, dist/index.js:11934-11935), so on its own jscpd reads the first file of each language
+  // in a run without them and every later one with them (MEASURED 2026-12-02: `function:trace punctuation:( number:1
+  // punctuation:) operator:+` first, `ignore_pattern_0:trace(1) +` after). runJscpd starts jscpd through
+  // src/scan/jscpd-primed.mjs, whose primeOnFirstRead fills every grammar first, and whose process writes the tokens it
+  // compared for the files its report names. Asked of jscpd's own Tokenizer in a child process, as the detector asks it,
+  // for each text as the first file of a run and as a later one: the two readings are equal and hold the patterns. And
+  // comparedTokens, given a real runJscpd report of the text and a copy of it, hands over the same tokens for each copy.
+  const PATTERNS: Array<[string, string[]]> = [
+    ["A.java", ["trace\\(\\d\\) \\+"]],
+    ["A.java", ["zz_matches_nothing", '"Zk9"', "0x1F"]],
+    ["a.ts", ["const [ab] ="]],
+    ["a.py", ["return f\""]],
+    // Not `className="row"`: prism reads the whole JSX tag as one token first, so a pattern inside it never applies.
+    ["a.tsx", ["const t ="]],
+  ];
+  it.each(PATTERNS)("%s under %j: jscpd's run reads the first file and a later one alike, and comparedTokens reads the same", (name, ignorePattern) => {
+    const text = SAMPLES.find(([sample]) => sample === name)![2];
+    const format = SAMPLES.find(([sample]) => sample === name)![1];
+    const primed = join(dirname(fileURLToPath(import.meta.url)), "jscpd-primed.mjs");
     const script = `
       const { createRequire } = require("node:module");
-      const tokenizer = createRequire(process.argv[1])("@jscpd/tokenizer"), core = createRequire(process.argv[1])("@jscpd/core");
-      const options = { mode: core.getModeHandler("mild"), minTokens: 5, ignorePattern: ["trace\\\\(\\\\d\\\\) \\\\+"] };
-      const read = (id) => tokenizer.createTokenMapBasedOnCode(id, 'class C { void f() { var v = trace(1) + "x"; } }', "java", options).flatMap((map) => map.tokens).map((token) => token.type + ":" + token.value);
-      process.stdout.write(JSON.stringify([read("first"), read("second")]));`;
-    const child = spawnSync(process.execPath, ["-e", script, finder], { encoding: "utf8", timeout: 60_000 });
-    expect(child.status).toBe(0);
-    const [first, second] = JSON.parse(child.stdout) as [string[], string[]];
-    expect(first).toEqual(expect.arrayContaining(["function:trace", "number:1"]));
-    expect(second).toContain("ignore_pattern_0:trace(1) +");
-    expect(second).not.toContain("function:trace");
+      const [finder, primed, text, format, patterns] = process.argv.slice(1);
+      const tokenizer = createRequire(finder)("@jscpd/tokenizer"), core = createRequire(finder)("@jscpd/core");
+      import(primed).then(({ primeOnFirstRead }) => {
+        if (!primeOnFirstRead(tokenizer)) process.exit(3);
+        const reader = new tokenizer.Tokenizer();
+        const options = { mode: core.getModeHandler("mild"), minTokens: 5, ignorePattern: JSON.parse(patterns) };
+        const read = (id) => reader.generateMaps(id, text, format, options).flatMap((map) => map.tokens).sort((a, b) => a.range[0] - b.range[0])
+          .map(({ type, value, format: filed, range }) => ({ type, value, format: filed, range }));
+        process.stdout.write(JSON.stringify([read("first"), read("second")]));
+      });`;
+    const child = spawnSync(process.execPath, ["-e", script, finder, primed, text, format, JSON.stringify(ignorePattern)], { encoding: "utf8", timeout: 60_000 });
+    expect(child.status, child.stderr).toBe(0);
+    const [first, second] = JSON.parse(child.stdout) as [Array<{ type: string }>, Array<{ type: string }>];
+    expect(first).toEqual(second);
+    const matching = ignorePattern.filter((pattern) => new RegExp(pattern).test(text)).length;
+    expect(new Set(first.filter((token) => token.type.startsWith("ignore_pattern_")).map((token) => token.type)).size).toBe(matching);
+    expect(matching).toBeGreaterThan(0);
+    const extension = name.slice(name.indexOf("."));
+    const target = mkdtempSync(join(tmpdir(), "harvey-2474-tokens-"));
+    try {
+      for (const copy of [`a${extension}`, `b${extension}`]) writeFileSync(join(target, copy), text);
+      writeFileSync(join(target, ".jscpd.json"), JSON.stringify({ ignorePattern, minTokens: 5, minLines: 1 }));
+      const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => 2 });
+      expect(report.duplicates.length).toBeGreaterThanOrEqual(1);
+      const how = report.duplicates[0]!.compared!;
+      // The tokens stay out of the report's JSON.
+      expect(JSON.stringify(how)).not.toContain("recorded");
+      for (const copy of [`a${extension}`, `b${extension}`]) {
+        const mine = cloneSourceIn(target).compared!(copy, text, how)!.map(({ type, value, format: filed, range }) => ({ type, value, format: filed, range: [...range] }));
+        expect(mine).toEqual(first);
+        // Not for a text other than the one jscpd read.
+        expect(cloneSourceIn(target).compared!(copy, `${text} `, how)).toBeUndefined();
+      }
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+    // This process's own tokenizer still reads the text without the patterns.
+    expect(compared(name, text)!.some((token) => token.type.startsWith("ignore_pattern_"))).toBe(false);
+    // And a comparison that carries no recorded tokens has no reading under a pattern.
+    expect(compared(name, text, { ...HOW, ignorePattern })).toBeUndefined();
+  });
+});
+
+// GitLab #2474, through runJscpd and real jscpd: three Java texts in each rotation over the same three names, so that each
+// text is the first file jscpd reads in one rotation, whatever the file system's order. X and Y share a block holding
+// `trace(1) +` (the same text in both) and `trace(2) +` (one space more in Y); X and Z share another. Under the pattern
+// every rotation gives the same percentage and the same clones, and the pattern splits the X-Y clone at `trace(2) +` only.
+// MEASURED 2026-12-03 on main a44741df2 (jscpd's bin, no priming): two of the three rotations also split it at
+// `trace(1) +`, the first file having been read without the pattern.
+describe("a client ignorePattern gives jscpd's measure whatever the file order (GitLab #2474)", () => {
+  const rows = (n: number, row: (i: number) => string): string => Array.from({ length: n }, (_, i) => row(i)).join("\n");
+  const shared = (gap: string): string => [
+    rows(8, (i) => `    int r${i} = alpha(${i}, "a${i}") + beta(${i});`), "    int site = trace(1) + gamma(7);",
+    rows(8, (i) => `    int s${i} = delta(${i}, "d${i}") - eps(${i});`), `    int t = trace(2)${gap}+ g(8);`,
+    rows(8, (i) => `    int u${i} = zeta(${i}, "z${i}") / eta(${i});`),
+  ].join("\n");
+  const other = rows(14, (i) => `    long q${i} = other(${i}, "o${i}") * more(${i});`);
+  const own = (tag: string): string => rows(14, (i) => `    String ${tag}${i} = "${tag}-${i}-unique-${i * 7}" + ${tag}x(${i});`);
+  const TEXTS: Record<string, string> = {
+    X: `class X { void f() {\n${shared(" ")}\n${other}\n} }\n`,
+    Y: `class Y { void f() {\n${shared("  ")}\n${own("yy")}\n} }\n`,
+    Z: `class Z { void f() {\n${own("zz")}\n${other}\n} }\n`,
+  };
+  const NAMES = ["a.java", "b.java", "c.java"];
+
+  /** The percentage and the clones of one run, each file named by the text it holds. */
+  function measure(rotation: string[], config: object): { percentage: number; clones: string[] } {
+    const target = mkdtempSync(join(tmpdir(), "harvey-2474-"));
+    try {
+      rotation.forEach((label, i) => writeFileSync(join(target, NAMES[i]!), TEXTS[label]!));
+      writeFileSync(join(target, ".jscpd.json"), JSON.stringify(config));
+      const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => 3 });
+      const label = (name: string): string => rotation[NAMES.indexOf(name)]!;
+      return {
+        percentage: report.statistics.total.percentage,
+        clones: report.duplicates.map((dup) => [dup.firstFile, dup.secondFile].map((file) => `${label(file.name)}:${file.start}-${file.end}`).sort().join(" <-> ")).sort(),
+      };
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  }
+
+  it("gives every rotation the same percentage and clones under the pattern, the pattern applied to every file", () => {
+    const config = { ignorePattern: ["trace\\(\\d\\)\\s*\\+"] };
+    const runs = [["X", "Y", "Z"], ["Y", "Z", "X"], ["Z", "X", "Y"]].map((rotation) => measure(rotation, config));
+    for (const run of runs.slice(1)) expect(run).toEqual(runs[0]);
+    expect(runs[0]!.clones).toEqual(["X:1-19 <-> Y:1-19", "X:19-28 <-> Y:19-28", "X:27-42 <-> Z:15-30"]);
+    // Without the pattern the X-Y block is one clone: the split above is the pattern's.
+    expect(measure(["X", "Y", "Z"], {}).clones).toEqual(["X:1-28 <-> Y:1-28", "X:27-42 <-> Z:15-30"]);
   });
 });
 
