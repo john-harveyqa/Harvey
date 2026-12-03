@@ -20,7 +20,11 @@ function climbs(rel: string): number {
  * Rewrites every path of `report` to its one canonical spelling: relative to the run folder, with `/` separators and no
  * `.` parts, and `..` parts only at the start. refuseKnipReportOutside runs first, so a path that reaches here is inside
  * the boundary as written or by its real path; it is written relative to whichever of `runDir` and its real path
- * `realRunDir` it climbs least from, which climbs no higher than the boundary.
+ * `realRunDir` it climbs least from. That is all this function guarantees: it is a spelling, not a containment check.
+ * The form it picks can still climb above the boundary when the run folder or a member is reached through a link (a
+ * probe in !423's round-2 security review: a target given through a link, with a member that is itself a link), and the
+ * check that a result names a file in the project is verifiedKnipReport's, which runs after this and drops and counts
+ * what fails it (GitLab #2490).
  * 423-S1-1, 423-R1-1: a report path naming a project file by the run folder's real path (a target given through a link,
  * or any target under macOS's /tmp or /var/folders) was left absolute, and the audited folder's absolute path became an
  * M5 row's title; it is now relative. verifiedKnipReport drops any path still absolute.
@@ -103,4 +107,34 @@ export function boundedTextCache(totalLimit: number): { get: (key: string, load:
     },
     loads: () => loads,
   };
+}
+
+const PACKAGE_NAME = /^(?:@[\w.-]+\/)?[\w.-]+$/;
+
+/**
+ * GitLab #2463: whether the manifest text declares a dependency or devDependency that is not installed where knip looks for
+ * it, which is `node_modules/<name>/package.json` in the workspace folder and, when that is another folder, in the run
+ * folder (knip's loadPackageManifest). Knip learns which program a package provides from that installed manifest, so with a
+ * declared package missing it reports a program that package provides as one no dependency provides. A manifest that is
+ * not a JSON object, and a name that is not a package name, give false: nothing is known to be missing.
+ */
+export function declaresUninstalledDependency(manifestText: string, workspaceDir: string, runDir: string = workspaceDir): boolean {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    return false;
+  }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return false;
+  const installed = (name: string): boolean => [workspaceDir, runDir].some((base) => {
+    try {
+      return statSafe(resolve(base, "node_modules", name, "package.json"))?.isFile() === true;
+    } catch {
+      return false;
+    }
+  });
+  const declared = (section: unknown): string[] =>
+    section && typeof section === "object" && !Array.isArray(section) ? Object.keys(section).filter((name) => PACKAGE_NAME.test(name)) : [];
+  const { dependencies, devDependencies } = manifest as Record<string, unknown>;
+  return [...declared(dependencies), ...declared(devDependencies)].some((name) => !installed(name));
 }

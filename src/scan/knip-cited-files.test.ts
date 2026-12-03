@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { boundedTextCache, createCitedFileReader, normalizeKnipReportPaths } from "./knip-cited-files.js";
+import { boundedTextCache, createCitedFileReader, declaresUninstalledDependency, normalizeKnipReportPaths } from "./knip-cited-files.js";
 
 // 414-R4-2, 414-S4-1: what is read and held is counted per file, not per spelling of its name. The measure is work (loads
 // and characters held), not time.
@@ -151,5 +151,51 @@ describe("boundedTextCache, keyed by file identity", () => {
     });
     expect([get(), get()]).toEqual([undefined, undefined]);
     expect(loads).toBe(1);
+  });
+});
+
+// GitLab #2463: knip learns which program a package provides from its installed copy (node_modules/<name>/package.json in the
+// workspace folder, else the run folder), so a declared package that is not installed there makes its programs "unlisted".
+describe("declaresUninstalledDependency", () => {
+  const dirs: string[] = [];
+  const temp = (): string => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-uninstalled-")));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const install = (base: string, name: string): void => {
+    mkdirSync(join(base, "node_modules", name), { recursive: true });
+    writeFileSync(join(base, "node_modules", name, "package.json"), JSON.stringify({ name }));
+  };
+  const manifest = JSON.stringify({ dependencies: { left: "1" }, devDependencies: { "@scope/tool": "1", typescript: "5" } });
+
+  it("is true when any declared dependency or devDependency is missing, and false when all are installed", () => {
+    const dir = temp();
+    expect(declaresUninstalledDependency(manifest, dir)).toBe(true);
+    install(dir, "left");
+    install(dir, "@scope/tool");
+    expect(declaresUninstalledDependency(manifest, dir)).toBe(true);
+    install(dir, "typescript");
+    expect(declaresUninstalledDependency(manifest, dir)).toBe(false);
+  });
+
+  it("looks in the run folder as well as the workspace folder, as knip does, and no higher", () => {
+    const run = temp();
+    const workspace = join(run, "apps", "web");
+    mkdirSync(workspace, { recursive: true });
+    for (const name of ["left", "@scope/tool", "typescript"]) install(run, name);
+    expect(declaresUninstalledDependency(manifest, workspace, run)).toBe(false);
+    expect(declaresUninstalledDependency(manifest, workspace, workspace)).toBe(true);
+  });
+
+  it("does not count optional or peer dependencies, a name that is not a package name, or a manifest it cannot read", () => {
+    const dir = temp();
+    install(dir, "left");
+    expect(declaresUninstalledDependency(JSON.stringify({ dependencies: { left: "1" }, optionalDependencies: { fsevents: "1" }, peerDependencies: { react: "1" } }), dir)).toBe(false);
+    expect(declaresUninstalledDependency(JSON.stringify({ dependencies: { "../../etc": "1", "/abs": "1" } }), dir)).toBe(false);
+    for (const text of ["{not json", "[]", "null", "42"]) expect(declaresUninstalledDependency(text, dir), text).toBe(false);
   });
 });

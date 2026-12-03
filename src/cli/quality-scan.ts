@@ -35,7 +35,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, posix, relative, resolve } from "node:path";
 import { readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
@@ -48,8 +48,8 @@ import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJs
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
-import { createCitedFileReader, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, readChildFile, redactedExcerpt, verifiedKnipReport } from "../scan/knip-sandbox.js";
+import { createCitedFileReader, declaresUninstalledDependency, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, readChildFile, redactedExcerpt, verifiedKnipReport, type DroppedKnipResults } from "../scan/knip-sandbox.js";
 import { realOrSelf, seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -546,7 +546,7 @@ function execKnip(
   packageConfig: Record<string, unknown> = {},
   inventory: ProductSourceInventory = productSourceInventoryForTarget(dir),
   boundary: string = dir,
-): { report: KnipReport; settingsNotApplied: string[]; unverifiedResults: number } {
+): { report: KnipReport; settingsNotApplied: string[]; unverifiedResults: DroppedKnipResults } {
   const plainArgs = ["--reporter", "json", "--no-exit-code"];
   let args = plainArgs;
   const cleanups: Array<() => void> = [];
@@ -640,6 +640,10 @@ function execKnip(
       // The parser's message quotes the output, which the client's configuration code can write to (373-S1-2).
       throw Object.assign(new KnipOutputError("the dead-code engine's report was not valid JSON"), { output: excerpt(out.toString("utf8"), 300) });
     }
+    // GitLab #2473: a report missing a part Harvey reads is a failed report, refused here with its field named, before
+    // anything reads it; the configuration can write the report.
+    const shapeProblem = knipReportShapeProblem(report);
+    if (shapeProblem !== undefined) throw new KnipOutputError(`the dead-code engine's report did not have the shape Harvey reads: ${shapeProblem}`);
     refuseKnipReportOutside(report, dir, boundary);
     // 414-R4-2, 414-S4-1: one canonical spelling per file, so the text cache below is keyed by the file, not by how
     // the report wrote its name.
@@ -667,7 +671,7 @@ function execKnip(
       [hostname()],
     );
     const verified = verifiedKnipReport(report, (relPath) => reportedFile(relPath)?.isFile() ?? false, fileText, redactHeld, machine);
-    return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.dropped };
+    return { report: verified.report, settingsNotApplied: childNotApplied(verdict().notApplied), unverifiedResults: verified.droppedBy };
   } finally {
     for (const cleanup of cleanups) cleanup();
   }
@@ -725,7 +729,7 @@ interface KnipRunResult {
   /** The client's knip settings Harvey wrote its own value over (GitLab #2324, M5-CONFIG-00). */
   settingsNotApplied: string[];
   /** Results in knip's report that named no file in the project, or past its search limit, dropped (396-R1-2, 396-R2-1, M5-00). */
-  unverifiedResults: number;
+  unverifiedResults: DroppedKnipResults;
 }
 
 function runKnip(
@@ -1042,6 +1046,9 @@ const unresolvedDependencySurfacePaths = new Set<string>();
 // Config-file and type-only unlisted-import verdicts need the target's resolver/config context.
 // In the plugins-disabled tier the references remain visible, but these paths are informational.
 const unresolvedUnlistedImportPaths = new Set<string>();
+// GitLab #2463: package.json paths whose scope declares a dependency that is not installed, so an unlisted binary there may be
+// one of the declared packages' own.
+const uninstalledDependencyPaths = new Set<string>();
 
 // #544: one whole-repo jscpd pass — paths already come back relative to targetDir, so no
 // per-workspace re-anchoring is needed. See the header for why duplication is measured whole-repo.
@@ -1113,9 +1120,9 @@ for (const run of knipRuns) {
       ? runKnipDegraded(run.dir, reducedRunReason, runInventory, run.graph, boundary)
       : runKnip(run.dir, runInventory, run.graph, boundary);
     for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
-    // 396-R1-2, 396-R2-1: results dropped (naming no file in the project, or past the search limit) make the scope incomplete, never a clean zero.
-    if (unverifiedResults > 0) {
-      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${unverifiedResults} result(s) in the dead-code engine's report named no file in the project, or needed more checking against the project's files than Harvey does for one report, so they were not used; the project's configuration code runs inside the engine and can write that report` });
+    // 396-R1-2, 396-R2-1, GitLab #2490: results dropped (naming no file in the project, outside it or on the audit machine, or past the search limit) make the scope incomplete, never a clean zero; the reason says which.
+    if (unverifiedResults.namingNoFile + unverifiedResults.outsideProject + unverifiedResults.overSearchLimit > 0) {
+      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: droppedKnipResultsReason(unverifiedResults) });
     }
     if (populationChange) {
       for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: populationChange });
@@ -1140,6 +1147,13 @@ for (const run of knipRuns) {
         if (unlistedImportNeedsResolvedConfig(issue, source, workspacePackageNames)) {
           unresolvedUnlistedImportPaths.add(targetRelativePath(issue.file));
         }
+      }
+    }
+    for (const issue of report.issues) {
+      if (!issue.binaries?.length) continue;
+      const manifestText = readCitedTextInside(run.dir, issue.file, KNIP_CITED_FILE_LIMIT);
+      if (manifestText !== undefined && declaresUninstalledDependency(manifestText, resolve(run.dir, dirname(issue.file)), run.dir)) {
+        uninstalledDependencyPaths.add(targetRelativePath(issue.file));
       }
     }
     // #810: a scope that only ran after the degraded retry is disclosed as a reduced-mode partial
@@ -1286,19 +1300,26 @@ if (knipReport) {
   }
 }
 
-// The YAML files knip cited for a catalog entry, read so a lineless entry can be told from one of a catalog-less YAML
-// (catalogHome in src/quality-scan.ts). Read once per file (keyed by device and inode, so a link or a name that differs
-// only in case or Unicode form is the same file); no more than KNIP_SEARCH_LIMIT characters are held in all (a file past
-// that gets no text, and its row names no manager).
-const catalogFileText = new Map<string, { identity: string; text: string }>();
+// The files that place or word a row, read so a lineless catalog entry can be told from one of a catalog-less YAML
+// (catalogHome in src/quality-scan.ts), and so a devDependency also listed in dependencies is told from an unused one
+// (GitLab #2480): the YAML files knip cited for a catalog entry, the package.json beside each, and each package.json
+// that cites a devDependency. Read once per file (keyed by device and inode, so a link or a name that differs only in
+// case or Unicode form is the same file); no more than KNIP_SEARCH_LIMIT characters are held in all (a file past that
+// gets no text, and its row says so or names no manager).
+const citedFileText = new Map<string, { identity: string; text: string }>();
 if (knipReport) {
   const cited = createCitedFileReader(KNIP_SEARCH_LIMIT);
+  const keep = (key: string): void => {
+    if (citedFileText.has(key)) return;
+    const file = cited.read(resolve(targetDir, key), KNIP_CITED_FILE_LIMIT, () => readCitedTextInside(targetDir, key, KNIP_CITED_FILE_LIMIT));
+    if (file?.text !== undefined) citedFileText.set(key, { identity: file.identity, text: file.text });
+  };
   for (const issue of knipReport.issues) {
+    if (issue.devDependencies?.length) keep(catalogFileKey(issue.file));
     if (!issue.catalog?.length || !isCatalogYamlFile(issue.file)) continue;
     const key = catalogFileKey(issue.file);
-    if (catalogFileText.has(key)) continue;
-    const file = cited.read(resolve(targetDir, key), KNIP_CITED_FILE_LIMIT, () => readCitedTextInside(targetDir, key, KNIP_CITED_FILE_LIMIT));
-    if (file?.text !== undefined) catalogFileText.set(key, { identity: file.identity, text: file.text });
+    keep(key);
+    keep(catalogFileKey(posix.join(posix.dirname(key), "package.json")));
   }
 }
 
@@ -1331,7 +1352,8 @@ const findings: Finding[] = [
         unresolvedDepScopes,
         unresolvedDependencySurfacePaths,
         unresolvedUnlistedImportPaths,
-        catalogFileText,
+        citedFileText,
+        uninstalledDependencyPaths,
       )
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),

@@ -1,0 +1,23 @@
+{
+  "files": [],
+  "issues": [
+    {
+      "file": "package.json",
+      "dependencies": [],
+      "devDependencies": [],
+      "optionalPeerDependencies": [],
+      "unlisted": [],
+      "binaries": [
+        {
+          "name": "tsc"
+        }
+      ],
+      "unresolved": [],
+      "exports": [],
+      "types": [],
+      "enumMembers": {},
+      "duplicates": [],
+      "catalog": []
+    }
+  ]
+}

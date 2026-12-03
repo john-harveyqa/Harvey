@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, verifiedKnipReport } from "./knip-sandbox.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, verifiedKnipReport } from "./knip-sandbox.js";
 import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
 import { knipReachFinding } from "../quality-scan.js";
@@ -554,6 +554,89 @@ describe("machineValueMatcher and verifiedKnipReport's machine values (GitLab #2
     }, (path) => files.has(path), () => "export const a = 1;\n", (name) => name, machine);
     expect(report).toEqual({ files: ["src/a.ts", "../packages/ui/x.ts"], issues: [{ file: "src/a.ts", exports: [{ name: "a" }] }] });
     expect(dropped).toBe(4);
+  });
+});
+
+// GitLab #2490: the reason for a dropped result says which kind it was, without quoting the path.
+describe("verifiedKnipReport's drop reasons and droppedKnipResultsReason (GitLab #2490)", () => {
+  const files = new Set(["src/a.ts"]);
+  const machine = machineValueMatcher(["/private/work/target"], []);
+  const verify = (issueFiles: string[], fileList: string[] = []) => verifiedKnipReport(
+    { files: fileList, issues: issueFiles.map((file) => ({ file, exports: [] })) },
+    (path) => files.has(path), () => undefined, (name) => name, machine,
+  );
+
+  it("counts an absent file, an absolute path and a machine path separately", () => {
+    const { dropped, droppedBy } = verify(["src/gone.ts", "/private/work/target/src/a.ts", "src/private/work/target/x.ts", "src/a.ts"], ["src/gone2.ts", "/etc/x"]);
+    expect(droppedBy).toEqual({ namingNoFile: 2, outsideProject: 3, overSearchLimit: 0 });
+    expect(dropped).toBe(5);
+  });
+
+  it("counts an issue dropped for the search limit apart from the others", () => {
+    const text = "x".repeat(KNIP_SEARCH_LIMIT / 4 + 1);
+    const { droppedBy } = verifiedKnipReport({ files: [], issues: Array.from({ length: 8 }, () => ({ file: "big.ts", exports: [{ name: "n" }] })) },
+      (path) => path === "big.ts", () => text, (name) => `[${name}]`);
+    expect(droppedBy.overSearchLimit).toBeGreaterThan(0);
+    expect(droppedBy.namingNoFile + droppedBy.outsideProject).toBe(0);
+  });
+
+  it("gives one clause per kind that occurred and quotes no path", () => {
+    const only = (counts: Partial<Record<"namingNoFile" | "outsideProject" | "overSearchLimit", number>>) => droppedKnipResultsReason({ namingNoFile: 0, outsideProject: 0, overSearchLimit: 0, ...counts });
+    expect(only({ namingNoFile: 2 })).toMatch(/^2 result\(s\) in the dead-code engine's report named no file in the project, so they were not used/);
+    expect(only({ outsideProject: 1 })).toMatch(/^1 result\(s\) named a path outside the project or a place on the machine that ran the audit \(the path is not quoted\), so/);
+    expect(only({ overSearchLimit: 3 })).toMatch(/^3 result\(s\) needed more checking against the project's files than Harvey does for one report, so/);
+    const all = only({ namingNoFile: 1, outsideProject: 2, overSearchLimit: 3 });
+    expect(all.split("; ")).toHaveLength(4);
+    expect(only({ outsideProject: 1 })).not.toContain("named no file in the project");
+    expect(only({ namingNoFile: 1 })).not.toContain("outside the project");
+  });
+});
+
+// GitLab #2473: a report the configuration wrote with a part missing is refused with the part's name.
+describe("knipReportShapeProblem (GitLab #2473)", () => {
+  const issue = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ file: "src/a.ts", exports: [{ name: "a" }], types: [], ...extra });
+  const report = (...issues: Array<Record<string, unknown>>): unknown => ({ files: ["src/b.ts"], issues });
+
+  it("accepts the real knip shape, with and without the optional lists", () => {
+    expect(knipReportShapeProblem(report(issue()))).toBeUndefined();
+    expect(knipReportShapeProblem(report(issue({
+      owners: [{ name: "@a" }], dependencies: [{ name: "d", line: 1 }], devDependencies: [], optionalPeerDependencies: [], unlisted: [{ name: "u" }],
+      unresolved: [{ name: "r" }], binaries: [{ name: "tsc" }], catalog: [{ name: "c", line: 3 }, { name: "d" }], duplicates: [[{ name: "x" }, { name: "y" }]],
+      enumMembers: { E: [{ name: "A" }] },
+    })))).toBeUndefined();
+  });
+
+  it.each([
+    ["not an object", null, "the report is not an object"],
+    ["a list", [], "the report is not an object"],
+    ["no files", { issues: [] }, "`files`"],
+    ["files of numbers", { files: [1], issues: [] }, "`files`"],
+    ["no issues", { files: [] }, "`issues`"],
+    ["an issue that is not an object", { files: [], issues: [null] }, "`issues`"],
+    ["an issue with no file", { files: [], issues: [{ exports: [], types: [] }] }, "`file`"],
+    ["an issue with no exports", { files: [], issues: [{ file: "a", types: [] }] }, "`exports`"],
+    ["an issue with no types", { files: [], issues: [{ file: "a", exports: [] }] }, "`types`"],
+    ["exports that are not named", { files: [], issues: [{ file: "a", exports: [null], types: [] }] }, "`exports`"],
+    ["a type with no name", { files: [], issues: [{ file: "a", exports: [], types: [{}] }] }, "`types`"],
+  ])("refuses %s", (_what, value, part) => {
+    expect(knipReportShapeProblem(value)).toContain(part);
+  });
+
+  it.each(["owners", "dependencies", "devDependencies", "optionalPeerDependencies", "unlisted", "unresolved", "binaries", "catalog"])("refuses %s that is present and not a list of named entries", (field) => {
+    for (const bad of ["x", {}, [null], [{ name: 1 }]]) expect(knipReportShapeProblem(report(issue({ [field]: bad }))), `${field} ${JSON.stringify(bad)}`).toContain(`\`${field}\``);
+  });
+
+  it("refuses duplicates, enumMembers and a catalog line of the wrong kind", () => {
+    expect(knipReportShapeProblem(report(issue({ duplicates: [{ name: "x" }] })))).toContain("`duplicates`");
+    expect(knipReportShapeProblem(report(issue({ enumMembers: [] })))).toContain("`enumMembers`");
+    expect(knipReportShapeProblem(report(issue({ enumMembers: { E: "x" } })))).toContain("`enumMembers`");
+    expect(knipReportShapeProblem(report(issue({ catalog: [{ name: "c", line: "3" }] })))).toContain("`catalog`");
+  });
+
+  it("names a part of the second issue as well, and quotes no value", () => {
+    const problem = knipReportShapeProblem(report(issue(), { file: "SECRET-VALUE", types: [] }));
+    expect(problem).toContain("`exports`");
+    expect(problem).not.toContain("SECRET-VALUE");
   });
 });
 
