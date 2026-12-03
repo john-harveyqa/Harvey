@@ -285,13 +285,16 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
       const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
       const check = sandboxed.evidence.clientChecks[0]!;
       expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "sandbox-denial" });
-      expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining([`file-read-data ${shared}`]));
+      expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining(["file-read-data (a path outside the checkout)"]));
       expect(check.skipped).toBe("not-verified-in-sandbox");
       expect(check.outputTail).toContain("the sandbox denied it what a control run of the same runner with a script that does nothing was not denied: ");
-      expect(check.outputTail).toContain(`file-read-data ${shared}`);
+      expect(check.outputTail).toContain("file-read-data (a path outside the checkout)");
       expect(sandboxed.green).toBe(false);
       expect(sandboxed.rejectReason).toContain("npm run test (failed on the baseline inside Harvey's sandbox, which gives the client's commands no network and no file outside the checkout, and the sandbox denied it beyond a control run: ");
-      expect(sandboxed.rejectReason).toContain(`file-read-data ${shared}`);
+      expect(sandboxed.rejectReason).toContain("file-read-data (a path outside the checkout)");
+      // 424-S1-2: Harvey's own evidence line and the reason do not name the denied path (the suite's own output still may).
+      const harveyLines = check.outputTail.split("\n").filter((line) => line.startsWith("[harvey]")).join("\n");
+      for (const text of [harveyLines, sandboxed.rejectReason ?? ""]) expect(text).not.toContain(outside);
       vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
     }
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});

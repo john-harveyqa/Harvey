@@ -7,7 +7,8 @@
 
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { checkoutClientCommit } from "../client-git.js";
-import { clientSandbox } from "../client-sandbox.js";
+import { clientSandbox, realOrSelf } from "../client-sandbox.js";
+import { randomUUID } from "node:crypto";
 import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,6 +16,7 @@ import { parse } from "yaml";
 import { classifySandboxedFailure, newDenialTag, watchSandboxDenials, type DenialObservation, type SandboxedFailureCause } from "../sandbox-denials.js";
 import {
   computeGreen,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   runCommand,
   type CommandRun,
   type DetectorRun,
@@ -36,7 +38,12 @@ export interface DiscoveredCommand {
  * Runs one client command in `cwd`, inside the disposable checkout `runCopy` Harvey made (GitLab #2383); with
  * `observeDenials`, a sandboxed run also says what the sandbox denied it (GitLab #2454).
  */
-type Runner = (command: string, cwd: string, runCopy: string, options?: { observeDenials?: boolean }) => Promise<CommandRun>;
+type Runner = (command: string, cwd: string, runCopy: string, options?: RunOptions) => Promise<CommandRun>;
+/** `scriptShell`: the shell npm and pnpm start the package script with, for a control run (controlRuns). */
+interface RunOptions {
+  observeDenials?: boolean;
+  scriptShell?: string;
+}
 // 410-S1-1: the node_modules links Harvey made, by the checkout it made them in. A node_modules link in a checkout that
 // is not here came with the client's commit, and runCommand refuses to run beside it.
 const linkedByHarvey = new Map<string, string>();
@@ -48,11 +55,19 @@ const sandboxedRunner: Runner = async (command, cwd, runCopy, options) => {
   const refused = notLinked.get(resolve(runCopy));
   if (refused !== undefined) return { command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${refused}`, notRun: refused };
   const copy = { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) };
-  if (options?.observeDenials !== true || clientSandbox().kind !== "seatbelt") return runCommand(command, cwd, undefined, copy);
+  const shell = options?.scriptShell === undefined ? {} : { scriptShell: options.scriptShell };
+  if (options?.observeDenials !== true || clientSandbox().kind !== "seatbelt") return runCommand(command, cwd, undefined, copy, shell);
   // GitLab #2454: the stream is attached before the command starts, and read once every report of the run has arrived.
+  // 424-S1-3: a run that throws ends the watch too.
   const tag = newDenialTag();
-  const watch = await watchSandboxDenials(tag);
-  const run = await runCommand(command, cwd, undefined, copy, { denialMessage: tag.run });
+  const watch = await watchSandboxDenials(tag, DEFAULT_COMMAND_TIMEOUT_MS);
+  let run: CommandRun;
+  try {
+    run = await runCommand(command, cwd, undefined, copy, { denialMessage: tag.run, ...shell });
+  } catch (error) {
+    if (!("unobserved" in watch)) watch.cancel();
+    throw error;
+  }
   const denials = "unobserved" in watch ? watch : await watch.finish();
   return run.sandboxed ? { ...run, denials } : run;
 };
@@ -269,46 +284,44 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
       const controls = denials === undefined ? undefined : await controlRuns(c, baselineRoot, run);
       result.sandboxCause = denials === undefined
         ? { cause: "unknown", reason: "the run was not watched for what the sandbox denied it" }
-        : typeof controls === "string" ? { cause: "unknown", reason: controls } : classifySandboxedFailure(denials, controls ?? []);
+        : typeof controls === "string" ? { cause: "unknown", reason: controls } : classifySandboxedFailure(denials, controls ?? [], realOrSelf(baselineRoot));
     }
     m.set(cmdKey(c), result);
   }
   return m;
 }
 
-/** The script a control run puts in place of the check's own: the runner starts it and it does nothing. */
-const CONTROL_SCRIPT = "node -e 0";
+/** The shell a control run's runner starts the package script with: it ignores the script and starts a Node that does nothing. */
+const CONTROL_SHELL = "#!/bin/sh\nexec node -e 0\n";
 const CONTROL_RUNS = 2;
 
 /**
  * Control runs for a check that failed inside the sandbox: the same command in the same checkout and folder, with the
- * package script it names replaced by one that does nothing, so the runner's own denials (its configuration, its
- * lookups, starting a shell and Node) are drawn again and only the check's script differs. The manifest is restored
- * afterwards. Returns why there are none for a command that is not `<runner> run <script>` from a package manifest.
+ * runner told to start the package script with CONTROL_SHELL, so the runner's own denials (its configuration, its
+ * lookups, starting a shell and Node) are drawn again and only the check's script differs. 424-S1-1: no file the client
+ * committed is opened or changed (an earlier swap of the script in package.json wrote through a link the client
+ * committed); the shell is a new file in Harvey's own clone root, created exclusively (an existing name or link is
+ * refused) and removed afterwards. npm and pnpm read `script-shell` from the environment (MEASURED 2026-12-02 inside the
+ * client profile: npm 11 and pnpm 11 ran the shell instead of the script); yarn and bun have no such setting, so a check
+ * they run, like one that is not a package script, has no control run.
  */
 async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<{ exitCode: number; observation: DenialObservation }[] | string> {
-  const script = c.source.startsWith("package.json") ? /^(?:pnpm|npm|yarn|bun) run (\S+)$/.exec(c.command)?.[1] : undefined;
-  if (script === undefined) return "the check is not a package script, so no control run of its runner exists to compare its denials with";
-  const manifest = join(baselineRoot, c.workspace, "package.json");
-  let original: string;
-  let parsed: { scripts?: Record<string, unknown> };
+  if (!c.source.startsWith("package.json") || !/^(?:pnpm|npm) run \S+$/.test(c.command)) return "the check is not an npm or pnpm package script, so no control run of its runner exists to compare its denials with";
+  const shell = join(baselineRoot, `.harvey-control-shell-${randomUUID()}`);
   try {
-    original = readFileSync(manifest, "utf8");
-    parsed = JSON.parse(original) as typeof parsed;
+    writeFileSync(shell, CONTROL_SHELL, { mode: 0o755, flag: "wx" });
   } catch {
-    return "the package manifest the check runs from was not readable for a control run";
+    return "Harvey's control-run shell was not written into its clone";
   }
-  if (typeof parsed.scripts?.[script] !== "string") return "the package manifest names no such script for a control run";
-  writeFileSync(manifest, `${JSON.stringify({ ...parsed, scripts: { ...parsed.scripts, [script]: CONTROL_SCRIPT } }, null, 2)}\n`);
   try {
     const controls: { exitCode: number; observation: DenialObservation }[] = [];
     for (let i = 0; i < CONTROL_RUNS; i++) {
-      const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
+      const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true, scriptShell: shell });
       controls.push({ exitCode: control.exitCode, observation: control.denials ?? { unobserved: "the control run was not watched for what the sandbox denied it" } });
     }
     return controls;
   } finally {
-    writeFileSync(manifest, original);
+    rmSync(shell, { force: true });
   }
 }
 

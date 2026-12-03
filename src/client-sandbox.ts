@@ -333,6 +333,11 @@ interface ClientRunRequest {
   parent?: Readonly<Record<string, string | undefined>>;
   /** SeatbeltAccess.denialMessage (GitLab #2454). */
   denialMessage?: string;
+  /**
+   * GitLab #2454 (424-S1-1): a file in `checkout` Harvey wrote, which npm and pnpm start the package script with
+   * instead of /bin/sh (`script-shell`), so a control run swaps no file of the client's. Only under the sandbox.
+   */
+  scriptShell?: string;
 }
 
 interface ClientRun {
@@ -426,7 +431,8 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
     }));
     const corepack = toolchain.find((path) => path.endsWith(join("node", "corepack")));
     const command = seatbeltCommand(profilePath, file, args);
-    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}) }, sandboxed: true, cleanup };
+    const shell: Record<string, string> = request.scriptShell === undefined ? {} : { npm_config_script_shell: request.scriptShell, pnpm_config_script_shell: request.scriptShell };
+    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}), ...shell }, sandboxed: true, cleanup };
   } catch (error) {
     cleanup();
     throw error;

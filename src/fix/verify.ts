@@ -153,7 +153,7 @@ export function discoverVerifyCommands(
 
 // A client suite that never terminates would hang the whole ingest, so every run is bounded. A
 // killed command reports a non-zero exit and says WHY in its own output tail — never a silent 0.
-const DEFAULT_COMMAND_TIMEOUT_MS = 15 * 60 * 1000;
+export const DEFAULT_COMMAND_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_CAPTURED_BYTES = 32 * 1024 * 1024;
 
 // How many client commands were ever spawned AT ONCE, measured at the spawn boundary rather than at
@@ -177,8 +177,9 @@ export const observedClientCommandConcurrency = (): number => peakClientCommands
 // interface would reach every service this machine already runs, so a suite that starts its own server is verified
 // only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1 for the run. A command Harvey does not start (the
 // sandbox did not start on macOS, 410-S1-3, or a folder is not one it may open) comes back with `notRun`.
-// GitLab #2454: `denialMessage` tags the sandbox's reports of this run (src/sandbox-denials.ts reads them).
-export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: RunCopy, options: { denialMessage?: string } = {}): Promise<CommandRun> {
+// GitLab #2454: `denialMessage` tags the sandbox's reports of this run (src/sandbox-denials.ts reads them), and
+// `scriptShell` names the shell a control run's runner starts its script with (src/fix/verify-harness.ts controlRuns).
+export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS, runCopy?: RunCopy, options: { denialMessage?: string; scriptShell?: string } = {}): Promise<CommandRun> {
   if (process.platform === "win32") {
     throw new SecretInArgvError("client verification: Windows command transport is unavailable; refusing to expose the program in shell argv (#1778).");
   }
@@ -202,6 +203,7 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
     sandboxed = sandboxedClientRun(sandbox, {
       checkout: runCopy?.root ?? cwd, checkoutIsRunCopy: runCopy !== undefined, network: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK === "1" ? "loopback" : "none",
       readTrees: linkedPackages, treeBounds: linkedPackages, ...(options.denialMessage === undefined ? {} : { denialMessage: options.denialMessage }),
+      ...(options.scriptShell === undefined ? {} : { scriptShell: options.scriptShell }),
     }, shell, shellArgs);
   } catch (error) {
     if (error instanceof ClientSandboxRefusal) return notRun(error.message);

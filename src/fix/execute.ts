@@ -128,7 +128,7 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   try {
     await git(opts.targetDir, ["rev-parse", "--verify", `${opts.baselineCommit}^{commit}`]);
   } catch {
-    return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in ${opts.targetDir}` };
+    return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in the target checkout` };
   }
 
   // GitLab #2348: a clone Harvey makes, not a worktree of the client's repository. A `worktree add` there ran the
