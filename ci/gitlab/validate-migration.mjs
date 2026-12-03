@@ -161,12 +161,14 @@ const exactScripts = new Map([
   // GitLab #2375: the blocking manual gate the merge request's full pipeline waits for; it runs nothing else.
   ["ci:ready", ['echo "ci:ready played; light:verify, light:delivery and light:site-build now run on $CI_COMMIT_SHA (GitLab #2375)"']],
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
+  // GitLab #2456: the macOS client-code sandbox tests, which hosted Linux skips.
+  ["macos:sandbox-tests", ["pnpm install --frozen-lockfile --prefer-offline", "ci/gitlab/run-macos-sandbox-tests.sh"]],
   ["deploy:production", ["ci/gitlab/deploy-production.sh"]],
 ]);
 // Node-image jobs keep package setup privileged but execute their entire body
 // in one nonroot shell, including inherited shell state and failure status.
 for (const [name, commands] of exactScripts) {
-  if (["ci:ready", "dependency:renovate", "macos:arm64-capability-preflight", "deploy:production"].includes(name)) continue;
+  if (["ci:ready", "dependency:renovate", "macos:arm64-capability-preflight", "macos:sandbox-tests", "deploy:production"].includes(name)) continue;
   exactScripts.set(name, ["ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n" + commands.join("\n") + "\nHARVEY_CI_SCRIPT"]);
 }
 // heavy:connected installs psql as root first (apt), before its unprivileged body: the product's
@@ -215,6 +217,7 @@ function validate(config, map, sourceWorkflows) {
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" },
     { if: '$CI_PIPELINE_SOURCE == "api"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
@@ -491,7 +494,7 @@ expectRejected("deploy bypasses acceptance", config, map, sourceWorkflows, (c) =
 expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c.workflow.rules[0].if = '$CI_PIPELINE_SOURCE == "schedule"'; });
 // GitLab #1740: a scheduled or API pipeline waiting for the runner must survive the next push to main.
 expectRejected("schedule auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[3].auto_cancel; });
-expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[6].auto_cancel; });
+expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[7].auto_cancel; });
 expectRejected("scheduled pipeline runs the required gates", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.shift(); });
 expectRejected("scheduled Renovate leaves the protected default branch", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'; });
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
@@ -521,6 +524,11 @@ expectRejected("connected job runs from any schedule kind", config, map, sourceW
 expectRejected("connected schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; });
 // GitLab #1613: the weekly full light suite has its own schedule kind, and light:verify must keep running on it.
 expectRejected("light schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(4, 1); });
+// GitLab #2456: the macOS sandbox job runs only from its own schedule kind on main, never in a merge request, and skips nothing.
+expectRejected("macos-sandbox schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(5, 1); });
+expectRejected("macos sandbox tests run from any schedule kind", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("macos sandbox tests run on merge requests", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+expectRejected("macos sandbox tests stop running the checker", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script = ["pnpm install --frozen-lockfile --prefer-offline", "true"]; });
 expectRejected("light:verify stops running on the light schedule", config, map, sourceWorkflows, (c) => { c["light:verify"].rules.shift(); });
 expectRejected("light:verify runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("light schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; });

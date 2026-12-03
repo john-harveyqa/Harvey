@@ -33,6 +33,7 @@ const selectors = {
   "security:semgrep-ast": "semgrep-ast",
   "dependency:renovate": "renovate",
   "macos:arm64-capability-preflight": "macos-arm64-preflight",
+  "macos:sandbox-tests": "macos-sandbox",
 };
 const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
 // GitLab #2375: on a merge request the full pipeline waits for this blocking manual job, which the supervisor
@@ -109,6 +110,8 @@ const extras = {
   "schedule:semgrep-fixture-drift": { timeout: "20m" },
   "dependency:renovate": { image: "renovate/renovate:44.88.0@sha256:3fd0987719c6c7a59c5e6d74f77735b6f3e1d1f657a8208c83bdf0935e94cf84", tags: ["owned-build-4g"], before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
+  // GitLab #2456: the macOS sandbox tests, on the same shell runner tag, weekly on main.
+  "macos:sandbox-tests": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [], timeout: "45m", artifacts: artifact("30 days", [".macos-sandbox-tests/"]) },
   "deploy:production": {
     image: undefined, tags: ["harvey-production"], before_script: [], cache: [], resource_group: "harvey-production",
     environment: { name: "production", url: "https://harvey-qa.com" }, needs: deployNeeds,
@@ -197,7 +200,7 @@ const atomDomains = {
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
   HARVEY_DEPLOY: ["", "true", "false"],
-  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "light", "unknown"],
+  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox", "unknown"],
 };
 function compileCondition(expression) {
   if (typeof expression !== "string") fail("rule condition must be a string");
@@ -310,8 +313,8 @@ export function validateEffectivePipeline(config, scripts) {
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
-      // Only the five reviewed schedule kinds may run; every other schedule is inert.
-      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "light"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
+      // Only the six reviewed schedule kinds may run; every other schedule is inert.
+      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
       const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
@@ -346,10 +349,12 @@ export function validateEffectivePipeline(config, scripts) {
         // GitLab #887: the live-tier corpus gate has a schedule kind of its own, on main only.
         if (name === "heavy:connected" && scheduled && scheduleKind === "connected" && defaultRef) expected = "on_success";
         if (selectors[name] === selector && selected) {
-          if (name !== "dependency:renovate" && name !== "macos:arm64-capability-preflight") expected = "on_success";
-          if (name === "macos:arm64-capability-preflight" && defaultRef) expected = "on_success";
+          if (name !== "dependency:renovate" && name !== "macos:arm64-capability-preflight" && name !== "macos:sandbox-tests") expected = "on_success";
+          if ((name === "macos:arm64-capability-preflight" || name === "macos:sandbox-tests") && defaultRef) expected = "on_success";
           if (name === "dependency:renovate" && defaultRef && protectedRef === "true") expected = "on_success";
         }
+        // GitLab #2456: the macOS sandbox tests have a schedule kind of their own, on main only.
+        if (name === "macos:sandbox-tests" && scheduled && scheduleKind === "macos-sandbox" && defaultRef) expected = "on_success";
         if (name === "dependency:renovate" && scheduled && scheduleKind === "dependencies" && defaultRef && protectedRef === "true") expected = "on_success";
         if (name === "deploy:production" && selected && defaultRef && protectedRef === "true" && deploy === "true") expected = "manual";
         const actual = evaluate(vars, path); outcomes.set(name, actual);

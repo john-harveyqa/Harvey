@@ -39,6 +39,7 @@ const GITLAB_VENUES = [
   "ci/gitlab/replay-before-script.mjs",
   "ci/gitlab/run-connected-gate.sh",
   "ci/gitlab/run-heavy-shard.sh",
+  "ci/gitlab/run-macos-sandbox-tests.sh",
   "ci/gitlab/run-scored-source-gates.sh",
   "ci/gitlab/run-unprivileged.sh",
   "ci/gitlab/semantic-freshness-negative-control.sh",

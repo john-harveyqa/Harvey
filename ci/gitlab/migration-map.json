@@ -184,6 +184,11 @@
       "activation": "Create a weekly (Wednesday) pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=light, owned by the account that should receive GitLab's pipeline-failure email."
     },
     {
+      "job": "macos:sandbox-tests",
+      "purpose": "Weekly night run on a macOS ARM64 shell runner of the tests that enforce the client-code sandbox (src/client-sandbox.test.ts, src/scan/knip-sandbox.test.ts and the sandboxed describes of src/cli/quality-scan.test.ts; #2456). Hosted Linux skips them, so a seatbeltProfile regression was red only on a manual run on a Mac. ci/gitlab/run-macos-sandbox-tests.sh fails the job when any of them is skipped.",
+      "activation": "Register a protected macOS ARM64 shell runner tagged harvey-macos-arm64 (see ci/gitlab/README.txt, Runner and project setup), then create a weekly night pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=macos-sandbox, owned by the account that should receive GitLab's pipeline-failure email."
+    },
+    {
       "job": "light:runtime-freshness",
       "purpose": "Merge-request-only runtime table gate (#1503 ruling (c)): runs tools/harvey-tsx src/cli/runtime-feed-staleness.ts only when a merge request changes src/scan/runtime-version.ts, src/scan/runtime-feeds.ts or src/cli/runtime-feed-staleness.ts, so the table's age never blocks an unrelated merge request.",
       "activation": "None; it starts on any qualifying merge-request pipeline."

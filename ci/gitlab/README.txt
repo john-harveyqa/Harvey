@@ -388,7 +388,16 @@ The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify, schedule:semgr
 full light collection under coverage (pnpm coverage:light), its CoverageReceiptV1, the measured ratchet
 against coverage.baseline.json and two seeded controls, keeping coverage/ (raw map, summary, LCOV, HTML,
 receipt, ratchet report) for 30 days; HARVEY_RUN_JOB=coverage-light runs it on demand. It is never in a
-merge-request pipeline (docs/design/coverage-ratchets.md). The dependencies and freshness
+merge-request pipeline (docs/design/coverage-ratchets.md).
+The weekly night HARVEY_SCHEDULE_KIND=macos-sandbox schedule runs macos:sandbox-tests (#2456) on the macOS
+ARM64 shell runner tagged harvey-macos-arm64: src/client-sandbox.test.ts, src/scan/knip-sandbox.test.ts and the
+sandboxed describes of src/cli/quality-scan.test.ts (#2324, #2349, #2383, !373 round 3, !396 round 1), which hosted
+Linux skips because they need Seatbelt. ci/gitlab/run-macos-sandbox-tests.sh fails the job when the host does not
+start a sandbox, when any test of those files or describes is skipped, or when the process-listing test of #2383
+did not pass, so a vacuous green is not possible. It keeps .macos-sandbox-tests/ (the two vitest reports) for 30 days;
+HARVEY_RUN_JOB=macos-sandbox runs it on demand from a web or API pipeline on main. It is never in a merge-request
+pipeline. If no runner carries the tag, its pipeline stays pending, so the sweep reads the schedule's last run
+(see the proposed wording in the merge request for docs/runbooks/sweep-supervisor-checks.md). The dependencies and freshness
 schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
 stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
 changes the runtime table or that check, so the table's age never blocks an unrelated one. Scheduled and
@@ -417,8 +426,12 @@ Runner and project setup
       without this runner those jobs, and therefore the validate stage and everything gated behind
       it, sit pending forever. It needs the same outbound HTTPS and image access as owned-linux, runs
       2 jobs at a time at 1 CPU / 1200m each with no swap, and allows no job services.
-2. Register a protected macOS ARM64 runner tagged harvey-macos-arm64 before using the capability
-   preflight. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
+2. Register a protected macOS ARM64 shell runner tagged harvey-macos-arm64 (access level ref_protected, run
+   untagged jobs off, locked to this project) before using the capability preflight or macos:sandbox-tests
+   (#2456). A shell executor runs a job as the user who started the runner, so only default-branch pipelines
+   from a schedule, web or API source select these two jobs, and the runner stays protected; give it a
+   dedicated macOS account with no credential if one can be had. Then create the weekly night schedule on
+   main with HARVEY_SCHEDULE_KIND=macos-sandbox. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
    census; it does not claim the GitHub identity-envelope publisher was ported.
 3. Register a protected deployment runner tagged harvey-production and protect the production
    environment. Limit Allowed to deploy to release operators. The job is manual, default-branch

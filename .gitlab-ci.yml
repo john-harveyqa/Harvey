@@ -1,6 +1,6 @@
 workflow:
   rules:
-    # The migration does not install unattended schedules. Five reviewed kinds are admitted, each
+    # The migration does not install unattended schedules. Six reviewed kinds are admitted, each
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
     # daily advisory-freshness check (#1503), and schedule:dry-run-advisory, the daily live-OSV
@@ -9,8 +9,9 @@ workflow:
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
     # schedule:coverage-light, the same collection under coverage with its ratchet (#1121), and
-    # schedule:semgrep-fixture-drift, the pinned Semgrep corpus rebuild compared in full (#1676). Any
-    # other schedule is inert.
+    # schedule:semgrep-fixture-drift, the pinned Semgrep corpus rebuild compared in full (#1676), and
+    # HARVEY_SCHEDULE_KIND=macos-sandbox runs macos:sandbox-tests, the client-code sandbox tests that hosted
+    # Linux skips, weekly on this Mac's runner (#2456). Any other schedule is inert.
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
     # project setting auto_cancel_pending_pipelines is disabled since 2026-11-29 (operator ruling,
@@ -35,6 +36,9 @@ workflow:
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
+      auto_cancel:
+        on_new_commit: none
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"'
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
@@ -833,6 +837,35 @@ macos:arm64-capability-preflight:
     - ci/gitlab/macos-arm64-preflight.sh
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "macos-arm64-preflight"'
+
+# GitLab #2456: the tests that enforce the macOS client-code sandbox (client-sandbox.test.ts, knip-sandbox.test.ts and
+# the sandboxed describes of quality-scan.test.ts) skip themselves on hosted Linux, so a regression in `seatbeltProfile`
+# was red only when someone ran them on a Mac. This job runs them on a macOS ARM64 shell runner tagged
+# harvey-macos-arm64 and fails when any of them is skipped (ci/gitlab/run-macos-sandbox-tests.sh). It rides its own
+# weekly HARVEY_SCHEDULE_KIND=macos-sandbox schedule on main, at night, and on demand (HARVEY_RUN_JOB=macos-sandbox).
+# It is never in a merge-request pipeline, so it blocks no merge; GitLab's pipeline-failure email to the schedule owner is
+# the alert, and the sweep reads the schedule's last run at its start (docs/runbooks/sweep-supervisor-checks.md).
+macos:sandbox-tests:
+  stage: campaign
+  interruptible: false
+  inherit:
+    default: false
+  tags:
+    - harvey-macos-arm64
+  timeout: 45m
+  before_script: []
+  cache: []
+  script:
+    - pnpm install --frozen-lockfile --prefer-offline
+    - ci/gitlab/run-macos-sandbox-tests.sh
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .macos-sandbox-tests/
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "macos-sandbox"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"'
 
 deploy:production:
   stage: deploy
