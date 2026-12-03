@@ -9,6 +9,8 @@ import { diffAgainstBaseline } from "./audit-diff.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { validateFindings, type AuditContext, type ReportMeta } from "./findings.js";
 import { createProducerExecutionReceipt } from "./producer-execution-receipt.js";
+import { redactHeldKeepingNames } from "./audit-runners.js";
+import { relativizeRunPaths } from "./terminal-text.js";
 
 const roots: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })); });
@@ -187,6 +189,151 @@ describe("fresh audit execution context", () => {
     const context = capture.finish([]);
     expect(context.provenance?.moduleObservations[0]?.reason).toBe("child printed [REDACTED]=[REDACTED] and exited");
     expect(JSON.stringify(context)).not.toContain("Pr0dS3cretVal");
+  });
+
+  // GitLab #2466: the probe reason already kept a project's own name (#2433) when it reached the context, and the context's
+  // plain redactor blanked it again, so one report read the name in the coverage table and `[REDACTED]` in the Scope
+  // limitation lines and the Module observations Reason column. Made-up values; the local Supabase URL holds `postgres`.
+  describe("a held ordinary word in a probe reason (GitLab #2466)", () => {
+    const meta = { client: "C", subtitle: "s", date: "2026-12-02", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" } as ReportMeta;
+    // Only the audit-context section: the page around it is not what this asserts, and a failure prints the whole string.
+    const render = (context: AuditContext): string => {
+      const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, context));
+      return html.match(/<section class="audit-context".*?<\/section>/s)?.[0] ?? "";
+    };
+    const esc = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const limitationRows = (html: string): string[] => html.match(/<div class="context-limit">.*?<\/div>/gs) ?? [];
+    function project(folder = "target") {
+      const base = fixture();
+      const options = { ...base, target: join(base.root, folder) };
+      mkdirSync(join(options.target, "src", "lib"), { recursive: true });
+      writeFileSync(join(options.target, "src", "lib", "postgres.ts"), "export const postgresClient = 1;\n");
+      writeFileSync(join(options.target, "src", "lib", "other.ts"), "export const unrelated = 1;\n");
+      vi.stubEnv("SUPABASE_DB_URL", "postgresql://postgres:postgres@127.0.0.1:54322/postgres");
+      return options;
+    }
+    const notAssessed = (reason: string) => [{ kind: "not-assessed" as const, reason, provenance: "MEASURED" as const, falsifier: "rerun" }];
+
+    it("reads the same in the Scope limitation lines and the Module observations Reason column as the runner kept it", () => {
+      const capture = beginFreshAuditContext(project());
+      capture.observeModule("M8", notAssessed("Surviving mutant in src/lib/postgres.ts:12 (postgresClient)"));
+      const html = render(capture.finish([]));
+      expect(html).toContain("<b>Reason:</b> Surviving mutant in src/lib/postgres.ts:12 (postgresClient)");
+      expect(html).toContain("<b>Scope limitation</b> M8 (.): Surviving mutant in src/lib/postgres.ts:12 (postgresClient)");
+      expect(html).not.toContain("[REDACTED]");
+    });
+
+    it.each([false, true])("keeps only the names the cited file vouches for when several reasons share one run (reversed: %s)", (reversed) => {
+      const reasons: [string, string][] = [
+        ["M3", "Surviving mutant in src/lib/postgres.ts:12 (postgresClient)"],
+        ["M5", "Surviving mutant in src/lib/other.ts:3 (postgresClient)"],
+        ["M8", "postgres exited and src/lib/postgres.ts:9 (postgresClient) failed"],
+      ];
+      const capture = beginFreshAuditContext(project());
+      for (const [module, reason] of reversed ? [...reasons].reverse() : reasons) capture.observeModule(module as "M3", notAssessed(reason));
+      const rows = capture.finish([]).provenance!.moduleObservations;
+      const reasonOf = (module: string) => rows.find((row) => row.module === module)?.reason;
+      expect(reasonOf("M3")).toBe("Surviving mutant in src/lib/postgres.ts:12 (postgresClient)");
+      expect(reasonOf("M5")).toBe("Surviving mutant in src/lib/other.ts:3 ([REDACTED]Client)");
+      expect(reasonOf("M8")).toBe("[REDACTED] exited and src/lib/postgres.ts:9 (postgresClient) failed");
+    });
+
+    // The runner redacts a reason and then writes the target root as `<target>` (recordedReason, trimOut), so the reason a
+    // probe hands the context names the file as `<target>/src/lib/postgres.ts`. The context must give the same text back.
+    it.each([false, true])("gives back a reason the runner wrote under the `<target>` marker and never prints the root (reversed: %s)", (reversed) => {
+      const options = project();
+      const root = realpathSync(options.target);
+      const asRunnerWrites = (text: string) => relativizeRunPaths(redactHeldKeepingNames(text, root), root);
+      const reasons: [string, string][] = [
+        ["M3", asRunnerWrites(`Surviving mutant in ${root}/src/lib/postgres.ts:12 (postgresClient)`)],
+        ["M5", asRunnerWrites(`Surviving mutant in ${root}/src/lib/postgresql-x.ts:3`)],
+        ["M8", asRunnerWrites(`postgres failed in ${root}/src/lib/postgres.ts:9`)],
+      ];
+      expect(reasons.map(([, reason]) => reason)).toEqual([
+        "Surviving mutant in <target>/src/lib/postgres.ts:12 ([REDACTED]Client)",
+        "Surviving mutant in <target>/src/lib/[REDACTED]ql-x.ts:3",
+        "[REDACTED] failed in <target>/src/lib/postgres.ts:9",
+      ]);
+      const capture = beginFreshAuditContext(options);
+      for (const [module, reason] of reversed ? [...reasons].reverse() : reasons) capture.observeModule(module as "M3", notAssessed(reason));
+      const context = capture.finish([]);
+      for (const [module, reason] of reasons) {
+        expect(context.provenance!.moduleObservations.find((row) => row.module === module)?.reason).toBe(reason);
+        expect(context.limitations).toContain(`${module} (.): ${reason}`);
+      }
+      const html = render(context);
+      expect(html).toContain("<b>Reason:</b> Surviving mutant in &lt;target&gt;/src/lib/postgres.ts:12 ([REDACTED]Client)");
+      // The section heading names `target.id`, the root itself: a separate matter, so only what follows it is checked.
+      expect(html.replace(context.target.id, "")).not.toContain(root);
+    });
+
+    // A checkout folder named with a replacement pattern (`$$`, `$&`, `` $` ``, `$'`) must be written back as itself when the
+    // marker is put back for the rule; read as a pattern it spliced other text in and the root was no longer found. The
+    // runner's own text is the reference: a quote or backtick in the root splits the name there, so it hides the file name.
+    it.each(["acme$$co", "acme$'co", "acme$&co", "acme$`co"])("keeps `<target>` and never prints the root of a checkout folder named %s", (folder) => {
+      const options = project(folder);
+      const root = realpathSync(options.target);
+      const runner = relativizeRunPaths(redactHeldKeepingNames(`Surviving mutant in ${root}/src/lib/postgres.ts:12 (postgresClient)`, root), root);
+      expect(runner).toMatch(/^Surviving mutant in <target>\/src\/lib\/(?:postgres|\[REDACTED\])\.ts:12 \(\[REDACTED\]Client\)$/);
+      const capture = beginFreshAuditContext(options);
+      capture.observeModule("M8", notAssessed(runner));
+      const context = capture.finish([]);
+      expect(context.provenance!.moduleObservations[0]!.reason).toBe(runner);
+      expect(context.limitations).toContain(`M8 (.): ${runner}`);
+      const html = render(context);
+      const shown = [...limitationRows(html), ...(html.match(/<b>Reason:<\/b>[^<]*/g) ?? [])];
+      const mutant = shown.filter((text) => text.includes("Surviving mutant"));
+      expect(mutant.length).toBe(2);
+      for (const text of mutant) expect(text).toContain(esc(runner));
+      for (const text of shown) {
+        expect(text).not.toContain(options.root);
+        expect(text).not.toContain(root);
+        expect(text).not.toContain("acme");
+      }
+    });
+
+    it("does not print the target root when a held word is part of it", () => {
+      const options = project();
+      const root = realpathSync(options.target);
+      vi.stubEnv("API_TOKEN", "harvey-fresh-context");
+      const capture = beginFreshAuditContext(options);
+      capture.observeModule("M8", notAssessed(relativizeRunPaths(`Surviving mutant in ${root}/src/lib/postgres.ts:12 (postgresClient)`, root)));
+      const context = capture.finish([]);
+      expect(context.provenance!.moduleObservations[0]!.reason).toBe("Surviving mutant in <target>/src/lib/[REDACTED].ts:12 ([REDACTED]Client)");
+      // `target.id` names the root and is a separate matter; the rows under it are what this asserts.
+      expect(JSON.stringify([context.provenance!.moduleObservations, context.limitations])).not.toContain("harvey-fresh-context");
+    });
+
+    it("does not print the target root when the marker sits where the rewrite would not write it back", () => {
+      const options = project();
+      const capture = beginFreshAuditContext(options);
+      capture.observeModule("M8", notAssessed("Surviving mutant in x<target>/src/lib/postgres.ts:12 (postgresClient)"));
+      const reason = capture.finish([]).provenance!.moduleObservations[0]!.reason!;
+      expect(reason).toBe("Surviving mutant in x<target>/src/lib/[REDACTED].ts:12 ([REDACTED]Client)");
+      expect(reason).not.toContain(realpathSync(options.target));
+    });
+
+    it("still hides every held value the plain redactor hid", () => {
+      vi.stubEnv("HARVEY_APP_COOKIE_A", "base64-Zq9plainCookieBodyTenantA");
+      const capture = beginFreshAuditContext(project());
+      capture.observeModule("M8", notAssessed("src/lib/postgres.ts:12 (postgresClient) printed postgresql://postgres:postgres@127.0.0.1:54322/postgres and base64-Zq9plainCookieBodyTenantA"));
+      const html = render(capture.finish([]));
+      expect(html).not.toContain("base64-Zq9plainCookieBodyTenantA");
+      expect(html).not.toContain("54322");
+      expect(html).toContain("src/lib/postgres.ts:12 (postgresClient) printed");
+      for (const row of limitationRows(html)) expect(row).not.toContain("54322");
+    });
+
+    it("falls back to the plain redactor when a short secret the held list lacks occurs in the text", () => {
+      vi.stubEnv("API_TOKEN", "dev");
+      const options = project();
+      writeFileSync(join(options.target, "src", "lib", "dev.ts"), "export const dev = 1;\n");
+      const capture = beginFreshAuditContext(options);
+      capture.observeModule("M8", notAssessed("Surviving mutant in src/lib/dev.ts:1 and src/lib/postgres.ts:12 (postgresClient)"));
+      const reason = capture.finish([]).provenance!.moduleObservations[0]!.reason!;
+      expect(reason).not.toContain("dev");
+      expect(reason).toContain("[REDACTED]");
+    });
   });
 
   it("assigns observed implementations without guessing which sibling workspace ran a producer", () => {

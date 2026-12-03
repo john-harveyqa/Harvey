@@ -347,7 +347,7 @@ function canonicalizeRoot<T>(value: T, pathRoot: string | undefined, token: stri
 
 function materializeRoot<T>(value: T, pathRoot: string | undefined, token: string): T {
   if (!pathRoot) return value;
-  return mapStrings(value, (text) => text.replaceAll(token, pathRoot));
+  return mapStrings(value, (text) => text.replaceAll(token, () => pathRoot));
 }
 
 function stable(value: unknown): string {

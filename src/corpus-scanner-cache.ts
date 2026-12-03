@@ -126,7 +126,7 @@ function canonicalizeTargetRoot<T>(value: T, pathRoot: string | undefined): T {
 
 function materializeTargetRoot<T>(value: T, pathRoot: string | undefined): T {
   if (!pathRoot) return value;
-  return mapStrings(value, (text) => text.replaceAll(TARGET_ROOT_TOKEN, pathRoot));
+  return mapStrings(value, (text) => text.replaceAll(TARGET_ROOT_TOKEN, () => pathRoot));
 }
 
 const VALIDATION_META: ReportMeta = {

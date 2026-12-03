@@ -7,8 +7,10 @@ import type { ProbeReport } from "./audit-runner.js";
 import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
-import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
+import { redactHeldKeepingNames } from "./audit-runners.js";
+import { environmentCredentialValues, heldCredentials, redactSecrets } from "./secret-redact.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
+import { relativizeRunPaths } from "./terminal-text.js";
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 const canonical = (value: unknown): string => {
@@ -102,6 +104,27 @@ export function beginFreshAuditContext(options: {
     ...environmentCredentialValues(process.env),
   ];
   const safe = (value: string): string => redactSecrets(value, secretValues);
+  // GitLab #2466: probe reasons reach the context already redacted by the runner, which keeps the project's own names
+  // (#2433); the plain redactor here blanked them again, so one report read the name in one place and not in another.
+  // The runner's own rule applies, over the values it holds. A value only this capture holds (a secret-named variable
+  // shorter than a held credential) is not covered by that rule, so a text that holds one takes the plain redactor.
+  // The runner redacted before it wrote the target root as `<target>`, and a path name is vouched for by resolving it
+  // inside the target, so the marker is put back for the rule and written again by the rewrite that wrote it. A text
+  // whose root did not come out whole (a root part a held value or a pattern hid) is not trusted: the plain redactor
+  // reads the original, as before.
+  const keepingNames = (value: string): string => {
+    if (!value.includes("<target>")) return redactHeldKeepingNames(value, target);
+    const expanded = value.replaceAll("<target>", () => target);
+    const hidden = redactHeldKeepingNames(expanded, target);
+    if (hidden.split(target).length !== expanded.split(target).length) return safe(value);
+    const marked = relativizeRunPaths(hidden, target);
+    return marked.includes(target) ? safe(value) : marked;
+  };
+  const safeKeepingNames = (value: string): string => {
+    const held = new Set(heldCredentials());
+    const extra = secretValues.filter((secret) => !held.has(secret));
+    return extra.length > 0 && redactSecrets(value, extra) !== redactSecrets(value, []) ? safe(value) : keepingNames(value);
+  };
   const retainedBindingSha256 = options.retainedBinding ? auditContextDigest(options.retainedBinding) : undefined;
   return {
     engagementId,
@@ -110,7 +133,7 @@ export function beginFreshAuditContext(options: {
       for (const report of reports) {
         observedScopes.push([module, report.instance ?? "."]);
         const typed = "kind" in report;
-        observations.push({ module, instance: safe(report.instance ?? "."), status: typed ? report.kind : "legacy", unitsExamined: typed && report.kind === "examined" ? report.unitsExamined : 0, scope: typed && report.kind === "examined" ? safe(report.scope) : "No measured population", ...("reason" in report && report.reason ? { reason: safe(report.reason) } : !typed ? { reason: "Legacy probe lacks measured population evidence." } : {}) });
+        observations.push({ module, instance: safeKeepingNames(report.instance ?? "."), status: typed ? report.kind : "legacy", unitsExamined: typed && report.kind === "examined" ? report.unitsExamined : 0, scope: typed && report.kind === "examined" ? safeKeepingNames(report.scope) : "No measured population", ...("reason" in report && report.reason ? { reason: safeKeepingNames(report.reason) } : !typed ? { reason: "Legacy probe lacks measured population evidence." } : {}) });
       }
     },
     observeCommand(command: string, receipt: CommandExecutionReceipt | undefined, environment = process.env): void {
@@ -168,7 +191,7 @@ export function beginFreshAuditContext(options: {
       return {
         engagementId, kind: "client-audit", target: { id: target, revision: `content:${before.contentSha256}` }, producerVersions,
         schemaVersion: "finding-dispositions/1", assessedScope: observations.map(scopeKey).sort(), scopeComplete, producerAssignments,
-        limitations: [...new Set(limitations.map(safe))],
+        limitations: [...new Set(limitations.map(safeKeepingNames))],
         provenance: {
           schema: 1, kind: "fresh-execution", target: { contentSha256: before.contentSha256, ...(revision ? { gitRevision: revision } : {}), complete: before.complete && after.complete, stable: targetStable },
           engine: { contentSha256: engineBefore.contentSha256, complete: engineBefore.complete && engineAfter.complete, stable: engineStable },

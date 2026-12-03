@@ -305,6 +305,19 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
     expect((await executeSemgrepFamily(families[0]!, { ...options, pathRoot: rootB, mode: "verify" }, () => executed(families[0]!, output("auth", join(rootB, "src/route.ts"))))).cache).toBe("recomputed");
   });
 
+  // A checkout folder named with a replacement pattern is the root a hit is written back to, as itself.
+  it.each(["b$$x", "b$&x", "b$'x", "b$`x"])("materializes a current root named %s as written", async (folder) => {
+    const { root, families, options } = fixture();
+    const rootA = join(root, "checkout-a");
+    const rootB = join(root, folder);
+    mkdirSync(rootA);
+    mkdirSync(rootB);
+    await executeSemgrepFamily(families[0]!, { ...options, pathRoot: rootA }, () => executed(families[0]!, output("auth", join(rootA, "src/route.ts"))));
+    const warm = await executeSemgrepFamily(families[0]!, { ...options, pathRoot: rootB }, () => executed(families[0]!, output("must-not-run")));
+    expect(warm.cache).toBe("hit");
+    expect(warm.output.results?.[0]?.path).toBe(join(rootB, "src/route.ts"));
+  });
+
   it("target and runtime identities invalidate every affected family", async () => {
     const { families, options } = fixture();
     for (const family of families) await executeSemgrepFamily(family, options, () => executed(family, output(family.id)));

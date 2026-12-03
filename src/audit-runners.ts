@@ -496,7 +496,7 @@ function declaredHiddenOutsideClientText(rows: Finding[], targetDir: string): Fi
 const CITED_FILE_LIMIT = 16;
 // A dependency or vendored file is not the project's own source, so it vouches for no name (411-S1-2).
 const DEPENDENCY_DIRECTORY = /(?:^|\/)(?:node_modules|vendor|third_party|bower_components|site-packages|\.venv|venv|\.pnpm-store|\.git)(?:\/|$)/;
-function hideHeldKeepingNames(text: string, targetDir: string): string {
+export function redactHeldKeepingNames(text: string, targetDir: string): string {
   const held = heldCredentials();
   if (held.length === 0) return redactSecrets(text, held);
   const cited = new Set<string>();
@@ -509,11 +509,11 @@ function hideHeldKeepingNames(text: string, targetDir: string): string {
   const vouches = ownNameVouching(held, targetDir).holds(files);
   return redactSecretsKeepingNames(text, held, (name) => !DEPENDENCY_DIRECTORY.test(name) && vouches(name));
 }
-const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(hideHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
+const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
-const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(hideHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir);
+const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(redactHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was

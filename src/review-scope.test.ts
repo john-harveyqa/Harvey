@@ -595,25 +595,39 @@ describe("a method of a guard's exported class (GitLab #1932)", () => {
 describe("a local binding of a guard call (GitLab #1934)", () => {
   const ALIAS_REASON = /^changes a use of `\w+`, a local binding of a call to `\w+` \(`src\/secret-(?:redact|argv)\.ts`\)$/;
 
-  it("puts the removal of audit-context.ts's safe(report.reason) in the security pass, and only the new rule does", () => {
+  it("puts the removal of audit-context.ts's safeKeepingNames(report.reason) in the security pass, and only the new rule does", () => {
     const path = "src/audit-context.ts";
-    const diff = lineDiff(path, "reason: safe(report.reason)", (l) => l.replace("safe(report.reason)", "report.reason"));
+    const diff = lineDiff(path, "reason: safeKeepingNames(report.reason)", (l) => l.replace("safeKeepingNames(report.reason)", "report.reason"));
     expect(read(path)).toMatch(/const safe = \(value: string\): string => redactSecrets\(/);
     expect(tierWith(noGuards, diff, checkoutSource)).toMatchObject({ tier: "medium" });
     expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, checkoutSource)).toEqual([]);
-    expect(tierWith(INPUTS, diff, checkoutSource)).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a use of `safe`, a local binding of a call to `redactSecrets`") }] });
+    expect(tierWith(INPUTS, diff, checkoutSource)).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a use of `safeKeepingNames`, a local binding of a call to `redactSecrets`") }] });
     expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, checkoutSource, INPUTS)).toEqual([{ path, reason: expect.stringMatching(ALIAS_REASON) }]);
+  });
+
+  // GitLab #2466 (425-S1-1): the capture's main redaction of a probe reason is the runner's keep-names redactor, a
+  // non-guard export of src/audit-runners.ts. Its name has to match the redaction-line rule, or replacing the call with
+  // the bare value rates Medium and no security review runs.
+  it.each([
+    ["the call on a text with no marker", "return redactHeldKeepingNames(value, target);", "return value;"],
+    ["the call on the text with the marker put back", "const hidden = redactHeldKeepingNames(expanded, target);", "const hidden = expanded;"],
+  ])("puts the removal of audit-context.ts's keep-names redaction, %s, in the security pass", (_label, find, replacement) => {
+    const path = "src/audit-context.ts";
+    const diff = lineDiff(path, find, (l) => l.replace(find, replacement));
+    expect(tierWith(INPUTS, diff, checkoutSource)).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a redaction call or rule") }] });
+    expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, checkoutSource, INPUTS)).toEqual([{ path, reason: "changes a redaction call or rule" }]);
   });
 
   // src/audit-runners.ts names itself a spawn-policy path, so the real file is High by that route whatever this
   // rule says; the same wrapper, copied from it into a file outside every list, is what the rule has to find. The real
-  // trimOut reaches redactSecrets through hideHeldKeepingNames (GitLab #2433), so that one hop is a stand-in here.
+  // trimOut reaches redactSecrets through redactHeldKeepingNames (GitLab #2433), so that one hop is a stand-in here, named
+  // so that the redactor-declaration rule does not find the file by itself (the real name matches it, GitLab #2466).
   it("puts the removal of a trimOut(...) wrapper, copied from audit-runners.ts:353 into a file outside every list, in the security pass", () => {
     const definition = read("src/audit-runners.ts").split("\n").find((l) => l.startsWith("const trimOut = "))!;
-    expect(definition).toContain("hideHeldKeepingNames(");
+    expect(definition).toContain("redactHeldKeepingNames(");
     expect(POLICY.has("src/audit-runners.ts")).toBe(true);
     const path = "src/zz-runners.ts";
-    const source = `import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";\nimport { redactSecrets } from "./secret-redact.js";\nconst hideHeldKeepingNames = (text: string, _dir: string) => redactSecrets(text, []);\n${definition}\nexport const excerpt = (output: string) => trimOut(output, 400);\n`;
+    const source = `import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";\nimport { redactSecrets } from "./secret-redact.js";\nconst heldHop = (text: string, _dir: string) => redactSecrets(text, []);\n${definition.replaceAll("redactHeldKeepingNames", "heldHop")}\nexport const excerpt = (output: string) => trimOut(output, 400);\n`;
     const diff = diffOf(path, "-export const excerpt = (output: string) => trimOut(output, 400);", "+export const excerpt = (output: string) => output;");
     expect(POLICY.has(path) || INPUTS.rendererModules.has(path)).toBe(false);
     expect(tierWith(noGuards, diff, () => source).tier).toBe("medium");
