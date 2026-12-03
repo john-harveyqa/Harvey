@@ -1162,9 +1162,10 @@ export function readCodeClone(fragment: string, format: string | undefined, mete
 //     `var password`, with one more line before the value in the second copy, ended the clone on the value, which
 //     printed. (Tried first and dropped: hiding such a literal when any file read holds its value under a credential
 //     name. On six corpus repositories it changed 60 of 4,400 previews, on values such as `1` and 'dialog'.)
-//   - GitLab #2481: where the walk over jscpd's tokens is not verified, the rest of the OTHER copy, from where this
-//     module's walk stopped in it, is hidden too. MEASURED 2026-12-01 by !418's acceptance review (X1n with a client
-//     ignorePattern): hidden in the quoted copy only, the value printed in the clone of a third file with the other copy.
+//   - GitLab #2481: where the walk over jscpd's tokens matched fewer than `minTokens` tokens, or had none to walk, the
+//     rest of the OTHER copy, from where this module's walk stopped in it, is hidden too. MEASURED 2026-12-01 by !418's
+//     acceptance review (X1n with a client ignorePattern): hidden in the quoted copy only, the value printed in the clone
+//     of a third file with the other copy.
 //   - GitLab #2477: a verified walk that parts from the other copy before the quoted copy's last token means jscpd matched
 //     the rest against another copy (the second copy's END above). MEASURED 2026-12-02 through real jscpd: `A.java`
 //     X Y Z against `Z.java` X Y Q printed Z's value, which a third file held under `getSigningKey()`. That copy is looked
