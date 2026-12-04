@@ -981,6 +981,41 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(text).not.toContain("Zq9plainCookieBody");
   }, CASE_TIMEOUT_MS);
 
+  // GitLab #2449 (438-R6-1): run-audit takes --checkout-root, as quality-scan and mutation-scan do, and passes it to every
+  // module child that takes one: M8's mutation-scan (its --install copy of a member's workspace root) and M4/M5's
+  // quality-scan. A stand-in `pnpm` first on PATH records each module child's arguments and fails it. The flag and its
+  // value come before the target, so the member, not the root, is the target. Without the flag no child gets one, and a
+  // folder that does not hold the target is refused before any module runs.
+  it("passes --checkout-root to mutation-scan and quality-scan, and refuses one that does not hold the target (438-R6-1)", async () => {
+    const root = join(base, "checkout-root");
+    const member = join(root, "apps", "web");
+    mkdirSync(member, { recursive: true });
+    writeFileSync(join(member, "index.ts"), "export const answer = 42;\n");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }));
+    const bin = join(base, "checkout-root-bin");
+    mkdirSync(bin);
+    const calls = join(base, "checkout-root-calls.txt");
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexit 1\n`);
+    chmodSync(join(bin, "pnpm"), 0o755);
+    const childArgs = (module: string): string[] => readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith(`${module} `));
+    const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rooted = await runCapturing(["--checkout-root", root, member, "--allow-target-install", "--out", join(base, "checkout-root-coverage.json")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
+    expect(rooted.code, rooted.out).not.toBe(2);
+    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(member)} --install --checkout-root ${literal(root)}( |$)`))]);
+    expect(childArgs("quality-scan").length).toBeGreaterThan(0);
+    for (const line of childArgs("quality-scan")) expect(line).toMatch(new RegExp(`^quality-scan ${literal(member)} (.* )?--checkout-root ${literal(root)}( |$)`));
+    rmSync(calls);
+    const alone = await runCapturing([member, "--allow-target-install", "--out", join(base, "checkout-root-alone.json")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
+    expect(alone.code, alone.out).not.toBe(2);
+    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(member)} --install( --out |$)`))]);
+    expect(readFileSync(calls, "utf8")).not.toContain("--checkout-root");
+    rmSync(calls);
+    const elsewhere = await runCapturing([member, "--checkout-root", join(base, "checkout-root-bin")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
+    expect(elsewhere.code, elsewhere.out).toBe(2);
+    expect(elsewhere.out).toContain("--checkout-root must be a folder that holds the target");
+    expect(existsSync(calls)).toBe(false);
+  }, CASE_TIMEOUT_MS);
+
   // GitLab #1910 criterion 3: a graded run and a grant to start a new one contradict each other.
   it("refuses --journey-run together with --journey-authorization with exit 2 and runs no module (#1910)", async () => {
     const dir = tinyTarget("journey-flags");

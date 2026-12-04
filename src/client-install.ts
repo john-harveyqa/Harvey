@@ -168,16 +168,45 @@ function installRoot(dir: string, bound: InstallBound): string {
 }
 
 /**
+ * 438-S6-1: how far an install's copy reached. `byCheckoutRoot`: the folder named with `--checkout-root` was the limit,
+ * and it holds the copied root. `aboveTarget`: the copied root by its `..` segments from the target when it lies above
+ * the target (GitLab #2535), undefined when the copy is of the target or of a folder inside it. `topOfCheckout`: the
+ * copied root is the folder named with `--checkout-root` itself.
+ */
+export interface InstallCopyReach {
+  readonly byCheckoutRoot: boolean;
+  readonly aboveTarget: string | undefined;
+  readonly topOfCheckout: boolean;
+}
+
+/**
+ * 438-S6-1: the line a run record and stderr carry when `--checkout-root` let the copy take a root above the target, so a
+ * reader of the record knows the install saw folders beyond the target and why; undefined otherwise.
+ */
+export function checkoutRootCopyNote(reach: InstallCopyReach): string | undefined {
+  if (!reach.byCheckoutRoot || reach.aboveTarget === undefined) return undefined;
+  return `the install copy's limit was the folder named with --checkout-root; copied: the workspace root ${reach.aboveTarget} from the target${reach.topOfCheckout ? ", which is the folder named with --checkout-root" : ""}`;
+}
+
+/**
  * Copies the install root of `dir` (installRoot, never above what `bound` names when that holds `dir`) into
  * `destination`, an empty folder Harvey made: every file but node_modules folders and .git, and inside `dir` only what
- * `appInclude` keeps (given a path relative to `dir`). Returns the root and the copy's folder for `dir`. Throws
+ * `appInclude` keeps (given a path relative to `dir`). Returns the root, the copy's folder for `dir`, and how far the
+ * copy reached (InstallCopyReach). Throws
  * InstallCopyError naming the cause when the root holds a link that leads out of it, a file Harvey may not read, or a
  * lockfile the copy did not get (an install there would resolve an unlocked tree). A root outside what the operator named
  * (M8's root-scoped run, GitLab #2532) has its paths left out of that cause, since they spell folders above the target.
  */
-export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string } {
+export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string; reach: InstallCopyReach } {
   const root = installRoot(dir, bound);
-  const quotable = operatorNames(bound).named(root);
+  const names = operatorNames(bound);
+  const quotable = names.named(root);
+  const target = realOrSelf(bound.target);
+  const reach: InstallCopyReach = {
+    byCheckoutRoot: names.byCheckoutRoot && holds(names.outer, root),
+    aboveTarget: root !== target && holds(root, target) ? posix(relative(target, root)) : undefined,
+    topOfCheckout: names.byCheckoutRoot && root === names.outer,
+  };
   const app = relative(root, realOrSelf(dir)).split(sep).join("/");
   const unreadable: string[] = [];
   const include = (path: string): boolean => {
@@ -201,7 +230,7 @@ export function copyInstallRoot(dir: string, destination: string, bound: Install
   if (lost.length > 0) {
     throw new InstallCopyError(`the checkout's lockfile (${lost.join(", ")}) did not reach the copy the sandboxed install needs, so the install would have resolved an unlocked tree and was not run`);
   }
-  return { root, appDir: app === "" ? destination : join(destination, ...app.split("/")) };
+  return { root, appDir: app === "" ? destination : join(destination, ...app.split("/")), reach };
 }
 
 /**
@@ -211,7 +240,7 @@ export function copyInstallRoot(dir: string, destination: string, bound: Install
  * error is thrown. GitLab #2450 (the stand-ups' build and start under the sandbox) runs in this copy. The folder's name
  * carries this process's id (its owner record), and copies an earlier run left are swept first (sweepDeadOwnerCopies).
  */
-export function stageInstallCopy(dir: string, prefix: string, bound: InstallBound): { copy: string; appDir: string } {
+export function stageInstallCopy(dir: string, prefix: string, bound: InstallBound): { copy: string; appDir: string; reach: InstallCopyReach } {
   sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
   const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {

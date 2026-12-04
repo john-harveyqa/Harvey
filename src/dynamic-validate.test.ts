@@ -310,6 +310,15 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(row?.evidence).toContain(`app manifest: ${note}`);
   });
 
+  // 438-S6-1: the app step's note that --checkout-root let the install copy take a root above the target reaches the
+  // run's notes, whether the app then booted or not.
+  it.each([true, false])("carries the app step's install-copy note into the run's notes (app ok: %s, 438-S6-1)", (ok) => {
+    const note = "the install copy's limit was the folder named with --checkout-root; copied: the workspace root ../.. from the target, which is the folder named with --checkout-root";
+    const r = run({ runner: runner({ runApp: () => ({ ok, output: ok ? "app booted" : "npm run build failed", installNote: note }) }) });
+    expect(r.notes).toContain(note);
+    expect(run().notes.some((line) => line.includes("--checkout-root"))).toBe(false);
+  });
+
   it("keeps the unreadable-manifest note as a limitation when the app still booted (GitLab #1784)", () => {
     const note = "the app's package.json (/repo/package.json) holds an array, not a JSON object";
     const r = run({ runner: runner({ runApp: () => ({ ok: true, output: "app booted", prunedDeps: [], manifestNote: note }) }) });

@@ -75,9 +75,13 @@ function fixtureRepo(testFiles: Record<string, string>): string {
 // one already found over it. This also folds in the three near-identical `runCliOn` copies that used
 // to live in the describe blocks below (#623/#932/#655) — same body, different local name.
 function runCli(target: string, extraArgs: string[], extraEnv: Record<string, string> = {}): Promise<{ status: number; out: string }> {
-  const outPath = join(target, "m8-out.json");
+  return runCliArgv([target, ...extraArgs], join(target, "m8-out.json"), extraEnv);
+}
+
+/** runCli with the arguments in the order given (438-R6-2: a flag and its value before the target). */
+function runCliArgv(argv: string[], outPath: string, extraEnv: Record<string, string> = {}): Promise<{ status: number; out: string }> {
   return new Promise((resolve) => {
-    const child = spawn("node_modules/.bin/tsx", [CLI, target, ...extraArgs, "--out", outPath], {
+    const child = spawn("node_modules/.bin/tsx", [CLI, ...argv, "--out", outPath], {
       cwd: REPO_ROOT,
       stdio: "ignore",
       // A PATH with node but no stryker anywhere — the exact CI condition of issue #470.
@@ -2531,7 +2535,7 @@ process.exit(0);
   // sandbox, as main installed it in place against that lockfile (round 5 refused it, and its advice to name the root sent
   // M8 to the workspace runner, which installs nothing). Without the flag nothing above the named member is copied, and
   // the reason names the flag.
-  it("installs Stryker into a copy of the monorepo root for a member named with --checkout-root, and refuses it without (GitLab #2449, 438-R5-1)", async () => {
+  it("installs Stryker into a copy of the monorepo root for a member named with --checkout-root in either order, records that copy, and refuses it without (GitLab #2449, 438-R5-1, 438-R6-2, 438-S6-1)", async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-member-")));
     dirs.push(base);
     mkdirSync(join(base, "other-engagement"));
@@ -2551,13 +2555,19 @@ process.exit(0);
     const lockfile = readFileSync(join(root, "package-lock.json"), "utf8");
     const named = await runCli(app, ["--install"]);
     expect(named.status).toBe(0);
+    expect(JSON.parse(named.out)).not.toHaveProperty("installCopy");
     expect((JSON.parse(named.out) as { moduleRecord: { status: string; note: string } }).moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("the workspace root that lists the target is ../.. from the folder named as the audit target, above that folder, so nothing was copied and the install was not run; if that workspace root is the client's checkout, rerun with --checkout-root naming it (../.. from the target)") });
-    const rooted = await runCli(app, ["--install", "--checkout-root", root]);
-    expect(rooted.status).toBe(0);
-    expect(JSON.parse(rooted.out)).toMatchObject({ rawReport: { config: { installProbe: INSTALL_DENIED } } });
-    expect(existsSync(join(root, "node_modules"))).toBe(false);
-    expect(readNamesSafe(join(app, "node_modules"))).toEqual([]);
-    expect(readFileSync(join(root, "package-lock.json"), "utf8")).toBe(lockfile);
+    // 438-S6-1: the artifact records that --checkout-root let the copy take the root, named by `..` segments from the target.
+    const reach = "the install copy's limit was the folder named with --checkout-root; copied: the workspace root ../.. from the target, which is the folder named with --checkout-root";
+    // 438-R6-2: the flag and its value before the target name the member, whichever order they come in.
+    for (const argv of [[app, "--install", "--checkout-root", root], ["--checkout-root", root, app, "--install"]]) {
+      const rooted = await runCliArgv(argv, join(app, "m8-out.json"));
+      expect(rooted.status).toBe(0);
+      expect(JSON.parse(rooted.out)).toMatchObject({ rawReport: { config: { installProbe: INSTALL_DENIED } }, installCopy: { note: reach } });
+      expect(existsSync(join(root, "node_modules"))).toBe(false);
+      expect(readNamesSafe(join(app, "node_modules"))).toEqual([]);
+      expect(readFileSync(join(root, "package-lock.json"), "utf8")).toBe(lockfile);
+    }
     const elsewhere = await runCli(app, ["--install", "--checkout-root", join(base, "other-engagement")]);
     expect(elsewhere.status).toBe(2);
   });

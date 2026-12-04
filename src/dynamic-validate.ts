@@ -422,7 +422,8 @@ export interface StandUpRunner {
   standUpDb: (targetDir: string, plan: ProvisioningPlan) => StandUpResult;
   // GitLab #1784 — `manifestNote`: the app's own package.json could not be read as a JSON object.
   // GitLab #1908 — `refused`: the app served, and Harvey refused it unprobed (see app-bind.ts).
-  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean };
+  // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote).
+  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[] };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
@@ -535,6 +536,7 @@ function probeOneProject(opts: {
     const app = runner.runApp(appDir);
     prunedDeps = app.prunedDeps ?? [];
     appRefused = app.refused === true;
+    if (app.installNote) notes.push(app.installNote);
     // GitLab #1784 — on a failed run the unreadable-manifest note joins the NOT ASSESSED reason that
     // M2-APP-ROUTE-COVERAGE carries into M2.pass.json. MEASURED 2026-11-08 (npm 11): every shape
     // readAppManifest refuses fails there, at `npm install` (EJSONPARSE) or `npm run build` (null:

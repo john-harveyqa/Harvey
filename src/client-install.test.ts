@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkoutRootProblem, copyInstallRoot, type InstallBound, InstallCopyError, installInRunCopy, stageInstallCopy, sweepDeadOwnerCopies } from "./client-install.js";
+import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, type InstallBound, InstallCopyError, installInRunCopy, stageInstallCopy, sweepDeadOwnerCopies } from "./client-install.js";
 import { type ClientSandbox, clientSandbox, sandboxedClientRun } from "./client-sandbox.js";
 import { observePackageManager } from "./corpus-package-manager.js";
 import { readNamesSafe } from "./fs-walk.js";
@@ -193,6 +193,12 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       expect(readFileSync(join(install.copy!, "package-lock.json"), "utf8")).toBe(readFileSync(join(root, "package-lock.json"), "utf8"));
       expect(realpathSync(join(install.copy!, "node_modules", "@zq2449", "ui"))).toBe(join(install.copy!, "packages", "ui"));
       expect(existsSync(join(root, "node_modules"))).toBe(false);
+      expect(install.installNote).toBeUndefined();
+      // 438-S6-1: the member named as the target, with --checkout-root naming the monorepo: the same copy, and the stand-up
+      // gets the line that says the copy took the root above the target.
+      const member = installAppDependencies(sh, join(root, "apps", "web"), undefined, [], { target: join(root, "apps", "web"), checkoutRoot: root });
+      dirs.push(member.copy!);
+      expect(member).toMatchObject({ ok: true, sandboxed: true, installNote: "the install copy's limit was the folder named with --checkout-root; copied: the workspace root ../.. from the target, which is the folder named with --checkout-root" });
     });
 
     // 438-R1-1, 438-R1-2: a copy Harvey could not make is the stand-up's reason, naming its cause, never "npm install failed"
@@ -404,12 +410,43 @@ describe("stageInstallCopy (GitLab #2449)", () => {
     const member = join(repo, "apps", "web");
     for (const bound of [alone(repo), { target: member, checkoutRoot: repo }]) {
       const destination = fresh("harvey-client-install-copy-");
-      expect(copyInstallRoot(member, destination, bound)).toEqual({ root: repo, appDir: join(destination, "apps", "web") });
+      expect(copyInstallRoot(member, destination, bound)).toMatchObject({ root: repo, appDir: join(destination, "apps", "web") });
       expect(readFileSync(join(destination, "package-lock.json"), "utf8")).toBe("{}\n");
     }
     const refused = fresh("harvey-client-install-copy-");
     expect(() => copyInstallRoot(member, refused, alone(member))).toThrow(new InstallCopyError("the workspace root that lists the target is ../.. from the folder named as the audit target, above that folder, so nothing was copied and the install was not run; if that workspace root is the client's checkout, rerun with --checkout-root naming it (../.. from the target) to install against its lockfile, or, if the target was unpacked inside another repository, move it out of that repository and run again"));
     expect(readNamesSafe(refused)).toEqual([]);
+  });
+
+  // 438-S6-1: when --checkout-root lets the copy take a root above the target, the copy says so (its reach) and the line a
+  // run record carries names the root by its `..` segments from the target, and whether it is the named folder itself.
+  // A copy that stayed at the target, or that was the target named as the root, carries no line. Two checkouts share the
+  // run, one named at its .git and one named a folder above it, in both orders.
+  it("records when --checkout-root let the copy take a root above the target, and only then (438-S6-1)", () => {
+    const layout = (): { repo: string; member: string } => {
+      const repo = join(fresh("harvey-client-install-enclosing-"), "zq-client");
+      write(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+      write(join(repo, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
+      write(join(repo, "package-lock.json"), "{}\n");
+      write(join(repo, "apps", "web", "package.json"), "{}\n");
+      return { repo, member: join(repo, "apps", "web") };
+    };
+    const atGit = layout();
+    const above = layout();
+    const cases = [
+      { bound: { target: atGit.member, checkoutRoot: atGit.repo }, member: atGit.member, reach: { byCheckoutRoot: true, aboveTarget: "../..", topOfCheckout: true }, note: "the install copy's limit was the folder named with --checkout-root; copied: the workspace root ../.. from the target, which is the folder named with --checkout-root" },
+      { bound: { target: above.member, checkoutRoot: dirname(above.repo) }, member: above.member, reach: { byCheckoutRoot: true, aboveTarget: "../..", topOfCheckout: false }, note: "the install copy's limit was the folder named with --checkout-root; copied: the workspace root ../.. from the target" },
+      { bound: alone(atGit.repo), member: atGit.member, reach: { byCheckoutRoot: false, aboveTarget: undefined, topOfCheckout: false }, note: undefined },
+      { bound: { target: atGit.repo, checkoutRoot: atGit.repo }, member: atGit.member, reach: { byCheckoutRoot: true, aboveTarget: undefined, topOfCheckout: true }, note: undefined },
+    ];
+    for (const entry of [...cases, ...[...cases].reverse()]) {
+      const { reach } = copyInstallRoot(entry.member, fresh("harvey-client-install-copy-"), entry.bound);
+      expect(reach).toEqual(entry.reach);
+      expect(checkoutRootCopyNote(reach)).toBe(entry.note);
+    }
+    const staged = stageInstallCopy(above.member, "harvey-client-install-copy-", { target: above.member, checkoutRoot: dirname(above.repo) });
+    dirs.push(staged.copy);
+    expect(checkoutRootCopyNote(staged.reach)).toBe(cases[1]!.note);
   });
 
   // 438-R5-1: --checkout-root is the outer limit, not a way around it. A workspace root above the named checkout root is
@@ -681,7 +718,7 @@ process.stdout.write(JSON.stringify({ a, b }));
     write(join(root, "apps", "web", "src", "a.ts"), "export const a = 1;\n");
     write(join(root, "apps", "web", "reports", "old.json"), "{}\n");
     const destination = fresh("harvey-client-install-copy-");
-    expect(copyInstallRoot(join(root, "apps", "web"), destination, alone(root), (path) => !path.startsWith("reports"))).toEqual({ root, appDir: join(destination, "apps", "web") });
+    expect(copyInstallRoot(join(root, "apps", "web"), destination, alone(root), (path) => !path.startsWith("reports"))).toEqual({ root, appDir: join(destination, "apps", "web"), reach: { byCheckoutRoot: false, aboveTarget: undefined, topOfCheckout: false } });
     expect(spawnSync("find", [".", "-type", "f"], { cwd: destination, encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort()).toEqual(["./apps/web/package.json", "./apps/web/src/a.ts", "./package.json", "./pnpm-lock.yaml", "./tsconfig.base.json"]);
   });
 

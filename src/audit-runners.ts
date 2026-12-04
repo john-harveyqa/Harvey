@@ -1390,12 +1390,14 @@ const scopesAnalysed = (stderr: string | undefined): number | undefined => {
 const HARVEY_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const knipVouch = (target: string): string[] => isHarveyCalibrationTarget(target, HARVEY_ROOT) ? ["--trusted-checkout"] : [];
 // !373 373-R2-1: when one app of a monorepo is audited, knip's sandbox reads inside the checkout the operator gave.
-const knipCheckoutRoot = (ctx: RunContext): string[] => ctx.checkoutRoot && ctx.checkoutRoot !== ctx.targetDir ? ["--checkout-root", ctx.checkoutRoot] : [];
+// 438-R6-1: the same flag bounds M8's --install copy, so mutation-scan gets it too; the folder is the one the operator
+// named to run-audit with --checkout-root, else (perApp) the target the apps were enumerated from.
+const checkoutRootArgs = (ctx: RunContext): string[] => ctx.checkoutRoot && ctx.checkoutRoot !== ctx.targetDir ? ["--checkout-root", ctx.checkoutRoot] : [];
 
 const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...knipCheckoutRoot(ctx), ...(outPath ? ["--out", outPath] : [])]);
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])]);
   if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command };
@@ -1494,7 +1496,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const depsInstalled = hasNodeModules(ctx);
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...knipCheckoutRoot(ctx), ...(outPath ? ["--out", outPath] : [])]);
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])]);
   if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).
@@ -1916,8 +1918,8 @@ const m8: ModuleRunner = {
     // #523: --install (provisioning missing Stryker packages into the target, executing its npm
     // lifecycle scripts) is gated on explicit operator consent — without it a cold target degrades
     // to the loud "re-run with --install" partial rather than the orchestrator silently installing.
-    const installArg = ctx.allowTargetInstall ? ["--install"] : [];
-    const command = `pnpm mutation-scan ${ctx.targetDir}${ctx.allowTargetInstall ? " --install" : ""}`;
+    const m8Args = [...(ctx.allowTargetInstall ? ["--install"] : []), ...checkoutRootArgs(ctx)];
+    const command = `pnpm mutation-scan ${[ctx.targetDir, ...m8Args].join(" ")}`;
     // #682: when the mutation sub-step is blocked (a non-zero exit or unrecognized output — e.g. the
     // #623 harness failure), the source-only test-intent sub-step above may already have run and
     // produced findings. Degrading to requires-live-run would DISCARD them — the silent omission the
@@ -1935,7 +1937,7 @@ const m8: ModuleRunner = {
             findings: staticFindings,
           }
         : { kind: "not-assessed", reason: `mutation tier blocked and the test-intent tier could not scan either — ${why}${staticGap ? ` (${staticGap})` : ""}`, provenance: "MEASURED", falsifier: `${staticCmd} && ${command}` };
-    const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...installArg, ...(outPath ? ["--out", outPath] : [])]);
+    const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...m8Args, ...(outPath ? ["--out", outPath] : [])]);
     if (!ok) return done(mutationBlocked(`${command} ${childFailure(ctx, output, receipt)}`));
     // GitLab #2367: mutation-scan redacts the client's test output by the values its own process holds, which since
     // GitLab #2411 include the credentials declared to run-audit (declareCredentialNamesToChildren), found on the text the
