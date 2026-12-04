@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { copyInstallRoot, InstallCopyError, installInRunCopy, stageInstallCopy } from "./client-install.js";
 import { type ClientSandbox, clientSandbox, sandboxedClientRun } from "./client-sandbox.js";
@@ -176,6 +177,7 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
     it("installs a workspace member in a copy of its workspace root, against the root's lockfile and sibling packages", () => {
       const { base } = checkout();
       const root = join(base, "monorepo");
+      write(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
       write(join(root, "package.json"), JSON.stringify({ name: "zq-2449-monorepo", private: true, workspaces: ["apps/*", "packages/*"] }));
       write(join(root, "packages", "ui", "package.json"), JSON.stringify({ name: "@zq2449/ui", version: "1.0.0" }));
       write(join(root, "apps", "web", "package.json"), JSON.stringify({ name: "@zq2449/web", version: "1.0.0", dependencies: { "@zq2449/ui": "*" } }));
@@ -354,6 +356,90 @@ s.listen(443, "0.0.0.0", () => process.stdout.write("LISTENING\\n"));`], { stdio
 
 // Runs on every host: the copy itself, before any sandbox.
 describe("stageInstallCopy (GitLab #2449)", () => {
+  const files = (dir: string): string[] => spawnSync("find", [".", "-type", "f"], { cwd: dir, encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort();
+
+  // 438-R2-1: the copy never reaches above the target's checkout. A client repository with no lockfile, inside a folder
+  // that has one beside another engagement, is copied alone.
+  it("copies a target with its own .git and no lockfile alone, never the folder above it or its sibling", () => {
+    const outer = fresh("harvey-client-install-outer-");
+    write(join(outer, "package-lock.json"), "{}\n");
+    write(join(outer, "other-engagement", "marker.env"), "MADE_UP_OTHER_ENGAGEMENT=2449\n");
+    const target = join(outer, "client-target");
+    write(join(target, ".git", "config"), "[core]\n");
+    write(join(target, "package.json"), "{}\n");
+    const { copy, appDir } = stageInstallCopy(target, "harvey-client-install-copy-");
+    dirs.push(copy);
+    expect(appDir).toBe(copy);
+    expect(files(copy)).toEqual(["./package.json"]);
+  });
+
+  // 438-R2-1: a workspace root that does not name the target does not govern it, though it holds a lockfile.
+  it("copies a non-member under a workspace root in the same repository alone", () => {
+    const repo = fresh("harvey-client-install-repo-");
+    write(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    write(join(repo, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
+    write(join(repo, "package-lock.json"), "{}\n");
+    write(join(repo, "apps", "web", "package.json"), "{}\n");
+    write(join(repo, "tools", "cli", "package.json"), "{}\n");
+    const { copy, appDir } = stageInstallCopy(join(repo, "tools", "cli"), "harvey-client-install-copy-");
+    dirs.push(copy);
+    expect(appDir).toBe(copy);
+    expect(files(copy)).toEqual(["./package.json"]);
+  });
+
+  // 438-R2-1: never above the folder the operator named, even inside the checkout.
+  it("copies a member alone when the operator named the member itself", () => {
+    const repo = fresh("harvey-client-install-repo-");
+    write(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    write(join(repo, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n");
+    write(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    write(join(repo, "apps", "web", "package.json"), "{}\n");
+    const member = join(repo, "apps", "web");
+    const governed = copyInstallRoot(member, fresh("harvey-client-install-copy-"));
+    expect(governed.root).toBe(repo);
+    const named = copyInstallRoot(member, fresh("harvey-client-install-copy-"), () => true, member);
+    expect(named.root).toBe(member);
+  });
+
+  // 438-R2-1: this repository's own calibration targets have no lockfile, and the Harvey checkout above them does not name
+  // them in its workspace, so each is copied alone (they used to resolve to the whole Harvey checkout).
+  it.each(["active-exploit-app", "prisma-xtenant-app"])("copies targets/%s of this repository alone", (name) => {
+    const target = realpathSync(fileURLToPath(new URL(`../targets/${name}`, import.meta.url)));
+    expect(copyInstallRoot(target, fresh("harvey-client-install-copy-")).root).toBe(target);
+  });
+
+  // 438-R2-2: a run ended by a signal still removes its copy, and still ends by that signal.
+  // 438-R2-2: a run ended by a signal still removes its copy, and ends as it would have. Under plain Node a SIGTERM kills
+  // the process with no `exit` event, so only the signal handler removes the copy. Under the tsx command line, which
+  // every Harvey CLI runs under (tools/harvey-tsx), tsx's own hidden SIGINT/SIGTERM handler ends the process with
+  // `process.exit(128 + signal)` once no other listener is left, which runs the `exit` handler (MEASURED: status 143).
+  it.each([
+    ["plain Node", (script: string) => [process.execPath, ["--import", "tsx", script]] as const, { code: null, signal: "SIGTERM" }],
+    ["the tsx command line", (script: string) => [fileURLToPath(new URL("../node_modules/.bin/tsx", import.meta.url)), [script]] as const, { code: 143, signal: null }],
+  ])("removes a staged copy when the process is ended by SIGTERM under %s, and it ends as it would have", async (_runner, command, expected) => {
+    const scratch = fresh("harvey-client-install-signal-");
+    const source = join(scratch, "source");
+    write(join(source, "package.json"), "{}\n");
+    write(join(source, ".env"), "MADE_UP_CLIENT_SECRET=2449\n");
+    const script = join(scratch, "stage.mts");
+    write(script, `import { stageInstallCopy } from ${JSON.stringify(fileURLToPath(new URL("./client-install.ts", import.meta.url)))};
+const { copy } = stageInstallCopy(${JSON.stringify(source)}, "harvey-client-install-signal-copy-");
+process.stdout.write(copy + "\\n");
+setInterval(() => {}, 1000);
+`);
+    const [file, args] = command(script);
+    // The default temporary folder: tsx puts its own socket there, and a long path refuses it. The repository is the
+    // working folder, so `--import tsx` resolves.
+    const child = spawn(file, [...args], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: ["ignore", "pipe", "inherit"] });
+    const copy = await new Promise<string>((done) => { let out = ""; child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); if (out.includes("\n")) done(out.trim()); }); });
+    dirs.push(copy);
+    expect(existsSync(join(copy, ".env"))).toBe(true);
+    const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => child.on("close", (code, signal) => done({ code, signal })));
+    child.kill("SIGTERM");
+    expect(await ended).toEqual(expected);
+    expect(existsSync(copy)).toBe(false);
+  });
+
   it("copies every file but node_modules and .git into a folder at its own real path", () => {
     const dir = fresh("harvey-client-install-source-");
     write(join(dir, "package.json"), "{}\n");
@@ -372,6 +458,7 @@ describe("stageInstallCopy (GitLab #2449)", () => {
   it("copies a member's workspace root, with the member's own files filtered as asked, and hands back the member's folder", () => {
     const root = fresh("harvey-client-install-root-");
     write(join(root, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
+    write(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
     write(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
     write(join(root, "tsconfig.base.json"), "{}\n");
     write(join(root, "apps", "web", "package.json"), "{}\n");

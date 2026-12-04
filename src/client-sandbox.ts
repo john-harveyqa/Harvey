@@ -510,8 +510,13 @@ function hostOf(value: string): string | undefined {
 /**
  * Why the copy at `root` may not run with the engagement's credential, or undefined: its first package-manager configuration
  * file (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml`, outside node_modules and .git) that sets a transport
- * setting, or a registry on a host the engagement's file does not name. Read as text, each `key=value`, `key: value` or
- * `key value` line at any depth, so a setting in a shape the reading does not know is refused rather than passed.
+ * setting, or a registry on a host the engagement's file does not name. Read as text: each `key=value`, `key: value` or
+ * `key value` line at any depth. A line in a shape this reading does not parse is skipped, not refused: the security
+ * review of !438 (round 2) measured two that pass this scan: an .npmrc key written JSON-escaped and quoted
+ * (`"https-proxy"=...`, which npm reads as https-proxy) and a flow-mapping pnpm-workspace.yaml (`{packages: ["."],
+ * httpsProxy: ..., strictSsl: false}`). For those, the control is CREDENTIAL_TRANSPORT_ENV below, which overrides the
+ * proxy and certificate settings above project configuration: with it npm and pnpm went straight to the registry, with
+ * no connection to the proxy, while the same files without it let the proxy capture the token.
  */
 function transportSettingRefusal(root: string, hosts: ReadonlySet<string>): string | undefined {
   const pending = [root];
