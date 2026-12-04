@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
@@ -20,7 +20,8 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
 import { M3_EXPORT_NOT_PRODUCED_EXIT } from "./hotspot-scan.js";
-import { renderReport } from "../report-template/render.mjs";
+import { buildHtml, renderReport } from "../report-template/render.mjs";
+import { beginFreshAuditContext } from "./audit-context.js";
 import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "./lighthouse.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
@@ -236,6 +237,55 @@ describe("runAudit derives the ledger from execution (#229/#284)", () => {
     // coverage gate, so `failures` is what must stop the run.
     expect(() => assertAuditComplete(recorded)).not.toThrow();
     expect(failures).toHaveLength(1);
+  });
+
+  // GitLab #2500: a crash reason reached the coverage row path-rewritten but not redacted, and the audit context as it was,
+  // so the coverage table, the Module observations Reason column and the Scope limitation lines could read differently,
+  // and the first could print a credential the other two hid. Made-up values; two crashes in one run, in both orders.
+  it.each([false, true])("gives a crash reason one redacted text in the coverage table, the Reason column and the Scope limitation line (reversed: %s)", async (reversed) => {
+    const root = mkdtempSync(join(tmpdir(), "crash-reason-"));
+    try {
+      const dir = join(root, "target");
+      const engineRoot = join(root, "engine");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      mkdirSync(engineRoot);
+      writeFileSync(join(dir, "src", "db.ts"), "export const db = 1;\n");
+      const cookie = "base64-Zq9plainCookieBodyTenantA";
+      const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIyNTAwIn0.Zq9SignaturePart2500";
+      vi.stubEnv("HARVEY_APP_COOKIE_A", cookie);
+      const messages = [
+        `connect failed at ${dir}/src/db.ts:4 using postgresql://admin:Pr0dPassw0rdX@db.prod.example.com:5432/app with cookie ${cookie}`,
+        `request from ${realpathSync(dir)}/src/db.ts:9 refused: Authorization: Bearer ${jwt} password=Zq9PlainPass2500`,
+      ];
+      const [m4, m7] = reversed ? [...messages].reverse() : messages;
+      const crash = (message: string) => () => { throw new Error(message); };
+      const runners = allRan().map((runner) => runner.module === "M4" ? { ...runner, run: crash(m4!) } : runner.module === "M7" ? { ...runner, run: crash(m7!) } : runner);
+      const capture = beginFreshAuditContext({ target: dir, configuration: {}, engineRoot });
+      const run = await runAudit(runners, ctx({ targetDir: dir, retainModuleResult: (module, reports) => capture.observeModule(module, reports) }));
+      const context = capture.finish([]);
+      const document = assembleEngagementDocument(run.recorded, { connected: false, dynamic: false, llm: false }, run.findings, m5137Meta, undefined, undefined, undefined, context);
+      const html = buildHtml(document);
+      const outputs = [html, JSON.stringify(document), JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }))];
+      const esc = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      for (const module of ["M4", "M7"] as const) {
+        const reason = run.recorded.find((row) => row.module === module)?.reason ?? "";
+        expect(reason).toMatch(/^runner failed: .*<target>\/src\/db\.ts:\d/);
+        expect(context.provenance!.moduleObservations.find((row) => row.module === module)?.reason).toBe(reason);
+        expect(context.limitations).toContain(`${module} (.): ${reason}`);
+        expect(html).toContain(`<b>Reason:</b> ${esc(reason)}`);
+        expect(html).toContain(`<b>Scope limitation</b> ${module} (.): ${esc(reason)}`);
+        // The coverage table is the third place the text is printed.
+        expect(html.split(esc(reason)).length - 1).toBeGreaterThanOrEqual(3);
+      }
+      for (const output of outputs) {
+        for (const secret of ["Pr0dPassw0rdX", cookie, "Zq9SignaturePart2500", "Zq9PlainPass2500"]) expect(output).not.toContain(secret);
+        // `target.id` names the root and is a separate matter; nothing else does.
+        expect(output.replaceAll(context.target.id, "")).not.toContain(dir);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("keeps running the remaining modules after one crashes, so one bug can't truncate the audit", async () => {
@@ -2898,6 +2948,120 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
           expect(reason).toContain("src/lib/postgres.ts:12 ([REDACTED]Client)");
         }
       });
+    });
+
+    // GitLab #2501: a file cited by its absolute path (a stack frame's) vouched for nothing, so the identifier beside a kept
+    // project path was blanked. It vouches now exactly as its target-relative form does, and only inside the target.
+    describe("a file cited by its absolute path vouches as its target-relative form does (GitLab #2501)", () => {
+      const outsideTarget = (): string => {
+        const dir = mkdtempSync(join(tmpdir(), "own-names-outside-"));
+        made.push(dir);
+        mkdirSync(join(dir, "src/lib"), { recursive: true });
+        writeFileSync(join(dir, "src/lib/postgres.ts"), "export const postgresClient = 1, postgresPool = 2;\n");
+        return dir;
+      };
+      it.each([
+        ["as given", (dir: string) => dir],
+        ["as its real path", (dir: string) => realpathSync(dir)],
+      ])("keeps the name a file cited by its absolute path %s holds, through trimOut and recordedReason", async (_case, root) => {
+        const dir = target();
+        for (const reason of await both(dir, `at x (${root(dir)}/src/lib/postgres.ts:12:5) postgresClient`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain("<target>/src/lib/postgres.ts:12:5) postgresClient");
+        }
+      });
+      it.each([
+        ["outside the target", (_dir: string, outside: string) => `${outside}/src/lib/postgres.ts`],
+        ["that leaves the target through `..`", (dir: string, outside: string) => `${dir}/../${basename(outside)}/src/lib/postgres.ts`],
+        ["in node_modules", (dir: string) => `${dir}/node_modules/pg/lib/client.js`],
+        ["linked into node_modules", (dir: string) => `${dir}/deplink.js`],
+      ])("hides the name when the only absolute citation is a file %s", async (_case, cite) => {
+        const dir = withFiles({ "node_modules/pg/lib/client.js": "export const postgresClient = 1;\n" });
+        symlinkSync(join(dir, "node_modules/pg/lib/client.js"), join(dir, "deplink.js"));
+        for (const reason of await both(dir, `at x (${cite(dir, outsideTarget())}:12:5) postgresClient`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain(":12:5) [REDACTED]Client");
+        }
+      });
+      it("hides the name when the target's root part holds the held word", async () => {
+        const outer = mkdtempSync(join(tmpdir(), "own-names-parent-"));
+        made.push(outer);
+        const dir = join(outer, "postgres-home", "app");
+        mkdirSync(join(dir, "src/lib"), { recursive: true });
+        writeFileSync(join(dir, "src/lib/postgres.ts"), "export const postgresClient = 1;\n");
+        for (const reason of await both(dir, `at x (${dir}/src/lib/postgres.ts:12:5) postgresClient`, { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain(":12:5) [REDACTED]Client");
+          expect(reason).not.toContain("postgres-home");
+        }
+      });
+      // One text, two absolute citations: the file inside the target vouches for its name, the one outside for none.
+      it.each([false, true])("keeps only the name the file inside the target holds when a file outside is cited beside it (reversed: %s)", async (reversed) => {
+        const dir = target();
+        const parts = [`at a (${outsideTarget()}/src/lib/postgres.ts:1:1) postgresPool`, `at b (${dir}/src/lib/postgres.ts:3:1) postgresClient`];
+        for (const reason of await both(dir, (reversed ? [...parts].reverse() : parts).join("\n"), { SUPABASE_DB_URL: LOCAL_URL })) {
+          expect(reason).toContain(":1:1) [REDACTED]Pool");
+          expect(reason).toContain("<target>/src/lib/postgres.ts:3:1) postgresClient");
+        }
+      });
+    });
+
+    // The !432 round-2 note on GitLab #2502: on a case-insensitive filesystem one file cited in 16 letter cases was 16
+    // files to the limit, since Node's realpathSync keeps the case as written. Linux's filesystems are case-sensitive, where
+    // the other spellings name no file and the row has nothing to measure.
+    it("counts one file cited in 16 letter cases once, on a case-insensitive filesystem", async ({ skip }) => {
+      const dir = target();
+      writeFileSync(join(dir, "src/lib/own.ts"), "export const n = 1;\n");
+      if (!existsSync(join(dir, "src/lib/OWN.ts"))) return skip();
+      const spellings = Array.from({ length: 16 }, (_, i) => [..."libown"].map((letter, bit) => (i >> bit) & 1 ? letter.toUpperCase() : letter).join(""));
+      const cited = spellings.map((word) => `src/${word.slice(0, 3)}/${word.slice(3)}.ts:1`).join("\n");
+      for (const reason of await both(dir, `${cited}\nError in src/lib/postgres.ts:12 (postgresClient)`, { SUPABASE_DB_URL: LOCAL_URL })) {
+        expect(reason).toContain("src/lib/postgres.ts:12 (postgresClient)");
+      }
+    });
+
+    // GitLab #2501 and #2502 through one run: the reasons reach the coverage table, the audit context (Scope limitation
+    // lines, Module observations Reason column) and the rendered report, and each place prints the same text. `cut` cites
+    // its file before 400 characters the 200-character excerpt drops; `absolute` cites its file by absolute path.
+    it.each([false, true])("prints the same reason in the coverage table, the audit context and the report for a cut citation and an absolute one (reversed: %s)", async (reversed) => {
+      vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
+      const dir = target();
+      const engineRoot = mkdtempSync(join(tmpdir(), "own-names-engine-"));
+      made.push(engineRoot);
+      const bearer = "Zq9BearerTokenValue2502abcdef";
+      const cut = `Error in src/lib/postgres.ts:12 token=${bearer}\n${"x".repeat(400)}\nthen postgresClient failed`;
+      const absolute = `at x (${dir}/src/lib/postgres.ts:12:5) postgresClient Authorization: Bearer ${bearer}`;
+      const [m3, quality] = reversed ? [absolute, cut] : [cut, absolute];
+      const capture = beginFreshAuditContext({ target: dir, configuration: {}, engineRoot });
+      const run = await runAudit(AUDIT_RUNNERS, ctx({
+        targetDir: dir,
+        retainModuleResult: (module, reports) => capture.observeModule(module, reports),
+        exec: async (_command, argv) => {
+          const command = argv.join(" ");
+          if (command.includes("hotspot-scan.ts")) return { ok: false, output: m3 };
+          if (command.includes("quality-scan")) return { ok: true, output: quality, stderr: "" };
+          return cleanRun(argv);
+        },
+      }));
+      const context = capture.finish([]);
+      const document = assembleEngagementDocument(run.recorded, { connected: false, dynamic: false, llm: false }, run.findings, m5137Meta, undefined, undefined, undefined, context);
+      const html = buildHtml(document);
+      const esc = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      // The coverage row adds the probe's provenance and falsifier after the reason; the reason before it is the same text.
+      const reasonOf = (module: AuditModule): string => (run.recorded.find((row) => row.module === module)?.reason ?? "").replace(/ \[[A-Z]+; falsifier: [^\]]*\]$/, "");
+      for (const module of ["M3", "M4"] as const) {
+        const reason = reasonOf(module);
+        expect(reason).toMatch(/elided|postgres/);
+        expect(context.provenance!.moduleObservations.find((row) => row.module === module)?.reason).toBe(reason);
+        expect(context.limitations).toContain(`${module} (.): ${reason}`);
+        expect(html).toContain(`<b>Reason:</b> ${esc(reason)}`);
+        expect(html).toContain(`<b>Scope limitation</b> ${module} (.): ${esc(reason)}`);
+        expect(html.split(esc(reason)).length - 1).toBeGreaterThanOrEqual(3);
+      }
+      const [cutModule, absoluteModule] = reversed ? ["M4", "M3"] as const : ["M3", "M4"] as const;
+      expect(reasonOf(cutModule)).toContain("then [REDACTED]Client failed");
+      expect(reasonOf(absoluteModule)).toContain("<target>/src/lib/postgres.ts:12:5) postgresClient");
+      for (const output of [html, JSON.stringify(document), JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }))]) {
+        expect(output).not.toContain(bearer);
+        expect(output).not.toContain("54322");
+      }
     });
 
     it("hides, in both functions, a value that is not ordinary, a word after a credential label, and a word no file of the target holds", async () => {

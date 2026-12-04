@@ -240,6 +240,8 @@ describe("fresh audit execution context", () => {
 
     // The runner redacts a reason and then writes the target root as `<target>` (recordedReason, trimOut), so the reason a
     // probe hands the context names the file as `<target>/src/lib/postgres.ts`. The context must give the same text back.
+    // GitLab #2501: the file cited by its absolute path vouches for `postgresClient`, as its target-relative form does, so
+    // the runner keeps the name (it read `[REDACTED]Client` before) and the context, putting the root back, keeps it too.
     it.each([false, true])("gives back a reason the runner wrote under the `<target>` marker and never prints the root (reversed: %s)", (reversed) => {
       const options = project();
       const root = realpathSync(options.target);
@@ -250,7 +252,7 @@ describe("fresh audit execution context", () => {
         ["M8", asRunnerWrites(`postgres failed in ${root}/src/lib/postgres.ts:9`)],
       ];
       expect(reasons.map(([, reason]) => reason)).toEqual([
-        "Surviving mutant in <target>/src/lib/postgres.ts:12 ([REDACTED]Client)",
+        "Surviving mutant in <target>/src/lib/postgres.ts:12 (postgresClient)",
         "Surviving mutant in <target>/src/lib/[REDACTED]ql-x.ts:3",
         "[REDACTED] failed in <target>/src/lib/postgres.ts:9",
       ]);
@@ -262,7 +264,8 @@ describe("fresh audit execution context", () => {
         expect(context.limitations).toContain(`${module} (.): ${reason}`);
       }
       const html = render(context);
-      expect(html).toContain("<b>Reason:</b> Surviving mutant in &lt;target&gt;/src/lib/postgres.ts:12 ([REDACTED]Client)");
+      expect(html).toContain("<b>Reason:</b> Surviving mutant in &lt;target&gt;/src/lib/postgres.ts:12 (postgresClient)");
+      expect(html).toContain("<b>Scope limitation</b> M3 (.): Surviving mutant in &lt;target&gt;/src/lib/postgres.ts:12 (postgresClient)");
       // The section heading names `target.id`, the root itself: a separate matter, so only what follows it is checked.
       expect(html.replace(context.target.id, "")).not.toContain(root);
     });

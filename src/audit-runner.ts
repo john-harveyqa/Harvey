@@ -23,7 +23,8 @@ import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
-import { relativizeRunPaths } from "./terminal-text.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
+import { relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
 // only describe what it did, and cannot claim a status for a module it isn't registered under.
@@ -522,9 +523,14 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       // what stops the run: see the header, property 3.
       const message = err instanceof Error ? err.message : String(err);
       failures.push({ module, error: message });
-      recorded.push({ module, status: "requires-live-run", reason: clientText(`runner failed: ${message}`) });
+      // GitLab #2500: the coverage row and the retained observation (the Scope limitation lines and the Module observations
+      // Reason column) take one text, made once: every held value and pattern hidden on the whole message, then the run's
+      // paths written relativizeRunPaths's way. A crash message is the runner's own error and can quote a child's or a
+      // library's text; before, the coverage row was only path-rewritten and the observation took the message as it was.
+      const reason = clientText(redactSecrets(stripTerminalControls(`runner failed: ${message}`), heldCredentials()));
+      recorded.push({ module, status: "requires-live-run", reason });
       try {
-        ctx.retainModuleResult?.(module, [{ kind: "not-assessed", reason: `runner failed: ${message}`, provenance: "TRIED", falsifier: `repair the ${module} runner failure and retain a fresh audit` }]);
+        ctx.retainModuleResult?.(module, [{ kind: "not-assessed", reason, provenance: "TRIED", falsifier: `repair the ${module} runner failure and retain a fresh audit` }]);
       } catch (retentionError) {
         failures.push({ module, error: `failed to retain original execution evidence: ${retentionError instanceof Error ? retentionError.message : String(retentionError)}` });
       }
