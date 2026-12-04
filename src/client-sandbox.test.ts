@@ -4,7 +4,7 @@
 // The knip child's own cases are in src/scan/knip-sandbox.test.ts and src/cli/quality-scan.test.ts; the fix tier's
 // verification seam is in src/fix/verify.test.ts.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,6 +14,7 @@ import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, detectClientSa
 import { mintNextAuthSession } from "./pentest/next-auth-session.js";
 import { heldCredentials } from "./secret-redact.js";
 
+const ROOT = join(import.meta.dirname, "..");
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
 
@@ -538,6 +539,44 @@ exports.encode = async ({ secret }) => { let seen; try { seen = fs.readFileSync(
     } finally {
       logged.mockRestore();
     }
+  });
+
+  // GitLab #2523: M10's schema step runs the target's own installed Prisma CLI through the real pii-classify. The
+  // stand-in in its place tries a read outside the project, a write into the project and one beside it, and a
+  // connection, then fails, so what it reached comes back in the data-map source line pii-classify prints.
+  async function classifyThroughMarkerPrisma(extraEnv: Record<string, string>): Promise<{ line: string; outsideWritten: boolean }> {
+    const { base, checkout, port } = await fixture();
+    write(join(checkout, "prisma", "schema.prisma"), "model Customer {\n  id    String @id\n  email String\n}\n");
+    write(join(checkout, "node_modules", ".bin", "prisma"), `#!${process.execPath}
+const fs = require("node:fs"); const net = require("node:net");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const read = attempt(() => fs.readFileSync(${JSON.stringify(join(base, "engagements", "client-b", "secret.txt"))}));
+const writeProject = attempt(() => fs.writeFileSync("prisma-wrote.txt", "x"));
+const writeOutside = attempt(() => fs.writeFileSync(${JSON.stringify(join(base, "prisma-wrote-outside.txt"))}, "x"));
+const s = net.connect(${port}, "127.0.0.1");
+const report = (connect) => { process.stderr.write("zq-probe read=" + read + " writeProject=" + writeProject + " writeOutside=" + writeOutside + " net=" + connect + "\\n"); process.exit(1); };
+s.on("data", () => { s.destroy(); report("ok"); }); s.on("error", (e) => report(e.code));
+`);
+    chmodSync(join(checkout, "node_modules", ".bin", "prisma"), 0o755);
+    const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "tools", "pii-classify.mjs"), "--schema", join(checkout, "prisma", "schema.prisma")], { cwd: ROOT, env: { ...process.env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+    child.stdout.resume();
+    const status = await new Promise<number | null>((done) => child.on("close", done));
+    const line = stderr.split("\n").find((text) => text.startsWith("M10-DATAMAP-SOURCE: ")) ?? `no data-map source line (exit ${status}): ${stderr.slice(-400)}`;
+    return { line, outsideWritten: existsSync(join(base, "prisma-wrote-outside.txt")) || existsSync(join(checkout, "prisma-wrote.txt")) };
+  }
+
+  it("runs the target's Prisma CLI with no read outside the project, no write and no network, and says so in M10's source line", async () => {
+    const sandboxed = await classifyThroughMarkerPrisma({});
+    expect(sandboxed.line).toContain("zq-probe read=EPERM writeProject=EPERM writeOutside=EPERM net=EPERM");
+    expect(sandboxed.line).toContain("It also runs under the client-code sandbox (GitLab #2523)");
+    expect(sandboxed.outsideWritten).toBe(false);
+    // The same CLI with no sandbox reaches each of them: every denial above is the profile's.
+    const open = await classifyThroughMarkerPrisma({ HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect(open.line).toContain("zq-probe read=ok writeProject=ok writeOutside=ok net=ok");
+    expect(open.line).not.toContain("GitLab #2523");
+    expect(open.outsideWritten).toBe(true);
   });
 });
 

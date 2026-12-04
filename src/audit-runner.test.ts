@@ -1836,6 +1836,9 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
   const withMarkerPrisma = async (script: string[], check: (dir: string, marker: string, context: RunContext, piiStderr: string[]) => Promise<void>) => {
     const piiStderr: string[] = [];
     const dir = mkdtempSync(join(tmpdir(), "harvey-m10-prisma-env-"));
+    // The marker is written into the checkout, which the client-code sandbox (macOS) keeps read-only, so these cases
+    // run the CLI without it; what the sandbox takes away is src/client-sandbox.test.ts's case (GitLab #2523).
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
     try {
       const marker = join(dir, "marker.txt");
       mkdirSync(join(dir, "prisma"));

@@ -49,6 +49,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
+import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, packageReadAccess, sandboxedClientRun } from "../src/client-sandbox.js";
 import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
@@ -1189,20 +1190,44 @@ function prismaProjectRoot(schemaPath) {
 // is built before the CLI runs, so a malformed HARVEY_CLIENT_ENV_PASSTHROUGH fails the run loudly. A CLI
 // that is installed but fails (it may need an engine path or a proxy the allowlist leaves out) returns
 // {sql: null, failure: {how, stderr}}, and the caller says so in the output rather than switching parsers silently.
+// GitLab #2523: on a host with the client-code sandbox (macOS) the CLI runs under it, as the next-auth mint does: it
+// reads the project folder, the packages Prisma loads (packageReadAccess: in the project or a node_modules folder above
+// it) and the toolchain, writes only its own run folder, and has no network. A sandbox that cannot be built or did not
+// start is a failure with its reason, never a run without one.
 function prismaSchemaToSql(schemaPath) {
-  const bin = join(prismaProjectRoot(schemaPath), "node_modules", ".bin", process.platform === "win32" ? "prisma.cmd" : "prisma");
+  const projectRoot = prismaProjectRoot(schemaPath);
+  const bin = join(projectRoot, "node_modules", ".bin", process.platform === "win32" ? "prisma.cmd" : "prisma");
   if (!existsSync(bin)) return { sql: null };
-  const env = clientChildEnv(process.env);
+  const sandbox = clientSandbox();
+  noteUnsandboxed(sandbox, "M10's schema step (the target's Prisma CLI)");
+  let run;
   try {
-    const sql = execFileSync(bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"], {
+    run = sandboxedClientRun(sandbox, { checkout: projectRoot, checkoutIsRunCopy: false, network: "none", ...packageReadAccess(projectRoot, "prisma") }, bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"]);
+  } catch (error) {
+    if (error instanceof ClientSandboxRefusal) return { sql: null, failure: { how: `it was not started: ${error.message}`, stderr: "" } };
+    throw error;
+  }
+  // Built outside the try below, so a malformed HARVEY_CLIENT_ENV_PASSTHROUGH still fails the step loudly.
+  let env;
+  try {
+    env = clientChildEnv(process.env, run.env);
+  } catch (error) {
+    run.cleanup();
+    throw error;
+  }
+  try {
+    const sql = execFileSync(run.file, run.args, {
+      cwd: projectRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       env,
     });
-    return sql.trim() ? { sql } : { sql: null, failure: { how: "it exited 0 but printed no SQL", stderr: "" } };
+    return sql.trim() ? { sql } : { sql: null, failure: { how: "it exited 0 but printed no SQL", stderr: "", sandboxed: run.sandboxed } };
   } catch (error) {
     const how = typeof error?.status === "number" ? `it exited ${error.status}` : error?.signal ? `it was killed by ${error.signal}` : `it did not start (${error?.code ?? "error"})`;
-    return { sql: null, failure: { how, stderr: String(error?.stderr ?? "") } };
+    return { sql: null, failure: { how, stderr: String(error?.stderr ?? ""), sandboxed: run.sandboxed } };
+  } finally {
+    run.cleanup();
   }
 }
 
@@ -1224,7 +1249,7 @@ async function columnsFromPrismaSchema(schemaPath) {
     // directory, and the environment census holds this tool's import-time code to inert data.
     const { childOutputExcerpt, stripTerminalControls } = await import("../src/terminal-text.js");
     const tail = childOutputExcerpt(redactSecrets(stripTerminalControls(failure.stderr), environmentCredentialValues(process.env)), 240, prismaProjectRoot(schemaPath));
-    console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391); a variable it needs, such as an engine path or a proxy, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH.`);
+    console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391); a variable it needs, such as an engine path or a proxy, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder, the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
   }
   return { columns: parsePrismaSchema(readFileSync(schemaPath, "utf8")), unknownType: [] };
 }
