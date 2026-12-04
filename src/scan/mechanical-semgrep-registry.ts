@@ -20,6 +20,7 @@ import {
   declareSemgrepIntake,
   parseSemgrepFindings,
   crossFileGuardListUnreadFinding,
+  crossFilePathBuilderUncheckedFinding,
   runCrossFileGuardListPass,
   runCrossFilePathBuilderPass,
   runNextDevDockerfilePass,
@@ -87,6 +88,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "runCrossFileGuardListPass" },
     { file: "src/scan/semgrep.ts", exportName: "runCrossFilePathBuilderPass" },
     { file: "src/scan/semgrep.ts", exportName: "crossFileGuardListUnreadFinding" },
+    { file: "src/scan/semgrep.ts", exportName: "crossFilePathBuilderUncheckedFinding" },
     { file: "src/scan/semgrep-evidence.ts", exportName: "annotateSemgrepResults" },
     { file: "src/scan/semgrep.ts", exportName: "withExplicitPassResults" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
@@ -208,7 +210,8 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       const shippingGraph = { scanDir, sources: context.envSourceFiles, importGraph: () => context.importGraph };
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
         const merged = withExplicitPassResults(withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists), nextDevDockerfiles);
-        const raw = withExplicitPassResults(merged, pathBuilderPass(merged));
+        const pathBuilders = pathBuilderPass(merged);
+        const raw = withExplicitPassResults(merged, pathBuilders);
         // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
         // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
         // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.
@@ -223,6 +226,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
           ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingGraph), semgrepSuppressionFinding(suppressed, scanDir)),
           ...semgrepScopeFinding(scanDir, output, viteExplicit.scanned),
           ...crossFileGuardListUnreadFinding(crossFileGuardLists.unread ?? []),
+          ...crossFilePathBuilderUncheckedFinding(pathBuilders.unchecked),
           ...semgrepErrorFinding(scanDir, output),
         ];
       };

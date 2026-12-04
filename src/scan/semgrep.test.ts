@@ -27,6 +27,7 @@ import {
   runRegistrySnapshotOnFile,
   runSemgrep,
   crossFileGuardListUnreadFinding,
+  crossFilePathBuilderUncheckedFinding,
   runCrossFileGuardListPass,
   runCrossFilePathBuilderPass,
   runSemgrepPartitioned,
@@ -3121,6 +3122,45 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
     expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }, []).cleared).toEqual([]);
     semgrepMock.handler = () => JSON.stringify({ results: [], errors: [{ path: join(dir, "use.ts"), message: "parse" }] });
     expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }, []).cleared).toEqual([]);
+  }));
+
+  // GitLab #2483: a re-check that did not complete leaves the open redirects reported, and names the files.
+  it("returns the files whose re-check did not complete, for a failed run and for an errored file, and none for a completed one", () => tree({ "paths.ts": BUILDERS, "use.ts": USE }, (dir) => {
+    const output = { results: [row(dir, "use.ts", 1), row(dir, "use.ts", 2)] };
+    semgrepMock.handler = () => undefined;
+    semgrepMock.outputs.length = 0;
+    const failed = runCrossFilePathBuilderPass(dir, output, []);
+    expect(failed.unchecked).toEqual({ files: ["use.ts"], reasons: ["semgrep not found on PATH"], reported: 2 });
+    semgrepMock.handler = () => JSON.stringify({ results: [], errors: [{ path: join(dir, "use.ts"), message: "parse" }] });
+    expect(runCrossFilePathBuilderPass(dir, output, []).unchecked).toEqual({ files: ["use.ts"], reasons: ["semgrep reported an error while reading the file"], reported: 2 });
+    semgrepMock.handler = () => JSON.stringify({ results: [] });
+    expect(runCrossFilePathBuilderPass(dir, output, []).unchecked).toBeUndefined();
+    const [rowFor] = crossFilePathBuilderUncheckedFinding(failed.unchecked);
+    expect(rowFor).toMatchObject({ id: "SEM-SCOPE-02", confidence: "N/A", category: "Coverage", severity: "Info" });
+    expect(rowFor?.evidence).toContain("use.ts");
+    expect(rowFor?.evidence).toContain("2 open-redirect findings");
+    expect(rowFor?.okWhen).toBeTruthy();
+    expect(rowFor?.notOkWhen).toBeTruthy();
+    expect(crossFilePathBuilderUncheckedFinding(undefined)).toEqual([]);
+  }));
+
+  it("names only the files of the failed pool when pools are run in more than one order", () => tree({
+    "paths.ts": BUILDERS,
+    "use.ts": USE,
+    "other-paths.ts": 'export const path = { to: { a: (t: string) => t, c: (id: string) => `/y/${id}` } };\n',
+    "other.ts": 'import { path } from "./other-paths";\nexport const go = (v: string) => [path.to.a(v), path.to.c(v)];\n',
+  }, (dir) => {
+    const output = { results: [row(dir, "use.ts", 2), row(dir, "other.ts", 2)] };
+    for (const failing of ["use.ts", "other.ts"]) {
+      semgrepMock.handler = (args) => {
+        if (args.includes(join(dir, failing))) return undefined;
+        return JSON.stringify({ results: [] });
+      };
+      semgrepMock.outputs.length = 0;
+      const pass = runCrossFilePathBuilderPass(dir, output, []);
+      expect(pass.unchecked?.files).toEqual([failing]);
+      expect(pass.unchecked?.reported).toBe(1);
+    }
   }));
 
   it("runs files apart when a chain is a same-origin builder in one and something else in the other", () => tree({

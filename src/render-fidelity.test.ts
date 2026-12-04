@@ -37,7 +37,7 @@ import {
 import { osvUnavailableFinding } from "./scan/dependencies.js";
 import { truffleHogUnavailableFinding } from "./scan/secrets.js";
 import { checkUnreadSourceExtensions } from "./scan/ext-coverage.js";
-import { parseSemgrepFindings, semgrepPinnedRuleExclusionFindings, semgrepUnavailableFinding } from "./scan/semgrep.js";
+import { crossFilePathBuilderUncheckedFinding, parseSemgrepFindings, runCrossFilePathBuilderPass, semgrepPinnedRuleExclusionFindings, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { toSarif } from "./sarif.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./scan/mechanical-dependency-registry.js";
@@ -1300,6 +1300,37 @@ describe("#1417 a not-assessed row's CWE is kept but cannot read as an assessmen
       const row = section.slice(section.indexOf(`data-finding-id="${id}"`)).split('<div class="na" ')[0]!;
       expect(row, id).toContain(reason);
       expect(row, id).toContain(line);
+    }
+  });
+});
+
+// GitLab #2483: the cross-file open-redirect re-check, refused, leaves the findings reported. The row saying so is
+// produced by the real pass (a tree with HEAD, objects and refs at its root is refused by the scanner path refusal,
+// no mock), assembled, and rendered; its reason, provenance and falsifier must be in the client's HTML.
+describe("#2483 a refused cross-file open-redirect re-check reaches the rendered document", () => {
+  it("renders the not-assessed row's reason, provenance and falsifier", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-recheck-render-"));
+    try {
+      writeFileSync(join(dir, "paths.ts"), "export const path = { to: { a: (id: string) => `/x/${id}` } };\n");
+      writeFileSync(join(dir, "use.ts"), 'import { path } from "./paths";\nexport const go = (v: string) => path.to.a(v);\n');
+      writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+      mkdirSync(join(dir, "objects"));
+      mkdirSync(join(dir, "refs"));
+      const reported = { check_id: "src.scan.rules.semgrep.harvey-open-redirect", path: join(dir, "use.ts"), start: { line: 2, col: 9 }, end: { line: 2, col: 30 } };
+      const pass = runCrossFilePathBuilderPass(dir, { results: [reported] }, []);
+      const [row] = crossFilePathBuilderUncheckedFinding(pass.unchecked);
+      expect(row?.id).toBe("SEM-SCOPE-02");
+      const doc = assembleEngagementDocument(RECORDED, ENV, [row!], META);
+      const html = buildHtml(doc);
+      expect(html).toContain(esc(row!.evidence));
+      expect(html).toContain("Reason: semgrep was not started");
+      expect(html).toContain("Provenance:");
+      expect(row!.okWhen).toBeTruthy();
+      expect(row!.notOkWhen).toBeTruthy();
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(renderFidelityBreaches(doc, html.replace(esc(row!.evidence), ""))).not.toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

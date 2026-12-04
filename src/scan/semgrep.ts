@@ -2454,7 +2454,10 @@ export function runViteConfigExplicitPass(dir: string): { results: SemgrepResult
 
 // `cleared` (GitLab #1746) names directory-scan results a cross-file re-run with a generated sanitizer no
 // longer reports; they leave the envelope before intake, as a result an in-file sanitizer clears never enters it.
-type ExplicitPass = { results: SemgrepResult[]; scanned: string[]; unread?: string[]; cleared?: SemgrepResult[] };
+// `unchecked` (GitLab #2483) names the files whose cross-file re-check did not complete, so the open redirects the
+// directory scan reported there were not narrowed by it.
+type UncheckedRecheck = { files: string[]; reasons: string[]; reported: number };
+type ExplicitPass = { results: SemgrepResult[]; scanned: string[]; unread?: string[]; cleared?: SemgrepResult[]; unchecked?: UncheckedRecheck };
 
 /**
  * Fold an explicit-target pass into the directory scan's envelope before intake and scope accounting.
@@ -2655,6 +2658,7 @@ export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput, 
   const rule = document.rules.find((candidate) => candidate.id === OPEN_REDIRECT_RULE)!;
   const scratch = mkdtempSync(join(tmpdir(), "harvey-cross-file-builder-"));
   const cleared: SemgrepResult[] = [];
+  const unchecked = new Map<string, string>();
   const spanKey = (result: SemgrepResult): string => [relativePath(result.path), result.start?.line, result.start?.col, result.end?.line, result.end?.col].join("\0");
   try {
     pools.forEach((pool, index) => {
@@ -2664,10 +2668,13 @@ export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput, 
         "--x-parmap", "-j", "1", "--config", config, "--metrics=off", "--disable-version-check", "--disable-nosem",
         "--timeout", "0", "--json", "--quiet", ...pool.files.map((file) => join(dir, ...file.split("/"))),
       ]);
-      if ("failure" in run) return;
-      const parsed = parseEnvelope(run.out);
-      if (parsed.failure) return;
+      const parsed = "failure" in run ? { result: {} as SemgrepOutput, failure: run.failure } : parseEnvelope(run.out);
+      if (parsed.failure !== undefined) {
+        for (const file of pool.files) unchecked.set(file, parsed.failure);
+        return;
+      }
       const errored = new Set((parsed.result.errors ?? []).flatMap((error) => error.path ? [relativePath(error.path)] : []));
+      for (const file of pool.files) if (errored.has(file)) unchecked.set(file, "semgrep reported an error while reading the file");
       const still = new Set((parsed.result.results ?? []).filter((result) => result.check_id.endsWith(OPEN_REDIRECT_RULE)).map(spanKey));
       const pooled = new Set(pool.files.filter((file) => !errored.has(file)));
       cleared.push(...reported.filter((result) => pooled.has(relativePath(result.path)) && !still.has(spanKey(result))));
@@ -2675,7 +2682,41 @@ export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput, 
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  return { results: [], scanned: [], cleared };
+  if (unchecked.size === 0) return { results: [], scanned: [], cleared };
+  const files = [...unchecked.keys()].sort();
+  const stillReported = reported.filter((result) => unchecked.has(relativePath(result.path))).length;
+  return { results: [], scanned: [], cleared, unchecked: { files, reasons: [...new Set(unchecked.values())].sort(), reported: stillReported } };
+}
+
+/**
+ * GitLab #2483: the cross-file path-builder re-check that did not run. The open redirects the directory scan reported
+ * in these files stay reported, so nothing is dropped; what the client is told is that the re-check which would have
+ * narrowed them did not complete.
+ */
+export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck | undefined): Finding[] {
+  if (unchecked === undefined || unchecked.files.length === 0) return [];
+  const shown = unchecked.files.slice(0, 25);
+  return [
+    {
+      id: "SEM-SCOPE-02",
+      title: `${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"} with an open-redirect finding not re-checked against same-origin path builders`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — source files semgrep did not scan",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence: `Not assessed: the cross-file re-check of the open-redirect rule did not complete for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
+      impact: "An open redirect whose target is built by an imported helper that only returns same-origin paths is reported here as if the helper were unknown; the re-check that would have cleared it did not run, so those findings may include false positives.",
+      fix: "Re-run the scan, or read each listed finding's redirect target and the helper that builds it by hand.",
+      okWhen: "A re-run completes the cross-file re-check for each listed file with no Semgrep failure or per-file error.",
+      notOkWhen: "The re-check fails or errors on any listed file again, or Semgrep is refused or unavailable for it.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
 }
 
 /**
