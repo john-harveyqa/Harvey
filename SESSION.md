@@ -1,6 +1,35 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-03 23:10 CST (05:10Z on 2026-12-04): the issue sweep resumed on 2026-12-02 is PAUSED at the operator's request ("Let's wrap up this session") with two merge requests open; this is a session pause, NOT the sweep's wrap-up, and this block supersedes every sweep status line below
+
+The ledger stays (`issue-sweep-ledger.json`, 40 batches plus `extra_batches_20261203`, `docs_mr_440` and `macos_runner_2456`). The next session RESUMES from it. No agent is running. `main` is at `c85b39bef` and its push pipeline 3151451559 passed.
+
+- **Counts, MEASURED from GitLab on 2026-12-03 (window from 2026-12-02T16:30Z):**
+  - 25 merge requests merged: !414 to !437 and !440. On 2026-12-03 itself: !436, !437, !424, !431, !430 and !440.
+  - 34 issues closed.
+  - 55 issues filed: GitLab #2478 to #2532.
+- **Escapes:** `escape-rate.ts --since 2026-12-02T16:30:00Z` and `review-replay.ts --escapes` were still running when this was written; their logs are `~/.cache/claude-raw-logs/Harvey/2026-12-03-wrapup-escape-rate.log` and `2026-12-03-wrapup-replay-escapes.log`. Read both first. Two bugs filed today carry `Introduced-by: !431` (#2520 and #2524) and each owes a review-replay case.
+- **Open merge requests:**
+  - **!438 (GitLab #2449, sandboxed installs):** head `b475947cd82a8b7d338fe9cf941ba95773147fe7`, round 4, which the operator approved as one extra narrow round. It is pushed and NOT yet reviewed. Security round 3 was clean; defect round 3 blocked on 438-R3-1 and 438-R3-2. Next: narrow round-4 reviews from fresh reviewers (verdicts in `~/.cache/claude-raw-logs/Harvey/2026-12-01-sweep-verdicts/review-438/`), then acceptance, pipeline, gate, merge, close, and dispatch #2450. Not clean means park and ask. One operator question is open: Harvey's own calibration targets `targets/active-exploit-app` and `targets/prisma-xtenant-app` are now refused for a sandboxed Mac stand-up or M8 `--install`, because Harvey's root holds `pnpm-lock.yaml` and does not list them. Check whether any calibration or dynamic gate on a Mac breaks before merging.
+  - **!441 (GitLab #2526, sandbox reports on a standard account):** head `02d19f81f8a74f7d0ad16c5b7240b0c084f76a0e`. Round 2 is clean from both reviewers and the threads are resolved. Next: acceptance verifier, the operator's plain-language sign-off (it changes `ci/gitlab/run-macos-sandbox-tests.sh`), `ci:ready`, gate, merge.
+  - !394 is Renovate's and is not part of the sweep.
+- **macOS sandbox runner (GitLab #2456, still OPEN):** runner 60767762 is online as the standard account `harveyci` under the launchd service `harvieux-gitlab-macos-sandbox`; schedule 4601837 runs Wednesdays 04:17 UTC. The first run (pipeline 3151509294) failed 5 of 297 tests: 4 for #2526 and 1 for #2527, whose workaround (the service PATH names Node's real folder) is applied. After !441 merges, trigger `HARVEY_RUN_JOB=macos-sandbox` on main and close #2456 on a green run. The scheduled run of 2026-12-09 is red until then.
+- **Closed without merging:** !439 and GitLab #2476 (JSX prose rule), on the operator's ruling. Three rounds measured that a rule which prints on real code leaks values, and the rule without a leak printed nothing main hides across six corpus repositories.
+- **Operator rulings on 2026-12-03** (all in the ledger's `operator_rulings_20261203`):
+  - #2475 dropped. #2451: sandbox with full outbound network for admitted non-loopback origins, disclosed. #2486: deny at the source and redact the install path.
+  - #2449: installs write only a throwaway copy (option B). Hosts with no sandbox keep installing into the checkout. The corepack cache stays read-only. No warm package cache. The copy becomes an APFS clone in #2528. Refusing Yarn with a credential is accepted for now (#2529).
+  - #2456: the runner account stays a standard account.
+  - Wording approved verbatim and applied: DD-0183 to DD-0189 (`docs/runbooks/sweep-supervisor-checks.md`, D-006 in `MEMORY.md`, and the sandbox bullet of `docs/runbooks/full-engagement-run.md`).
+- **Wording owed to the operator, each to be fact-checked against the code BEFORE it is shown for approval:**
+  - The installs sentence for `docs/runbooks/full-engagement-run.md` (the executor's round-4 draft is in its report on !438; final only once !438's behaviour is).
+  - The administrator-account sentence for the same bullet (GitLab #2526).
+  - `ci/gitlab/README.txt` step 2d still says `RENOVATE_TOKEN` has scope `*`; it was measured as `dependency-maintenance` on 2026-12-03.
+  - `docs/runbooks/github-migration-handoff.md:99` still says D-002 declines a macOS runner; D-006 supersedes it.
+- **Not triaged into batches:** GitLab #2511 to #2532. Take #2516 and #2520 first. #2486 is workable since its ruling.
+- **Housekeeping owed:** scratch folders left by reviewers under the session scratchpad; worktrees `agent-a8e2f8f4678c241d5` (!438) and `agent-a2603a95f6c274b5a` (!441) stay until their merge requests merge; GitLab #2503 (Monday's `dependency:renovate` run) was not checked.
+- **Lessons recorded in memory:** fact-check doctrine wording before asking for approval; a `sudo` command goes to the Terminal app, not the `!` prefix; the macOS runner's layout.
+
 ## 2026-12-02 (about 16:30Z): the 2026-12-01 to 2026-12-02 issue sweep is PAUSED with every in-flight merge request merged; this block supersedes every sweep status line below
 
 The sweep ran from 2026-12-01 00:38Z on a new account. On 2026-12-02 the operator said "Don't start any new batches just get everything in flight merged". Everything in flight is merged except !416, which the operator parked. No agent is running. The working ledger `issue-sweep-ledger.json` stays in the primary checkout. Thirteen batches remain queued and are HELD (`no_new_batches: true`). The next session resumes the same sweep: re-entrancy rule 2, do not re-triage. Every operator ruling is recorded word for word in the ledger's `operator_rulings_20261202`.
