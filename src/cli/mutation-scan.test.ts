@@ -2526,6 +2526,42 @@ process.exit(0);
     expect(existsSync(join(root, "node_modules", "@stryker-mutator", "core", "package.json"))).toBe(true);
   });
 
+  // 438-R5-1: a workspace member named as the target, with a suite of its own and the lockfile at the monorepo's root. With
+  // --checkout-root naming the monorepo, --install copies the root with its lockfile and installs Stryker there, in the
+  // sandbox, as main installed it in place against that lockfile (round 5 refused it, and its advice to name the root sent
+  // M8 to the workspace runner, which installs nothing). Without the flag nothing above the named member is copied, and
+  // the reason names the flag.
+  it("installs Stryker into a copy of the monorepo root for a member named with --checkout-root, and refuses it without (GitLab #2449, 438-R5-1)", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-member-")));
+    dirs.push(base);
+    mkdirSync(join(base, "other-engagement"));
+    writeFileSync(join(base, "other-engagement", "secret.txt"), "made-up-other-engagement-2449\n");
+    const root = join(base, "client-a");
+    const app = join(root, "apps", "web");
+    mkdirSync(join(app, "src"), { recursive: true });
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(app, "src", "add.ts"), "export const add = (a, b) => a + b;\n");
+    writeFileSync(join(app, "src", "add.test.ts"), REAL_SPEC);
+    const devDependencies = strykerTarballs(app, base, app, "src/add.ts");
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "web", scripts: { test: "vitest run" }, devDependencies }));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }));
+    expect(spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--offline"], { cwd: root, encoding: "utf8" }).status).toBe(0);
+    // The probe's write into the target's node_modules needs the folder to exist to be told apart from a refusal.
+    mkdirSync(join(app, "node_modules"));
+    const lockfile = readFileSync(join(root, "package-lock.json"), "utf8");
+    const named = await runCli(app, ["--install"]);
+    expect(named.status).toBe(0);
+    expect((JSON.parse(named.out) as { moduleRecord: { status: string; note: string } }).moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("the workspace root that lists the target is ../.. from the folder named as the audit target, above that folder, so nothing was copied and the install was not run; if that workspace root is the client's checkout, rerun with --checkout-root naming it (../.. from the target)") });
+    const rooted = await runCli(app, ["--install", "--checkout-root", root]);
+    expect(rooted.status).toBe(0);
+    expect(JSON.parse(rooted.out)).toMatchObject({ rawReport: { config: { installProbe: INSTALL_DENIED } } });
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+    expect(readNamesSafe(join(app, "node_modules"))).toEqual([]);
+    expect(readFileSync(join(root, "package-lock.json"), "utf8")).toBe(lockfile);
+    const elsewhere = await runCli(app, ["--install", "--checkout-root", join(base, "other-engagement")]);
+    expect(elsewhere.status).toBe(2);
+  });
+
   // 438-R1-3: the checkout holds no TypeScript; the install puts TypeScript 7 in the copy, so #773's bypass is read from
   // there, after the install, and applied to the config Stryker runs.
   it("applies the TypeScript 7 bypass from the TypeScript the install put in the copy (GitLab #2449, 438-R1-3)", async () => {

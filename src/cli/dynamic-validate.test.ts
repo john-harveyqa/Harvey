@@ -126,6 +126,28 @@ describe("dynamic-validate admits seed files before any clone or stand-up", () =
     expect(ok.stderr).not.toContain("--request-timeout-ms");
   });
 
+  // GitLab #2449 (438-R5-1): --checkout-root, quality-scan's flag, is the outer limit of the sandboxed install's copy on
+  // both stand-up paths. One that does not hold the target is refused before any stand-up, as quality-scan refuses it;
+  // so is one beside a URL target, which is cloned on its own. One that holds the target is admitted.
+  it.each([["Prisma", () => prismaTarget], ["Supabase", () => supabaseTarget]] as const)("refuses a --checkout-root that does not hold the %s target, and admits one that does", (_path, target) => {
+    const elsewhere = run([target(), "--checkout-root", supabaseTarget === target() ? prismaTarget : supabaseTarget]);
+    expect(elsewhere.status).toBe(2);
+    expect(elsewhere.stderr).toContain("--checkout-root must be a folder that holds the target");
+    expect(elsewhere.stdout).not.toMatch(/verdict/);
+    const holding = run([target(), "--checkout-root", root]);
+    expect(holding.stderr).not.toContain("--checkout-root");
+    expect(holding.stdout).toMatch(/verdict/);
+  });
+
+  it("refuses --checkout-root beside a URL target, and given without a value", () => {
+    const url = run(["https://github.com/example/example", "--checkout-root", root]);
+    expect(url.status).toBe(2);
+    expect(url.stderr).toContain("refusing --checkout-root: names a local checkout");
+    const bare = run([supabaseTarget, "--checkout-root"]);
+    expect(bare.status).toBe(2);
+    expect(bare.stderr).toContain("given no value: --checkout-root");
+  });
+
   // GitLab #1644 scope addition: the hand-rolled parser ignored all three of these and exited 0.
   it("refuses an `=`-joined flag, a typo'd flag and a repeated value flag", () => {
     const joined = run([prismaTarget, `--webhook-contracts=${validContracts}`]);
