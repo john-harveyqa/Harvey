@@ -352,6 +352,12 @@ interface ClientRunRequest {
   network: ClientNetwork;
   /** Further folders the child may read: the client's installed packages a run copy links to. */
   readTrees?: string[];
+  /**
+   * GitLab #2449: further folders Harvey made for this one step, which the child may read and write (an install's
+   * package store and the folder its manager trace is written to). Each must still be a folder at its own real path
+   * (recordedRunCopy), and each is a write root the child may not remove or replace.
+   */
+  writeTrees?: string[];
   /** Folders whose entries may be named and followed as links, their contents unread (SeatbeltAccess.metadataTrees). */
   metadataTrees?: string[];
   /**
@@ -394,16 +400,18 @@ const RUN_COPY_MOVED = "the copy of the client's checkout Harvey made for this r
  * unless it is still the folder its maker recorded. The profile's deny on write roots stops that replacement; this is
  * the second check, for a profile that let one through.
  */
-function recordedRunCopy(path: string): string {
+function recordedRunCopy(path: string, moved = RUN_COPY_MOVED): string {
   let entry: ReturnType<typeof lstatSync>;
   try {
     entry = lstatSync(path);
   } catch {
-    throw new ClientSandboxRefusal(RUN_COPY_MOVED);
+    throw new ClientSandboxRefusal(moved);
   }
-  if (entry.isSymbolicLink() || !entry.isDirectory() || realOrSelf(path) !== path) throw new ClientSandboxRefusal(RUN_COPY_MOVED);
+  if (entry.isSymbolicLink() || !entry.isDirectory() || realOrSelf(path) !== path) throw new ClientSandboxRefusal(moved);
   return path;
 }
+
+const WRITE_TREE_MOVED = "a folder Harvey made for this step of the client's code is not the folder Harvey made (it is gone, a link or not a folder, or its path leads somewhere else), so the client's code was not run (GitLab #2449)";
 
 /**
  * GitLab #2449 (operator ruling 2026-12-02): an install never sees the operator's own ~/.npmrc (its HOME is the run's
@@ -492,6 +500,8 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       throw new ClientSandboxRefusal("a folder the client's files lead to is outside the folders Harvey opens to the client's code, so the client's code was not run");
     }
   }
+  const extraWrites = (request.writeTrees ?? []).map((tree) => recordedRunCopy(tree, WRITE_TREE_MOVED));
+  if (extraWrites.some((tree) => contains(tree, home))) throw new ClientSandboxRefusal("a folder Harvey opens for writing is the home folder or holds it, so no sandbox profile can be built for it");
   const parent = request.parent ?? process.env;
   const runDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-client-run-")));
   // 410-R1-5: a process the child left behind can still be writing here. The folder is the operator's temporary space
@@ -519,9 +529,9 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
     const toolchain = toolchainReadTrees(parent);
     const profilePath = join(runDir, "client.sb");
     writeFileSync(profilePath, seatbeltProfile({
-      readTrees: [checkout, runDir, ...toolchain, ...extraReads],
+      readTrees: [checkout, runDir, ...toolchain, ...extraReads, ...extraWrites],
       readFiles: [...sandbox.nodeFiles, DEVELOPER_LINK],
-      writeTrees: [runHome, tmp, ...(request.checkoutIsRunCopy ? [checkout] : [])],
+      writeTrees: [runHome, tmp, ...(request.checkoutIsRunCopy ? [checkout] : []), ...extraWrites],
       writeFiles: [],
       metadataTrees: extraMetadata,
       network: request.network,

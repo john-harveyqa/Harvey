@@ -115,6 +115,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
+import { INSTALL_SANDBOX_NOTE, installInRunCopy } from "../client-install.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
 import { checkRunFolder, childFileRefusal, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
@@ -225,6 +226,9 @@ const compareRunPath = arg("--compare-run");
 // below (the same case where reportPath/configPath are redirected).
 let coverageCwd = targetDir;
 const install = process.argv.includes("--install");
+// GitLab #2449 (operator ruling 2026-12-03, option B): under the client-code sandbox the Stryker packages --install adds
+// go into the copy Harvey stages for Stryker (stageStrykerSource), never into the checkout; set when they are missing.
+let copyInstall: { bin: string; args: string[]; packages: string[] } | undefined;
 let strykerExecution: CommandObservation | undefined;
 let originalStrykerReportPath: string | undefined;
 // 431-S2-1: a run folder that is no longer the folder Harvey recorded for it ends M8 here, whatever step found it, as
@@ -524,13 +528,33 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readFileSync(cfgPath, "utf8")) : undefined;
   copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config));
   // The same disclosure every disposable copy makes (mirrorSourceDependencies): a workspace package whose source the
-  // copy left out would be tested as the original, so the run stops and says so.
-  const unresolved = mirrorEveryNodeModules(dir, copy);
+  // copy left out would be tested as the original, so the run stops and says so. GitLab #2449: a copy the Stryker
+  // packages are installed into gets the client's whole dependency tree from that install instead of a mirror.
+  const unresolved = copyInstall ? [] : mirrorEveryNodeModules(dir, copy);
   if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
   const rewrites = tsconfigChainRewrites(dir);
   for (const r of rewrites) writeFileSync(join(copy, relative(dir, r.path)), r.text);
   if (rewrites.length) console.error(`#773: ${rewrites.length} tsconfig(s) under ${dir} reach outside it via extends/references — rewrote them to absolute paths in Stryker's disposable copy at ${copy}, so the target's test-runner transform pipeline still resolves them there`);
   return copy;
+}
+
+/**
+ * GitLab #2449: the Stryker packages --install adds, installed into `copy` (the copy stageStrykerSource made inside the
+ * run's recorded work folder) under the client-code sandbox with the registry network. Undefined when they installed;
+ * otherwise M8's not-assessed reason, client-facing.
+ */
+function installIntoStrykerCopy(copy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[] }, of: string): string | undefined {
+  checkRunFolder(workFolder);
+  const command = `${request.bin} ${request.args.join(" ")}`;
+  console.error(`#2449: installing ${request.packages.join(" + ")} into the copy of the ${of} Harvey made for Stryker, inside the client-code sandbox (${command})...`);
+  try {
+    const result = installInRunCopy(clientSandbox(), copy, request.bin, request.args);
+    if (result.ok) return undefined;
+    return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}). ${INSTALL_SANDBOX_NOTE}`;
+  } catch (error) {
+    if (!(error instanceof ClientSandboxRefusal)) throw error;
+    return `Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`;
+  }
 }
 
 function tsconfigChainRewrites(dir: string): { path: string; text: string }[] {
@@ -849,7 +873,11 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     return { degradeReason: `the workspace root has a ${runner.runner} suite but no Stryker install there (${missingPkgs.join(", ")} missing) — re-run with --install to provision them at the root via \`${bin} ${args.join(" ")}\` and measure this app via a root-scoped run` };
   }
-  if (missingPkgs.length) {
+  if (missingPkgs.length && clientSandbox().kind !== "none") {
+    const { bin, args } = installExtraCommand(rootPm, missingPkgs);
+    copyInstall = { bin, args, packages: missingPkgs };
+    console.error(`#2449: ${missingPkgs.join(" + ")} will be installed into the copy of the workspace root Harvey stages for Stryker, inside the client-code sandbox (${bin} ${args.join(" ")}); ${rootSuite.root} itself is not written`);
+  } else if (missingPkgs.length) {
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     console.error(`#655/#1284: installing ${missingPkgs.join(" + ")} into the workspace root ${rootSuite.root} (${bin} ${args.join(" ")})...`);
     try {
@@ -893,6 +921,11 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
     throw error;
   }
   const pristineRoot = snapshotPristine(rootSuite.root, loadSourceFiles(rootSuite.root), [...protectedInputPaths]);
+  if (copyInstall) {
+    const installed = installIntoStrykerCopy(runCwd, redirect.scratchRoot, copyInstall, "workspace root");
+    assertTreePristine(pristineRoot, "#1285");
+    if (installed) return { degradeReason: installed, sandboxed: true };
+  }
 
   // Package directories existing (checked above) doesn't guarantee node_modules/.bin/stryker was
   // hoisted there too — pnpm workspace hoisting can differ from a plain npm install's layout — so
@@ -1913,7 +1946,11 @@ if (!reportPath && !effectiveConfigPath) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     degradeExit(`the target has a ${runner.runner} suite but no Stryker install (${missingPkgs.join(", ")} missing) — re-run with --install to provision them into the target via \`${bin} ${args.join(" ")}\` and score mutation with a scaffolded config`);
   }
-  if (missingPkgs.length) {
+  if (missingPkgs.length && clientSandbox().kind !== "none") {
+    const { bin, args } = installExtraCommand(targetPm, missingPkgs);
+    copyInstall = { bin, args, packages: missingPkgs };
+    console.error(`#2449: ${missingPkgs.join(" + ")} will be installed into the copy of the target Harvey stages for Stryker, inside the client-code sandbox (${bin} ${args.join(" ")}); the target itself is not written`);
+  } else if (missingPkgs.length) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
     try {
@@ -1971,6 +2008,11 @@ if (reportPath) {
   // The target-owned config is executable input even though it is not product source. Preserve
   // its bytes explicitly as part of the declared invocation inputs.
   pristine = snapshotPristine(targetDir, loadSourceFiles(targetDir), [...protectedInputPaths]);
+  if (copyInstall) {
+    const installed = installIntoStrykerCopy(runCwd, redirect.scratchRoot, copyInstall, "target");
+    assertTreePristine(pristine, "#1285");
+    if (installed) sandboxExit(installed);
+  }
   let run: StrykerRunResult;
   try {
     run = runStryker(redirect.cfgPath, runCwd, redirect.scratchRoot, targetDir);

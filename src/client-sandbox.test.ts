@@ -219,6 +219,29 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
     }
   });
 
+  // GitLab #2449: an install's package store and trace folder are further write roots, each a folder Harvey made, taken at
+  // its own real path and pinned like the run copy.
+  it("opens a further folder for writing only when it is still a folder at its own real path, and pins it", () => {
+    const base = fresh("harvey-client-sandbox-2449-writes-");
+    const copy = join(base, "copy");
+    const store = join(base, "store");
+    mkdirSync(copy);
+    mkdirSync(store);
+    symlinkSync(store, join(base, "store-link"), "dir");
+    for (const tree of [join(base, "store-link"), join(base, "gone"), homedir()]) {
+      expect(() => sandboxedClientRun(BUILT_ONLY, { checkout: copy, checkoutIsRunCopy: true, network: "registry", writeTrees: [tree] }, "/bin/sh", ["-c", "true"])).toThrow(ClientSandboxRefusal);
+    }
+    const run = sandboxedClientRun(BUILT_ONLY, { checkout: copy, checkoutIsRunCopy: true, network: "registry", writeTrees: [store] }, "/bin/sh", ["-c", "true"]);
+    try {
+      const profile = profileOf(run);
+      expect(profile.split("\n").find((line) => line.startsWith("(allow file-write* "))).toContain(`(subpath ${JSON.stringify(store)})`);
+      expect(profile.split("\n").find((line) => line.startsWith("(allow file-read* "))).toContain(`(subpath ${JSON.stringify(store)})`);
+      expect(profile.split("\n").find((line) => line.startsWith("(deny file-write-unlink file-write-create"))).toContain(`(literal ${JSON.stringify(store)})`);
+    } finally {
+      run.cleanup();
+    }
+  });
+
   // GitLab #2449 (operator ruling 2026-12-02): an install's HOME is the run's folder, so the operator's ~/.npmrc is never
   // read; a private registry's credential comes only from the engagement's file, and only for one registry it names.
   describe("the engagement's registry credential file (GitLab #2449)", () => {

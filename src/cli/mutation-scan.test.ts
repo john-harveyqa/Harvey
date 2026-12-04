@@ -10,7 +10,7 @@ import "../__tests__/mutation-runner-validity.js";
 // The same fixtures exercise #252's suite-absent threshold end-to-end through the CLI: a harness
 // with a single placeholder spec emits M8-00; a harness with one MEANINGFUL spec does not.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -2424,6 +2424,126 @@ probe().then((out) => {
     reached(open.stryker);
     reached(open.native);
     expect(open.coverage).toBe(0);
+  });
+
+  // GitLab #2449 (operator ruling 2026-12-03, option B): --install adds Stryker into the copy Harvey stages for Stryker,
+  // inside the sandbox with the registry network, never into the checkout. The target's manifest names fake vitest and
+  // Stryker packages as local tarballs, so the install runs offline. Stryker's postinstall script tries what an install
+  // was not admitted for and writes what happened beside the manifest it was installed for (INIT_CWD); the fake Stryker
+  // binary puts that into its report.
+  function strykerTarballs(root: string, base: string, checkout: string, reported: string): Record<string, string> {
+    const vendor = join(root, "vendor");
+    mkdirSync(vendor, { recursive: true });
+    const packages: Record<string, { files: Record<string, string>; manifest: Record<string, unknown> }> = {
+      vitest: { manifest: { name: "vitest", version: "3.2.7" }, files: { "index.js": "module.exports = {};\n" } },
+      "@stryker-mutator/vitest-runner": { manifest: { name: "@stryker-mutator/vitest-runner", version: "9.6.1" }, files: { "index.js": "module.exports = {};\n" } },
+      "@stryker-mutator/core": {
+        manifest: { name: "@stryker-mutator/core", version: "9.6.1", bin: { stryker: "bin/stryker.js" }, scripts: { postinstall: "node probe.cjs" } },
+        files: {
+          "probe.cjs": `const fs = require("node:fs");\nconst net = require("node:net");\nconst path = require("node:path");\n${probeSource(base, checkout)}
+probe().then((out) => {
+  try { fs.readFileSync(${JSON.stringify(join(checkout, "src", "add.ts"))}); out.readCheckout = "ok"; } catch (e) { out.readCheckout = e.code ?? "error"; }
+  fs.writeFileSync(path.join(process.env.INIT_CWD, "install-probe.json"), JSON.stringify(out));
+});
+`,
+          "bin/stryker.js": `#!/usr/bin/env node
+const fs = require("node:fs"); const path = require("node:path");
+const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+let installProbe = "absent";
+try { installProbe = JSON.parse(fs.readFileSync(path.join(process.cwd(), "install-probe.json"), "utf8")); } catch {}
+const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+const report = { schemaVersion: "1", config: { testRunner: "vitest", installProbe }, testFiles: {}, files: { ${JSON.stringify(reported)}: { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, JSON.stringify(report));
+process.exit(0);
+`,
+        },
+      },
+    };
+    const specs: Record<string, string> = {};
+    for (const [name, pkg] of Object.entries(packages)) {
+      const source = join(base, "package-sources", name);
+      for (const [file, text] of Object.entries(pkg.files)) {
+        mkdirSync(dirname(join(source, file)), { recursive: true });
+        writeFileSync(join(source, file), text);
+      }
+      writeFileSync(join(source, "package.json"), JSON.stringify(pkg.manifest));
+      const packed = spawnSync("npm", ["pack", "--silent", "--pack-destination", vendor], { cwd: source, encoding: "utf8" });
+      expect(packed.status).toBe(0);
+      specs[name] = `file:vendor/${packed.stdout.trim()}`;
+    }
+    return specs;
+  }
+
+  const INSTALL_DENIED = { read: "EPERM", readCheckout: "EPERM", writeOutside: "EPERM", writeTarget: "EPERM", net: "EPERM" };
+
+  it("installs Stryker into the copy it runs from, inside the sandbox, never into the target (GitLab #2449)", async () => {
+    const { base, target } = sandboxFixture();
+    const devDependencies = strykerTarballs(target, base, target, "src/add.ts");
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies }));
+    const probed = async (env: Record<string, string>): Promise<Record<string, string>> => {
+      const { status, out } = await runCli(target, ["--install"], env);
+      expect(status).toBe(0);
+      return (JSON.parse(out) as { rawReport: { config: { installProbe: Record<string, string> } } }).rawReport.config.installProbe;
+    };
+    expect(await probed({})).toEqual(INSTALL_DENIED);
+    expect(readNamesSafe(join(target, "node_modules"))).toEqual([".bin"]);
+    expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+    // With no sandbox --install runs in the target itself, as before, and its script reaches all of it.
+    const open = await probed({ HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect(open).toMatchObject({ read: "ok", readCheckout: "ok", writeOutside: "ok", writeTarget: "ok" });
+    expect(open.net).not.toBe("EPERM");
+    expect(existsSync(join(target, "node_modules", "@stryker-mutator", "core", "package.json"))).toBe(true);
+  });
+
+  it("installs Stryker into the copy of the workspace root it runs from, inside the sandbox, never into the root (GitLab #2449)", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-root-")));
+    dirs.push(base);
+    mkdirSync(join(base, "other-engagement"));
+    writeFileSync(join(base, "other-engagement", "secret.txt"), "made-up-other-engagement-2449\n");
+    const root = join(base, "client-a");
+    const app = join(root, "apps", "main");
+    mkdirSync(join(app, "src"), { recursive: true });
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "app" }));
+    writeFileSync(join(app, "src", "add.ts"), "export const add = (a, b) => a + b;\n");
+    writeFileSync(join(root, "vitest.workspace.ts"), 'export default ["apps/*"];');
+    // The probe's "checkout" read is the app's own source, under the root; its write is into the root's node_modules.
+    const devDependencies = strykerTarballs(root, base, app, "apps/main/src/add.ts");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"], scripts: { test: "vitest run" }, devDependencies }));
+    mkdirSync(join(app, "node_modules"));
+    const probed = async (env: Record<string, string>): Promise<Record<string, string>> => {
+      const { status, out } = await runCli(app, ["--install"], env);
+      expect(status).toBe(0);
+      return (JSON.parse(out) as { rawReport: { config: { installProbe: Record<string, string> } } }).rawReport.config.installProbe;
+    };
+    expect(await probed({})).toEqual(INSTALL_DENIED);
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+    const open = await probed({ HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect(open).toMatchObject({ read: "ok", readCheckout: "ok", writeOutside: "ok", writeTarget: "ok" });
+    expect(existsSync(join(root, "node_modules", "@stryker-mutator", "core", "package.json"))).toBe(true);
+  });
+
+  // GitLab #2449: an install the sandbox stops is mutation testing not assessed, with the reason and the note, in the M8
+  // row and the rendered report; never a run that silently skipped Stryker.
+  it("records a sandboxed install that failed as not assessed, with its reason, through to the report (GitLab #2449)", async () => {
+    const { base, target } = sandboxFixture();
+    const devDependencies = strykerTarballs(target, base, target, "src/add.ts");
+    // A dependency only a registry could supply, named with a registry port that has no listener, so the install fails.
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies, dependencies: { "zq-2449-unpublished": "1.0.0" } }));
+    writeFileSync(join(target, ".npmrc"), "registry=https://127.0.0.1/\nfetch-retries=0\n");
+    const { status, out } = await runCli(target, ["--install"]);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("could not be installed into the copy of the target Harvey made for Stryker") });
+    expect(readNamesSafe(join(target, "node_modules"))).toEqual([".bin"]);
+    const row = await m8RowAndReport(target, base, artifact);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) {
+      expect(text).toContain("could not be installed into the copy of the target Harvey made for Stryker");
+      expect(text).toContain("HARVEY_CLIENT_INSTALL_NPMRC");
+    }
   });
 
   it("runs the workspace runner's vitest in the sandbox", () => {

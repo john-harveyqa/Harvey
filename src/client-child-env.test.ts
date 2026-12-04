@@ -73,12 +73,17 @@ const BUILDERS = new Set(["clientChildEnv", "knipChildEnv"]);
  * was measured and what was only read is in each issue).
  */
 type Sandboxing = "seatbelt" | { issue: number; why: string };
-const INSTALL: Sandboxing = { issue: 2449, why: "not wrapped yet: the registry network and the credential file are built (operator ruling 2026-12-02), but where an install may write is undecided: M8's and the stand-ups' write node_modules into the operator's own checkout and the corpus's write a package store that can be shared between runs, none of them a copy or the run's own folder" };
+// GitLab #2449 (operator ruling 2026-12-03, option B): where the host has a sandbox, M8's install goes through
+// src/client-install.ts into the copy Stryker runs from; these calls are the in-place install of a host with none.
+const INSTALL_WITHOUT_SANDBOX: Sandboxing = { issue: 2368, why: "runs only where the host has no sandbox (Linux) or the operator turned it off with HARVEY_CLIENT_SANDBOX=unavailable; on macOS the install runs sandboxed in a throwaway copy (src/client-install.ts, GitLab #2449)" };
 const STAND_UP: Sandboxing = { issue: 2450, why: "not wrapped yet: the app binds a port and reaches the disposable stack, and the build writes where it runs; no stand-up or build has been run under the profile" };
 const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandboxing }> = {
   "src/fix/verify.ts#runCommand.<callback:Promise:0>": { runs: "the client's verify commands (its CI steps, test and build scripts) through /bin/sh", grants: "HARVEY_CLIENT_VERIFY_COMMAND, the program itself", sandbox: "seatbelt" },
-  "src/cli/mutation-scan.ts#attemptRootScopedRun.<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker at its workspace root (its .npmrc, lifecycle scripts)", grants: "nothing", sandbox: INSTALL },
-  "src/cli/mutation-scan.ts#<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker into the target", grants: "nothing", sandbox: INSTALL },
+  "src/cli/mutation-scan.ts#attemptRootScopedRun.<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker at its workspace root (its .npmrc, lifecycle scripts)", grants: "nothing", sandbox: INSTALL_WITHOUT_SANDBOX },
+  "src/cli/mutation-scan.ts#<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker into the target", grants: "nothing", sandbox: INSTALL_WITHOUT_SANDBOX },
+  // GitLab #2449: the marker tests are in src/client-install.test.ts (the stand-ups' install) and src/cli/mutation-scan.test.ts
+  // (M8's two installs); the copy is Harvey's (stageInstallCopy, or M8's staged Stryker copy).
+  "src/client-install.ts#installInRunCopy": { runs: "the client's package manager in a throwaway copy of the checkout: M8's Stryker install (lifecycle scripts) and the stand-ups' npm install --ignore-scripts (the checkout's .npmrc)", grants: "CI=1 for the stand-ups", sandbox: "seatbelt" },
   // GitLab #2448: the marker tests of these five are in src/cli/mutation-scan.test.ts ("M8's client-code children run in
   // the sandbox"). The workspace runner's Harvey CLI branch runs outside the sandbox by design (it reads Harvey's
   // checkout) and sandboxes the client children it starts at their own spawns, runStryker and compareMutantWithNativeVitest.
@@ -88,11 +93,11 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandb
   "src/cli/mutation-scan.ts#compareMutantWithNativeVitest": { runs: "the client's vitest", grants: "the target-declared test values", sandbox: "seatbelt" },
   "src/mutation-workspace-runner.ts#command": { runs: "a workspace's vitest discovery and baseline, and Harvey's mutation CLI that runs its tests", grants: "the workspace-declared test values, CI=true, and TSX_TSCONFIG_PATH for Harvey's own CLI", sandbox: "seatbelt" },
   "src/journey-run-exec.ts#spawnBoundedJourneyTask.<callback:Promise:0>": { runs: "the client's end-to-end suite", grants: "the environment admission built (src/journey-run-admission.ts): toolchain PATH, a task TMPDIR, fixed CI/colour/locale values, HOME and browser caches, operator-approved names, the report path", sandbox: { issue: 2451, why: "not wired in: the headless shell starts under the profile with its own rendezvous mach name opened (MEASURED on GitLab #2451), but that browser mode is not in the profile yet, an admitted non-loopback origin needs an operator decision, and the suite's output folder is not yet redirected out of the checkout" } },
-  "src/pentest/live-standup.ts#createLiveStandUp.runApp": { runs: "the target's start script (and, through the stand-up's sh, its install and build)", grants: "the disposable stack's app values (Supabase URL and keys, local service URLs, a forced custom-auth secret), PORT, HOSTNAME, CI", sandbox: STAND_UP },
-  "src/pentest/prisma-standup.ts#createPrismaLiveStandUp.runApp": { runs: "the target's start script (and its install, build and Prisma CLI through sh)", grants: "the disposable database URL in every name the app reads, NEXTAUTH_SECRET, .env.example placeholders, a forced custom-auth secret, PORT, HOSTNAME, CI", sandbox: STAND_UP },
+  "src/pentest/live-standup.ts#createLiveStandUp.runApp": { runs: "the target's start script (and, through the stand-up's sh, its build, and its install where the host has no sandbox; with one the install runs through src/client-install.ts and all of them run in its copy)", grants: "the disposable stack's app values (Supabase URL and keys, local service URLs, a forced custom-auth secret), PORT, HOSTNAME, CI", sandbox: STAND_UP },
+  "src/pentest/prisma-standup.ts#createPrismaLiveStandUp.runApp": { runs: "the target's start script (and its build and Prisma CLI through sh, and its install where the host has no sandbox; with one the install runs through src/client-install.ts and the build and start run in its copy)", grants: "the disposable database URL in every name the app reads, NEXTAUTH_SECRET, .env.example placeholders, a forced custom-auth secret, PORT, HOSTNAME, CI", sandbox: STAND_UP },
   "src/pentest/next-auth-session.ts#mintNextAuthSession": { runs: "node -e resolving the target's own next-auth", grants: "HARVEY_MINT_NEXTAUTH_SECRET, the signing secret", sandbox: "seatbelt" },
   "src/cli/lighthouse-scan.ts#resolveTarget": { runs: "the target's npm build and start/preview scripts", grants: "nothing", sandbox: STAND_UP },
-  "src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>": { runs: "the target's package manager and install (lifecycle scripts)", grants: "the caller's preparation environment cut to the allowlist, Harvey's NODE_OPTIONS preload and HARVEY_MANAGER_TRACE", sandbox: INSTALL },
+  "src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>": { runs: "the target's package manager and install (lifecycle scripts), in the clone Harvey made", grants: "the caller's preparation environment cut to the allowlist, Harvey's NODE_OPTIONS preload and HARVEY_MANAGER_TRACE", sandbox: "seatbelt" },
   "src/cli/quality-scan.ts#execKnip": { runs: "knip, which evaluates the client's configuration files (GitLab #2349)", grants: "knipChildEnv: its own PATH, HOME and TMPDIR, the locale", sandbox: "seatbelt" },
 };
 
@@ -395,7 +400,7 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
       }
     }
     expect(problems).toEqual([]);
-    expect(sandboxed, "the rows marked sandboxed; a new one needs its marker test").toBe(8);
+    expect(sandboxed, "the rows marked sandboxed; a new one needs its marker test").toBe(10);
   });
 
   it("builds the environment of every wrapper call that starts a client program", () => {

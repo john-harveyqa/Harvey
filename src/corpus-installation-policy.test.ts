@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { inspectCorpusDependencyInputs, prepareCorpusDependencies, releaseCorpusDependencies, type DependencyPreparationResult } from "./corpus-dependency-preparation.js";
 import { runCorpusScanner } from "./corpus-scanner-runner.js";
@@ -43,6 +43,9 @@ async function installThroughCorpus(targetDir: string, policy: CorpusInstallatio
 }
 
 describe("revision-bound corpus installation policy (#2047)", () => {
+  // GitLab #2449: these cases run stand-in package managers from folders the client-code sandbox does not open, so they
+  // pin the path of a host with no sandbox; the sandboxed install is tested in src/client-install.test.ts.
+  beforeEach(() => { vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable"); });
   const dirs: string[] = [];
   const preparations: DependencyPreparationResult[] = [];
   afterEach(() => {

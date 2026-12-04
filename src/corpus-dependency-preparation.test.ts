@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inspectCorpusDependencyInputs, prepareCorpusDependencies } from "./corpus-dependency-preparation.js";
 import { readEntriesLstatSafe, readRecursiveSafe } from "./fs-walk.js";
 
@@ -22,6 +22,10 @@ function volumeResolves(stored: string, requested: string): boolean {
 }
 
 describe("relocatable corpus dependency preparation (#1872)", () => {
+  // GitLab #2449: these cases run stand-in managers from folders the client-code sandbox does not open, so they pin the
+  // path of a host with no sandbox; the sandboxed install is tested in src/client-install.test.ts.
+  beforeEach(() => { vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable"); });
+  afterEach(() => { vi.unstubAllEnvs(); });
   const dirs: string[] = [];
   afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
