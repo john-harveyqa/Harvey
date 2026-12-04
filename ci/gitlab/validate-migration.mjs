@@ -30,6 +30,21 @@ function checkMacosSandboxScript(text) {
   if (!body.includes('test -n "$found"')) fail("macos sandbox script no longer fails on an empty discovery");
   if (!body.includes("for required in src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts; do")) fail("macos sandbox script no longer requires the two files that define the class");
   if (!body.includes('endswith("/" + $p)') || !body.includes("check_file()")) fail("macos sandbox script no longer checks each file on its own");
+  // GitLab #2526: the tests marked as reading the sandbox's reports run apart from every other test. Every other test's run keeps its
+  // exit status fatal on every host; the marked run is judged per test, per file and by exit status and output, and the lenient
+  // branch exists only for the product's own refusal reason.
+  for (const step of ['clean pnpm exec vitest run $light_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/light.json"\n', 'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $heavy_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/heavy.json"\n']) {
+    if (!body.includes(step)) fail(`macos sandbox script no longer runs, with a fatal exit status, ${step.trim()}`);
+  }
+  if (!body.includes("*) printf 'the sandbox report stream did not attach for a reason other than the account")) fail("macos sandbox script no longer fails on a probe that is neither attached nor the account's refusal");
+  if (!body.includes('select(.fullName | contains($marker) | not)')) fail("macos sandbox script no longer holds every unmarked test of the first run to a pass");
+  if (!body.includes('and ($names - [$tests[].fullName] | length) == 0')) fail("macos sandbox script no longer requires every marked test to appear in the marked run");
+  if (!body.includes('select(sanctioned | not)] | length) == 0')) fail("macos sandbox script no longer fails a marked test that was skipped or failed for another reason");
+  if (!body.includes('select((.message // "") != "" or ([.assertionResults[] | select(marked) | select(.status == "failed")] | length) == 0)')) fail("macos sandbox script no longer fails a file or suite that failed apart from a sanctioned test");
+  if (!body.includes("grep -qiE 'unhandled (error|rejection)' \"$4\"")) fail("macos sandbox script no longer fails a marked run that reports an unhandled error");
+  if (!body.includes('if [ "$3" -ne 0 ] && [ "$failed" -eq 0 ]; then')) fail("macos sandbox script no longer fails a marked run that exited non-zero with no sanctioned failure");
+  if (!body.includes('def sanctioned: $refused and .status == "failed"')) fail("macos sandbox script no longer lets a failure through only on a host refused the report stream");
+  if (!body.includes('test "$marked_total" -gt 0')) fail("macos sandbox script no longer fails when no test carries the marker");
   // 430-R2 note: the loops that call check_file are pinned, so deleting them cannot pass.
   for (const loop of ['for path in $light_files; do check_file "$out/light.json" "$path"; done', 'for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done']) {
     if (!body.includes(loop)) fail(`macos sandbox script no longer runs ${loop}`);
@@ -616,6 +631,17 @@ const scriptMutations = [
   ["light loop removed", (t) => t.replace('for path in $light_files; do check_file "$out/light.json" "$path"; done', "true")],
   ["heavy loop removed", (t) => t.replace('for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done', "true")],
   ["a bare vitest step", (t) => t.replace("clean pnpm exec vitest run $light_files", "pnpm exec vitest run $light_files")],
+  ["first run's exit status ignored", (t) => t.replace('--outputFile.json="$out/light.json"\n', '--outputFile.json="$out/light.json" || true\n')],
+  ["heavy run's exit status ignored", (t) => t.replace('--outputFile.json="$out/heavy.json"\n', '--outputFile.json="$out/heavy.json" || true\n')],
+  ["any probe result accepted", (t) => t.replace("*) printf 'the sandbox report stream did not attach for a reason other than the account", "*) printf 'x")],
+  ["unmarked tests no longer held to a pass", (t) => t.replace('select(.fullName | contains($marker) | not)', 'select(true)')],
+  ["marked test may be missing from the marked run", (t) => t.replace('and ($names - [$tests[].fullName] | length) == 0', 'and true')],
+  ["marked test skipped or failing otherwise passes", (t) => t.replace('select(sanctioned | not)] | length) == 0', 'select(true | not)] | length) == 0')],
+  ["failed file or suite passes", (t) => t.replace('select((.message // "") != "" or ', 'select(false and ')],
+  ["unhandled error ignored", (t) => t.replace("grep -qiE 'unhandled (error|rejection)'", "grep -qiE 'zzz-never'")],
+  ["non-zero marked run with nothing sanctioned passes", (t) => t.replace('if [ "$3" -ne 0 ] && [ "$failed" -eq 0 ]; then', 'if false; then')],
+  ["lenient on a host that reads reports", (t) => t.replace('def sanctioned: $refused and .status', 'def sanctioned: .status')],
+  ["no marked test required", (t) => t.replace('test "$marked_total" -gt 0', 'true')],
   ["a bare npx step", (t) => `${t}\nnpx vitest run\n`],
   ["a bare node step", (t) => `${t}\nnode scripts/x.js\n`],
   ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`],

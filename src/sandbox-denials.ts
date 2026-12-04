@@ -88,6 +88,23 @@ const sentinelProfile = (message: string): string => [
   "",
 ].join("\n");
 
+/**
+ * GitLab #2526: the reason recorded when the stream ends before it attaches. MEASURED 2026-12-03 on macOS 27.0.1 by the
+ * operator: `sudo -u harveyci /usr/bin/log stream --style ndjson --timeout 2` (a standard account) printed
+ * `log: Must be admin to run 'stream' command` and exited 77. Only that line with that status is read as the account's
+ * refusal; any other early end keeps the tool's own words. Falsifier, exits 0 when an administrator account can read:
+ * `/usr/bin/log stream --style ndjson --timeout 1 >/dev/null`. The sentence reaches the client in the fix report's
+ * not-verified-in-sandbox reason, so it says what the account must be, in words a client can act on.
+ */
+const REPORTS_NEED_ADMIN = "this account may not read the sandbox's reports (macOS lets only an administrator account run log stream, the tool that carries them), so Harvey cannot tell a sandbox denial from the client's own failure here; an administrator account is needed";
+
+function streamExitReason(stderr: string, code: number | null): string {
+  if (code === 77 && stderr.split("\n").some((l) => l.trim() === "log: Must be admin to run 'stream' command")) return REPORTS_NEED_ADMIN;
+  // eslint-disable-next-line no-control-regex
+  const line = (stderr.split("\n").find((l) => l.trim() !== "") ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200);
+  return `the sandbox's report stream (log stream) exited before it attached${line === "" ? "" : ` and said: ${line}`}`;
+}
+
 interface DenialWatch {
   /** Ends the watch once every report made before it was called has arrived, and returns the run's denials. */
   finish: () => Promise<DenialObservation>;
@@ -101,14 +118,15 @@ interface DenialWatch {
  * instead when the stream does not attach. The stream ends by itself after `lifetimeMs` (424-R1-3: `log stream` filters
  * every message on the machine for as long as it runs, so one Harvey left behind by a crash or a kill stops on its own).
  */
-export function watchSandboxDenials(tag: DenialTag, lifetimeMs: number): Promise<DenialWatch | { unobserved: string }> {
+export function watchSandboxDenials(tag: DenialTag, lifetimeMs: number, logProgram: string = LOG): Promise<DenialWatch | { unobserved: string }> {
   return new Promise((done) => {
     const minutes = String(Math.ceil((lifetimeMs + READY_MS + 2 * FLUSH_MS) / 60_000));
-    const stream = spawn(LOG, ["stream", "--style", "ndjson", "--timeout", `${minutes}m`, "--predicate", `sender == "Sandbox" AND (eventMessage CONTAINS "${tag.prefix}" OR eventMessage ENDSWITH "${CUT}")`], {
+    const stream = spawn(logProgram, ["stream", "--style", "ndjson", "--timeout", `${minutes}m`, "--predicate", `sender == "Sandbox" AND (eventMessage CONTAINS "${tag.prefix}" OR eventMessage ENDSWITH "${CUT}")`], {
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
+    let refusal = "";
     let ready = false;
     let exited = false;
     const waiters: (() => void)[] = [];
@@ -123,11 +141,17 @@ export function watchSandboxDenials(tag: DenialTag, lifetimeMs: number): Promise
       stream.kill();
       done({ unobserved: reason });
     };
+    // Only the tool's own refusal is read (GitLab #2526): a bounded first line, never the client's text.
+    stream.stderr.setEncoding("utf8");
+    stream.stderr.on("data", (chunk: string) => {
+      if (refusal.length < 512) refusal += chunk;
+    });
+    const closed = new Promise<number | null>((resolve) => stream.on("close", (code) => resolve(code)));
     stream.on("error", (error) => notAttached(`the sandbox's report stream (log stream) did not start (${(error as NodeJS.ErrnoException).code ?? "error"})`));
     stream.on("exit", () => {
       exited = true;
       waiters.splice(0).forEach((wake) => wake());
-      notAttached("the sandbox's report stream (log stream) exited before it attached");
+      void closed.then((code) => notAttached(streamExitReason(refusal, code)));
     });
     const until = (test: () => boolean, ms: number): Promise<boolean> => new Promise((resolve) => {
       const check = (): void => {
@@ -150,9 +174,9 @@ export function watchSandboxDenials(tag: DenialTag, lifetimeMs: number): Promise
       return false;
     };
     void until(() => output.includes("Filtering the log data"), READY_MS).then(async (started) => {
-      if (ready) return;
+      if (ready || exited) return;
       if (!started) return notAttached(`the sandbox's report stream (log stream) printed no header within ${READY_MS / 1000} s`);
-      if (!(await delivered(`${tag.prefix}-start-${randomUUID()}`, 250))) return notAttached(`the sandbox's report stream (log stream) did not deliver Harvey's start marker within ${FLUSH_MS / 1000} s`);
+      if (!(await delivered(`${tag.prefix}-start-${randomUUID()}`, 250))) return exited ? undefined : notAttached(`the sandbox's report stream (log stream) did not deliver Harvey's start marker within ${FLUSH_MS / 1000} s`);
       if (ready) return;
       ready = true;
       done({
