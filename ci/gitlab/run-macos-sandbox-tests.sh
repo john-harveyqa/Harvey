@@ -28,13 +28,18 @@ clean() {
 kind_probe='import { detectKnipSandbox } from "./src/scan/knip-sandbox.ts"
 console.log(detectKnipSandbox().kind)'
 sandbox_kind=$(clean ./node_modules/.bin/tsx -e "$kind_probe")
-test "$sandbox_kind" = "seatbelt" || { printf 'detectKnipSandbox() is "%s", not seatbelt: the sandboxed arms would not run\n' "$sandbox_kind" >&2; exit 1; }
+test "$sandbox_kind" = "seatbelt" || { printf 'detectKnipSandbox() is "%s", not seatbelt: the sandbox arms would not run\n' "$sandbox_kind" >&2; exit 1; }
 
-# GitLab #2526: the tests that read the sandbox's denial reports need `log stream`, which macOS lets only an administrator
-# account run, and the runner account is a standard one (README step 2a). Probe it the way the product does. A host that
-# reads the reports runs every test and holds each to a pass, as before. A host that is refused with the product's own
-# reason reports the tests below as NOT RUN, by name, with that reason, and still fails on any other test that is not
-# clean, and on any of these that was skipped, not run to its end. A host that fails the probe for any other reason fails.
+# GitLab #2526: a test whose title ends "(needs sandbox reports)" reads the sandbox's denial reports, which need
+# `log stream`, which macOS lets only an administrator account run; the runner account is a standard one (README step
+# 2a). Those tests are marked in the source, found by the marker below, and run apart from every other test:
+#   - every other test runs on every host exactly as before, and a failing vitest run ends the job;
+#   - the marked tests run in their own vitest run, and each must pass, except on a host refused the stream, where a
+#     marked test that FAILED with the account's reason in its message is reported NOT RUN, by name. That is the only
+#     failure let through: a marked test that was skipped, that failed for another reason, a failed file or suite, an
+#     unhandled error, or a failed run with nothing sanctioned in it, fails the job.
+# The probe asks the product itself. The refusal reason below is the product's, recorded only for the measured refusal
+# (`log: Must be admin to run 'stream' command`, exit 77), so any other way the stream fails to attach fails the job.
 reports_probe='import { newDenialTag, watchSandboxDenials } from "./src/sandbox-denials.ts"
 void watchSandboxDenials(newDenialTag(), 1000).then((watch) => {
   if ("unobserved" in watch) console.log("unobserved: " + watch.unobserved)
@@ -42,16 +47,15 @@ void watchSandboxDenials(newDenialTag(), 1000).then((watch) => {
 })'
 reports=$(clean ./node_modules/.bin/tsx -e "$reports_probe")
 reports_phrase="may not read the sandbox's reports"
-stream_titles='streams cut reports too, ends by itself after the run
-a check already RED at the pinned baseline is skipped
-a check that fails on the baseline only because the sandbox denied it
-a check that removes its whole TMPDIR under the sandbox'
-allowed='[]'
+marker='(needs sandbox reports)'
+marked_pattern='\(needs sandbox reports\)'
+unmarked_pattern='^(?!.*\(needs sandbox reports\))'
+refused=false
 case "$reports" in
   attached) ;;
   *"$reports_phrase"*)
-    allowed=$(printf '%s\n' "$stream_titles" | jq -R . | jq -s -c .)
-    printf 'THIS HOST CANNOT READ THE SANDBOX REPORTS (%s).\nThe tests that need them are reported NOT RUN below; every other sandbox test must still pass.\n' "$reports" >&2 ;;
+    refused=true
+    printf 'THIS HOST CANNOT READ THE SANDBOX REPORTS (%s).\nThe tests marked %s are reported NOT RUN below; every other sandbox test must still pass.\n' "$reports" "$marker" >&2 ;;
   *) printf 'the sandbox report stream did not attach for a reason other than the account: %s\n' "$reports" >&2; exit 1 ;;
 esac
 
@@ -111,25 +115,21 @@ out="${CI_PROJECT_DIR:-$PWD}/.macos-sandbox-tests"
 rm -rf "$out"
 mkdir -p "$out"
 
-# A failing run no longer ends the job at once: each report is judged below, where the NOT RUN tests are the only failures let through.
-vitest_failed=0
-clean pnpm exec vitest run $light_files --reporter=verbose --reporter=json --outputFile.json="$out/light.json" || vitest_failed=1
+# Every test but the marked ones, on every host: a failing run ends the job here (set -e), as it always has. The marked
+# tests are filtered out by title and reported skipped, so check_file leaves them to the second run below.
+clean pnpm exec vitest run $light_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/light.json"
 if [ "$heavy_count" -gt 0 ]; then
-  clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $heavy_files --reporter=verbose --reporter=json --outputFile.json="$out/heavy.json" || vitest_failed=1
+  clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $heavy_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/heavy.json"
 fi
-clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan" -t "$pattern" --reporter=verbose --reporter=json --outputFile.json="$out/quality-scan.json" || vitest_failed=1
-if [ "$vitest_failed" -ne 0 ] && [ "$allowed" = '[]' ]; then printf 'a test run failed\n' >&2; exit 1; fi
+clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan" -t "$pattern" --reporter=verbose --reporter=json --outputFile.json="$out/quality-scan.json"
 
-# 430-R1-2: per file, a report entry whose name ends with the path, with a passing test and nothing else. #2526: on a host
-# refused the report stream, a test of the reviewed list that FAILED with the account's reason in its message is the one
-# thing else (`sanctioned`); $allowed is empty on every other host, so nothing else is let through there.
+# 430-R1-2: per file, a report entry whose name ends with the path, with a passing test and nothing else, except the marked
+# tests (#2526), which the second run judges.
 check_file() {
-  jq -e --arg p "$2" --arg phrase "$reports_phrase" --argjson allowed "$allowed" 'def sanctioned: .title as $title
-      | .status == "failed" and (.failureMessages | join(" ") | contains($phrase)) and ($allowed | map(. as $t | $title | startswith($t)) | any);
-    [.testResults[] | select(.name | endswith("/" + $p))] as $f
+  jq -e --arg p "$2" --arg marker "$marker" '[.testResults[] | select(.name | endswith("/" + $p))] as $f
     | ($f | length) == 1
     and ([$f[0].assertionResults[] | select(.status == "passed")] | length) > 0
-    and ([$f[0].assertionResults[] | select(.status != "passed") | select(sanctioned | not)] | length) == 0' "$1" >/dev/null \
+    and ([$f[0].assertionResults[] | select(.status != "passed") | select(.fullName | contains($marker) | not)] | length) == 0' "$1" >/dev/null \
     || { printf 'no clean run of %s in %s: it was dropped, skipped, todo or failed\n' "$2" "$1" >&2; exit 1; }
 }
 for path in $light_files; do check_file "$out/light.json" "$path"; done
@@ -147,22 +147,61 @@ done <<< "$describes"
 jq -e '[.testResults[].assertionResults[] | select(.title | startswith("gives a configuration that lists processes")) | select(.status == "passed")] | length == 1' "$out/quality-scan.json" >/dev/null \
   || { printf 'the process-listing test (#2383) did not pass\n' >&2; exit 1; }
 
-# #2526: every test the host could not run is named here with its reason, so a green job cannot hide them.
+# #2526: the marked tests. Which tests and which files are read from the first run's reports (the marker is in the source),
+# so a renamed, added or dropped test needs no edit here, and none can be missed.
+marked_names() {
+  jq -r --arg marker "$marker" '.testResults[].assertionResults[] | select(.fullName | contains($marker)) | .fullName' "$1"
+}
+marked_paths() {
+  jq -r --arg marker "$marker" '.testResults[] | select(any(.assertionResults[]; .fullName | contains($marker))) | .name' "$1"
+}
+# The judgement of one marked run. Every marked test of the first run must be in this one and passed, or (a refused host
+# only) failed with the account's reason; no file may have a status other than passed unless a marked test of its own
+# failed and the file carries no message of its own (a hook or suite failure leaves one); and the run's exit status
+# ($3) must be 0 unless a marked test failed that way, and its text ($4) must report no unhandled error. A refused
+# host's failed run can show an unhandled error only in that text, which the JSON report does not carry.
+check_marked() {
+  jq -e --arg marker "$marker" --arg phrase "$reports_phrase" --argjson refused "$refused" --argjson names "$2" 'def marked: .fullName | contains($marker);
+    def sanctioned: $refused and .status == "failed" and (.failureMessages | join(" ") | contains($phrase));
+    [.testResults[].assertionResults[] | select(marked)] as $tests
+    | ($names | length) > 0
+    and ($names - [$tests[].fullName] | length) == 0
+    and ([$tests[] | select(.status != "passed") | select(sanctioned | not)] | length) == 0
+    and ([.testResults[] | select(.status != "passed") | select((.message // "") != "" or ([.assertionResults[] | select(marked) | select(.status == "failed")] | length) == 0)] | length) == 0' "$1" >/dev/null \
+    || { printf 'the marked tests did not run clean in %s: one was skipped, missing or failed for another reason, or a file or suite failed\n' "$1" >&2; exit 1; }
+  if grep -qiE 'unhandled (error|rejection)' "$4"; then printf 'the marked run reported an unhandled error (%s)\n' "$4" >&2; exit 1; fi
+  failed=$(jq --arg marker "$marker" '[.testResults[].assertionResults[] | select(.fullName | contains($marker)) | select(.status == "failed")] | length' "$1")
+  if [ "$3" -ne 0 ] && [ "$failed" -eq 0 ]; then printf 'the marked run exited %s with no failed marked test in %s\n' "$3" "$1" >&2; exit 1; fi
+}
 not_run=0
-if [ "$allowed" != '[]' ]; then
-  for report in "$out/light.json" "$out/heavy.json"; do
-    test -f "$report" || continue
-    names=$(jq -r --arg phrase "$reports_phrase" --argjson allowed "$allowed" '.testResults[].assertionResults[] | select(.status == "failed") | .title as $title | select(.failureMessages | join(" ") | contains($phrase)) | select($allowed | map(. as $t | $title | startswith($t)) | any) | .fullName' "$report")
-    test -n "$names" || continue
+marked_total=0
+for kind in light heavy; do
+  test -f "$out/$kind.json" || continue
+  names=$(marked_names "$out/$kind.json" | jq -R . | jq -s -c .)
+  paths=$(marked_paths "$out/$kind.json")
+  count=$(printf '%s' "$names" | jq 'length')
+  if [ "$count" -eq 0 ]; then continue; fi
+  marked_total=$((marked_total + count))
+  marked_status=0
+  if [ "$kind" = "heavy" ]; then
+    clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?
+  else
+    clean pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?
+  fi
+  cat "$out/marked-$kind.txt"
+  check_marked "$out/marked-$kind.json" "$names" "$marked_status" "$out/marked-$kind.txt"
+  if [ "$marked_status" -ne 0 ]; then
+    reasons=$(jq -r --arg marker "$marker" '.testResults[].assertionResults[] | select(.fullName | contains($marker)) | select(.status == "failed") | .fullName' "$out/marked-$kind.json")
     while IFS= read -r name; do
       printf 'NOT RUN: %s\n  reason: %s\n' "$name" "$reports" >&2
       not_run=$((not_run + 1))
-    done <<< "$names"
-  done
-  printf '%s sandbox test(s) NOT RUN on this host: it may not read the sandbox reports; an administrator account is needed to run them (GitLab #2526)\n' "$not_run" >&2
-fi
+    done <<< "$reasons"
+  fi
+done
+test "$marked_total" -gt 0 || { printf 'no test carries the marker %s: it was renamed or removed\n' "$marker" >&2; exit 1; }
 if [ "$not_run" -gt 0 ]; then
+  printf '%s sandbox test(s) NOT RUN on this host: it may not read the sandbox reports; an administrator account is needed to run them (GitLab #2526)\n' "$not_run" >&2
   printf 'macOS sandbox tests passed EXCEPT %s NOT RUN (named above): sandbox kind %s, %s light and %s heavy files, quality-scan describes all ran\n' "$not_run" "$sandbox_kind" "$light_count" "$heavy_count"
 else
-  printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, quality-scan describes all ran\n' "$sandbox_kind" "$light_count" "$heavy_count"
+  printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, %s marked test(s) ran, quality-scan describes all ran\n' "$sandbox_kind" "$light_count" "$heavy_count" "$marked_total"
 fi

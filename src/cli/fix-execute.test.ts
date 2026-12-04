@@ -244,7 +244,7 @@ describe("fix-execute CLI — the scheduler is the execution driver, and it repo
   // The shared cache must carry a FAILING baseline exactly as faithfully as a passing one: every
   // finding that discovers that command has to keep its `pre-existing-failure-on-baseline` row, or
   // sharing the cache would silently re-attribute a pre-existing break to the second fix.
-  it("records the pre-existing baseline failure for EVERY fix that shares the command", async () => {
+  it("records the pre-existing baseline failure for EVERY fix that shares the command (needs sandbox reports)", async () => {
     const c = materialize(clientRepo({ "app/a.ts": "const a = 0;\n", "app/b.ts": "const b = 0;\n" }, "process.exit(1);\n"));
     try {
       const cfg = engagement(c, [finding("F-A", "app/a.ts", patch("a", 1)), finding("F-B", "app/b.ts", patch("b", 1))]);
@@ -252,12 +252,12 @@ describe("fix-execute CLI — the scheduler is the execution driver, and it repo
       const baseline = artifact.baseline as unknown as { commandsExecuted: number; cacheHits: number };
       expect(baseline.commandsExecuted).toBe(1);
       expect(baseline.cacheHits).toBe(1);
-      const executions = artifact.executions as unknown as { findingId: string; evidence?: { clientChecks: { skipped?: string }[] } }[];
+      const executions = artifact.executions as unknown as { findingId: string; evidence?: { clientChecks: { skipped?: string; outputTail?: string }[] } }[];
       expect(executions).toHaveLength(2);
       // GitLab #2454: inside Harvey's sandbox too, a suite that exits 1 drew no denial control runs of its runner did not,
       // so its failure is the client's own; either way every fix that shares the command carries the one baseline run.
       for (const e of executions) {
-        expect(e.evidence!.clientChecks.map((ch) => ch.skipped)).toEqual(["pre-existing-failure-on-baseline"]);
+        expect(e.evidence!.clientChecks.map((ch) => ch.skipped), e.evidence!.clientChecks.map((ch) => ch.outputTail).join("\n")).toEqual(["pre-existing-failure-on-baseline"]);
       }
     } finally {
       disposeCorpus(c);

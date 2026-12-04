@@ -251,7 +251,7 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     expect(ingest.rejectReason).toContain("no client verify command could be discovered");
   });
 
-  it("a check already RED at the pinned baseline is skipped, named, and does not cost the fix its green", async () => {
+  it("a check already RED at the pinned baseline is skipped, named, and does not cost the fix its green (needs sandbox reports)", async () => {
     // §2.1 step 3: the baseline run exists so a pre-existing failure is never charged to the fix.
     const src = readCalibration(M5_FILE);
     const c = corpus(clientRepo(src, "red"));
@@ -300,7 +300,7 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
 
   // GitLab #2454: the other cause. The suite passes wherever it may read a file outside the checkout, so its failure inside
   // the sandbox is the sandbox's: the check stays not-verified-in-sandbox, and the reason names the denied read.
-  it("a check that fails on the baseline only because the sandbox denied it stays not-verified-in-sandbox, naming the denied operation", async () => {
+  it("a check that fails on the baseline only because the sandbox denied it stays not-verified-in-sandbox, naming the denied operation (needs sandbox reports)", async () => {
     const outside = realpathSync(mkdtempSync(join(tmpdir(), "harvey-2454-outside-")));
     partials.push(outside);
     const shared = join(outside, "shared-fixture.txt");
@@ -340,7 +340,7 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
   // that is not a sandbox run's own, so it never removes an operator's temporary folder. It empties the folder by hand and
   // then removes it: fs.rmSync also reads the disk's free space, which the sandbox denies too (MEASURED 2026-12-03), and
   // that unrelated denial would hold the check back even with the write-root rule untagged, so the row would prove nothing.
-  it.runIf(clientSandbox().kind === "seatbelt")("a check that removes its whole TMPDIR under the sandbox stays not-verified-in-sandbox", async () => {
+  it.runIf(clientSandbox().kind === "seatbelt")("a check that removes its whole TMPDIR under the sandbox stays not-verified-in-sandbox (needs sandbox reports)", async () => {
     const src = readCalibration(M5_FILE);
     const suite = [
       "const fs = require(\"node:fs\");",

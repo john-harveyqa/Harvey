@@ -403,11 +403,17 @@ errors, finds nothing or misses src/client-sandbox.test.ts or src/scan/knip-sand
 expects has no report entry or has a skipped, todo or failed test, when a quality-scan describe has no passing test or
 a skipped one, or when the process-listing test of #2383 did not pass. What it cannot see: a sandbox test that neither
 imports a module nor calls a gate and is not named in the script is not run; the validator pins how the script finds
-its files, not that every sandbox test is found. The four tests that read the sandbox's denial reports need
-`log stream`, which macOS lets only an administrator account run (#2526); the script probes it first. On a host that
-reads the reports they must pass like every other test. On a host the account is refused (the runner's standard
-account), those four are printed as NOT RUN, by name, with the reason, and the job's last line says it passed EXCEPT
-that many; a skipped one, any other failing test, or a probe that fails for another reason still fails the job.
+its files, not that every sandbox test is found. The tests that read the sandbox's denial reports need
+`log stream`, which macOS lets only an administrator account run (#2526). They are marked in the source with the title
+"(needs sandbox reports)" (src/sandbox-reports-marker.test.ts checks the marking where it can be decided from source),
+and the script selects them by it: every other test runs first on every host, and a failing run ends the job. The
+script probes the stream first and runs the marked tests apart after them. On a host that reads the reports they must pass like every
+other test. On a host the account is refused (the runner's standard account, probed as exit 77 with the refusal line,
+the only case the product records as the account), a marked test that failed with the account's reason is printed as
+NOT RUN, by name, and the job's last line says it passed EXCEPT that many. A marked test that was skipped or failed for
+another reason, a failed file or suite, an unhandled error, a marked run that exited non-zero with no such test in it,
+or a probe that fails for another reason still fails the job. A test that needs the reports and is not marked is not
+missed silently: it fails the first run on a refused host.
 Every Node step runs from an allowlisted environment at background
 priority, and the install gets a process-local CI_JOB_TOKEN credential helper (430-S1-1, 430-S1-2). It keeps
 .macos-sandbox-tests/ (the vitest reports) for 30 days;

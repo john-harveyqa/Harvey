@@ -56,7 +56,7 @@ function logStreamChildren(): { pid: string; args: string }[] {
 }
 
 describe.runIf(clientSandbox().kind === "seatbelt")("the report stream's lifetime (424-S1-3, 424-R1-3, 424-R1-1)", () => {
-  it("streams cut reports too, ends by itself after the run's budget, and is gone once cancelled", async () => {
+  it("streams cut reports too, ends by itself after the run's budget, and is gone once cancelled (needs sandbox reports)", async () => {
     const before = logStreamChildren().length;
     const watch = await watchSandboxDenials(newDenialTag(), 60_000);
     if ("unobserved" in watch) throw new Error(watch.unobserved);
