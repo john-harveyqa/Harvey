@@ -590,11 +590,11 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
       const red = await verdict(command, source, { "t.js": "process.exit(1)" });
       expect(red.exitCode).toBe(1);
       expect(red.cause, JSON.stringify(red.cause)).toMatchObject({ cause: "client-code" });
-    }, 120_000);
+    });
     it.runIf(clientSandbox().kind === "seatbelt" && available(runner))(`${name}: a denied read is the sandbox's (needs sandbox reports)`, async () => {
       const outside = join(realpathSync(scratch({ "outside.txt": "ok" })), "outside.txt");
       denies((await verdict(command, source, { "t.js": `require("node:fs").readFileSync(${JSON.stringify(outside)});console.log("ok")` })).cause);
-    }, 120_000);
+    });
   }
   // 446-R2-1: pnpm's first-run install runs the project's own `prepare`, so a check that reads what `prepare` writes passes on
   // the baseline as it does on the fixed worktree. A no-op control shell for the install made `prepare` do nothing, and the
@@ -607,7 +607,7 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
     });
     expect(result.exitCode).toBe(0);
     expect(result.cause).toBeUndefined();
-  }, 120_000);
+  });
 
   // 446-R3-1: pnpm 10, or `verifyDepsBeforeRun: false`, does not install on its own first run, so the check's first run on the
   // fixed worktree saw a tree the baseline's warm-up had installed and the fixed run's did not. Both are judged after the
@@ -631,7 +631,7 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
       );
       expect(baseline.get(cmdKey(check))!.exitCode, baseline.get(cmdKey(check))!.outputTail).toBe(0);
       expect(fixed.clientChecks[0]!.exitCode, fixed.clientChecks[0]!.outputTail).toBe(0);
-    }, 180_000);
+    });
   }
 
   // 446-R2-1: with no sandbox the script shell is dropped, so a warm-up would run the client's own check once more and the
@@ -648,7 +648,7 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
       if (before === undefined) delete process.env.HARVEY_CLIENT_SANDBOX;
       else process.env.HARVEY_CLIENT_SANDBOX = before;
     }
-  }, 120_000);
+  });
 
   // 446-R1-1: the check fills a cache in the checkout from a file outside it, so only its first run is denied. Its verdict
   // is the first run's, for pnpm (which installs before the check) and npm alike.
@@ -659,7 +659,7 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
       const result = await verdict(command, source, { "t.js": script });
       expect(result.exitCode).toBe(1);
       denies(result.cause);
-    }, 120_000);
+    });
   }
 });
 
