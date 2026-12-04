@@ -129,6 +129,16 @@ function collectArtifacts(root: string, outputDirs: readonly string[], ownedOutp
   return { outputDirs: [...outputDirs], files, truncated, totalBytes };
 }
 
+function removeRawOutput(dir: string): JourneyRunTaskV1["rawOutputLeft"] {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    return undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "error";
+    return { path: dir, reason: `Harvey could not remove the framework's raw output folder (${code}); it was left at this path and may hold unredacted test output. Delete it once nothing is writing there.` };
+  }
+}
+
 function orderEvidence(tests: string[]): NonNullable<JourneyTaskExecution["order"]> {
   return tests.length > 0
     ? { source: "verbose-reporter-stdout", tests }
@@ -265,8 +275,15 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
         healthReason: { reasonCode: "runner-error", reason: `Harvey's runner failed for this task: ${redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`, falsifier: "Rerun the task; the runner must settle with a receipt on success and failure alike." },
       });
     } finally {
-      // The framework's raw output (unredacted text, GitLab #2497) is retained only as the redacted copies collectArtifacts made.
-      rmSync(admitted.request.outputDir, { recursive: true, force: true });
+      // The framework wrote its raw output into Harvey's own folder (GitLab #2497). collectArtifacts kept a copy of each file
+      // within the budget, its text redacted and anything else (traces, screenshots, videos) byte for byte; the raw folder
+      // holds unredacted text, so it is removed. A removal that fails (a folder the suite made read-only, a process still
+      // writing) is recorded on this task, never thrown: one task's leftovers must not cost the run its other verdicts.
+      const left = removeRawOutput(admitted.request.outputDir);
+      if (left) {
+        tasks[tasks.length - 1]!.rawOutputLeft = left;
+        console.error(`⚠ journey task ${admitted.task.id}: ${left.reason}`);
+      }
     }
   }
 

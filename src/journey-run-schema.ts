@@ -205,6 +205,8 @@ export interface JourneyRunTaskV1 extends JourneyRunTaskPlanV1 {
   execution: JourneyTaskExecution | null;
   health: JourneyHealthState;
   healthReason: JourneyRunReason | null;
+  /** GitLab #2497 (450-R1-1): the framework's raw output folder Harvey could not remove; it may hold unredacted test output. */
+  rawOutputLeft?: { path: string; reason: string };
 }
 
 export interface JourneyHealthEvidence {
@@ -408,6 +410,7 @@ export function validateJourneyRunArtifactV1(value: unknown, inventory: JourneyI
     if (!(JOURNEY_HEALTH_STATES as readonly string[]).includes(String(task.health))) problems.push(`${at}.health: unsupported health state`);
     if (task.health === "passing" && task.execution === null) problems.push(`${at}.health: passing requires execution evidence`);
     if (task.healthReason !== null) checkReason(task.healthReason, `${at}.healthReason`, problems);
+    if (task.rawOutputLeft !== undefined && !(isObject(task.rawOutputLeft) && typeof task.rawOutputLeft.path === "string" && typeof task.rawOutputLeft.reason === "string" && task.rawOutputLeft.reason.length > 0)) problems.push(`${at}.rawOutputLeft: expected the folder's path and a reason`);
     for (const key of ["suiteIds", "projectIds", "testIds"] as const) {
       const ids = Array.isArray(task[key]) ? task[key] as unknown[] : [];
       if (!Array.isArray(task[key])) problems.push(`${at}.${key}: expected array`);

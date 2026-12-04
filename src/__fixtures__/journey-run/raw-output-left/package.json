@@ -1,0 +1,8 @@
+{
+  "name": "harvey-journey-fixture-raw-output-left",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ]
+}
