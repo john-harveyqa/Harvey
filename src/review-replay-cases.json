@@ -137,6 +137,11 @@
       "issue": 2520,
       "reason": "MEASURED 2026-12-04, from the defect review of !443: GitLab #2520 (Introduced-by: !431, Should-have-caught: none) is a defect already at !431's base f3492301. There finalizeStrykerReceipt read every report with a plain readFileSync(source) and bound `source` on any failure (src/cli/mutation-scan.ts:1202-1211 at f3492301), and src/producer-execution-receipt.ts:272, the unbounded read, is outside every hunk of !431's diff; !431's head only narrows it to oversize files (the comment at a228e3dd5 src/cli/mutation-scan.ts:1303 says 'as main bound every report'). The finder, 431-S4-1 at a228e3dd5, marked it pre-existing ('narrower than main'). A positive replaying !431 scores that correct call as missed (a pre-existing match only sets a note, src/review-replay.ts), and scores a reviewer that over-blocks a defect the base already had as caught, so a case would reward the wrong classification.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2520 -R harvieux-enterprises-group/Harvey 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^Should-have-caught: none' && exit 1; exit 0"
+    },
+    {
+      "issue": 2553,
+      "reason": "MEASURED 2026-12-04: GitLab #2553 (Introduced-by: !431, Should-have-caught: none) is a timing margin that only host load exposes, not a line a reviewer can show wrong from the diff. The bound, `timeout: 25_000` at src/__tests__/mutation-runner-validity.ts:187 (added by 58ad083ba of !431), did not fail the hosted nightly heavy runs since; on this Mac the same two rows took 17849 ms and 21957 ms on main and 17785 ms and 22298 ms on the branch at load about 7, and the second was killed at 25171 ms at load about 8. A replay whose expected line is the timeout would score a reviewer on predicting this host's load, which no part of the diff states. Not tried: a positive case naming line 187; the supervisor decides whether that attempt is wanted.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2553 && c.kind === \"positive\") ? 0 : 1)'"
     }
   ],
   "notReplayable": [
