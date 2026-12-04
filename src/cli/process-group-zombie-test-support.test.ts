@@ -24,6 +24,16 @@ describe("isAlive", () => {
     expect(isAlive(4242, { kill: alive, platform: "linux", readStat: () => "4242 (node) S 1 4242 4242 0 -1" })).toBe(true);
   });
 
+  // GitLab #2496: the init is reaping the process, so /proc still answers `X` while kill(pid, 0) succeeds.
+  it("counts a process the init is reaping (state X, and x) as gone", () => {
+    for (const state of ["X", "x"]) {
+      expect(isAlive(4242, { kill: alive, platform: "linux", readStat: () => `4242 (node) ${state} 1 4242 4242 0 -1` })).toBe(false);
+    }
+    // A command name that ends like a state field does not decide the answer; the last field does.
+    expect(isAlive(4242, { kill: alive, platform: "linux", readStat: () => "4242 (a) X b) S 1 4242 4242 0 -1" })).toBe(true);
+    expect(isAlive(4242, { kill: alive, platform: "linux", readStat: () => "4242 (node) R 1 4242 4242 0 -1" })).toBe(true);
+  });
+
   it("counts a process the kill probe cannot find as gone, and reads no /proc off Linux", () => {
     expect(isAlive(4242, { kill: missing("ESRCH"), platform: "linux", readStat: () => { throw new Error("must not be read"); } })).toBe(false);
     expect(isAlive(4242, { kill: alive, platform: "darwin", readStat: () => { throw new Error("must not be read"); } })).toBe(true);

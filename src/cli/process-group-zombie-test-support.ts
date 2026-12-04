@@ -39,7 +39,9 @@ export interface AliveProbe {
 }
 
 /**
- * True while `pid` is a live process; a killed orphan no init has reaped yet is a zombie and counts as gone.
+ * True while `pid` is a live process; a killed orphan no init has reaped yet is a zombie and counts as gone, and so is
+ * one the init is reaping, which reads `X` (EXIT_DEAD; `x` is read the same way but was not observed) while kill(pid, 0) still succeeds
+ * (GitLab #2496: 68 such reads in 300 kills of a multithreaded node orphan, kernel 6.8.0, node:24.19.0-bookworm).
  * The reaper can remove the process between the kill probe and the open (ENOENT) or between the open and
  * the read (ESRCH, proc_single_show's answer for a task that is gone): both mean gone (GitLab #2106).
  */
@@ -54,7 +56,8 @@ export function isAlive(pid: number, probe: AliveProbe = {}): boolean {
     if (code === "ENOENT" || code === "ESRCH") return false;
     throw error;
   }
-  return !/^\d+ \(.*\) Z /.test(stat);
+  // The command name sits in parentheses and may hold ") Z "; the state is the field after the LAST ")".
+  return !/^[ZXx]/.test(stat.slice(stat.lastIndexOf(")") + 2));
 }
 
 export function rawProbe(pid: number): string {
