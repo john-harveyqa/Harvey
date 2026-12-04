@@ -38,6 +38,9 @@ const plan: FixPlan = {
   blastRadius: { files: [M5_FILE], createdFiles: [], symbols: [], callers: [], behaviorPreserving: true, estimatedChangedLines: 1 },
   verifyCommands: [], testPlan: "", tier: "cheap", risks: [],
 };
+const stubOperatorIdentity = (): void => {
+  for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
+};
 const dropParam = (src: string) => src.replace("export async function GET(request: Request) {", "export async function GET() {");
 
 // A client check that is REALLY spawned (`npm run test`, no dependencies needed). Two flavours:
@@ -108,7 +111,7 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const c = corpus(clientRepo(src, "ok"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
-    for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
+    stubOperatorIdentity();
     const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
     expect(ingest.execution.outcome).toBe("diff-verified");
     // GitLab #2442: the evidence names the fix commit beside the baseline: the verified diff, committed on it as the operator.
@@ -179,6 +182,66 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     expect(ingest.rejectReason).toContain("not found in the target checkout");
     expect(ingest.rejectReason).not.toContain(credential);
     expect(ingest.rejectReason).not.toContain(c.dir);
+  });
+
+  // 2492: the same mistyped name reaches the evidence, which lands in the operator's fix-ingest and findings documents and the
+  // draft PR body, so no part of the returned record may carry it; a real 40-hex sha is unchanged.
+  it("a credential-shaped baseline name appears nowhere in the returned evidence, and a real sha survives", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus(clientRepo(src, "ok"));
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    const bad = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: credential, allowlist: ["app/**"], runner: NPM });
+    expect(bad.rejected).toBe(true);
+    const json = JSON.stringify(bad);
+    expect(json).not.toContain(credential);
+    expect(json).not.toContain("A1b2C3d4E5f6");
+    expect(bad.evidence.baselineCommit).toBe("[REDACTED]");
+    expect(bad.evidence.worktreeCommit).toBe("[REDACTED]");
+    expect(bad.evidence.detectorAfter.notRun).toContain("not found in the target checkout");
+    expect(bad.execution.baselineCommit).toBe("[REDACTED]");
+    expect(c.commit).toMatch(/^[0-9a-f]{40}$/);
+    const good = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+    expect(good.evidence.baselineCommit).toBe(c.commit);
+    expect(good.execution.baselineCommit).toBe(c.commit);
+  });
+
+  // 445-S1-1: a name that RESOLVES (a tag named like a credential) used to survive in execution.evidence and in every copy a
+  // batch makes of it. The name is resolved once to a commit id and only the id is carried on.
+  it("a credential-shaped TAG that resolves leaves no trace of its name anywhere in the result, and the id is what is recorded", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus(clientRepo(src, "ok"));
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    execFileSync("git", ["-C", c.dir, "tag", credential, c.commit]);
+    const ingest = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: credential, allowlist: ["app/**"], runner: NPM });
+    expect(ingest.execution.outcome).toBe("diff-verified");
+    expect(JSON.stringify(ingest)).not.toContain(credential);
+    expect(JSON.stringify(ingest)).not.toContain("A1b2C3d4E5f6");
+    expect(ingest.evidence.baselineCommit).toBe(c.commit);
+    expect(ingest.execution.baselineCommit).toBe(c.commit);
+    expect(ingest.execution.evidence?.baselineCommit).toBe(c.commit);
+  });
+
+  // 445-R1-1: in Harvey's clone `origin/x` is the checkout's LOCAL branch x, not the upstream commit the operator's
+  // checkout resolves it to. The suite below passes only on a tree that holds marker.txt, which exists on the upstream commit only.
+  it("a baseline name that means a different commit in a clone is verified, and recorded, as the commit the operator's checkout resolves", async () => {
+    const src = readCalibration(M5_FILE);
+    const suite = "if (!require('fs').existsSync('marker.txt')) { console.error('not built on the upstream commit'); process.exit(1); }\nconsole.log('client suite ok');\n";
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": suite, "marker.txt": "upstream\n" });
+    const upstream = c.commit;
+    stubOperatorIdentity();
+    execFileSync("git", ["-C", c.dir, "rm", "-q", "marker.txt"]);
+    execFileSync("git", ["-C", c.dir, "commit", "-qm", "local x has no marker"]);
+    const local = execFileSync("git", ["-C", c.dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    execFileSync("git", ["-C", c.dir, "branch", "x"]);
+    execFileSync("git", ["-C", c.dir, "update-ref", "refs/remotes/origin/x", upstream]);
+    execFileSync("git", ["-C", c.dir, "reset", "-q", "--hard", upstream]);
+    expect(local).not.toBe(upstream);
+    const ingest = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: "origin/x", allowlist: ["app/**"], runner: NPM });
+    expect(ingest.evidence.clientChecks[0]!.outputTail).not.toContain("not built on the upstream commit");
+    expect(ingest.green, ingest.rejectReason).toBe(true);
+    expect(ingest.evidence.baselineCommit).toBe(upstream);
+    expect(ingest.evidence.fixCommitNotMade).toBeUndefined();
+    expect(ingest.evidence.worktreeCommit).not.toBe(upstream);
   });
 
   it("a diff touching a denylisted path is rails-blocked, the detector is never re-run, and the result is rejected", async () => {
@@ -359,6 +422,31 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
     expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
     expect(check.sandboxCause, check.outputTail).toHaveProperty("denied", expect.arrayContaining(["file-write-unlink (a path outside the checkout)"]));
+    expect(sandboxed.green).toBe(false);
+  });
+
+  // 2519: the row above also draws an unrelated system-info denial, so with the write-root rule untagged its check is still held
+  // back and only the named-denial assertion goes red. A rename draws no other report: with the rule untagged it is
+  // classified client-code, a false green. The suite refuses to touch any folder that is not a sandbox run's own TMPDIR, and
+  // it renames that folder to a sibling name, so a sandbox that allowed it moves only the run's own folder.
+  it.runIf(clientSandbox().kind === "seatbelt")("a check that renames its whole TMPDIR under the sandbox is a sandbox denial, never client code (needs sandbox reports)", async () => {
+    const src = readCalibration(M5_FILE);
+    const suite = [
+      "const fs = require(\"node:fs\");",
+      "const t = (process.env.TMPDIR ?? \"\").replace(/\\/+$/, \"\");",
+      "if (!/\\/harvey-client-run-[^/]+\\/tmp$/.test(t)) { console.error(\"not a sandbox run folder\"); process.exit(3); }",
+      "try { fs.renameSync(t, `${t}-moved`); } catch (error) { console.error(`client suite could not move its folder: ${error.code}`); process.exit(1); }",
+      "console.log(\"client suite ok\");",
+      "",
+    ].join("\n");
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": suite });
+    const sandboxed = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+    const check = sandboxed.evidence.clientChecks[0]!;
+    expect(check.outputTail).not.toContain("not a sandbox run folder");
+    expect(check.outputTail).toContain("client suite could not move its folder: EPERM");
+    expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "sandbox-denial" });
+    expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
+    expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
     expect(sandboxed.green).toBe(false);
   });
 

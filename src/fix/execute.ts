@@ -68,7 +68,8 @@ interface ExecuteOptions {
   // commands actually executed against the fixed source, scored against a baseline. Runs only when
   // `detectorAfter` also ran, because green needs both halves and the assembler takes the detector
   // result as an input. Absent ⇒ the client half was not gathered and `evidence` is absent with it.
-  evidence?: (worktreeDir: string, detectorAfter: DetectorRun, fixCommit: FixCommit) => VerificationEvidence | Promise<VerificationEvidence>;
+  // `baselineCommit` is the commit id the name resolved to (GitLab #2492), never the name the caller supplied.
+  evidence?: (worktreeDir: string, detectorAfter: DetectorRun, fixCommit: FixCommit, baselineCommit: string) => VerificationEvidence | Promise<VerificationEvidence>;
 }
 
 // stderr is piped, not inherited: the client repo's git chatter (a failed rev-parse) is this module's
@@ -125,11 +126,17 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   }
 
   await assertNotHarveyItself(opts.targetDir);
+  // GitLab #2492: the name is resolved ONCE, here in the operator's checkout, and only the commit id goes on. Every later
+  // step (the clone's checkout, the fix commit, the baseline cache key, the evidence, the push recipe) used to resolve the
+  // name again in a different repository, where `origin/x` is another commit, and carried the name itself into the records.
+  // The id is not pinned to 40 hex: a SHA-256 repository's is 64.
+  let baselineCommit: string;
   try {
-    await git(opts.targetDir, ["rev-parse", "--verify", `${opts.baselineCommit}^{commit}`]);
+    baselineCommit = await git(opts.targetDir, ["rev-parse", "--verify", `${opts.baselineCommit}^{commit}`]);
   } catch {
     return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in the target checkout` };
   }
+  base.baselineCommit = baselineCommit;
 
   // GitLab #2348: a clone Harvey makes, not a worktree of the client's repository. A `worktree add` there ran the
   // hooks (file and configuration ones) and filters the client's configuration names, including configuration only a
@@ -138,7 +145,7 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   const worktree = realpathSync(mkdtempSync(join(tmpdir(), "harvey-fix-")));
   try {
     try {
-      await checkoutClientCommit(opts.targetDir, worktree, opts.baselineCommit);
+      await checkoutClientCommit(opts.targetDir, worktree, baselineCommit);
     } catch (error) {
       // GitLab #2420, #2421: a refused or failed baseline checkout leaves no tree to verify against, so the fix is not
       // assessed. Only the launcher's own reason is kept: git's stderr would name machine-local paths.
@@ -155,10 +162,10 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
     let fixCommit: FixCommit | undefined;
     if (opts.detectorAfter) {
       await applyDiff(worktree, diff);
-      fixCommit = commitFix(worktree, findingId, diff, opts.baselineCommit);
+      fixCommit = commitFix(worktree, findingId, diff, baselineCommit);
       detectorAfter = await opts.detectorAfter(worktree);
     }
-    const evidence = detectorAfter && fixCommit && opts.evidence ? await opts.evidence(worktree, detectorAfter, fixCommit) : undefined;
+    const evidence = detectorAfter && fixCommit && opts.evidence ? await opts.evidence(worktree, detectorAfter, fixCommit, baselineCommit) : undefined;
     return {
       ...base,
       outcome: "diff-verified",

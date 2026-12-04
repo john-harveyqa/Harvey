@@ -181,6 +181,18 @@ interface IngestResult {
 // this never asserts it. A non-green result is REJECTED with a reason; only a green result should reach
 // deliverFix (the caller's transport step). The detector re-run rides inside executeFixDiff's single
 // worktree, so the same applied source both clears the apply gate and answers "does it still fire".
+const hideCredentials = (text: string): string => redactSecrets(text, environmentCredentialValues(process.env));
+
+/**
+ * The baseline a batch records in its own documents (GitLab #2492): the commit id a run resolved the name to, else the name
+ * through the shared redaction. A run that stopped before resolving it (the rails, a name that does not resolve) records the
+ * name, which the ingest has already redacted.
+ */
+export function recordedBaseline(name: string, executions: readonly { baselineCommit: string }[]): string {
+  const shown = hideCredentials(name);
+  return executions.find((e) => e.baselineCommit !== shown)?.baselineCommit ?? shown;
+}
+
 export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
   const facts = parseDiffFacts(input.diff);
   const commands = discoverClientCommands(
@@ -204,10 +216,10 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
   let baselineRequested = 0;
   let baselineExecuted = 0;
   let baselineMs = 0;
-  const baseline = async (): Promise<Map<string, CommandRun>> => {
+  const baseline = async (baselineCommit: string): Promise<Map<string, CommandRun>> => {
     if (baselineRuns) return baselineRuns;
     const cache = input.baselineCache;
-    const cacheKey = (c: DiscoveredCommand) => baselineCacheKey(input.targetDir, input.baselineCommit, c);
+    const cacheKey = (c: DiscoveredCommand) => baselineCacheKey(input.targetDir, baselineCommit, c);
     const runnableCommands = commands.filter((c) => !needsCi(c) && c.discoveryFailure === undefined);
     const missing = cache ? runnableCommands.filter((c) => !cache.has(cacheKey(c))) : runnableCommands;
     baselineRequested = commands.length;
@@ -216,7 +228,7 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
     if (!cache) {
       const fresh = missing.length === 0
         ? new Map<string, CommandRun>()
-        : await withBaselineWorktree(input.targetDir, input.baselineCommit, (root) => runBaseline(missing, root));
+        : await withBaselineWorktree(input.targetDir, baselineCommit, (root) => runBaseline(missing, root));
       baselineMs = Date.now() - started;
       return (baselineRuns = fresh);
     }
@@ -224,7 +236,7 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
     // sibling component sharing this cache reaches here while the worktree run is still in flight,
     // and a map populated only on completion would send it off to run the same suite again.
     if (missing.length > 0) {
-      const fresh = withBaselineWorktree(input.targetDir, input.baselineCommit, (root) => runBaseline(missing, root));
+      const fresh = withBaselineWorktree(input.targetDir, baselineCommit, (root) => runBaseline(missing, root));
       for (const c of missing) {
         cache.set(
           cacheKey(c),
@@ -247,19 +259,19 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
     allowlist: input.allowlist,
     diffCap: input.diffCap,
     detectorAfter: (worktree) => rerunDetector(input.finding, worktree, undefined, { registry: input.registry }),
-    evidence: async (worktree, detectorAfter, fixCommit) => {
+    evidence: async (worktree, detectorAfter, fixCommit, baselineCommit) => {
       linkNodeModules(input.targetDir, worktree);
       return buildVerificationEvidence(
         {
           findingId: input.finding.id,
-          baselineCommit: input.baselineCommit,
+          baselineCommit,
           ...("commit" in fixCommit
             ? { worktreeCommit: fixCommit.commit, fixCommitDate: fixCommit.date }
-            : { worktreeCommit: input.baselineCommit, fixCommitNotMade: fixCommit.notMade }),
+            : { worktreeCommit: baselineCommit, fixCommitNotMade: fixCommit.notMade }),
           detectorBefore: detectorBefore(input.finding),
           detectorAfter,
           commands,
-          baseline: await baseline(),
+          baseline: await baseline(baselineCommit),
           needsCi,
           attempts: input.attempts ?? 1,
         },
@@ -279,8 +291,8 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
   // the fallback record says so and carries an empty clientChecks, which is NOT green (#1272).
   const evidence: VerificationEvidence = execution.evidence ?? {
     findingId: input.finding.id,
-    worktreeCommit: input.baselineCommit,
-    baselineCommit: input.baselineCommit,
+    worktreeCommit: execution.baselineCommit,
+    baselineCommit: execution.baselineCommit,
     fixCommitNotMade: "the diff was not applied and verified in Harvey's clone",
     detectorBefore: detectorBefore(input.finding),
     detectorAfter,
@@ -308,13 +320,26 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
               ? `the detector is clean but ${unverified.length} client check(s) were not-verified-in-sandbox, so the client half has no verdict: ${unverified.map((c) => `${c.command} (${c.notRun !== undefined ? `not run: ${c.notRun}` : sandboxedBaselineFailure(c.sandboxCause)})`).join("; ")}. ${unverified.some((c) => c.notRun === undefined) ? "For a check that failed inside the sandbox, HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server. " : ""}HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox`
             : `no client verify command could be discovered in the target checkout — the §2.1 client half cannot be evidenced, so this fix is not verifiable green (add a verify/check/ci/test script, or a pull_request-triggered workflow, to the target)`;
 
+  // 424-S2-1: the reason reaches the client handoff (fix-handoff.json), so it goes through the shared redaction.
+  const hide = hideCredentials;
+  // 2492: once the name resolves, execution.baselineCommit is the commit id and every record carries only that. The name
+  // itself survives in the records of a run that stopped before resolving it (a name that does not resolve, the rails),
+  // so those go through the redaction; it leaves a commit id and an ordinary ref name unchanged.
+  const shownBaseline = hide(execution.baselineCommit);
+  const shownDetectorAfter: DetectorRun = evidence.detectorAfter.notRun === undefined ? evidence.detectorAfter : { ...evidence.detectorAfter, notRun: hide(evidence.detectorAfter.notRun) };
+
   return {
-    execution,
-    evidence: { ...evidence, green },
+    execution: { ...execution, baselineCommit: shownBaseline, ...(execution.abortReason === undefined ? {} : { abortReason: hide(execution.abortReason) }) },
+    evidence: {
+      ...evidence,
+      green,
+      baselineCommit: shownBaseline,
+      worktreeCommit: evidence.worktreeCommit === execution.baselineCommit ? shownBaseline : evidence.worktreeCommit,
+      detectorAfter: shownDetectorAfter,
+    },
     green,
     rejected: !green,
-    // 424-S2-1: the reason reaches the client handoff (fix-handoff.json), so it goes through the shared redaction.
-    ...(rejectReason === undefined ? {} : { rejectReason: redactSecrets(rejectReason, environmentCredentialValues(process.env)) }),
+    ...(rejectReason === undefined ? {} : { rejectReason: hide(rejectReason) }),
     // Zeroes here mean the baseline was never REACHED (a rails-blocked or non-applying diff), which
     // is a different fact from "it ran and cost nothing".
     baseline: {
