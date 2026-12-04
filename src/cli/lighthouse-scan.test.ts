@@ -8,7 +8,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -456,21 +456,87 @@ describe.runIf(process.platform === "darwin")("lighthouse-scan builds the target
   let workDir: string;
   beforeEach(() => (workDir = mkdtempSync(join(tmpdir(), "harvey-lh-sandbox-"))));
   afterEach(() => rmSync(workDir, { recursive: true, force: true }));
+  const env = (): Record<string, string> => ({ PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" });
+  // Each case runs the CLI once, so a loaded host keeps it inside the file's per-test bound.
 
-  it("refuses the build a write outside its copy, which it makes with no sandbox", async () => {
+  /** A target whose build writes beside it, into it and into its working folder, then fails. */
+  function writingTarget(): { target: string; outside: string; inTarget: string } {
     const target = join(workDir, "target");
     mkdirSync(target);
     const outside = join(workDir, "outside-write");
     const inTarget = join(target, "in-target-write");
     const build = `node -e "const fs = require('fs'); for (const p of ['${outside}', '${inTarget}']) { try { fs.writeFileSync(p, 'x'); } catch (e) { console.error(e.code); } } fs.writeFileSync('copy-write', 'x'); process.exit(1)"`;
     writeFileSync(join(target, "package.json"), JSON.stringify({ name: "client", private: true, scripts: { build } }));
-    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
-    const sandboxed = await run([CLI, target, "--out", join(workDir, "sandboxed.json")], env);
+    return { target, outside, inTarget };
+  }
+
+  it("refuses the build a write outside its copy", async () => {
+    const { target, outside, inTarget } = writingTarget();
+    const sandboxed = await run([CLI, target, "--out", join(workDir, "sandboxed.json")], env());
     expect(existsSync(outside) || existsSync(inTarget) || existsSync(join(target, "copy-write"))).toBe(false);
     expect(sandboxed.stderr).toContain("building target (npm run build) in a copy of");
     expect(readFileSync(join(workDir, "sandboxed.json"), "utf8")).toContain("ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout");
-    await run([CLI, target, "--out", join(workDir, "open.json")], { ...env, HARVEY_CLIENT_SANDBOX: "unavailable" });
+  });
+
+  it("lets the same build write all three with no sandbox", async () => {
+    const { target, outside, inTarget } = writingTarget();
+    await run([CLI, target, "--out", join(workDir, "open.json")], { ...env(), HARVEY_CLIENT_SANDBOX: "unavailable" });
     expect(existsSync(outside) && existsSync(inTarget) && existsSync(join(target, "copy-write"))).toBe(true);
     expect(readFileSync(join(workDir, "open.json"), "utf8")).not.toContain("client-code sandbox");
+  });
+
+  /** A target with a clone credential in its .git/config, whose build prints that file, then fails. */
+  function tokenTarget(): string {
+    const target = join(workDir, "target");
+    mkdirSync(join(target, ".git"), { recursive: true });
+    writeFileSync(join(target, ".git", "config"), "[remote \"origin\"]\n\turl = https://oauth2:glpat-FAKE2450LH@gitlab.example/x.git\n");
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "client", private: true, scripts: { build: `cat '${join(target, ".git", "config")}'; exit 1` } }));
+    return target;
+  }
+
+  // 448-S1-2: the build has port 443 open, so the checkout's .git/config (left out of the copy) must stay unreadable;
+  // the client-visible reason names the refused read and the build's grant. 448-S1-P1: and no machine-local path.
+  it("keeps the checkout's .git/config from the networked build, names the refusal, and puts no local path in the finding", async () => {
+    const target = tokenTarget();
+    const sandboxed = await run([CLI, target, "--out", join(workDir, "sandboxed.json")], env());
+    const finding = readFileSync(join(workDir, "sandboxed.json"), "utf8");
+    expect(sandboxed.stderr + finding).not.toContain("glpat-FAKE2450LH");
+    expect(finding).toMatch(/`npm run build` in the target failed — no servable build to audit; the sandbox refused an operation: cat: [^"]*: Operation not permitted The target's build ran inside Harvey's client-code sandbox/);
+    expect(finding).toContain("connect to port 443 on any host");
+    for (const local of [target, realpathSync(target), workDir]) expect(finding).not.toContain(local);
+  });
+
+  it("reads the same .git/config with no sandbox", async () => {
+    const target = tokenTarget();
+    const open = await run([CLI, target, "--out", join(workDir, "open.json")], { ...env(), HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect(open.stdout + open.stderr).toContain("glpat-FAKE2450LH");
+  });
+
+  /** A workspace whose member's build needs a dependency hoisted to the root; returns the root and the member. */
+  function workspace(): { root: string; member: string } {
+    const root = join(workDir, "ws");
+    mkdirSync(join(root, ".git"), { recursive: true });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "zq-2450-lh-ws", private: true, workspaces: ["apps/*"] }));
+    mkdirSync(join(root, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(root, "node_modules", "dep", "package.json"), JSON.stringify({ name: "dep", version: "1.0.0", main: "index.js" }));
+    writeFileSync(join(root, "node_modules", "dep", "index.js"), 'module.exports = "HOISTED-DEP-2450";');
+    const member = join(root, "apps", "web");
+    mkdirSync(member, { recursive: true });
+    writeFileSync(join(member, "package.json"), JSON.stringify({ name: "web", version: "1.0.0", scripts: { build: `node -e "console.error(require('dep')); process.exit(1)"` } }));
+    return { root, member };
+  }
+
+  // 448-R1-2: a workspace member whose dependency is hoisted to the root builds from a copy of that root when
+  // --checkout-root names it; named alone, the copy is refused with a reason naming the flag.
+  it("builds a workspace member against its root's hoisted packages with --checkout-root", async () => {
+    const { root, member } = workspace();
+    const rooted = await run([CLI, member, "--checkout-root", root, "--out", join(workDir, "rooted.json")], env());
+    expect(rooted.stderr).toContain("HOISTED-DEP-2450");
+  });
+
+  it("names --checkout-root when a workspace member is named alone", async () => {
+    const { member } = workspace();
+    await run([CLI, member, "--out", join(workDir, "alone.json")], env());
+    expect(readFileSync(join(workDir, "alone.json"), "utf8")).toContain("rerun with --checkout-root naming it (../.. from the target)");
   });
 });

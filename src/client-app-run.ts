@@ -6,20 +6,65 @@
 // it talks to, and, for a build and the Prisma CLI, the registry network (LocalPorts). Where the host has no sandbox each
 // step runs as before, in the folder it is given, with the bounded environment of src/client-child-env.ts only.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
-import { ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
+import { copyInstallRoot, type InstallBound, InstallCopyError, type InstallCopyReach, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, sandboxedClientRun } from "./client-sandbox.js";
 import { findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, suiteReadAccess } from "./mutation-sandbox.js";
-import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
+import { relativizeRunPaths } from "./terminal-text.js";
+
+/** What a step's copy let it read besides itself: packages installed into the copy, or the checkout's own (stageBuildCopy). */
+export type StepReads = "installed-in-copy" | "checkout-packages";
+
+const READS: Record<StepReads, string> = {
+  "installed-in-copy": "the packages installed into it",
+  "checkout-packages": "the checkout's installed packages (its node_modules folders and those of the folders above it, never the rest of the checkout)",
+};
+
+function portList(ports: readonly number[]): string {
+  const sorted = [...new Set(ports)].sort((a, b) => a - b);
+  return sorted.length === 1 ? `port ${sorted[0]}` : `ports ${sorted.slice(0, -1).join(", ")} and ${sorted.at(-1)}`;
+}
 
 /**
- * Said beside every stand-up or Lighthouse result whose build or app server ran in the sandbox and failed, client-facing:
- * what the step could reach, so a failure the sandbox caused is not read as the app's own.
+ * 448-S1-3: the network a step was granted, in the client's words, built from the very LocalPorts handed to the sandbox
+ * so the disclosure says no less than the profile opens.
  */
-export const APP_SANDBOX_NOTE = "The app's build and server ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: they read only that copy, the checkout's installed packages and named toolchain folders, and wrote only the copy and a folder made for the run. The server could listen only on the app's own local port and connect only to that port and, in an M2 stand-up, to the ports of the disposable stack Harvey stood up for it (on this machine and, on the same ports, at its local-network address); the build could also connect to port 443 on any host and look up names through the system resolver, for the downloads a build makes (fonts, for example). A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs these steps with no sandbox, in the checkout itself.";
+export function describeStepNetwork(ports: LocalPorts): string {
+  const listen = ports.listen ?? [];
+  const anyHost = ports.connectAnyHost ?? [];
+  const parts = [
+    ...(listen.length > 0 ? [`listen on local ${portList(listen)} and connect to ${listen.length === 1 ? "it" : "them"}`] : []),
+    ...(ports.connect.length > 0 ? [`connect to local ${portList(ports.connect)} of the disposable stack Harvey stood up for the run`] : []),
+    ...(anyHost.length > 0 ? [`connect to ${portList(anyHost)} on every host, on the internet, on the auditing machine and on its local network (the stand-up's database is published by a remote Docker daemon, and the macOS sandbox names a remote address only as any host)`] : []),
+    ...(ports.registry === true ? ["connect to port 443 on any host and look up any name through the system resolver, which also lists the services the local network advertises (for the downloads a build or a CLI makes)"] : []),
+  ];
+  if (parts.length === 0) return "It had no network.";
+  const lan = listen.length + ports.connect.length > 0 ? " A local port named here is also reachable at this machine's local-network address, at the same number." : "";
+  return `On the network it could only ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join("; ")}; and ${parts.at(-1)}`}.${lan}`;
+}
+
+/**
+ * Said beside every stand-up, Prisma CLI or Lighthouse result whose step ran in the sandbox and failed, client-facing:
+ * what that step could reach (describeStepNetwork over its grant), so a failure the sandbox caused is not read as the
+ * app's own.
+ */
+export function sandboxStepNote(step: string, reads: StepReads, ports: LocalPorts): string {
+  return `${step} ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: it read only that copy, ${READS[reads]} and named toolchain folders, and wrote only the copy and a folder made for the run. ${describeStepNetwork(ports)} A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox, in the checkout itself.`;
+}
+
+/**
+ * The first line of a step's output that reads as the sandbox refusing it (a denied file or network operation, or a
+ * name the resolver it was not given could not look up), cut to 200 characters, so a failure's reason names the
+ * specific cause and not only the general note. A path in it under `target` or a temporary folder (the copy) is written
+ * `<target>` or `<tmp>/...` (relativizeRunPaths), so no machine-local path reaches the client. The caller redacts it with
+ * the rest of the output.
+ */
+export function sandboxDenialLine(output: string, target?: string): string | undefined {
+  const line = output.split(/\r?\n/).find((candidate) => /\bEPERM\b|operation not permitted|\bENOTFOUND\b/i.test(candidate));
+  return line === undefined ? undefined : relativizeRunPaths(line.trim(), target).slice(0, 200);
+}
 
 /** What a sandboxed app step may reach besides its copy: its network, and further folders it reads (Lighthouse's checkout). */
 interface AppStepAccess {
@@ -127,40 +172,92 @@ export function startClientApp(sandbox: ClientSandbox, access: AppStepAccess, bi
 /** Harvey did not make the copy a sandboxed step needs; the message, client-facing, names the cause. */
 export class BuildCopyError extends Error {}
 
-// Build output is left out too: a build writes its own into the copy.
-const NOT_COPIED = new Set(["node_modules", ".git", ".next"]);
+const BUILD_OUTPUT = ".next";
+
+/** copyInstallRoot's refusal, said of `step` (a build, the Prisma CLI), which installs nothing. */
+function stepRefusal(message: string, step: string): string {
+  return message
+    .replaceAll("sandboxed install", `sandboxed ${step}`)
+    .replaceAll("the install was not run", `the ${step} was not run`)
+    .replaceAll("an install in that folder alone", `the ${step} in that folder alone`);
+}
 
 /**
- * GitLab #2450: a copy of the target folder alone for a step that installs nothing: Lighthouse's build and server, and
- * the Prisma stand-up's Prisma CLI (which npx downloads when the target holds none, so it needs no workspace root or
- * lockfile). It holds the target's files (not node_modules, .git or .next) and a mirror of every node_modules folder
- * whose entries link to the target's installed packages (mirrorEveryNodeModules, as M8's copies do), so a package the
- * target installed is used as it was in place. The step reads those through `access` (the target and the node_modules
- * folders above it, suiteReadAccess) and writes only the copy. `step` names the step in a refusal ("build"). The copy
- * is recorded, named for this process (`prefix`), and registered for removal at exit; an earlier run's are swept.
+ * GitLab #2450: the copy a step that installs nothing runs in: Lighthouse's build and server, and the Prisma stand-up's
+ * Prisma CLI. 448-R1-2: it is a copy of the target's install root (copyInstallRoot, the workspace root that lists the
+ * target, never above what `bound` names), as the stand-ups' install copy is, so a workspace member keeps its root's
+ * hoisted packages and sibling packages; the step runs in the target's folder inside it (`appDir`). The copy leaves out
+ * node_modules folders, .git and the target's `.next`, and holds a mirror of every node_modules folder of the root
+ * whose entries link to the packages the checkout installed (mirrorEveryNodeModules, as M8's copies do).
+ *
+ * 448-S1-2: the step may read those node_modules folders and, above the root, the node_modules folders and package.json
+ * and browserslist files suiteReadAccess names, and nothing else of the checkout: not its root, so not its .git, its
+ * local files or anything the copy left out. `step` names the step in a refusal ("build"). The copy is recorded, named
+ * for this process (`prefix`), and registered for removal at exit; an earlier run's are swept.
  */
-export function stageBuildCopy(target: string, prefix: string, step: string): { copy: string; access: { readTrees: string[]; treeBounds: string[] } } {
+export function stageBuildCopy(target: string, bound: InstallBound, prefix: string, step: string): { copy: string; appDir: string; reach: InstallCopyReach; access: { readTrees: string[]; treeBounds: string[] } } {
   sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
-  const real = realpathSync(target);
   const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {
-    const unreadable: string[] = [];
+    let staged: ReturnType<typeof copyInstallRoot>;
     try {
-      copyFilteredSourceTree(real, copy, (path) => !NOT_COPIED.has(basename(path)), undefined, (path) => unreadable.push(path));
+      staged = copyInstallRoot(target, copy, bound, (path) => path !== BUILD_OUTPUT && !path.startsWith(`${BUILD_OUTPUT}/`));
     } catch (error) {
-      if (error instanceof SourceCopyError) throw new BuildCopyError(`the target's files could not be copied for the sandboxed ${step}: ${error.message}`);
-      const code = (error as NodeJS.ErrnoException).code;
-      if (typeof code === "string") throw new BuildCopyError(`the target's files could not be copied for the sandboxed ${step} (${code} on a file or folder Harvey may not read)`);
+      if (error instanceof InstallCopyError) throw new BuildCopyError(stepRefusal(error.message, step));
       throw error;
     }
-    if (unreadable.length > 0) throw new BuildCopyError(`the target holds ${unreadable.length} file(s) Harvey may not read (the first: ${unreadable[0]}), so the copy the sandboxed ${step} needs is incomplete`);
-    const access = suiteReadAccess([real]);
-    const outside = packagesOutsideAccess(real, access);
+    const mirrored: string[] = [];
+    const above = suiteReadAccess([staged.root]).readTrees.filter((tree) => tree !== staged.root);
+    const outside = packagesOutsideAccess(staged.root, { readTrees: [join(staged.root, "node_modules"), ...above] });
     if (outside !== undefined) throw new BuildCopyError(outside.replace("so the client's tests were not run", `so the ${step} was not run`));
-    mirrorEveryNodeModules(real, copy);
-    return { copy, access };
+    mirrorEveryNodeModules(staged.root, copy, mirrored);
+    const trees = [...new Set([...mirrored, ...above])];
+    return { copy, appDir: staged.appDir, reach: staged.reach, access: { readTrees: trees, treeBounds: trees } };
   } catch (error) {
     releaseCopy(copy);
     throw error;
   }
+}
+
+const SERVICE_PORT_LOW = 47_000;
+const SERVICE_PORT_SPAN = 2_000;
+
+/**
+ * 448-S1-1, 448-R1-1: the loopback services an app's own start script boots, named in its `.env.example` as
+ * `*_SERVICE_URL` (localServiceUrlEnv in src/pentest/live-standup.ts). The port the client's files name is never opened:
+ * a port the client chooses could be one of the operator's own services. Each service is given a local port Harvey picks
+ * instead, from a window of SERVICE_PORT_SPAN ports above SERVICE_PORT_LOW starting at a place `seed` decides, that
+ * `inUse` reads as free and that is not `reserved`; its URL is rewritten to that port (scheme, host and path kept), and
+ * the app may listen on it (LocalPorts.listen). `moved` says, per service, which port its files named and which it got,
+ * for the run's notes. Refused, naming the variable, when no free port is found.
+ */
+export function assignServicePorts(services: Readonly<Record<string, string>>, seed: string, inUse: (port: number) => boolean, reserved: readonly number[]): { env: Record<string, string>; ports: { key: string; port: number }[]; moved: string[] } | { refused: string } {
+  let offset = 0;
+  for (const char of seed) offset = (offset * 31 + char.charCodeAt(0)) % SERVICE_PORT_SPAN;
+  const taken = new Set(reserved);
+  const env: Record<string, string> = {};
+  const ports: { key: string; port: number }[] = [];
+  const moved: string[] = [];
+  for (const key of Object.keys(services).sort()) {
+    const value = services[key]!;
+    const authority = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(value)?.[0];
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      continue;
+    }
+    if (authority === undefined) continue;
+    let port: number | undefined;
+    for (let tried = 0; tried < SERVICE_PORT_SPAN && port === undefined; tried++, offset = (offset + 1) % SERVICE_PORT_SPAN) {
+      const candidate = SERVICE_PORT_LOW + offset;
+      if (!taken.has(candidate) && !inUse(candidate)) port = candidate;
+    }
+    if (port === undefined) return { refused: `no free local port was found for the service the app names in ${key}, so the app was not started (GitLab #2450)` };
+    taken.add(port);
+    ports.push({ key, port });
+    env[key] = `${url.protocol}//${url.hostname}:${port}${value.slice(authority.length)}`;
+    moved.push(`${key}: the app's start script was given local port ${port} for this service, not the port its files name (${url.port || "the scheme's default"}), which the sandbox does not open (GitLab #2450)`);
+  }
+  return { env, ports, moved };
 }

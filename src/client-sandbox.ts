@@ -138,13 +138,15 @@ interface SeatbeltAccess {
 }
 
 /**
- * GitLab #2450: an app the stand-ups and Lighthouse build and serve. `listen`: the one localhost port it may bind, accept
- * on and connect to (the app's own). `connect`: localhost ports it may connect to (the disposable stack's services).
- * `connectAnyHost`: ports it may connect to on any host (a stand-up database a remote Docker daemon publishes, whose
- * address is another machine's, and Seatbelt names a remote address only as any host). `registry`: also the registry network (a build's downloads, the Prisma CLI's).
+ * GitLab #2450: an app the stand-ups and Lighthouse build and serve. `listen`: the localhost ports it may bind, accept
+ * on and connect to (the app's own port, and the ports Harvey assigned to the services its start script boots).
+ * `connect`: localhost ports it may connect to (the disposable stack's services, never a port the client's files name,
+ * 448-S1-1). `connectAnyHost`: ports it may connect to on any host (a stand-up database a remote Docker daemon
+ * publishes, whose address is another machine's, and Seatbelt names a remote address only as any host). `registry`:
+ * also the registry network (a build's downloads, the Prisma CLI's).
  */
 export interface LocalPorts {
-  listen?: number;
+  listen?: readonly number[];
   connect: readonly number[];
   connectAnyHost?: readonly number[];
   registry?: boolean;
@@ -188,11 +190,11 @@ function ancestors(path: string): string[] {
  * connect to another local port both failed with EPERM.
  */
 function localPortRules(ports: LocalPorts, checkPort: (port: number) => number, registry: string): string[] {
-  const listen = ports.listen === undefined ? [] : [
-    `(allow network-bind (local ip "localhost:${checkPort(ports.listen)}"))`,
-    `(allow network-inbound (local ip "localhost:${ports.listen}"))`,
-    `(allow network-outbound (remote ip "localhost:${ports.listen}"))`,
-  ];
+  const listen = [...new Set(ports.listen ?? [])].flatMap((port) => [
+    `(allow network-bind (local ip "localhost:${checkPort(port)}"))`,
+    `(allow network-inbound (local ip "localhost:${port}"))`,
+    `(allow network-outbound (remote ip "localhost:${port}"))`,
+  ]);
   const connect = [...new Set(ports.connect)].map((port) => `(allow network-outbound (remote ip "localhost:${checkPort(port)}"))`);
   const anyHost = [...new Set(ports.connectAnyHost ?? [])].map((port) => `(allow network-outbound (remote tcp "*:${checkPort(port)}"))`);
   return [...listen, ...connect, ...anyHost, ...(ports.registry === true ? [registry] : [])];

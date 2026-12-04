@@ -94,8 +94,9 @@ describe("seatbeltProfile (GitLab #2349, #2383)", () => {
   // named stack ports, and to the registry network only when asked. A port it does not name stays closed.
   it("opens an app's own port, its stack's ports and, when asked, the registry network, and nothing else", () => {
     const network = (localPorts: LocalPorts): string[] => seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: [], writeFiles: [], network: { localPorts } }).split("\n").filter((line) => line.includes("network"));
-    expect(network({ listen: 3000, connect: [54401, 54402, 54401] })).toEqual([
+    expect(network({ listen: [3000, 47012, 3000], connect: [54401, 54402, 54401] })).toEqual([
       '(allow network-bind (local ip "localhost:3000"))', '(allow network-inbound (local ip "localhost:3000"))', '(allow network-outbound (remote ip "localhost:3000"))',
+      '(allow network-bind (local ip "localhost:47012"))', '(allow network-inbound (local ip "localhost:47012"))', '(allow network-outbound (remote ip "localhost:47012"))',
       '(allow network-outbound (remote ip "localhost:54401"))', '(allow network-outbound (remote ip "localhost:54402"))',
     ]);
     expect(network({ connect: [5499], connectAnyHost: [5433], registry: true })).toEqual([
@@ -104,7 +105,7 @@ describe("seatbeltProfile (GitLab #2349, #2383)", () => {
     ]);
     expect(network({ connect: [] })).toEqual([]);
     for (const port of [0, 65536, 3000.5, Number.NaN]) {
-      expect(() => network({ listen: port, connect: [] })).toThrow("a loopback port must be an integer from 1 to 65535");
+      expect(() => network({ listen: [3000, port], connect: [] })).toThrow("a loopback port must be an integer from 1 to 65535");
       expect(() => network({ connect: [port] })).toThrow("a loopback port must be an integer from 1 to 65535");
     }
   });

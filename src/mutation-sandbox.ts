@@ -377,14 +377,16 @@ export function strykerRulesVersion(): string {
  * link), mirrored into the same place in `copy` by mirrorNodeModules, which leaves tool caches out. A runner that writes a
  * cache or a bundled config next to its packages then writes into the copy's mirror, not through a link into the
  * client's node_modules. Returns the root mirror's workspace-package links whose source is absent from the copy, which
- * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose.
+ * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose. GitLab
+ * #2450: `mirrored` collects each node_modules folder of `source` it mirrored, the folders the mirror's links lead into.
  */
-export function mirrorEveryNodeModules(source: string, copy: string): string[] {
+export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = []): string[] {
   const unresolved: string[] = [];
   const walk = (rel: string): void => {
     for (const entry of readEntriesSafe(join(source, rel)).entries) {
       if (entry.name === ".git" || kindOf(entry.path) !== "folder") continue;
       if (entry.name === "node_modules") {
+        mirrored.push(entry.path);
         const mirror = mirrorNodeModules(join(source, rel), join(copy, rel));
         if (rel === "") unresolved.push(...mirror.unresolvedWorkspacePkgs);
       } else walk(rel === "" ? entry.name : join(rel, entry.name));
