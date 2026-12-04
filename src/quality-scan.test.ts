@@ -460,6 +460,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   }
   /** The report alone. Its files are gone by the time a finding is built from it, so each clone's text is judged on its own (GitLab #2400). */
   const scanned = (files: Array<[string, string, string?]>): JscpdReport => scannedIn(files, (report) => report);
+  /** The files the report says jscpd compared, per format, as jscpdToFindings hands them to quoteClones (GitLab #2509). */
+  const comparedFilesOf = (report: JscpdReport): Record<string, string[]> =>
+    Object.fromEntries(Object.entries(report.statistics.formats ?? {}).map(([format, { sources }]) => [format, Object.keys(sources ?? {}).map((name) => name.replace(/^\.\//, ""))]));
   const documentsOf = (findings: ReturnType<typeof jscpdToFindings>): string[] =>
     [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
   const clonesOf = (findings: ReturnType<typeof jscpdToFindings>) => findings.filter((finding) => finding.title.startsWith("Duplicated code"));
@@ -1499,7 +1502,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       const pair = (tag: string): Array<[string, string]> => [[`lib/a${tag}.ts`, `// one ${tag}\nexport const lead = 1;\n${keysOf(tag)}`], [`lib/b${tag}.ts`, `// two ${tag}\n${keysOf(tag)}`]];
       const FROM_FILE = "a file of this target whose path names a credential, and that jscpd did not compare, holds a string, number or comment of this copy";
       const CRED_ROW = "M4-CRED-00";
-      const SHORT_LIMIT = `strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters count as values: a shorter value, a comment or any other text copied from`;
+      const SHORT_LIMIT = `strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters, and shorter ones under a credential name (a variable, key or function whose name names a credential, written in the file's code or JSON keys rather than in a comment), count as values: a shorter value under no such name, a comment or any other text copied from`;
       /**
        * Real jscpd over the files, after `setup` (links, modes) and with `options` for runJscpd; the report (after `edit`) and
        * its findings with the clones in both orders, built while the target is on disk. `cleanup` runs before the removal.
@@ -1585,6 +1588,55 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out was read for its values ("local/secrets.json")`);
           for (const document of documentsOf(findings)) expect(document).toContain(SHORT_LIMIT);
         }
+      });
+
+      // GitLab #2493: a short value that a credential name in the gitignored file's code or JSON keys owns is a value. Each row
+      // printed on main e71c35a04 (the 7-character values of the row above, under a name that names a credential).
+      const SEVEN = Array.from({ length: 12 }, (_, i) => `Q${String(i).padStart(2, "0")}zzzz`);
+      const sevenCopied = SEVEN.map((value, i) => `export const k${i} = "${value}";`).join("\n");
+      it.each<[string, string, string]>([
+        ["its own JSON key", "local/secrets.json", JSON.stringify(Object.fromEntries(SEVEN.map((value, i) => [`apiToken${i}`, value])))],
+        ["a JSON key around it", "local/secrets.json", JSON.stringify({ passwords: Object.fromEntries(SEVEN.map((value, i) => [`k${i}`, value])) })],
+        ["a declaration in a .ts file", "local/secrets.ts", SEVEN.map((value, i) => `export const password${i} = "${value}";`).join("\n")],
+      ])("hides a 7-character value of a gitignored credential-named file when %s names a credential", (_what, path, text) => {
+        const { report, runs } = scanWith([[".gitignore", "local/"], [path, text], ["lib/a.ts", `// one\nexport const lead = 1;\n${sevenCopied}`], ["lib/b.ts", `// two\n${sevenCopied}`]]);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([path]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+          for (const document of documentsOf(findings)) for (const value of SEVEN) expect(document).not.toContain(value);
+        }
+      });
+
+      // AoP's shape: the gitignored file is a copy of a compared one, and `secret` is named only in the comment above a function
+      // whose body holds `0` and `''`. A name in a comment owns nothing, so the clones that hold those literals keep their quotes.
+      it("keeps the quote when a short literal of a gitignored copy is under a credential name only in a comment", () => {
+        const helper = `/** Compares two secret strings in constant time. */\nexport function timingSafeEqual(a: string, b: string): boolean {\n  let diff = 0;\n  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);\n  return diff === 0 && a !== '';\n}`;
+        const body = Array.from({ length: 12 }, (_, i) => `export const k${i} = pick(0, '', "v${i}");`).join("\n");
+        const files: Array<[string, string]> = [["packages/shared/secrets.ts", helper], ["lib/a.ts", `// one\nexport const lead = 1;\n${body}`], ["lib/b.ts", `// two\n${body}`]];
+        const without = evidenceOf(scanWith(files).runs);
+        expect(without.flat().some((evidence) => evidence.includes("pick(0, '', \"v0\")"))).toBe(true);
+        const { report, runs } = scanWith([[".gitignore", "_vendor/"], ["_vendor/shared/secrets.ts", helper], ...files]);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual(["_vendor/shared/secrets.ts"]);
+        expect(evidenceOf(runs)).toEqual(without);
+      });
+
+      // GitLab #2488: a dotenv-style JSON file counts as credential-named for this reading. Each row printed on main e71c35a04.
+      it.each<[string, Array<[string, string]>, "ignored" | "skipped"]>([
+        ["a gitignored .env.json", [[".gitignore", ".env.json"], [".env.json", jsonOf("")]], "ignored"],
+        ["a gitignored .env.local.json", [[".gitignore", ".env.local.json"], [".env.local.json", jsonOf("")]], "ignored"],
+        ["a gitignored config/.env.production.json", [[".gitignore", "config/*.json"], ["config/.env.production.json", jsonOf("")]], "ignored"],
+        ["a .env.json over jscpd's 1,000-line limit", [[".env.json", `{${Array.from({ length: 12 }, (_, i) => `\n"k${i}": "${MARKER}${i}"`).join(",")},${Array.from({ length: 1100 }, (_, i) => `\n"z${i}": ${i}`).join(",")}\n}`]], "skipped"],
+      ])("hides the values two compared .ts files copy from %s", (_what, held, how) => {
+        const { report, runs } = scanWith([...held, ...pair("")]);
+        const name = held[held.length - 1]![0];
+        if (how === "ignored") expect(report.credentialFilesIgnoredByTarget?.files).toEqual([name]);
+        else expect(report.credentialFilesInTarget).toEqual([name]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+        }
+        expectNoValue(runs);
       });
 
       // Tool copies and nested checkouts are not read: each of these holds the clone's values and leaves its quote as written.
@@ -1747,6 +1799,10 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       `class B { void ${method}() {\n${chainP}\n${chainY}\n${chainZ}\n} }\n${after}`,
       `class C { void label() {\n${chainX}\n${chainY}\n${chainQ}\n} }\n`,
     ];
+    // GitLab #2516 (437-S2-2 N3): text jscpd left out of its comparison (a jscpd:ignore region, a comment in weak mode), between
+    // enough equal lines on each side to clone. No compared token touches the value in it.
+    const aroundLeftOut = (text: string): string => `${lines(14, (i) => `f(a${i});`)}\n${text}\n${lines(6, (i) => `g(b${i});`)}`;
+    const markedOut = (body: string): string => aroundLeftOut(`k(1); // jscpd:ignore-start\n${body}\nk(2); // jscpd:ignore-end`);
     const X1_TEXTS = [oneBlock(WIDE, "value", "+", ""), oneBlock(NARROW, "password", "-", ignoredLines("    trace(1),")), oneBlock(MIDDLE, "other", "*", "")];
     const X1N_TEXTS = [oneBlock(WIDE, "value", "+", ""), oneBlock(WIDE, "password", "-", ignoredLines("    trace(1),")), oneBlock(WIDE, "other", "*", "")];
     const X2_TEXTS = [twoBlocks(WIDE, "value", "+", SQL_A), twoBlocks(NARROW, "password", "-", SQL_B), twoBlocks(MIDDLE, "other", "*", SQL_A)];
@@ -1763,7 +1819,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         scannedAt(files, (report, target) => {
           out.clones = Math.min(out.clones, report.duplicates.length);
           for (const duplicates of [report.duplicates, [...report.duplicates].reverse()]) {
-            const quotes = quoteClones(duplicates, cloneSourceIn(target));
+            const quotes = quoteClones(duplicates, cloneSourceIn(target), undefined, undefined, [], comparedFilesOf(report));
             out.whole.push(...duplicates.map((dup, i) => cloneEvidence(dup, quotes[i], 100_000)));
             const findings = jscpdToFindings({ ...report, duplicates }, cloneSourceIn(target));
             out.previews.push(...clonesOf(findings).map((finding) => finding.evidence));
@@ -1829,6 +1885,11 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       // The third file is not read through (its brackets do not pair), so where the rest came from is not known.
       ["#2477 chain, the third file not read through", "parted", "java", chained("getSigningKey", "}\n")],
       ["#2477 chain, the third file not read through and no credential name in any file", "parted", "java", chained("label", "}\n")],
+      // GitLab #2516: each printed on main e71c35a04 with the plain copy quoted.
+      ["#2516 N3: a value inside jscpd:ignore markers, returned by getSigningKey() between the same markers in the other copy", "name", "ts", [markedOut(`h("${LATER}");`), markedOut(`export function getSigningKey() { return "${LATER}"; }`)]],
+      ["#2516: weak mode, a comment that holds the value, the other copy's comment there names a signing key", "name", "ts", [aroundLeftOut(`run(); /* ${LATER} */`), aroundLeftOut(`run(); /* signing key ${LATER} */`)], WEAK],
+      ["#2516 control: the same markers, no credential name in either copy", "prints", "ts", [markedOut(`h("${LATER}");`), markedOut(`export function getLabel() { return "${LATER}"; }`)]],
+      ["#2516 control: weak mode, no credential name in either comment", "prints", "ts", [aroundLeftOut(`run(); /* ${LATER} */`), aroundLeftOut(`run(); /* label ${LATER} */`)], WEAK],
       ["IP1 (#2464): a client ignorePattern, one more line before the value in the credential-named copy", "unpaired", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["trace\\(\\d\\) \\+"] }],
     ];
     it.each(CASES)("%s: %s", (_what, outcome, extension, texts, config) => {
@@ -1903,8 +1964,8 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
     describe("each hiding note states the cause the code established (!435 435-R1-1)", () => {
       const TOO_MANY = "hold that text in more than 32 places";
       const ROUNDS = "ran on through more copies in a row than the 4 this report follows";
-      const NOT_FOUND = "that this report did not find in the files it read";
-      const SHARED_UNPAIRED = "to one that this report hides for another clone, past the point where this report's reading of that clone's two copies stops matching";
+      const NOT_FOUND = "that this report did not find in any file the duplication engine compared";
+      const SHARED_UNPAIRED = "that is, or is matched directly or through other clones to, one that this report hides for another clone, past the point where this report's reading of that clone's two copies stops matching";
       const dense = Array.from({ length: 12 }, (_, i) => `t=t*${i + 2}+a${i % 3}-o;`);
       /** Every clone finding's evidence and the three client documents, for the report's clones in both orders, and every clone's whole quote. */
       const read = (files: Array<[string, string]>) => scannedAt(files, (report, target) => {
@@ -1913,7 +1974,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           const findings = jscpdToFindings({ ...report, duplicates }, cloneSourceIn(target));
           out.evidence.push(...clonesOf(findings).map((finding) => `${finding.location} :: ${finding.evidence}`));
           out.documents.push(...documentsOf(findings));
-          const quotes = quoteClones(duplicates, cloneSourceIn(target));
+          const quotes = quoteClones(duplicates, cloneSourceIn(target), undefined, undefined, [], comparedFilesOf(report));
           out.whole.push(...duplicates.map((dup, i) => `${dup.firstFile.name} <-> ${dup.secondFile.name} :: ${cloneEvidence(dup, quotes[i], 100_000)}`));
         }
         return out;
@@ -1976,6 +2037,110 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         // The clone whose own walk stopped keeps its own sentence.
         for (const text of evidence.filter((entry) => entry.includes("main.ts"))) expect(text).toContain(NOTE_UNPAIRED);
         for (const document of documents) expect(document).toContain(SHARED_UNPAIRED);
+      });
+    });
+
+    // GitLab #2509 (!435 round-1 security review, 435-S1-1): jscpd carries the clone of A.java and Z.java on through R.java, whose
+    // copy of the rest is under getSigningKey() and which no clone names (its runs shared with the others are under the line
+    // floor), and a plain copy of the same tokens is in a file that is read: the quoted file, or a fourth file a clone names.
+    // Each printed the value on main e71c35a04, the plain copy being taken for the rest.
+    describe("the rest of a parted copy is looked for in every file jscpd compared (GitLab #2509)", () => {
+      const VALUE = "Qx7Lm2Vp9RtA";
+      const rows = (n: number, f: (i: number) => string): string => Array.from({ length: n }, (_, i) => f(i)).join("\n");
+      const Xs = rows(8, (i) => `    var a${i} = one("${i}", "p${i}", ${i});`);
+      const Yl = Array.from({ length: 12 }, (_, i) => `var y${i} = call("${i}", "y${i}", ${i});`);
+      const Ys = Yl.map((line) => `    ${line}`).join("\n"), Ytail = Yl.slice(7).map((line) => `    ${line}`).join("\n");
+      // With jscpd's defaults the shared runs fit under 5 lines when packed.
+      const YtailPacked = `    ${Yl.slice(7, 10).join(" ")}\n    ${Yl.slice(10).join(" ")}`;
+      const Zl = [`var z = keep("${VALUE}");`, `var w0 = last("0", "q0", 0);`, `var w1 = last("1", "q1", 1);`];
+      const Zs = Zl.map((line) => `    ${line}`).join("\n"), ZPacked = `    ${Zl.join(" ")}`;
+      const Qs = rows(8, (i) => `    var q${i} = other(${i}, "r${i}");`), Ps = rows(8, (i) => `    var p${i} = first(${i}, "s${i}");`);
+      const Es = rows(12, (i) => `    var e${i} = elsewhere(${i}, "t${i}", ${i});`);
+      const method = (name: string, ...parts: string[]): string => `  void ${name}() {\n${parts.join("\n")}\n  }`;
+      const cls = (name: string, ...methods: string[]): string => `class ${name} {\n${methods.join("\n")}\n}\n`;
+      /** Z holds X Y Q; R holds the rest under the method `held`; A holds X Y Z, and A or D a plain copy of the rest as `decoy` says. */
+      const layout = (held: string | undefined, decoy: "A" | "D" | undefined, packed: boolean): Array<[string, string]> => {
+        const tail = packed ? [YtailPacked, ZPacked] : [Ytail, Zs];
+        const files: Array<[string, string]> = [["Z.java", cls("Z", method("label", Xs, Ys, Qs))]];
+        if (held !== undefined) files.push(["R.java", cls("R", method(held, Ps, ...tail))]);
+        if (decoy === "D") files.push(["F.java", cls("F", method("label", Es))], ["D.java", cls("D", method("label", Es), method("other", ...tail))]);
+        files.push(["A.java", cls("A", method("label", Xs, Ys, Zs), ...(decoy === "A" ? [method("other", ...tail)] : []))]);
+        return files;
+      };
+      // The same shapes in dense TypeScript, so the value falls inside a finding's 240-character preview and the findings, the
+      // rendered report and the SARIF are read for it too: a.ts holds D then T, z.ts holds D, r.ts holds D's last half and T
+      // packed on 6 lines under `held`.
+      const dense = Array.from({ length: 12 }, (_, i) => `t=t*${i + 2}+a${i % 3}-o;`);
+      const denseTail = [`l0="${VALUE}";`, ...Array.from({ length: 9 }, (_, i) => `l${i + 1}="tail-${i + 1}";`)];
+      const packed = (list: string[]): string[] => Array.from({ length: Math.ceil(list.length / 6) }, (_, i) => list.slice(6 * i, 6 * i + 6).join(" "));
+      const denseRest = [...packed(dense.slice(6)), ...packed(denseTail)];
+      const fn = (name: string, body: string[]): string => [`function ${name}() {`, ...body, "}"].join("\n");
+      const Es2 = Array.from({ length: 12 }, (_, i) => `e${i}=f(${i},"t${i}",${i});`);
+      // jscpd reads a fenced block in Markdown under its language with a tokenizer of its own, so its tokens are not to be had.
+      const fenced = (body: string): string => `# Notes\n\n\`\`\`ts\n${body}\n\`\`\`\n`;
+      const UNRELATED_MD: [string, string] = ["m.md", fenced("export const unrelated = load('x');")];
+      /** As above; `restIn` "md" puts r.ts's text in a fenced block of m.md instead, and `extra` adds files. */
+      const denseLayout = (held: string, decoy: "A" | "D" | undefined, restIn: "ts" | "md" = "ts", extra: Array<[string, string]> = []): Array<[string, string]> => [
+        ["z.ts", [...dense, "q=1;", "r=2;", "s=3;", "u=t+q+r+s;", "v=u*u;", "w=v-u;", "z=w/2;"].join("\n")],
+        restIn === "ts" ? ["r.ts", fn(held, ["p=0;", ...denseRest])] : ["m.md", fenced(fn(held, ["p=0;", ...denseRest]))],
+        ...extra,
+        ...(decoy === "D" ? [["f.ts", Es2.join("\n")], ["d.ts", [...Es2, fn("other", denseRest)].join("\n")]] as Array<[string, string]> : []),
+        ["a.ts", [...dense, ...denseTail, ...(decoy === "A" ? [fn("other", denseRest)] : [])].join("\n")],
+      ];
+      /**
+       * Every clone's whole quote and the three client documents, for the report's clones in both orders. `pair` names the
+       * quoted and the other file of the chained clone, and `unnamed` the file holding the rest, which no clone may name.
+       */
+      const read = (files: Array<[string, string]>, config: Record<string, unknown> | undefined, pair: string, unnamed: string) =>
+        scannedAt(config === undefined ? files : [...files, [".jscpd.json", JSON.stringify(config)]], (report, target) => {
+          const out = { chained: 0, whole: [] as string[], documents: [] as string[] };
+          for (const duplicates of [report.duplicates, [...report.duplicates].reverse()]) {
+            const quotes = quoteClones(duplicates, cloneSourceIn(target), undefined, undefined, [], comparedFilesOf(report));
+            out.whole.push(...duplicates.map((dup, i) => cloneEvidence(dup, quotes[i], 100_000)));
+            out.documents.push(...documentsOf(jscpdToFindings({ ...report, duplicates }, cloneSourceIn(target))));
+          }
+          // The shape holds only while jscpd chains: the clone `pair` names copies the value, which its other file does not
+          // hold, and no clone names the file that holds the rest.
+          out.chained = report.duplicates.filter((dup) => [dup.firstFile.name, dup.secondFile.name].sort().join() === pair && dup.fragment.includes(VALUE)).length;
+          expect(report.duplicates.some((dup) => [dup.firstFile.name, dup.secondFile.name].includes(unnamed))).toBe(false);
+          return out;
+        });
+      const MIN_LINES = { minLines: 10 };
+      const JAVA = ["A.java,Z.java", "R.java", "var z = keep([REDACTED]);", `var z = keep("${VALUE}");`] as const;
+      const TS = ["a.ts,z.ts", "r.ts", "l0=[REDACTED];", `l0="${VALUE}";`] as const;
+      it.each<[string, Array<[string, string]>, Record<string, unknown> | undefined, readonly [string, string, string, string]]>([
+        ["a plain copy in the quoted file, jscpd's defaults (Java)", layout("getSigningKey", "A", true), undefined, JAVA],
+        ["a plain copy in a fourth file a clone names, jscpd's defaults (Java)", layout("getSigningKey", "D", true), undefined, JAVA],
+        ["a plain copy in the quoted file, a client minLines of 10 (Java)", layout("getSigningKey", "A", false), MIN_LINES, JAVA],
+        ["a plain copy in a fourth file a clone names, a client minLines of 10 (Java)", layout("getSigningKey", "D", false), MIN_LINES, JAVA],
+        ["a plain copy in the quoted file, jscpd's defaults (dense TypeScript)", denseLayout("getSigningKey", "A"), undefined, TS],
+        ["a plain copy in a fourth file a clone names, jscpd's defaults (dense TypeScript)", denseLayout("getSigningKey", "D"), undefined, TS],
+        ["a plain copy in a fourth file, and a Markdown file of the comparison that holds none of the frame (dense TypeScript)", denseLayout("getSigningKey", "D", "ts", [UNRELATED_MD]), undefined, TS],
+        // jscpd chains through the fenced block (printed on main e71c35a04): its tokens are not to be had, it holds every token
+        // of the frame, so the rest is hidden as not searched.
+        ["the rest in a fenced block of a Markdown file, under getSigningKey(), a plain copy in the quoted file (dense TypeScript)", denseLayout("getSigningKey", "A", "md"), undefined, ["a.ts,z.ts", "m.md", "l0=[REDACTED];", ""] as const],
+      ])("hides the value with %s", (_what, files, config, [pair, unnamed, hidden]) => {
+        const { chained, whole, documents } = read(files, config, pair, unnamed);
+        expect(chained).toBe(1);
+        for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
+        expect(whole.some((text) => text.includes(hidden))).toBe(true);
+        if (pair === TS[0]) expect(documents.some((text) => text.includes(hidden))).toBe(true);
+        if (unnamed === "m.md") expect(whole.some((text) => text.includes("did not search every file the duplication engine compared for that copy"))).toBe(true);
+      });
+      // Controls: with no credential name in any file the value prints, the rest's own copy or the plain copy being found for it.
+      it.each<[string, Array<[string, string]>, Record<string, unknown> | undefined, readonly [string, string, string, string]]>([
+        ["R.java's copy under no credential name and a plain copy in a fourth file, jscpd's defaults (Java)", layout("label", "D", true), undefined, JAVA],
+        ["a plain copy in a fourth file and no R.java, a client minLines of 10 (Java)", layout(undefined, "D", false), MIN_LINES, JAVA],
+        ["R.java's copy under no credential name, a client minLines of 10 (Java)", layout("label", undefined, false), MIN_LINES, JAVA],
+        ["r.ts's copy under no credential name and a plain copy in a fourth file, jscpd's defaults (dense TypeScript)", denseLayout("label", "D"), undefined, TS],
+        // A Markdown file of the comparison that holds none of the frame does not stop the search.
+        ["r.ts's copy under no credential name and a Markdown file that holds none of the frame (dense TypeScript)", denseLayout("label", undefined, "ts", [UNRELATED_MD]), undefined, TS],
+      ])("prints the value with %s", (_what, files, config, [pair, unnamed, , shown]) => {
+        const { chained, whole, documents } = read(files, config, pair, unnamed);
+        expect(chained).toBe(1);
+        expect(whole.some((text) => text.includes(shown))).toBe(true);
+        // The documents escape quote marks, so the value is looked for alone.
+        if (pair === TS[0]) expect(documents.some((text) => text.includes(VALUE))).toBe(true);
       });
     });
 

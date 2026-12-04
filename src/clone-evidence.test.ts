@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource } from "./clone-evidence.js";
-import { credentialName, credentialPathName } from "./credential-name.js";
+import { credentialFileName, credentialName, credentialPathName } from "./credential-name.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
 // GitLab #2330, the quoted text of an M4 code clone (383-S3-1, 383-R4-1). Every row goes through jscpdToFindings, the
@@ -992,7 +992,12 @@ function cloneIn(format: string, extension: string, copy: string, first: Around,
   const ref = (side: 0 | 1, above: string, held: string) => ({ name: names[side], start: placeOf(texts[side], above.length).line, end: placeOf(texts[side], above.length + held.length).line, startLoc: placeOf(texts[side], above.length) });
   return { duplicate: { format, lines: 12, tokens: 90, fragment: copy, firstFile: ref(0, first[0], copy), secondFile: ref(1, second[0], secondCopy) }, files: new Map([[names[0], texts[0]], [names[1], texts[1]]]) };
 }
-const reportOf = (duplicates: Duplicate[]): Parameters<typeof jscpdToFindings>[0] => ({ statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 } }, duplicates });
+// The report lists the files its clones name as the files jscpd compared (#2509: the search for a parted rest reads that list).
+const reportOf = (duplicates: Duplicate[]): Parameters<typeof jscpdToFindings>[0] => {
+  const formats: Record<string, { sources: Record<string, object> }> = {};
+  for (const dup of duplicates) for (const ref of [dup.firstFile, dup.secondFile]) (formats[dup.format] ??= { sources: {} }).sources[ref.name] = {};
+  return { statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 }, formats }, duplicates };
+};
 const reading = (files: ReadonlyMap<string, string>): CloneSource => (name) => (files.has(name) ? { text: files.get(name)! } : undefined);
 const evidenceIn = ({ duplicate, files }: Placed): string => jscpdToFindings(reportOf([duplicate]), reading(files))[0]!.evidence;
 const evidenceAlone = ({ duplicate }: Placed): string => jscpdToFindings(reportOf([duplicate]))[0]!.evidence;
@@ -2025,6 +2030,19 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
     expect(meter.steps).toBeLessThanOrEqual(path.split(/[\\/]/).length + 64);
   });
 
+  // GitLab #2488: a dotenv-style JSON file is credential-named for the files jscpd did not compare, and the path rule itself
+  // (credentialPathName) still answers as before for it.
+  it.each<[string, boolean]>([
+    [".env.json", true], [".env.local.json", true], ["config/.env.production.json", true], ["a\\.env.test.json", true], [".ENV.JSON", true],
+    [".env", false], [".env.local", false], ["env.json", false], ["my.env.json", false], [".env.json5", false], [".envrc.json", false], ["config/settings.json", false],
+  ])("reads %s as a credential-named file not compared: %s", (path, expected) => {
+    expect(credentialFileName(path)).toBe(expected);
+    expect(credentialPathName(path)).toBe(false);
+  });
+  it("still reads a path that names a credential as credential-named", () => {
+    for (const path of ["config/secrets.json", "secrets.json", "credentials.json", "auth/keys.ts"]) expect([path, credentialFileName(path)]).toEqual([path, true]);
+  });
+
   it("hides every literal for the path alone, and says so once, whatever the statements name", () => {
     // A statement that names a credential, markup text, a template's pieces (each with its `${` or `}`) and a regular
     // expression: all hidden, one reason given.
@@ -2101,7 +2119,7 @@ describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457,
   type Compared = NonNullable<CloneSource["compared"]>;
   type How = Parameters<Compared>[2];
   const NOTE_UNPAIRED = "(Hidden as [REDACTED] in this quote: each string, number and comment past the point where this report's reading of the two copies stops matching, in either copy, or matched to one there, because this report did not have the duplication engine's own reading of these files, or that reading agreed on fewer tokens than the engine's frame, to tell which value of the other copy each one stands for (no credential name was found for them).)";
-  const NOTE_UNPAIRED_SHARED = "(Hidden as [REDACTED] in this quote: each string, number and comment matched, directly or through other clones, to one that this report hides for another clone, past the point where this report's reading of that clone's two copies stops matching, a reading the duplication engine's own did not confirm (no credential name was found for them).)";
+  const NOTE_UNPAIRED_SHARED = "(Hidden as [REDACTED] in this quote: each string, number and comment that is, or is matched directly or through other clones to, one that this report hides for another clone, past the point where this report's reading of that clone's two copies stops matching, a reading the duplication engine's own did not confirm (no credential name was found for them).)";
   const HOW: How = { mode: "mild", ignoreCase: false, minTokens: 3, ignorePattern: [] };
   /** The stand-in: `numbers` says what becomes of a number ("kept", "dropped" as an ignored token is, or filed under another format). */
   const tokensOf = (numbers: "kept" | "dropped" | "other-format" = "kept", shift = 0): Compared & { calls: string[] } => {
@@ -2123,7 +2141,9 @@ describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457,
   // own walk stops there, and jscpd's does not.
   const skipped = cloneIn("typescript", "ts", `log(11);\n  const one = "${V}";\n  run(one);\n}`, [plain], [named], `log(98);\n  const one = "${V}";\n  run(one);\n}`);
   const SHOWN = `log(11); /   const one = "${V}"; /   run(one); / }`;
-  const BY_NAME = `log(11); /   const one = [REDACTED]; /   run(one); / } ${NOTE_IN_FILES}`;
+  // GitLab #2516: 11 lies between two tokens jscpd compared and touches neither, and the other copy's 98 there is in a
+  // statement under getSigningKey(), so it is hidden as named too.
+  const BY_NAME = `log([REDACTED]); /   const one = [REDACTED]; /   run(one); / } ${NOTE_IN_FILES}`;
   const REST_HIDDEN = `log([REDACTED]); /   const one = [REDACTED]; /   run(one); / } ${NOTE_UNPAIRED}`;
 
   it("carries the other copy's credential name past a token jscpd left out, where this module's own walk stops", () => {
@@ -2167,10 +2187,10 @@ describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457,
     };
     const same = run({ ...HOW });
     expect(same.calls).toEqual(["src/a.ts", "lib/b.ts"]);
-    expect(same.evidence).toEqual([`log(11); / }`, `note(22); /   const two = [REDACTED]; /   halt(two); / } ${NOTE_IN_FILES}`]);
+    expect(same.evidence).toEqual([`log([REDACTED]); / } ${NOTE_IN_FILES}`, `note([REDACTED]); /   const two = [REDACTED]; /   halt(two); / } ${NOTE_IN_FILES}`]);
     const differing = run({ ...HOW, mode: "weak" });
     expect(differing.calls).toEqual(["src/a.ts", "lib/b.ts"]);
-    expect(differing.evidence).toEqual([`log(11); / }`, `note([REDACTED]); /   const two = [REDACTED]; /   halt(two); / } ${NOTE_UNPAIRED}`]);
+    expect(differing.evidence).toEqual([`log([REDACTED]); / } ${NOTE_IN_FILES}`, `note([REDACTED]); /   const two = [REDACTED]; /   halt(two); / } ${NOTE_UNPAIRED}`]);
   });
 
   it("hides a literal jscpd compared with nothing when its statement is hidden for the other copy's credential name", () => {
@@ -2202,6 +2222,12 @@ describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457,
         expect(jscpdToFindings(reportOf(clones), withReading(files)).map((finding) => finding.evidence)).toEqual(order.map((duplicate) => duplicate === stopped.duplicate ? hiddenRest : hiddenShared));
         // With jscpd's tokens to walk, 11 and 98 are compared and differ: the copies part there, and the quoted file judges the rest.
         expect(jscpdToFindings(reportOf(clones), withReading(files, tokensOf())).map((finding) => finding.evidence)).toEqual([shown, shown]);
+        // #2509: a report that does not list the files jscpd compared gives no sure way to say the rest was looked for
+        // everywhere, so the rest is hidden, and the note says the copy was not checked for a credential name.
+        const unlisted = { ...reportOf(clones), statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 } } };
+        const evidence = jscpdToFindings(unlisted, withReading(files, tokensOf())).map((finding) => finding.evidence);
+        for (const text of evidence) expect(text).not.toContain(V);
+        expect(evidence[order.indexOf(stopped.duplicate)]).toContain("did not search every file the duplication engine compared for that copy");
       }
     }
   });
