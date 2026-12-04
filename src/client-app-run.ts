@@ -15,7 +15,7 @@ import { findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAcces
 import { relativizeRunPaths } from "./terminal-text.js";
 
 /** What a step's copy let it read besides itself: packages installed into the copy, or the checkout's own (stageBuildCopy). */
-export type StepReads = "installed-in-copy" | "checkout-packages";
+type StepReads ="installed-in-copy" | "checkout-packages";
 
 const READS: Record<StepReads, string> = {
   "installed-in-copy": "the packages installed into it",
