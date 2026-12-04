@@ -5,7 +5,7 @@
 // the discovery identities -> close the artifact over every suite/project/test exactly once. One
 // task's failure never cancels a sibling; the aggregate is computed only after every task settled.
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readEntriesSafe, statSafe } from "./fs-walk.js";
 import { admitJourneyTasks, type JourneyAdmittedTask, type JourneyAuthorizationInput } from "./journey-run-admission.js";
@@ -85,15 +85,21 @@ function healthFromAdmission(task: JourneyAdmittedTask): { health: JourneyHealth
 
 const TEXT_ARTIFACT = /\.(?:md|txt|json|log|html|xml|csv|yaml|yml)$/i;
 
-function collectArtifacts(root: string, outputDirs: readonly string[], taskDir: string, limits: Pick<JourneyRunLimitsV1, "artifactByteBudget" | "artifactFileBudget">, redact: (text: string) => string): JourneyTaskExecution["artifacts"] {
+// An output folder is read when it is inside the checkout (an adapter Harvey gives no output folder) or inside the
+// Harvey-owned folder the framework was told to write to (GitLab #2497); a folder anywhere else is not copied.
+function collectArtifacts(root: string, outputDirs: readonly string[], ownedOutputDir: string, taskDir: string, limits: Pick<JourneyRunLimitsV1, "artifactByteBudget" | "artifactFileBudget">, redact: (text: string) => string): JourneyTaskExecution["artifacts"] {
   const files: JourneyRunArtifactFile[] = [];
   let totalBytes = 0;
   let truncated = false;
   const copyRoot = join(taskDir, "artifacts");
+  const realRoot = realpathSync.native(root);
+  let realOwned: string | undefined;
+  try { realOwned = realpathSync.native(ownedOutputDir); } catch { realOwned = undefined; }
   for (const dir of outputDirs) {
     let physical: string;
     try { physical = realpathSync.native(dir); } catch { continue; }
-    if (!within(realpathSync.native(root), physical)) { truncated = true; continue; }
+    const base = within(realRoot, physical) ? realRoot : realOwned !== undefined && within(realOwned, physical) ? realpathSync.native(taskDir) : undefined;
+    if (base === undefined) { truncated = true; continue; }
     const walk = (directory: string): void => {
       for (const entry of readEntriesSafe(directory).entries.sort((a, b) => a.name.localeCompare(b.name))) {
         if (files.length >= limits.artifactFileBudget) { truncated = true; return; }
@@ -103,7 +109,7 @@ function collectArtifacts(root: string, outputDirs: readonly string[], taskDir: 
         const size = stat.size;
         const copy = totalBytes + size <= limits.artifactByteBudget;
         const rel = relative(physical, entry.path);
-        const destination = join(copyRoot, relative(realpathSync.native(root), physical), rel);
+        const destination = join(copyRoot, relative(base, physical), rel);
         // Text artifacts (error context, traces' metadata, reporter output) carry client test output
         // and are copied through the redactor; binaries are copied byte-for-byte. The digest covers
         // the retained copy, which is the file the deliverable can reach.
@@ -207,7 +213,7 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
         }
       }
       const readOrder = admitted.task.shuffle.mechanism === "sequence-shuffle" ? executionProfileFor(admitted.task.adapterId).executionOrder : undefined;
-      const artifacts = collectArtifacts(root, parsed ? reportOutputDirs(parsed) : [], taskDir, limits, redact);
+      const artifacts = collectArtifacts(root, parsed ? reportOutputDirs(parsed) : [], admitted.request.outputDir, taskDir, limits, redact);
       const receipt = createCommandExecutionReceipt({
         invocationId: `${admitted.task.id}:1`,
         command: { executable: admitted.request.bin, argv: [...admitted.request.args], cwd: admitted.request.cwd },
@@ -258,6 +264,9 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
         ...base, execution: null, health: "crashed",
         healthReason: { reasonCode: "runner-error", reason: `Harvey's runner failed for this task: ${redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`, falsifier: "Rerun the task; the runner must settle with a receipt on success and failure alike." },
       });
+    } finally {
+      // The framework's raw output (unredacted text, GitLab #2497) is retained only as the redacted copies collectArtifacts made.
+      rmSync(admitted.request.outputDir, { recursive: true, force: true });
     }
   }
 

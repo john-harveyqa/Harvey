@@ -936,7 +936,7 @@ describe("the journey runner's child sees only the admitted environment (GitLab 
     const observed = await spawnBoundedJourneyTask({
       bin: process.execPath,
       args: ["-e", "process.stdout.write(`token=${process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN ?? 'hidden'} approved=${process.env.APPROVED_NAME}`)"],
-      cwd, env: { PATH: process.env.PATH ?? "", APPROVED_NAME: "approved-value" }, reportPath: null,
+      cwd, env: { PATH: process.env.PATH ?? "", APPROVED_NAME: "approved-value" }, reportPath: null, outputDir: join(cwd, "test-results"),
     }, { timeoutMs: 30_000, killGraceMs: 1_000, retainBytes: 4_096 });
     expect(observed.state).toBe("exited");
     expect(observed.stdout.head.toString("utf8")).toBe("token=hidden approved=approved-value");

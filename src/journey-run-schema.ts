@@ -172,7 +172,7 @@ export interface JourneyTaskAdmission {
 }
 
 export interface JourneyRunArtifactFile {
-  /** Path relative to the task artifact directory when copied; the original absolute path otherwise. */
+  /** Path relative to the task artifact directory when copied; the original absolute path otherwise, which for a file in Harvey's own output folder (GitLab #2497) no longer exists after the run, so its digest and size are what is kept. */
   path: string;
   bytes: number;
   sha256: string;

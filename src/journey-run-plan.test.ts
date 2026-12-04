@@ -52,8 +52,8 @@ describe("journey execution planner", () => {
     const task = result.tasks[0]!;
     expect(task.status).toBe("planned");
     expect(task.declared).toEqual({ bin: "npm", args: ["run", "test:e2e"] });
-    expect(task.harveyArgs).toEqual({ safety: [], forwarding: "double-dash", observation: ["--reporter=json"], repetition: [], shuffle: [] });
-    expect(task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json"]);
+    expect(task.harveyArgs).toEqual({ safety: [], forwarding: "double-dash", observation: ["--reporter=json", "--output=<task-output-dir>"], repetition: [], shuffle: [] });
+    expect(task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>"]);
     expect(task.suiteIds).toEqual(inventory.suites.map((suite) => suite.id));
     expect(task.testIds).toEqual(inventory.tests.map((test) => test.id));
     expect(task.projectIds).toEqual(inventory.projects.map((project) => project.id));
@@ -65,10 +65,10 @@ describe("journey execution planner", () => {
 
   it("neutralizes pnpm's run-time install and forwards directly for pnpm and yarn (MEASURED 2026-10-20 forwarding)", () => {
     const pnpm = plan(target({ manager: "pnpm" })).plan.tasks[0]!;
-    expect(pnpm.argv).toEqual(["pnpm", "--config.verify-deps-before-run=false", "run", "test:e2e", "--reporter=json"]);
+    expect(pnpm.argv).toEqual(["pnpm", "--config.verify-deps-before-run=false", "run", "test:e2e", "--reporter=json", "--output=<task-output-dir>"]);
     expect(pnpm.harveyArgs.safety).toEqual(["--config.verify-deps-before-run=false"]);
     const yarn = plan(target({ manager: "yarn" })).plan.tasks[0]!;
-    expect(yarn.argv).toEqual(["yarn", "run", "test:e2e", "--reporter=json"]);
+    expect(yarn.argv).toEqual(["yarn", "run", "test:e2e", "--reporter=json", "--output=<task-output-dir>"]);
     expect(yarn.harveyArgs.forwarding).toBe("direct");
   });
 
@@ -102,7 +102,7 @@ describe("journey execution planner", () => {
     expect(plan(root).plan.tasks[0]!.dependencies.status).toBe("installed");
     expect(task.dependencies).toMatchObject({ status: "missing", packages: [], readinessStageId: "stage:workspace:root:install" });
     expect(task.dependencies.checked).toContain("node_modules/playwright/package.json");
-    expect(task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json"]);
+    expect(task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>"]);
   });
 
   it("prefers the script that carries the framework token when several declared scripts match", () => {
@@ -161,10 +161,10 @@ export default defineConfig({
 
   it("applies repetition and shuffle only through framework-native flags and records the refusal otherwise", () => {
     const repeated = plan(target(), 3).plan.tasks[0]!;
-    expect(repeated.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--repeat-each", "3"]);
+    expect(repeated.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>", "--repeat-each", "3"]);
     expect(repeated.repetition).toEqual({ requested: 3, mechanism: "repeat-each", applied: 3 });
     const shuffled = plan(target(), 1, 42).plan.tasks[0]!;
-    expect(shuffled.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json"]);
+    expect(shuffled.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>"]);
     expect(shuffled.shuffle).toMatchObject({ requested: true, mechanism: "unsupported", seed: 42, falsifier: expect.stringContaining("executionOrder") });
     expect(() => planJourneyRun(discoverJourneyInventory(target()), { root: "/", repeatEach: 0 })).toThrow(/repeatEach/);
   });

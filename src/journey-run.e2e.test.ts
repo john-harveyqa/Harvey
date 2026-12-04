@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { main } from "./cli/run-journeys.js";
 import { readEntriesSafe, readNamesSafe } from "./fs-walk.js";
+import { checkoutDrift, checkoutSnapshot } from "./journey-run-checkout-test-support.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyRunArtifactV1 } from "./journey-run-schema.js";
 import { serializeJourneyInventoryV1 } from "./journey-schema.js";
@@ -70,6 +71,8 @@ async function run(fixture: string, options: RunOptions = {}) {
   }
   if (options.repeatEach) argv.push("--repeat-each", String(options.repeatEach));
   const environment: Record<string, string | undefined> = { PATH: process.env.PATH, HOME: process.env.HOME, ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}), ...options.env };
+  // GitLab #2497: every run is held to leaving the checkout unchanged.
+  const before = checkoutSnapshot(target);
   const stderr: string[] = [];
   const original = console.error;
   console.error = (...args: unknown[]) => { stderr.push(args.map(String).join(" ")); };
@@ -78,6 +81,7 @@ async function run(fixture: string, options: RunOptions = {}) {
   const artifactPath = join(out, "run", "journey-run.json");
   const artifact = JSON.parse(readFileSync(artifactPath, "utf8")) as JourneyRunArtifactV1;
   expect(validateJourneyRunArtifactV1(artifact, inventory), `artifact for ${fixture} must validate against its inventory`).toEqual([]);
+  expect(checkoutDrift(before, target), `the ${fixture} run must leave the checkout unchanged`).toEqual([]);
   return { target, out, inventory, artifact, stderr: stderr.join("\n"), task: artifact.tasks[0]! };
 }
 
@@ -91,7 +95,7 @@ function noProcessWasStarted(result: Awaited<ReturnType<typeof run>>): void {
 describe("journey run — real Playwright directions (#1159)", () => {
   it("passing: binds every discovered test, retains a verified receipt, and redacts an approved value from every retained file", async () => {
     const result = await run("passing", { approvedEnvNames: ["HARVEY_FIXTURE_PIN", "HARVEY_FIXTURE_TOKEN"], env: { HARVEY_FIXTURE_TOKEN: CANARY, HARVEY_FIXTURE_PIN: PIN_CANARY } });
-    expect(result.task).toMatchObject({ status: "planned", admission: { decision: "admitted" }, health: "passing", argv: ["npm", "run", "test:e2e", "--", "--reporter=json"] });
+    expect(result.task).toMatchObject({ status: "planned", admission: { decision: "admitted" }, health: "passing", argv: ["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>"] });
     expect(result.task.execution).toMatchObject({ state: "exited", exitCode: 0, report: { status: "parsed" }, classification: { evidence: "machine-report" } });
     expect(result.artifact.summary.tests).toMatchObject({ passing: 2 });
     expect(result.artifact.conservation).toMatchObject({ ok: true, tests: { inventory: 2, rows: 2, bound: 2 } });
@@ -117,11 +121,16 @@ describe("journey run — real Playwright directions (#1159)", () => {
     expect(failing.diagnostics[0]).toMatch(/^Error: expect\(received\)\.toBe\(expected\)/);
     expect(failing.diagnostics.join("\n")).not.toContain(String.fromCharCode(0x1b));
     expect(result.task.execution!.artifacts.files.some((file) => file.path.endsWith("error-context.md") && file.copied)).toBe(true);
+    // GitLab #2497: Playwright wrote its output to Harvey's task folder, which keeps only the redacted copies.
+    const taskDir = join(result.out, "run", "tasks", readNamesSafe(join(result.out, "run", "tasks"))[0]!);
+    expect(result.task.execution!.artifacts.outputDirs).toEqual([join(taskDir, "test-results")]);
+    expect(result.task.execution!.artifacts.files.every((file) => file.path.startsWith("artifacts/test-results/"))).toBe(true);
+    expect(existsSync(join(taskDir, "test-results")), "the raw output folder is removed once its redacted copies are made").toBe(false);
   });
 
   it("flaky: --repeat-each 2 yields a flaky verdict with a two-run denominator and the repeat-each mechanism", async () => {
     const result = await run("flaky", { repeatEach: 2 });
-    expect(result.task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--repeat-each", "2"]);
+    expect(result.task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>", "--repeat-each", "2"]);
     expect(result.task.repetition).toEqual({ requested: 2, mechanism: "repeat-each", applied: 2 });
     expect(result.task.health).toBe("flaky");
     expect(result.artifact.tests[0]).toMatchObject({ health: "flaky", evidence: { denominator: 2, passed: 1, failed: 1, mechanism: "repeat-each" } });
