@@ -130,8 +130,9 @@ function operatorNames(bound: InstallBound): { outer: string; byCheckoutRoot: bo
  * governing root, `dir` (its real path) is returned when it holds a lockfile of its own or no folder above it in the walk
  * holds one; otherwise npm, pnpm and Yarn would not use that lockfile for a target its workspaces do not list, so an
  * install of the target alone would resolve versions the client never locked, and InstallCopyError says so instead.
+ * GitLab #2530: its lockfile also settles which package manager M8's install runs, in the copy or in place.
  */
-function installRoot(dir: string, bound: InstallBound): string {
+export function installRoot(dir: string, bound: InstallBound): string {
   const start = realOrSelf(dir);
   const home = realOrSelf(homedir());
   const { outer, byCheckoutRoot, named, place } = operatorNames(bound);

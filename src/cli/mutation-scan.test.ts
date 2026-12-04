@@ -12,7 +12,7 @@ import "../__tests__/mutation-runner-validity.js";
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -98,7 +98,7 @@ function runCliArgv(argv: string[], outPath: string, extraEnv: Record<string, st
 // 431-R2-3: what the M8 row and the rendered report say for one M8 artifact, through runAudit, the assembled document and
 // renderReport, with every other module recorded as outside the fixture.
 let reports = 0;
-async function m8RowAndReport(targetDir: string, captureDir: string, artifact: Record<string, unknown>): Promise<{ status?: string; reason: string; html: string }> {
+async function m8RowAndReport(targetDir: string, captureDir: string, artifact: Record<string, unknown>): Promise<{ status?: string; reason: string; html: string; exports: string }> {
   const output = JSON.stringify(artifact);
   const context: RunContext = {
     targetDir, env: { connected: false, dynamic: false, llm: false }, captureDir,
@@ -114,7 +114,9 @@ async function m8RowAndReport(targetDir: string, captureDir: string, artifact: R
   const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta, undefined, undefined, delivered.testQuality);
   const htmlPath = join(captureDir, `m8-report-${++reports}.html`);
   await renderReport(document, { htmlPath });
-  return { status: row?.status, reason: String(row?.reason ?? ""), html: readFileSync(htmlPath, "utf8") };
+  // The findings export (--findings-out) is this document, and the SARIF export (--sarif-out) is built from it.
+  const exports = `${JSON.stringify(document)}\n${JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { baseUri: targetDir }))}`;
+  return { status: row?.status, reason: String(row?.reason ?? ""), html: readFileSync(htmlPath, "utf8"), exports };
 }
 
 // 431-R2-3: Harvey could not open the port it holds Stryker's logging server to, so Stryker never ran and no receipt
@@ -359,6 +361,63 @@ describe("mutation-scan scaffold degradation ladder (#513, child process)", () =
     const parsed = JSON.parse(out) as { moduleRecord?: { note: string } };
     expect(parsed.moduleRecord?.note).toMatch(/pnpm add -D @stryker-mutator\/core @stryker-mutator\/vitest-runner/);
     expect(parsed.moduleRecord?.note).not.toMatch(/npm install/);
+  });
+
+  // GitLab #2530: a workspace member holds no lockfile of its own; the workspace root that governs it does, and that
+  // lockfile names the manager its install runs with. The checkout (`.git`) is the workspace root, named with
+  // --checkout-root as run-audit names it.
+  function workspaceMember(manager: "pnpm" | "yarn"): { root: string; member: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-workspace-")));
+    dirs.push(root);
+    mkdirSync(join(root, ".git"));
+    const member = join(root, "packages", "app");
+    mkdirSync(join(member, "src"), { recursive: true });
+    if (manager === "pnpm") {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "ws", private: true }));
+      writeFileSync(join(root, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n");
+      writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    } else {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "ws", private: true, workspaces: ["packages/*"] }));
+      writeFileSync(join(root, "yarn.lock"), "# yarn lockfile v1\n");
+    }
+    writeFileSync(join(member, "package.json"), JSON.stringify({ name: "app", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
+    writeFileSync(join(member, "src", "add.ts"), "export const add = (a: number, b: number) => a + b;\n");
+    writeFileSync(join(member, "src", "add.test.ts"), REAL_SPEC);
+    return { root, member };
+  }
+  const MEMBER_COMMAND = { pnpm: "pnpm add -D @stryker-mutator/core @stryker-mutator/vitest-runner", yarn: "yarn add -D @stryker-mutator/core @stryker-mutator/vitest-runner" } as const;
+
+  it.each(["pnpm", "yarn"] as const)("names the %s workspace's own command as the unlock command for a member of it (GitLab #2530)", async (manager) => {
+    const { root, member } = workspaceMember(manager);
+    const { status, out } = await runCli(member, ["--checkout-root", root]);
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+    expect(note).toContain(MEMBER_COMMAND[manager]);
+    expect(note).not.toContain("npm install");
+  });
+
+  // The install itself, with stand-ins for the three managers that each fail: M8's reason quotes the command that ran and
+  // says which manager it was and why. With the sandbox (macOS) the install goes into Stryker's copy; without it, in place.
+  it.each([
+    { manager: "pnpm" as const, sandbox: "default" },
+    { manager: "yarn" as const, sandbox: "default" },
+    { manager: "pnpm" as const, sandbox: "unavailable" },
+    { manager: "yarn" as const, sandbox: "unavailable" },
+  ])("installs a $manager workspace member with $manager, and says so when that fails (GitLab #2530, sandbox $sandbox)", async ({ manager, sandbox }) => {
+    const { root, member } = workspaceMember(manager);
+    const standins = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-managers-")));
+    dirs.push(standins);
+    for (const name of ["npm", "pnpm", "yarn"]) {
+      writeFileSync(join(standins, name), `#!/bin/sh\necho "stand-in ${name} refused: $*" >&2\nexit 1\n`);
+      chmodSync(join(standins, name), 0o755);
+    }
+    const env: Record<string, string> = { PATH: `${standins}:${dirname(process.execPath)}:/usr/bin:/bin`, ...(sandbox === "unavailable" ? { HARVEY_CLIENT_SANDBOX: "unavailable" } : {}) };
+    const { status, out } = await runCli(member, ["--install", "--checkout-root", root], env);
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+    expect(note).toContain(MEMBER_COMMAND[manager]);
+    expect(note).toContain(`its workspace's own package manager, here ${manager}`);
+    expect(note).not.toContain("npm install");
   });
 });
 
@@ -1801,12 +1860,25 @@ process.exit(1);
     chmodSync(join(binDir, "stryker"), 0o755);
     const { status, out } = await runCli(repo, []);
     expect(status).toBe(0);
-    const parsed = JSON.parse(out) as { finding?: { id: string; evidence?: string }; moduleRecord?: { note: string } };
+    const parsed = JSON.parse(out) as { finding?: { id: string; evidence?: string }; moduleRecord?: { note: string }; executionReceipt?: CommandExecutionReceipt };
     expect(parsed.finding?.id).toBe("M8-03");
     expect(JSON.stringify(parsed.finding)).toContain("broke-in-place-2448");
     // Item 5 of fix round 2: the dry run's words name the target relatively, never as this machine's absolute path.
     expect(JSON.stringify(parsed.finding)).toContain("<target>/src/add.test.ts");
-    expect(JSON.stringify(parsed)).not.toContain(realpathSync(repo));
+    // GitLab #2548: neither spelling of the target's absolute path (as given, and its real path: on macOS a temporary
+    // folder is reached through /var, really /private/var) reaches what the client receives: the finding and the M8 record,
+    // the M8 row, the findings and SARIF exports and the rendered report. The execution receipt is exempt. It is the
+    // operator's record of the command Harvey ran, bound by its own digest to the working folder and target it names
+    // (src/producer-execution-receipt.ts), and it stays in the M8 artifact and the retained replay bundle; no client export
+    // carries it, which the row, export and report checks below hold.
+    const { executionReceipt, ...clientFacing } = parsed;
+    expect(executionReceipt?.target.identity).toBe(repo);
+    const capture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-capture-")));
+    dirs.push(capture);
+    const row = await m8RowAndReport(repo, capture, parsed);
+    for (const text of [JSON.stringify(clientFacing), row.reason, row.html, row.exports]) {
+      for (const spelling of [repo, realpathSync(repo)]) expect(text).not.toContain(spelling);
+    }
   });
 
   it("a crash with NO recognized dry-run-failure signature still writes a partial moduleRecord instead of a bare exit 1", async () => {
@@ -2829,6 +2901,40 @@ process.exit(1);
   // to, not the loopback interface. The stand-in starts a logging server the way Stryker core does (listen() with no
   // port), connects to it, then tries another local listener this test opens, on 127.0.0.1 and on the machine's
   // local-network address, and forks a worker the way Stryker does (its own execArgv, a copy of the environment).
+  // GitLab #2524: the line-coverage run's and the native vitest comparison's cleanups check their run folder first, as the
+  // others do. The vitest stand-in waits while the test replaces its run folder with a link (from outside the sandbox),
+  // then leaves nothing to read; the cleanup that follows leaves the link, and the folder it leads to, where they are.
+  it.each([
+    { step: "line-coverage run", prefix: "harvey-line-coverage-", mine: 'process.argv.some((a) => a.includes("Directory="))' },
+    { step: "native vitest comparison", prefix: "harvey-native-mutant-", mine: 'process.argv.some((a) => a.startsWith("--outputFile="))' },
+  ])("deletes nothing through the $step's run folder replaced by a link (GitLab #2524)", async ({ prefix, mine }) => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    const victim = outsideVictim(base);
+    const tmp = join(base, "tmp");
+    mkdirSync(tmp);
+    writeBin(target, "stryker", `const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } },
+  files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }, { id: "2", mutatorName: "ArithmeticOperator", replacement: "a - b", status: "Survived", testsCompleted: 0, coveredBy: ["t1"], location }] } } };
+const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, JSON.stringify(report));
+process.exit(0);
+`);
+    writeBin(target, "vitest", `if (${mine}) { fs.writeFileSync(".ready-2524", ""); ${WAIT_FOR_SWAP}}\nprocess.exit(1);\n`);
+    const run = runCli(target, [], { TMPDIR: tmp });
+    const folder = await folderWith(tmp, prefix, join("run", ".ready-2524"));
+    renameSync(folder, `${folder}.moved`);
+    symlinkSync(victim, folder);
+    writeFileSync(join(`${folder}.moved`, "run", ".swapped-2448"), "");
+    const { status } = await run;
+    expect(status).toBe(0);
+    expect(lstatSync(folder).isSymbolicLink()).toBe(true);
+    expect(readNamesSafe(victim).sort()).toEqual(["source", "src", "stryker-tmp"]);
+    expect(readFileSync(join(victim, "source", "kept.txt"), "utf8")).toBe("VICTIM-SOURCE-2448\n");
+  });
+
   it("lets Stryker reach only the port Harvey holds its logging server to, and keeps the preload out of its workers (431-S1-2)", async () => {
     const { target } = sandboxFixture();
     writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
@@ -2959,9 +3065,17 @@ process.exit(0);
 `);
     const { status, out } = await runCli(target, [], { HARVEY_M8_CHILD_FILE_BYTE_LIMIT: "4096" });
     expect(status).toBe(0);
-    const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+    const artifact = JSON.parse(out) as { moduleRecord: { note: string }; executionReceipt: CommandExecutionReceipt };
+    const note = artifact.moduleRecord.note;
     expect(note).toContain("is larger than 4096 bytes");
     expect(note).not.toContain("a link, a FIFO or a folder");
+    // GitLab #2520: the receipt binds Harvey's own note of the refusal, never the report's path in the run's work folder
+    // (src/mutation-sandbox.test.ts swaps that path for a link and a FIFO), and M8's row keeps the size reason.
+    expect(artifact.executionReceipt.artifactFailures).toEqual([]);
+    expect(artifact.executionReceipt.artifacts.map((entry) => entry.path).filter((path) => path.includes("harvey-stryker-capture-"))).toEqual([]);
+    expect(readFileSync(artifact.executionReceipt.artifacts[0]!.path, "utf8")).toContain("is larger than 4096 bytes");
+    const row = await m8RowAndReport(target, dirname(target), artifact);
+    expect(row.reason).toContain("is larger than 4096 bytes");
   });
 
   it.each([
