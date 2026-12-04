@@ -419,6 +419,24 @@ describe("mutation-scan scaffold degradation ladder (#513, child process)", () =
     expect(note).toContain(`its workspace's own package manager, here ${manager}`);
     expect(note).not.toContain("npm install");
   });
+
+  // Without --checkout-root the workspace root lies above what the operator named, so its manager is not settled: with no
+  // sandbox, M8 installs nothing in place (main ran npm there) and says why, naming --checkout-root.
+  it("installs nothing in place for a member whose workspace root was not named, and says why (GitLab #2530)", async () => {
+    const { member } = workspaceMember("pnpm");
+    const standins = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-managers-")));
+    dirs.push(standins);
+    for (const name of ["npm", "pnpm", "yarn"]) {
+      writeFileSync(join(standins, name), `#!/bin/sh\necho "stand-in ${name} refused: $*" >&2\nexit 1\n`);
+      chmodSync(join(standins, name), 0o755);
+    }
+    const { status, out } = await runCli(member, ["--install"], { PATH: `${standins}:${dirname(process.execPath)}:/usr/bin:/bin`, HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+    expect(note).toContain("could not be installed into the target with the package manager of its install root");
+    expect(note).toContain("--checkout-root");
+    expect(note).not.toContain("npm install");
+  });
 });
 
 // #504 end-to-end through the CLI: a replayed Stryker report that covers less than the target
