@@ -534,9 +534,11 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
     // 438-R2-2, 438-R3-2: a copy holding a full install is removed at exit (src/client-install.ts registerCopy), and
     // those runs ended by a signal left beside this one are swept first: their capture folders' names carry their owner's
     // process id, and only their disposable parts go, as this process's own exit handler removes them.
+    // 438-S4-1: `targetDir` is the folder the operator named (run-audit runs M8 on its own target); nothing above it is
+    // copied for a `dir` it holds. The root-scoped run's `dir` lies above it by design (#655), so that walk stops at `.git`.
     sweepDeadOwnerCopies(dirname(dirname(workFolder)), CAPTURE_PREFIX, ["target/source", "target/stryker-tmp", "root-scoped/source", "root-scoped/stryker-tmp"]);
     registerCopy(copy, workFolder);
-    const staged = copyInstallRoot(dir, copy, strykerProjectInclude(dir, config));
+    const staged = copyInstallRoot(dir, copy, strykerProjectInclude(dir, config), targetDir);
     tsconfigChainRewrites(dir);
     copyInstall.copy = copy;
     return staged.appDir;

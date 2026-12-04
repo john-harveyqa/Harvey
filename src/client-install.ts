@@ -6,10 +6,11 @@
 // Where the host has no sandbox, each caller installs as before, in the checkout, and says so. The corpus package
 // manager installs into a clone Harvey made already; it is sandboxed at its own spawn (src/corpus-package-manager.ts).
 //
-// 438-R1-1, 438-R2-1, 438-R3-1: the copy is of the target's install root, never above its checkout: the workspace root
-// that governs the target (its package.json `workspaces` or pnpm-workspace.yaml `packages` name the target's folder), when
-// one lies within the checkout, so a workspace member installs against its root's lockfile and sibling packages;
-// otherwise the target folder alone, and no install at all when a folder above it in the checkout holds a lockfile that
+// 438-R1-1, 438-R2-1, 438-R3-1, 438-R4-1, 438-S4-1: the copy is of the target's install root, never above its checkout
+// or above the folder the operator named: the workspace root that governs the target (its package.json `workspaces` or
+// pnpm-workspace.yaml `packages` name the target's folder), so a workspace member installs against its root's lockfile and
+// sibling packages; otherwise the target folder alone. Nothing is installed when the governing root lies above the folder
+// the operator named, or when the target has no lockfile of its own and a folder above it in the checkout holds one that
 // does not govern it. The install and the target's later steps run in the matching subfolder of the copy.
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -75,16 +76,21 @@ function workspaceIncludes(patterns: readonly string[], path: string, where: str
 }
 
 /**
- * The folder an install for `dir` copies (438-R2-1, 438-R3-1). The walk stays inside `dir`'s checkout, the first folder at
- * or above it that holds `.git` (a folder or a worktree's or submodule's file); with no `.git` at or above `dir`, `dir`
- * alone. Inside the checkout, the nearest folder above `dir` whose workspace patterns include `dir` governs it and is
- * returned. When none does, `dir` (its real path) is, unless a folder above it in the checkout holds a lockfile: npm, pnpm
- * and Yarn would not use that lockfile for a target its workspaces do not list, so an install of the target alone would
- * resolve versions the client never locked, and InstallCopyError says so instead.
+ * The folder an install for `dir` copies (438-R2-1, 438-R3-1, 438-R4-1, 438-S4-1). `operatorTarget` is the folder the
+ * operator named (run-audit's or the CLI's target); when it holds `dir`, nothing above it is copied. The walk goes up to
+ * `dir`'s checkout, the first folder at or above it that holds `.git` (a folder or a worktree's or submodule's file), or,
+ * with no `.git`, to `operatorTarget`; with neither, `dir` alone is copied. The nearest folder above `dir` whose workspace
+ * patterns include `dir` governs it and is returned, unless it lies above `operatorTarget`: then InstallCopyError names it
+ * by its path relative to that folder, since it may be another repository the target was unpacked in. With no governing
+ * root, `dir` (its real path) is returned when it holds a lockfile of its own or no folder above it in the walk holds one;
+ * otherwise npm, pnpm and Yarn would not use that lockfile for a target its workspaces do not list, so an install of the
+ * target alone would resolve versions the client never locked, and InstallCopyError says so instead.
  */
-function installRoot(dir: string): string {
+function installRoot(dir: string, operatorTarget?: string): string {
   const start = realOrSelf(dir);
   const home = realOrSelf(homedir());
+  const named = operatorTarget === undefined ? undefined : realOrSelf(operatorTarget);
+  const limit = named !== undefined && (named === start || start.startsWith(`${named}${sep}`)) ? named : undefined;
   let checkout: string | undefined;
   for (let at = start; !(at === home || home.startsWith(`${at}${sep}`)); at = dirname(at)) {
     if (existsSync(join(at, ".git"))) {
@@ -93,32 +99,39 @@ function installRoot(dir: string): string {
     }
     if (dirname(at) === at) break;
   }
-  if (checkout === undefined || checkout === start) return start;
-  const where = (at: string): string => (at === checkout ? "the top folder of the checkout" : `the checkout's folder ${relative(checkout!, at).split(sep).join("/")}`);
+  const top = checkout ?? limit;
+  if (top === undefined || top === start) return start;
+  const where = (at: string): string => (at === top ? "the top folder of the checkout" : `the checkout's folder ${relative(top, at).split(sep).join("/")}`);
   const above: string[] = [];
-  for (let at = dirname(start); at === checkout || at.startsWith(`${checkout}${sep}`); at = dirname(at)) {
+  for (let at = dirname(start); at === top || at.startsWith(`${top}${sep}`); at = dirname(at)) {
     above.push(at);
-    if (workspaceIncludes(workspacePatterns(at), relative(at, start).split(sep).join("/"), where(at))) return at;
-    if (at === checkout) break;
+    if (workspaceIncludes(workspacePatterns(at), relative(at, start).split(sep).join("/"), where(at))) {
+      if (limit === undefined || at === limit || at.startsWith(`${limit}${sep}`)) return at;
+      const fromTarget = relative(limit, at).split(sep).join("/");
+      throw new InstallCopyError(`the workspace root that lists the target is ${fromTarget} from the folder named as the audit target, above that folder, so nothing was copied and the install was not run; name ${fromTarget} as the target to install against its lockfile, or, if the target was unpacked inside another repository, move it out of that repository and run again`);
+    }
+    if (at === top) break;
   }
+  if (LOCKFILES.some((name) => existsSync(join(start, name)))) return start;
   for (const at of above) {
     const lockfile = LOCKFILES.find((name) => existsSync(join(at, name)));
     if (lockfile !== undefined) {
-      throw new InstallCopyError(`${where(at)} holds ${lockfile}, but its workspaces do not list the target (${relative(checkout, start).split(sep).join("/")}), so an install in the target alone would not use the client's locked versions and was not run; if the target was unpacked inside another repository, move it out of that repository and run again`);
+      throw new InstallCopyError(`${where(at)} holds ${lockfile}, but its workspaces do not list the target (${relative(top, start).split(sep).join("/")}), so an install in the target alone would not use the client's locked versions and was not run; if the target was unpacked inside another repository, move it out of that repository and run again`);
     }
   }
   return start;
 }
 
 /**
- * Copies the install root of `dir` (installRoot) into `destination`, an empty folder Harvey made: every file but
- * node_modules folders and .git, and inside `dir` only what `appInclude` keeps (given a path relative to `dir`). Returns
+ * Copies the install root of `dir` (installRoot, never above `operatorTarget` when that holds `dir`) into `destination`,
+ * an empty folder Harvey made: every file but node_modules folders and .git, and inside `dir` only what `appInclude`
+ * keeps (given a path relative to `dir`). Returns
  * the root and the copy's folder for `dir`. Throws InstallCopyError naming the cause when the root holds a link that leads
  * out of it, a file Harvey may not read, or a lockfile the copy did not get (an install there would resolve an unlocked
  * tree).
  */
-export function copyInstallRoot(dir: string, destination: string, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string } {
-  const root = installRoot(dir);
+export function copyInstallRoot(dir: string, destination: string, appInclude: (relativePath: string) => boolean = () => true, operatorTarget?: string): { root: string; appDir: string } {
+  const root = installRoot(dir, operatorTarget);
   const app = relative(root, realOrSelf(dir)).split(sep).join("/");
   const unreadable: string[] = [];
   const include = (path: string): boolean => {
@@ -146,17 +159,17 @@ export function copyInstallRoot(dir: string, destination: string, appInclude: (r
 }
 
 /**
- * A throwaway copy of the install root of `dir` (copyInstallRoot) in a folder Harvey records when it makes it
- * (makeRunFolder, the folder-identity check of GitLab #2448), so the install and the steps that need its packages run there
+ * A throwaway copy of the install root of `dir` (copyInstallRoot, bounded by `operatorTarget`) in a folder Harvey records
+ * when it makes it (makeRunFolder, the folder-identity check of GitLab #2448), so the install and the steps that need its packages run there
  * and the checkout is never written. On any failure the folder, which holds the client's files, is removed before the
  * error is thrown. GitLab #2450 (the stand-ups' build and start under the sandbox) runs in this copy. The folder's name
  * carries this process's id (its owner record), and copies an earlier run left are swept first (sweepDeadOwnerCopies).
  */
-export function stageInstallCopy(dir: string, prefix: string): { copy: string; appDir: string } {
+export function stageInstallCopy(dir: string, prefix: string, operatorTarget?: string): { copy: string; appDir: string } {
   sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
   const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {
-    return { copy, ...copyInstallRoot(dir, copy) };
+    return { copy, ...copyInstallRoot(dir, copy, undefined, operatorTarget) };
   } catch (error) {
     releaseCopy(copy);
     throw error;

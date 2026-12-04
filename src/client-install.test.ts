@@ -184,7 +184,8 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       write(join(root, ".npmrc"), "fetch-retries=0\nregistry=http://127.0.0.1:9/\n");
       // The lockfile, written by npm itself in the checkout before Harvey runs (offline: every dependency is a workspace).
       expect(spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: root, encoding: "utf8" }).status).toBe(0);
-      const install = installAppDependencies(sh, join(root, "apps", "web"), undefined, []);
+      // dynamic-validate hands the stand-up the folder the operator named (here the monorepo) and the app's folder in it.
+      const install = installAppDependencies(sh, join(root, "apps", "web"), undefined, [], root);
       dirs.push(install.copy!);
       expect(install).toMatchObject({ ok: true, sandboxed: true, appDir: join(install.copy!, "apps", "web") });
       expect(readFileSync(join(install.copy!, "package-lock.json"), "utf8")).toBe(readFileSync(join(root, "package-lock.json"), "utf8"));
@@ -385,10 +386,11 @@ describe("stageInstallCopy (GitLab #2449)", () => {
     expect(() => stageInstallCopy(join(repo, "tools", "cli"), "harvey-client-install-copy-")).toThrow(new InstallCopyError("the top folder of the checkout holds package-lock.json, but its workspaces do not list the target (tools/cli), so an install in the target alone would not use the client's locked versions and was not run; if the target was unpacked inside another repository, move it out of that repository and run again"));
   });
 
-  // 438-R3-1: M8 hands copyInstallRoot its own target. Round 3 also passed that target as a fourth argument, a bound the
-  // walk could not pass, so a member was copied alone and installed unlocked; the call is made here as round 3 made it,
-  // and the member's workspace root, with its lockfile, is copied.
-  it("copies a member's workspace root and lockfile when the member is the folder M8 was handed", () => {
+  // 438-R3-1, 438-S4-1: the fourth argument is the folder the operator named, not the folder the step was handed. A member
+  // under it is copied with its workspace root and lockfile (round 3 bounded the walk by the folder handed, and copied the
+  // member alone, unlocked). A member the operator named itself is refused, the root named by its path relative to the
+  // member, since nothing above the named folder is copied.
+  it("copies a member's workspace root and lockfile when the operator named that root, and refuses when the member was named", () => {
     const repo = fresh("harvey-client-install-repo-");
     write(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
     write(join(repo, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
@@ -396,9 +398,64 @@ describe("stageInstallCopy (GitLab #2449)", () => {
     write(join(repo, "apps", "web", "package.json"), "{}\n");
     const member = join(repo, "apps", "web");
     const destination = fresh("harvey-client-install-copy-");
-    const asRoundThree = copyInstallRoot as (dir: string, destination: string, appInclude: (path: string) => boolean, handed?: string) => { root: string; appDir: string };
-    expect(asRoundThree(member, destination, () => true, member)).toEqual({ root: repo, appDir: join(destination, "apps", "web") });
+    expect(copyInstallRoot(member, destination, () => true, repo)).toEqual({ root: repo, appDir: join(destination, "apps", "web") });
     expect(existsSync(join(destination, "package-lock.json"))).toBe(true);
+    const refused = fresh("harvey-client-install-copy-");
+    expect(() => copyInstallRoot(member, refused, () => true, member)).toThrow(new InstallCopyError("the workspace root that lists the target is ../.. from the folder named as the audit target, above that folder, so nothing was copied and the install was not run; name ../.. as the target to install against its lockfile, or, if the target was unpacked inside another repository, move it out of that repository and run again"));
+    expect(readNamesSafe(refused)).toEqual([]);
+  });
+
+  // 438-R4-1: a project with a lockfile of its own, in a checkout whose top folder has a different lockfile and no
+  // workspace listing the project (a frontend/ beside root tooling), installs against its own lockfile, as npm does in
+  // place (`npm prefix` there prints the project's folder). Round 4 refused it. A sibling with no lockfile is still refused.
+  it("copies a non-member with its own lockfile alone, with that lockfile, under a top folder holding another one", () => {
+    const repo = fresh("harvey-client-install-repo-");
+    write(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    write(join(repo, "package.json"), JSON.stringify({ private: true, devDependencies: { concurrently: "9.0.0" } }));
+    write(join(repo, "package-lock.json"), "{\"root\":true}\n");
+    write(join(repo, "frontend", "package.json"), JSON.stringify({ name: "zq-2449-frontend" }));
+    write(join(repo, "frontend", "package-lock.json"), "{\"frontend\":true}\n");
+    write(join(repo, "frontend", "src", "a.ts"), "export const a = 1;\n");
+    write(join(repo, "backend", "package.json"), "{}\n");
+    for (const operatorTarget of [undefined, repo, join(repo, "frontend")]) {
+      const { copy, appDir } = stageInstallCopy(join(repo, "frontend"), "harvey-client-install-copy-", operatorTarget);
+      dirs.push(copy);
+      expect(appDir).toBe(copy);
+      expect(files(copy)).toEqual(["./package-lock.json", "./package.json", "./src/a.ts"]);
+      expect(readFileSync(join(copy, "package-lock.json"), "utf8")).toBe("{\"frontend\":true}\n");
+    }
+    expect(() => stageInstallCopy(join(repo, "backend"), "harvey-client-install-copy-", repo)).toThrow("the top folder of the checkout holds package-lock.json, but its workspaces do not list the target (backend)");
+  });
+
+  // 438-R4-1: this repository's own targets/calibration (its own package-lock.json, under the checkout's pnpm-lock.yaml) and
+  // targets/calibration/test-quality (its own, under targets/calibration's) are copied alone, each with its lockfile.
+  it.each(["calibration", "calibration/test-quality"])("copies targets/%s of this repository alone, with its own lockfile", (name) => {
+    const target = realpathSync(fileURLToPath(new URL(`../targets/${name}`, import.meta.url)));
+    expect(copyInstallRoot(target, fresh("harvey-client-install-copy-"), (path) => ["", "package.json", "package-lock.json"].includes(path), target).root).toBe(target);
+  });
+
+  // 438-S4-1: a client unpacked with no .git of its own inside an unrelated repository whose workspaces name the client's
+  // folder. That repository is not copied (its other folders hold another engagement's .env); nothing is installed, and the
+  // reason names the root by its path relative to the folder the operator named. Two layouts share the run, in both orders.
+  it.each([
+    ["a top-level `*` pattern", ["*"], "client-target", ".."],
+    ["a `clients/*` pattern, with a lockfile", ["clients/*"], "clients/acme", "../.."],
+  ])("refuses a target named inside an enclosing repository whose workspaces list it through %s, and copies nothing", (_shape, workspaces, at, fromTarget) => {
+    const scratch = fresh("harvey-client-install-tmp-");
+    vi.stubEnv("TMPDIR", scratch);
+    const outers = [fresh("harvey-client-install-enclosing-"), fresh("harvey-client-install-enclosing-")];
+    for (const outer of outers) {
+      write(join(outer, ".git", "HEAD"), "ref: refs/heads/main\n");
+      write(join(outer, "package.json"), JSON.stringify({ private: true, workspaces }));
+      if (at.startsWith("clients/")) write(join(outer, "package-lock.json"), "{}\n");
+      write(join(outer, "other-engagement", ".env"), "MADE_UP_OTHER_ENGAGEMENT=2449\n");
+      write(join(outer, ...at.split("/"), "package.json"), "{}\n");
+    }
+    for (const outer of [...outers, ...[...outers].reverse()]) {
+      const target = join(outer, ...at.split("/"));
+      expect(() => stageInstallCopy(target, "harvey-client-install-copy-", target)).toThrow(new InstallCopyError(`the workspace root that lists the target is ${fromTarget} from the folder named as the audit target, above that folder, so nothing was copied and the install was not run; name ${fromTarget} as the target to install against its lockfile, or, if the target was unpacked inside another repository, move it out of that repository and run again`));
+    }
+    expect(readNamesSafe(scratch).filter((name) => name.startsWith("harvey-client-install-copy-"))).toEqual([]);
   });
 
   // 438-R3-1: brace patterns are read; a pattern in a form Harvey does not read refuses rather than copying the target alone.

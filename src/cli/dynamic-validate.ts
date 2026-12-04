@@ -240,6 +240,7 @@ const result = runMultiProjectDynamicValidation({
     if (clientSuite.present) console.log(`  ${tag}client suite (bonus): ${clientSuite.detail}`);
     const { runner, workdir, projectId, ports, customAuth, stop } = createLiveStandUp({
       plan,
+      auditTarget: targetDir,
       safeScope: { allowDestructive: true, allowNonLocal: false },
       upstreamFindings,
       webhookContracts,
