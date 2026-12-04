@@ -665,3 +665,87 @@ describe("every spawn of a scanner that starts git is reviewed and isolated (Git
     for (const [key, entry] of Object.entries(REVIEWED).filter(([, row]) => row.kind === "client")) expect(entry.reason, key).toMatch(/GitLab #\d+/);
   });
 });
+
+// GitLab #2484: scannerPathRefusal skips the value of each option in its PATTERN_FLAGS list, and judges any other
+// operand as a path. The list is kept beside the refusal, not beside the argv builders, so an option a builder adds
+// later (a severity or language option) would have its value judged as a path and could refuse the pass inside a client
+// checkout. This finds every option that takes a value in every Semgrep argv first-party code builds, from the argv
+// arrays themselves, and asks the refusal itself (not a second list) whether it skips that value.
+// Bound, stated so it is explicit: an argv assembled outside an array literal, and a value-taking option that is the
+// array's last pair with a non-literal value, are not seen; a flag followed by an expression that is neither
+// `--config`'s path nor the array's last element is reported, because it cannot be told from a value.
+const FLAG = /^-(?:-[A-Za-z][A-Za-z0-9-]*|[A-Za-z])$/;
+const ARGV_MARKERS = new Set(["--config", "--json", "--x-parmap", "--metrics=off"]);
+const PATH_OPTIONS = new Set(["--config"]);
+
+/** The value-taking options of every Semgrep argv array in `text`. */
+function valueTakingOptions(path: string, text: string): string[] {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const found = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isArrayLiteralExpression(node)) {
+      const elements = node.elements.map(unwrap);
+      const words = elements.filter(ts.isStringLiteralLike).map((word) => word.text);
+      if (words.some((word) => ARGV_MARKERS.has(word))) {
+        elements.forEach((element, index) => {
+          if (!ts.isStringLiteralLike(element)) return;
+          const equals = element.text.startsWith("--") ? element.text.indexOf("=") : -1;
+          if (equals > 0) { found.add(element.text.slice(0, equals)); return; }
+          if (!FLAG.test(element.text)) return;
+          const next = elements[index + 1];
+          if (next === undefined || ts.isSpreadElement(next)) return;
+          const last = index + 1 === elements.length - 1;
+          if (ts.isStringLiteralLike(next)) {
+            if (!next.text.startsWith("-") && !(last && /^<.*>$/.test(next.text))) found.add(element.text);
+          } else if (ts.isNumericLiteral(next) || !last) {
+            found.add(element.text);
+          }
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return [...found].sort();
+}
+
+function semgrepArgvFiles(): string[] {
+  return productionFiles().filter((path) => /\bexecSemgrep(?:Async)?\(|\bSEMGREP_[A-Z_]*PREFIX\b/.test(readFileSync(join(PROJECT_ROOT, path), "utf8")));
+}
+
+/** The options whose value scannerPathRefusal would judge as a path: refused when the value names an entry inside a checkout. */
+function optionsJudgedAsPath(options: readonly string[]): string[] {
+  const root = scratch();
+  mkdirSync(join(root, ".git"));
+  const inside = join(root, "value");
+  writeFileSync(inside, "x\n");
+  const refused = (argv: string[]): boolean => scannerPathRefusal(argv)?.includes("inside a git repository") === true;
+  // A control: the refusal does judge a path option's value, so an empty answer below is not a refusal that stopped working.
+  expect(refused(["--config", inside])).toBe(true);
+  return options.filter((option) => !PATH_OPTIONS.has(option) && (refused([option, inside]) || refused([`${option}=${inside}`])));
+}
+
+describe("every value-taking Semgrep option is one scannerPathRefusal skips (GitLab #2484)", () => {
+  it("finds the options in the argv arrays first-party code builds, none of them judged as a path", () => {
+    const files = semgrepArgvFiles();
+    expect(files).toEqual(expect.arrayContaining(["src/scan/semgrep.ts", "src/scan/semgrep-evidence.ts", "src/cli/validate-secbench.ts"]));
+    const options = [...new Set(files.flatMap((path) => valueTakingOptions(path, readFileSync(join(PROJECT_ROOT, path), "utf8"))))].sort();
+    // A census that finds nothing has gone blind, not found the tree clean.
+    expect(options).toEqual(expect.arrayContaining(["--timeout", "-j", "--exclude", "--metrics", "--max-lines-per-finding", "--max-chars-per-line", "--config"]));
+    expect(optionsJudgedAsPath(options)).toEqual([]);
+  });
+
+  it("reports an option an argv gains that the refusal does not skip, in either order and beside listed ones", () => {
+    const argv = (...extra: string[]): string => `const a = ["--config", rules, ${extra.map((word) => JSON.stringify(word)).join(", ")}, "--json", "--quiet", target];`;
+    const gained = (text: string): string[] => optionsJudgedAsPath(valueTakingOptions("src/fixture.ts", text));
+    expect(gained(argv("--timeout", "0"))).toEqual([]);
+    expect(gained(argv("--severity", "ERROR"))).toEqual(["--severity"]);
+    expect(gained(argv("--severity", "ERROR", "--lang", "ts"))).toEqual(["--lang", "--severity"]);
+    expect(gained(argv("--lang", "ts", "--timeout", "0", "--severity", "ERROR"))).toEqual(["--lang", "--severity"]);
+    expect(gained('const a = ["--json", "--quiet", "--severity=ERROR", target];')).toEqual(["--severity"]);
+    expect(gained('const a = ["--json", "--max-memory", String(limit), "--severity", level, "--quiet", target];')).toEqual(["--severity"]);
+    // A boolean flag before the target, and an array that is not a Semgrep argv, add nothing.
+    expect(gained('const a = ["--config", rules, "--json", "--quiet", target];')).toEqual([]);
+    expect(gained('const curl = ["-sS", "--output", out, "--max-time", "9"];')).toEqual([]);
+  });
+});
