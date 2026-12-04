@@ -1900,6 +1900,9 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
       expect(m10).toMatchObject({ detail: expect.stringContaining("examined 4 database columns") });
       expect(m10?.reason).toContain("Data-map source: the data map for schema.prisma was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: it exited 1: Error: schema engine binary not found at PRISMA_SCHEMA_ENGINE_BINARY.");
       expect(m10?.reason).toContain("HARVEY_CLIENT_ENV_PASSTHROUGH");
+      // 450-R1-2: the remedy does not send the operator to hand a credential to the client's CLI.
+      expect(m10?.reason).toContain("needs no database URL or other credential, so do not pass one");
+      expect(m10?.reason).toContain("A setting that is not a credential, such as an engine path");
       const out = mkdtempSync(join(tmpdir(), "harvey-m10-source-render-"));
       try {
         await renderReport(assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta), { htmlPath: join(out, "report.html") });

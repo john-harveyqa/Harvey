@@ -45,8 +45,8 @@
 // confidence rather than an assertion, so they're flagged for review, not treated as fact.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
 import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
@@ -1194,7 +1194,15 @@ function prismaProjectRoot(schemaPath) {
 // it) and the toolchain, writes only its own run folder, and has no network. A sandbox that cannot be built or did not
 // start is a failure with its reason, never a run without one. The sandbox module is loaded here, when a CLI is there to
 // run: its module setup builds caches, and the environment census holds this tool's import-time code to inert data.
-async function prismaSchemaToSql(schemaPath) {
+// 450-S1-1: what the CLI prints becomes the data map and the M10 row, so the project's machine-local state stays unread
+// (everything in a `.git` folder, the package manager's own state, every `.env` file).
+// 450-R1-2: the CLI starts in a folder Harvey made, never the client's project or Harvey's own working directory, so Prisma
+// loads no `prisma.config.ts` or `.env` from its working directory (Prisma 6 reads both there: a config that requires
+// DATABASE_URL failed the step the moment the project was the working directory). The schema is named by its absolute
+// path, and the CLI finds its own packages from where it is installed.
+async function prismaSchemaToSql(givenPath) {
+  // Absolute, because the CLI starts in another folder: a relative --schema would name neither the schema nor its CLI there.
+  const schemaPath = resolve(givenPath);
   const projectRoot = prismaProjectRoot(schemaPath);
   const bin = join(projectRoot, "node_modules", ".bin", process.platform === "win32" ? "prisma.cmd" : "prisma");
   if (!existsSync(bin)) return { sql: null };
@@ -1206,14 +1214,18 @@ async function prismaSchemaToSql(schemaPath) {
   noteUnsandboxed(sandbox, "M10's schema step (the target's Prisma CLI)");
   let run;
   try {
-    run = sandboxedClientRun(sandbox, { checkout: projectRoot, checkoutIsRunCopy: false, network: "none", ...packageReadAccess(projectRoot, "prisma") }, bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"]);
+    const ownState = [realpathSync(projectRoot)];
+    run = sandboxedClientRun(sandbox, { checkout: projectRoot, checkoutIsRunCopy: false, network: "none", withoutLocalState: ownState, withoutEnvFiles: ownState, ...packageReadAccess(projectRoot, "prisma") }, bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"]);
   } catch (error) {
     if (error instanceof ClientSandboxRefusal) return { sql: null, failure: { how: `it was not started: ${error.message}`, stderr: "" } };
     throw error;
   }
+  // Under the sandbox the run folder's TMPDIR is the one folder the CLI may read and write besides the project; with no
+  // sandbox a fresh empty folder is made for it.
+  const ownDir = run.sandboxed ? undefined : mkdtempSync(join((await import("node:os")).tmpdir(), "harvey-prisma-cli-"));
   try {
     const sql = execFileSync(run.file, run.args, {
-      cwd: projectRoot,
+      cwd: run.sandboxed ? run.env.TMPDIR : ownDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       env: clientChildEnv(process.env, run.env),
@@ -1224,6 +1236,7 @@ async function prismaSchemaToSql(schemaPath) {
     return { sql: null, failure: { how, stderr: String(error?.stderr ?? ""), sandboxed: run.sandboxed } };
   } finally {
     run.cleanup();
+    if (ownDir) rmSync(ownDir, { recursive: true, force: true });
   }
 }
 
@@ -1245,7 +1258,7 @@ async function columnsFromPrismaSchema(schemaPath) {
     // directory, and the environment census holds this tool's import-time code to inert data.
     const { childOutputExcerpt, stripTerminalControls } = await import("../src/terminal-text.js");
     const tail = childOutputExcerpt(redactSecrets(stripTerminalControls(failure.stderr), environmentCredentialValues(process.env)), 240, prismaProjectRoot(schemaPath));
-    console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391); a variable it needs, such as an engine path or a proxy, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder, the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
+    console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391) from a folder Harvey made, so it reads no prisma.config.ts or .env of the project; the schema diff connects to nothing and needs no database URL or other credential, so do not pass one: what the CLI reads can reach this report. A setting that is not a credential, such as an engine path, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder (not its .git folder or .env files), the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
   }
   return { columns: parsePrismaSchema(readFileSync(schemaPath, "utf8")), unknownType: [] };
 }
