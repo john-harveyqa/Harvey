@@ -1888,6 +1888,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       // GitLab #2516: each printed on main e71c35a04 with the plain copy quoted.
       ["#2516 N3: a value inside jscpd:ignore markers, returned by getSigningKey() between the same markers in the other copy", "name", "ts", [markedOut(`h("${LATER}");`), markedOut(`export function getSigningKey() { return "${LATER}"; }`)]],
       ["#2516: weak mode, a comment that holds the value, the other copy's comment there names a signing key", "name", "ts", [aroundLeftOut(`run(); /* ${LATER} */`), aroundLeftOut(`run(); /* signing key ${LATER} */`)], WEAK],
+      // 444-S1-2 (B): three copies of one region. jscpd reports a<->c and b<->c; with the name in a.ts (or, the files swapped, in
+      // b.ts) the b<->c quote printed the value on head 14d4a790, as the gap was checked against its own clone's other copy only.
+      ["444-S1-2 B: three copies of one jscpd:ignore region, the credential name in one copy, the other two plain", "name", "ts", [markedOut(`export function getSigningKey() { return "${LATER}"; }`), markedOut(`h("${LATER}");`), markedOut(`h("${LATER}");`)]],
       ["#2516 control: the same markers, no credential name in either copy", "prints", "ts", [markedOut(`h("${LATER}");`), markedOut(`export function getLabel() { return "${LATER}"; }`)]],
       ["#2516 control: weak mode, no credential name in either comment", "prints", "ts", [aroundLeftOut(`run(); /* ${LATER} */`), aroundLeftOut(`run(); /* label ${LATER} */`)], WEAK],
       ["IP1 (#2464): a client ignorePattern, one more line before the value in the credential-named copy", "unpaired", "java", [`${summed(WIDE, "value", "+")}    "${LATER}" + aa(1);\n} }`, `${summed(WIDE, "password", "-")}    trace(1) +\n    "${LATER}" + aa(1);\n} }`], { ignorePattern: ["trace\\(\\d\\) \\+"] }],
@@ -2127,6 +2130,59 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         if (pair === TS[0]) expect(documents.some((text) => text.includes(hidden))).toBe(true);
         if (unnamed === "m.md") expect(whole.some((text) => text.includes("did not search every file the duplication engine compared for that copy"))).toBe(true);
       });
+      // 444-S1-1: jscpd reads a Markdown file's line ends as LF. With the file in CRLF and a block comment over two lines in the
+      // frame, the check that a file without tokens may hold the frame read CRLF and said no, so the plain copy in a.ts was taken
+      // for the rest and the value printed on head 14d4a790. jscpd carries the clone through m.md: a.ts and z.ts are reported past
+      // the parting point.
+      it("hides the value when the rest is in a CRLF Markdown block whose frame holds a comment over two lines", () => {
+        const stepped = dense.map((line, i) => (i === 8 ? `${line} /* step\n  nine */` : line));
+        const rest = [...stepped.slice(6), ...packed(denseTail)];
+        const crlf = (text: string): string => text.replaceAll("\n", "\r\n");
+        const files: Array<[string, string]> = [
+          ["z.ts", [...stepped, "q=1;", "r=2;", "s=3;", "u=t+q+r+s;", "v=u*u;", "w=v-u;", "z=w/2;"].join("\n")],
+          ["m.md", crlf(fenced(fn("getSigningKey", ["p=0;", ...rest])))],
+          ["a.ts", [...stepped, ...denseTail, fn("other", rest)].join("\n")],
+        ];
+        // m.md is named by a clone of its own; the clone of a.ts and z.ts running on through the value is what shows the chain.
+        const { chained, whole, documents } = read(files, undefined, "a.ts,z.ts", "no-such-file.ts");
+        expect(chained).toBeGreaterThanOrEqual(1);
+        for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
+        expect(whole.some((text) => text.includes("did not search every file the duplication engine compared for that copy"))).toBe(true);
+      });
+
+      // 444-S1-2 (A): a jscpd:ignore region past the point where a.ts and z.ts part. The rest is found in r.ts, so nothing is hidden
+      // as parted; on head 14d4a790 a.ts's h("<value>") printed while r.ts held the value in the same region under a credential name.
+      const regionTail = (region: string): string[] => ["l0=k(1); // jscpd:ignore-start", region, "l1=k(2); // jscpd:ignore-end", ...Array.from({ length: 9 }, (_, i) => `l${i + 2}=m(${i});`)];
+      const restRegion = (region: string, held: string): Array<[string, string]> => [
+        ["z.ts", [...dense, "q=1;", "r=2;", "s=3;", "u=t+q+r+s;", "v=u*u;", "w=v-u;", "z=w/2;"].join("\n")],
+        ["r.ts", fn(held, ["p=0;", ...dense.slice(6), ...regionTail(region)])],
+        ["a.ts", [...dense, ...regionTail(`h("${VALUE}");`)].join("\n")],
+      ];
+      const regionRead = (files: Array<[string, string]>) => scannedAt(files, (report, target) => {
+        const out = { chained: 0, whole: [] as string[], documents: [] as string[] };
+        for (const duplicates of [report.duplicates, [...report.duplicates].reverse()]) {
+          const quotes = quoteClones(duplicates, cloneSourceIn(target), undefined, undefined, [], comparedFilesOf(report));
+          out.whole.push(...duplicates.map((dup, i) => cloneEvidence(dup, quotes[i], 100_000)));
+          out.documents.push(...documentsOf(jscpdToFindings({ ...report, duplicates }, cloneSourceIn(target))));
+        }
+        out.chained = report.duplicates.filter((dup) => [dup.firstFile.name, dup.secondFile.name].sort().join() === "a.ts,z.ts" && dup.fragment.includes(VALUE)).length;
+        return out;
+      });
+      it.each<[string, string, string]>([
+        ["a declaration that names a credential in r.ts's region", `const signingKey = "${VALUE}";`, "label"],
+        ["r.ts's region inside a function that names a credential", `h("${VALUE}");`, "getSigningKey"],
+      ])("hides a value jscpd left out past the parting point when %s", (_what, region, held) => {
+        const { chained, whole, documents } = regionRead(restRegion(region, held));
+        expect(chained).toBe(1);
+        for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
+      });
+      it("prints a value jscpd left out past the parting point when no copy names a credential (the control)", () => {
+        const { chained, whole, documents } = regionRead(restRegion(`h("${VALUE}");`, "label"));
+        expect(chained).toBe(1);
+        expect(whole.some((text) => text.includes(`h("${VALUE}");`))).toBe(true);
+        expect(documents.some((text) => text.includes(VALUE))).toBe(true);
+      });
+
       // Controls: with no credential name in any file the value prints, the rest's own copy or the plain copy being found for it.
       it.each<[string, Array<[string, string]>, Record<string, unknown> | undefined, readonly [string, string, string, string]]>([
         ["R.java's copy under no credential name and a plain copy in a fourth file, jscpd's defaults (Java)", layout("label", "D", true), undefined, JAVA],

@@ -1782,8 +1782,11 @@ function comparedAlike(first: ComparedCopy, second: ComparedCopy, unite: (a: num
  * copy's: when it names a credential (a word, string or comment there names one, a literal there is in a statement its file
  * hides for a name, or the statement holding either bounding token does), the quoted copy's literals in that gap are
  * hidden as named. MEASURED 2026-12-03 through real jscpd on main e71c35a04: `h("<value>")` inside ignore markers printed
- * while the other copy returned the same value from `getSigningKey()` between the same markers. Only gaps up to the first
- * token the walk did not match count (`matched`); past it the copies part, and the parted and statement rules judge.
+ * while the other copy returned the same value from `getSigningKey()` between the same markers. This reads the other copy
+ * of this clone only, up to the first token the walk did not match (`matched`). 444-S1-2: so the literals in each gap are
+ * also joined, in quoteFromFiles, to the literals the other copy holds in the same gap, and to those each place found for
+ * a parted rest (partedRests) holds between the same two compared tokens, through the union that joins compared literals.
+ * A name in any copy of the text, in this clone, another clone, or a rest copy no clone names, then reaches them.
  * Each gap's text is read once.
  */
 function gapNames(quoted: ComparedCopy, other: ComparedCopy, matched: number, second: { file: FileReading; at: number }, meter: { steps: number }): (start: number, end: number) => boolean {
@@ -1823,6 +1826,44 @@ function gapNames(quoted: ComparedCopy, other: ComparedCopy, matched: number, se
   };
 }
 
+/** The literals of a copy (copyTokens) that lie wholly between its compared tokens `g - 1` and `g` (444-S1-2). */
+function copyGap(copy: Int32Array, compared: ComparedCopy, g: number, meter: { steps: number }): number[] {
+  const from = compared.ends[g - 1]!, to = compared.tokens[g * COMPARED + 1]!;
+  if (to <= from) return [];
+  let low = 0, high = copy.length / STRIDE;
+  while (low < high) { const middle = (low + high) >> 1; if (copy[middle * STRIDE + 2]! < from) low = middle + 1; else high = middle; }
+  const out: number[] = [];
+  for (let t = low * STRIDE; t < copy.length && copy[t + 2]! < to; t += STRIDE) {
+    meter.steps++;
+    if (copy[t + 4]! >= 0 && copy[t + 3]! <= to) out.push(copy[t + 4]!);
+  }
+  return out;
+}
+
+/** For a place found for a parted rest, the literals of `file` between each two of its first `count` compared tokens (444-S1-2). */
+function fileGaps(file: FileReading, origin: number, compared: ComparedCopy, count: number, ids: TokenIds, meter: { steps: number }): GapLiterals {
+  const { k, s, e } = file.tokens;
+  const out: GapLiterals = [];
+  for (let g = 1; g < count && g < compared.ends.length; g++) {
+    const from = origin + compared.ends[g - 1]!, to = origin + compared.tokens[g * COMPARED + 1]!;
+    if (to <= from) continue;
+    let low = 0, high = k.length;
+    while (low < high) { const middle = (low + high) >> 1; if (s[middle]! < from) low = middle + 1; else high = middle; }
+    const held: number[] = [];
+    for (let t = low; t < k.length && s[t]! < to; t++) {
+      meter.steps++;
+      if (e[t]! <= to) { const id = literalId(file, t, ids); if (id >= 0) held.push(id); }
+    }
+    if (held.length > 0) out.push([g, held]);
+  }
+  return out;
+}
+
+/** Joins every number of `list` into one set. */
+function uniteAll(list: readonly number[], unite: (a: number, b: number) => void): void {
+  for (let i = 1; i < list.length; i++) unite(list[0]!, list[i]!);
+}
+
 /** A file read whole together with jscpd's tokens of it, under the comparison `key` and the jscpd `format` they were asked for. */
 interface ComparedFile { file: FileReading; index: ComparedIndex; key: string; format: string; /** Its path names a credential, so every literal numbered in it is `pathed`. */ pathed: boolean }
 /**
@@ -1836,9 +1877,14 @@ interface SearchedFile { name: string; index: ComparedIndex; key: string; format
  * PARTED_PLACES places, PARTED_ROUNDS rounds were used up, or (GitLab #2509) a compared file was not searched or a place was
  * found in one not read through. `cause` is "found" when nothing is left open.
  */
-interface PartedRest { found: Array<[from: number, copy: ComparedCopy, count: number]>; uncovered: number; cause: PartedCause }
+interface PartedRest { found: Array<[from: number, copy: ComparedCopy, count: number, gaps: GapLiterals]>; uncovered: number; cause: PartedCause }
+/** 444-S1-2: for a copy's compared tokens `g - 1` and `g`, the numbers (TokenIds) of the literals that lie wholly between them. */
+type GapLiterals = Array<[g: number, ids: number[]]>;
 type PartedCause = "found" | "not-found" | "too-many" | "rounds" | "unsearched";
 /** A quoted copy whose verified walk parts from the other copy at its token `from`. */
+/** A text with each CRLF read as LF (444-S1-1). */
+const asLf = (text: string): string => (text.includes("\r\n") ? text.replaceAll("\r\n", "\n") : text);
+
 /** `text` is the quoted copy's text from its start (to read a frame's tokens as text), lower-cased under `ignoreCase`. */
 interface Parted { clone: number; copy: ComparedCopy; file: string; key: string; format: string; frame: number; from: number; text: string }
 interface PartedQuery { one: Parted; from: number }
@@ -1883,7 +1929,7 @@ function partedRests(parted: readonly Parted[], files: readonly SearchedFile[], 
     if (texts === undefined) return false;
     const { copy, text } = query.one;
     const values = new Set<string>();
-    for (let k = at; k < at + query.one.frame; k++) values.add(text.slice(copy.tokens[k * COMPARED + 1]!, copy.ends[k]!));
+    for (let k = at; k < at + query.one.frame; k++) values.add(asLf(text.slice(copy.tokens[k * COMPARED + 1]!, copy.ends[k]!)));
     const longest = [...values].sort((a, b) => b.length - a.length);
     return texts.some((held) => longest.every((value) => { meter.steps++; return held.includes(value); }));
   };
@@ -1953,7 +1999,7 @@ function partedRests(parted: readonly Parted[], files: readonly SearchedFile[], 
           const copy = comparedCopy(file, compared.index, compared.index.start[place]!, file.src.length, k, ids, meter);
           if (compared.pathed) for (let id = before; id < ids.next; id++) { meter.steps++; ids.pathed.push(id); }
           if (copy === undefined) { unjoined = true; continue; }
-          rest.found.push([at, copy, k]);
+          rest.found.push([at, copy, k, fileGaps(file, compared.index.start[place]!, copy, k, ids, meter)]);
           reach = Math.max(reach, at + k);
         }
       }
@@ -2244,7 +2290,22 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
         // no file read holds (from `partedAt` in the copy) is hidden. A place found gives no partner: a literal of the rest
         // is still held to the statement rule below, as it was when the place was not looked for, so this only adds.
         const rest = rests.get(index);
-        if (rest !== undefined) for (const [from, copy, count] of rest.found) uniteMatched(one!, from, copy, count, same.unite, meter);
+        if (rest !== undefined) {
+          for (const [from, copy, count, restGaps] of rest.found) {
+            uniteMatched(one!, from, copy, count, same.unite, meter);
+            // 444-S1-2: and so are the literals jscpd left out between the same two compared tokens of each.
+            for (const [g, held] of restGaps) uniteAll([...copyGap(first, one!, from + g, meter), ...held], same.unite);
+          }
+        }
+        // 444-S1-2: the literals each copy holds between the same two matched compared tokens are one gap in two copies, so
+        // they are joined like the literals jscpd compared: a name in any copy of the text, in this clone or another, reaches them.
+        // On a verified walk only, as gapNames: a shorter one was not made on what jscpd compared.
+        if (verified) {
+          for (let g = 1; g <= matched && g < one!.ends.length && g < other!.ends.length; g++) {
+            const quotedGap = copyGap(first, one!, g, meter);
+            if (quotedGap.length > 0) uniteAll([...quotedGap, ...copyGap(second, other!, g, meter)], same.unite);
+          }
+        }
         const partedAt = rest !== undefined && rest.uncovered < one!.tokens.length / COMPARED - 1 ? one!.tokens[rest.uncovered * COMPARED + 1]! : -1;
         const mine = { unpaired: [] as number[], parted: [] as number[], cause: rest?.cause ?? "found" };
         own.set(index, mine);
@@ -2380,7 +2441,10 @@ function searchedFiles(parted: readonly Parted[], read: ReadonlyMap<string, Comp
       const got = source(name);
       if (got === undefined || "tooLarge" in got) { blind.add(group); break; }
       const tokens = source.compared(name, got.text, how);
-      if (tokens === undefined) { (opaque.get(group) ?? opaque.set(group, []).get(group)!).push(how.ignoreCase ? got.text.toLocaleLowerCase() : got.text); continue; }
+      // 444-S1-1: jscpd turns CRLF into LF before it tokenizes Markdown, Astro and Svelte (@jscpd/tokenizer 4.2.6
+      // tokenizeMarkdown, tokenizeAstro, tokenizeSvelte), so line ends are compared as LF on both sides. Vue keeps CRLF, and
+      // reading it as LF too only makes the check fail closed more often.
+      if (tokens === undefined) { (opaque.get(group) ?? opaque.set(group, []).get(group)!).push(asLf(how.ignoreCase ? got.text.toLocaleLowerCase() : got.text)); continue; }
       const text = got.text;
       let file: FileReading | null | undefined;
       const native = NATIVE_EXTENSIONS[format]?.includes(extensionOf(name)) === true;
