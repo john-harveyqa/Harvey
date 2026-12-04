@@ -24,7 +24,7 @@ import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
+import { relativizeBeforeHiding, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
 // only describe what it did, and cannot claim a status for a module it isn't registered under.
@@ -524,10 +524,14 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       const message = err instanceof Error ? err.message : String(err);
       failures.push({ module, error: message });
       // GitLab #2500: the coverage row and the retained observation (the Scope limitation lines and the Module observations
-      // Reason column) take one text, made once: every held value and pattern hidden on the whole message, then the run's
-      // paths written relativizeRunPaths's way. A crash message is the runner's own error and can quote a child's or a
-      // library's text; before, the coverage row was only path-rewritten and the observation took the message as it was.
-      const reason = clientText(redactSecrets(stripTerminalControls(`runner failed: ${message}`), heldCredentials()));
+      // Reason column) take one text, made once: the run's paths written relativizeRunPaths's way, then every held value
+      // and pattern hidden (relativizeBeforeHiding says why in that order, and when not). A crash message is the runner's
+      // own error and can quote a child's or a library's text; before, the coverage row was only path-rewritten and the
+      // observation took the message as it was.
+      const raw = stripTerminalControls(`runner failed: ${message}`);
+      const held = heldCredentials();
+      const marked = relativizeBeforeHiding(raw, ctx.targetDir, held);
+      const reason = marked === undefined ? clientText(redactSecrets(raw, held)) : redactSecrets(marked, held);
       recorded.push({ module, status: "requires-live-run", reason });
       try {
         ctx.retainModuleResult?.(module, [{ kind: "not-assessed", reason, provenance: "TRIED", falsifier: `repair the ${module} runner failure and retain a fresh audit` }]);

@@ -10,6 +10,7 @@ import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./produc
 import { redactHeldKeepingNamesMarked } from "./audit-runners.js";
 import { environmentCredentialValues, heldCredentials, redactSecrets } from "./secret-redact.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
+import { relativizeBeforeHiding } from "./terminal-text.js";
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 const canonical = (value: unknown): string => {
@@ -108,12 +109,25 @@ export function beginFreshAuditContext(options: {
   // The runner's own rule applies, over the values it holds. A value only this capture holds (a secret-named variable
   // shorter than a held credential) is not covered by that rule, so a text that holds one takes the plain redactor.
   // The runner applies the same function to the excerpts it quotes (GitLab #2502), so a reason it wrote reads the same
-  // here. A text whose root did not come out whole is not trusted: the plain redactor reads the original, as before.
-  const keepingNames = (value: string): string => redactHeldKeepingNamesMarked(value, target) ?? safe(value);
+  // here. 449-R1-1: as in the runner, the run's paths are written before anything is hidden (relativizeBeforeHiding), so
+  // the root is still found when a held word is in the checkout folder's name, and the folders above it stay out. A
+  // probe's own wording names the root in full (`pnpm quality-scan /Users/...`), as the coverage row's does. A text
+  // whose root did not come out whole is not trusted: the plain redactor reads it. The root is put back as the runner
+  // was given it (run-audit's resolved target), not as its real path: for a target reached through a link, a held word
+  // only the real path holds would break the root here and not in the runner.
+  const given = resolve(options.target);
+  const plain = (value: string): string => {
+    const marked = relativizeBeforeHiding(value, given, secretValues);
+    return marked === undefined ? safe(value) : safe(marked);
+  };
+  const keepingNames = (value: string): string => {
+    const marked = relativizeBeforeHiding(value, given, heldCredentials());
+    return marked === undefined ? plain(value) : redactHeldKeepingNamesMarked(marked, given) ?? plain(value);
+  };
   const safeKeepingNames = (value: string): string => {
     const held = new Set(heldCredentials());
     const extra = secretValues.filter((secret) => !held.has(secret));
-    return extra.length > 0 && redactSecrets(value, extra) !== redactSecrets(value, []) ? safe(value) : keepingNames(value);
+    return extra.length > 0 && redactSecrets(value, extra) !== redactSecrets(value, []) ? plain(value) : keepingNames(value);
   };
   const retainedBindingSha256 = options.retainedBinding ? auditContextDigest(options.retainedBinding) : undefined;
   return {

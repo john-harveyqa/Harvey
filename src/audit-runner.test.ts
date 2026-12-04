@@ -2988,8 +2988,11 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
         mkdirSync(join(dir, "src/lib"), { recursive: true });
         writeFileSync(join(dir, "src/lib/postgres.ts"), "export const postgresClient = 1;\n");
         for (const reason of await both(dir, `at x (${dir}/src/lib/postgres.ts:12:5) postgresClient`, { SUPABASE_DB_URL: LOCAL_URL })) {
-          expect(reason).toContain(":12:5) [REDACTED]Client");
+          // 449-R1-1: the root is written `<target>` before the held word is hidden, so no folder above it prints.
+          expect(reason).toContain("<target>/src/lib/[REDACTED].ts:12:5) [REDACTED]Client");
           expect(reason).not.toContain("postgres-home");
+          expect(reason).not.toContain(outer);
+          expect(reason).not.toContain(realpathSync(outer));
         }
       });
       // One text, two absolute citations: the file inside the target vouches for its name, the one outside for none.
@@ -2999,6 +3002,76 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
         for (const reason of await both(dir, (reversed ? [...parts].reverse() : parts).join("\n"), { SUPABASE_DB_URL: LOCAL_URL })) {
           expect(reason).toContain(":1:1) [REDACTED]Pool");
           expect(reason).toContain("<target>/src/lib/postgres.ts:3:1) postgresClient");
+        }
+      });
+    });
+
+    // 449-R1-1, 449-S1-1: a reason was hidden before its paths were rewritten, so a held word in the checkout folder's name
+    // (`acme-postgres-svc` while the local Supabase URL is held) broke the root, the `<target>` rewrite missed it, and the
+    // folders above the target printed in every client surface. One run, a crash on one module and a cut child output on
+    // another, in both orders, for a target named with the word and one reached through a link to such a folder.
+    describe("a checkout path that holds a held word never prints (449-R1-1)", () => {
+      const runWith = async (dir: string, crashOn: "M3" | "M4", crash: string, output: string) => {
+        const engineRoot = mkdtempSync(join(tmpdir(), "own-names-engine-"));
+        made.push(engineRoot);
+        const capture = beginFreshAuditContext({ target: dir, configuration: {}, engineRoot });
+        const runners = AUDIT_RUNNERS.map((runner) => runner.module === crashOn ? { ...runner, run: () => { throw new Error(crash); } } : runner);
+        const run = await runAudit(runners, ctx({
+          targetDir: dir,
+          retainModuleResult: (module, reports) => capture.observeModule(module, reports),
+          exec: async (_command, argv) => {
+            const command = argv.join(" ");
+            if (command.includes("hotspot-scan.ts")) return { ok: false, output };
+            if (command.includes("quality-scan")) return { ok: true, output, stderr: "" };
+            return cleanRun(argv);
+          },
+        }));
+        const context = capture.finish([]);
+        const document = assembleEngagementDocument(run.recorded, { connected: false, dynamic: false, llm: false }, run.findings, m5137Meta, undefined, undefined, undefined, context);
+        return { run, context, html: buildHtml(document), json: JSON.stringify(document), sarif: JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext })) };
+      };
+      const checkout = (link: boolean): { dir: string; outer: string } => {
+        const outer = realpathSync(mkdtempSync(join(tmpdir(), "own-names-held-root-")));
+        made.push(outer);
+        const real = join(outer, "acme-postgres-svc");
+        mkdirSync(join(real, "src/lib"), { recursive: true });
+        writeFileSync(join(real, "src/lib/postgres.ts"), "export const postgresClient = 1;\n");
+        if (!link) return { dir: real, outer };
+        symlinkSync(real, join(outer, "checkout"));
+        return { dir: join(outer, "checkout"), outer };
+      };
+      it.each([
+        ["named with the word", false, false], ["named with the word", true, false],
+        ["reached through a link", false, true], ["reached through a link", true, true],
+      ])("for a target %s (reversed: %s), in the coverage table, the audit context, the findings JSON, the HTML and the SARIF", async (_case, reversed, link) => {
+        vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
+        const { dir, outer } = checkout(link);
+        const real = realpathSync(dir);
+        const crash = `connect failed at ${real}/src/db.ts:4 using postgresql://admin:Zq9Pr0dPassw0rdX@db.prod.example.com:5432/app`;
+        const output = `Error in ${dir}/src/lib/postgres.ts:12 token=Zq9TokenValue449abcdef\n${"x".repeat(400)}\nthen failed at ${real}/src/lib/postgres.ts:30`;
+        const [crashOn, outputOn] = reversed ? ["M3", "M4"] as const : ["M4", "M3"] as const;
+        const { run, context, html, json, sarif } = await runWith(dir, crashOn, crash, output);
+        const esc = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+        const reasonOf = (module: AuditModule): string => (run.recorded.find((row) => row.module === module)?.reason ?? "").replace(/ \[[A-Z]+; falsifier: [^\]]*\]$/, "");
+        expect(reasonOf(crashOn)).toBe("runner failed: connect failed at <target>/src/db.ts:4 using [REDACTED]ql://[REDACTED]@db.prod.example.com:5432/app");
+        // Through the link the root holds no held word, so the file the target holds keeps its name; named with the word,
+        // the root put back for the keep-names rule breaks, and every held word is hidden.
+        expect(reasonOf(outputOn)).toContain(`then failed at <target>/src/lib/${link ? "postgres" : "[REDACTED]"}.ts:30`);
+        for (const module of [crashOn, outputOn]) {
+          const reason = reasonOf(module);
+          expect(context.provenance!.moduleObservations.find((row) => row.module === module)?.reason).toBe(reason);
+          expect(context.limitations).toContain(`${module} (.): ${reason}`);
+          expect(html).toContain(`<b>Reason:</b> ${esc(reason)}`);
+          expect(html).toContain(`<b>Scope limitation</b> ${module} (.): ${esc(reason)}`);
+        }
+        for (const surface of [html, json, sarif]) {
+          // `target.id` names the root and is a separate matter; nothing else may name the folders above the target.
+          const shown = surface.replaceAll(context.target.id, "");
+          expect(shown).not.toContain(outer);
+          expect(shown).not.toContain(basename(outer));
+          expect(shown).not.toContain("acme-");
+          expect(shown).not.toContain("Zq9Pr0dPassw0rdX");
+          expect(shown).not.toContain("Zq9TokenValue449abcdef");
         }
       });
     });

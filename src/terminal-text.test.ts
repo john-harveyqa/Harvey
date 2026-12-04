@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { childOutputExcerpt, relativizeRunPaths } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeBeforeHiding, relativizeRunPaths } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -98,5 +98,25 @@ describe("childOutputExcerpt: target, Harvey and temp scratch paths (GitLab #215
     for (const text of [`see ${TARGET}-static/src/a.ts`, `see /mirror${TARGET}/src/a.ts`, `see ${join(tmpdir(), "other-tool-abc123")}/x`, "see /repo/src/harvey-audit-readiness.ts"]) {
       expect(relativizeRunPaths(text, TARGET)).toBe(text);
     }
+  });
+});
+
+// 449-R1-1: a client reason's paths are written before its held values are hidden, unless rewriting first would split a
+// held value and leave part of it. Made-up paths and values; the target does not exist, so its real path is itself.
+describe("relativizeBeforeHiding", () => {
+  const TARGET = "/Users/operator/clients/acme-postgres-svc";
+  it.each([
+    ["a held value inside the root goes with the root", `open ${TARGET}/src/db.ts failed`, ["postgres"], `open <target>/src/db.ts failed`],
+    ["a held value away from every rewritten path stays for the redactor", `open ${TARGET}/src/db.ts with Zq9Secret449xyz`, ["Zq9Secret449xyz"], `open <target>/src/db.ts with Zq9Secret449xyz`],
+    ["a held value that holds the root would be split", `using sqlite:${TARGET}/data.db?k=Zq9`, [`sqlite:${TARGET}/data.db?k=Zq9`], undefined],
+    ["a held value that runs from the root into the path below it would be split", `open ${TARGET}/src/db.ts`, ["acme-postgres-svc/src"], undefined],
+  ])("%s", (_case, text, held, expected) => {
+    expect(relativizeBeforeHiding(text, TARGET, held)).toBe(expected);
+  });
+  // A probe's own sentence can end with the root (M1's `... source-population receipt under <root>.`).
+  it("writes a root that ends a sentence, and leaves a sibling folder named after it", () => {
+    expect(relativizeRunPaths(`no receipt under ${TARGET}. A pricing file count`, TARGET)).toBe("no receipt under <target>. A pricing file count");
+    expect(relativizeRunPaths(`no receipt under ${TARGET}.`, TARGET)).toBe("no receipt under <target>.");
+    expect(relativizeRunPaths(`copied to ${TARGET}.bak/src`, TARGET)).toBe(`copied to ${TARGET}.bak/src`);
   });
 });
