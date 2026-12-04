@@ -403,7 +403,12 @@ errors, finds nothing or misses src/client-sandbox.test.ts or src/scan/knip-sand
 expects has no report entry or has a skipped, todo or failed test, when a quality-scan describe has no passing test or
 a skipped one, or when the process-listing test of #2383 did not pass. What it cannot see: a sandbox test that neither
 imports a module nor calls a gate and is not named in the script is not run; the validator pins how the script finds
-its files, not that every sandbox test is found. Every Node step runs from an allowlisted environment at background
+its files, not that every sandbox test is found. The four tests that read the sandbox's denial reports need
+`log stream`, which macOS lets only an administrator account run (#2526); the script probes it first. On a host that
+reads the reports they must pass like every other test. On a host the account is refused (the runner's standard
+account), those four are printed as NOT RUN, by name, with the reason, and the job's last line says it passed EXCEPT
+that many; a skipped one, any other failing test, or a probe that fails for another reason still fails the job.
+Every Node step runs from an allowlisted environment at background
 priority, and the install gets a process-local CI_JOB_TOKEN credential helper (430-S1-1, 430-S1-2). It keeps
 .macos-sandbox-tests/ (the vitest reports) for 30 days;
 HARVEY_RUN_JOB=macos-sandbox runs it on demand from a web or API pipeline on main. It is never in a merge-request

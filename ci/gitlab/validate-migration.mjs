@@ -30,6 +30,11 @@ function checkMacosSandboxScript(text) {
   if (!body.includes('test -n "$found"')) fail("macos sandbox script no longer fails on an empty discovery");
   if (!body.includes("for required in src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts; do")) fail("macos sandbox script no longer requires the two files that define the class");
   if (!body.includes('endswith("/" + $p)') || !body.includes("check_file()")) fail("macos sandbox script no longer checks each file on its own");
+  // GitLab #2526: a host that reads the sandbox reports holds every test to a pass (a failed run ends the job), and one that
+  // is refused them lets through only the reviewed tests' failures; any other probe result fails the job.
+  if (!body.includes(`if [ "$vitest_failed" -ne 0 ] && [ "$allowed" = '[]' ]; then`)) fail("macos sandbox script no longer fails a failed vitest run on a host that reads the sandbox reports");
+  if (!body.includes("*) printf 'the sandbox report stream did not attach for a reason other than the account")) fail("macos sandbox script no longer fails on a probe that is neither attached nor the account's refusal");
+  if (!body.includes("(sanctioned | not)")) fail("macos sandbox script no longer holds every non-NOT-RUN test to a pass");
   // 430-R2 note: the loops that call check_file are pinned, so deleting them cannot pass.
   for (const loop of ['for path in $light_files; do check_file "$out/light.json" "$path"; done', 'for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done']) {
     if (!body.includes(loop)) fail(`macos sandbox script no longer runs ${loop}`);
@@ -616,6 +621,9 @@ const scriptMutations = [
   ["light loop removed", (t) => t.replace('for path in $light_files; do check_file "$out/light.json" "$path"; done', "true")],
   ["heavy loop removed", (t) => t.replace('for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done', "true")],
   ["a bare vitest step", (t) => t.replace("clean pnpm exec vitest run $light_files", "pnpm exec vitest run $light_files")],
+  ["failed run no longer fatal on a host that reads reports", (t) => t.replace("[ \"$allowed\" = '[]' ]; then printf 'a test run failed", "[ \"$allowed\" = 'x' ]; then printf 'a vitest run failed")],
+  ["any probe result accepted", (t) => t.replace("*) printf 'the sandbox report stream did not attach for a reason other than the account", "*) printf 'x")],
+  ["every failure sanctioned", (t) => t.replace("(sanctioned | not)", "(true | not)")],
   ["a bare npx step", (t) => `${t}\nnpx vitest run\n`],
   ["a bare node step", (t) => `${t}\nnode scripts/x.js\n`],
   ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`],

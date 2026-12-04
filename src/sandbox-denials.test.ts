@@ -1,8 +1,10 @@
 // GitLab #2454: reading the sandbox's reports of one run, and telling a check the sandbox broke from one the client's code
 // already failed. The stream itself is exercised on macOS by src/fix/interactive.test.ts against real client fixtures.
 import { spawnSync } from "node:child_process";
-import { homedir } from "node:os";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { clientSandbox } from "./client-sandbox.js";
 import { classifySandboxedFailure, newDenialTag, parseDenialStream, watchSandboxDenials, type Denial, type DenialObservation } from "./sandbox-denials.js";
 
@@ -71,6 +73,53 @@ describe.runIf(clientSandbox().kind === "seatbelt")("the report stream's lifetim
     expect(args).toContain('ENDSWITH "<…>"');
     for (let i = 0; i < 40 && logStreamChildren().length > before; i++) await new Promise((wake) => setTimeout(wake, 50));
     expect(logStreamChildren()).toHaveLength(before);
+  });
+});
+
+// GitLab #2526: `log stream` refuses an account that is not an administrator, so the stream ends before it attaches. A stand-in
+// program plays the tool (the real refusal needs a standard account), and the reason it leaves is the one the client reads.
+describe("a report stream the account may not read (GitLab #2526)", () => {
+  const dirs: string[] = [];
+  afterAll(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+  const stub = (body: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-log-stub-"));
+    dirs.push(dir);
+    const path = join(dir, "log");
+    writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path;
+  };
+  const reasonOf = async (body: string): Promise<string> => {
+    const watch = await watchSandboxDenials(newDenialTag(), 1000, stub(body));
+    if (!("unobserved" in watch)) {
+      watch.cancel();
+      throw new Error("the stand-in attached");
+    }
+    return watch.unobserved;
+  };
+
+  it("says the account may not read the reports, and that an administrator account is needed, not that the stream 'exited'", async () => {
+    for (const body of [
+      "echo \"log: Must be admin to run 'stream' command\" >&2; exit 77",
+      // The refusal arrives after the process has been seen to start, and after a header-less beginning.
+      "sleep 0.3; echo \"log: Must be admin to run 'stream' command\" >&2; exit 77",
+      "echo 'Filtering the log data using \"x\"'; sleep 0.3; echo \"log: Must be admin to run 'stream' command\" >&2; exit 77",
+    ]) {
+      const reason = await reasonOf(body);
+      expect(reason, body).toContain("this account may not read the sandbox's reports");
+      expect(reason, body).toContain("an administrator account is needed");
+      expect(reason, body).not.toContain("exited before it attached");
+    }
+  });
+
+  it("keeps the tool's own words for any other early exit, bounded and without control characters", async () => {
+    expect(await reasonOf("exit 1")).toBe("the sandbox's report stream (log stream) exited before it attached");
+    // Only the measured pair (that line, status 77) is the account's refusal; either half alone is not.
+    expect(await reasonOf("echo \"log: Must be admin to run 'stream' command\" >&2; exit 1")).not.toContain("administrator");
+    expect(await reasonOf("echo 'something else' >&2; exit 77")).toBe("the sandbox's report stream (log stream) exited before it attached and said: something else");
+    const reason = await reasonOf(`printf '\\033[31m%s\\n' '${"x".repeat(400)}' >&2; exit 1`);
+    // The escape byte becomes a space and the first line is cut at 200 characters.
+    expect(reason).toBe(`the sandbox's report stream (log stream) exited before it attached and said: [31m${"x".repeat(196)}`);
+    expect(reason).not.toContain("administrator");
   });
 });
 

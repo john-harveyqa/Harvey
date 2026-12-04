@@ -312,7 +312,7 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
       const sandboxed = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
       const check = sandboxed.evidence.clientChecks[0]!;
       expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "sandbox-denial" });
-      expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining(["file-read-data (a path outside the checkout)"]));
+      expect(check.sandboxCause, check.outputTail).toHaveProperty("denied", expect.arrayContaining(["file-read-data (a path outside the checkout)"]));
       expect(check.skipped).toBe("not-verified-in-sandbox");
       expect(check.outputTail).toContain("the sandbox denied it what a control run of the same runner with a script that does nothing was not denied: ");
       expect(check.outputTail).toContain("file-read-data (a path outside the checkout)");
@@ -358,7 +358,7 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     expect(check.outputTail).toContain("client suite could not clean up: EPERM");
     expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
     expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
-    expect(check.sandboxCause).toHaveProperty("denied", expect.arrayContaining(["file-write-unlink (a path outside the checkout)"]));
+    expect(check.sandboxCause, check.outputTail).toHaveProperty("denied", expect.arrayContaining(["file-write-unlink (a path outside the checkout)"]));
     expect(sandboxed.green).toBe(false);
   });
 
