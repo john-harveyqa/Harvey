@@ -148,6 +148,7 @@ import { buildSbom } from "../sbom.js";
 import { loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import { type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "../findings.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
+import { checkoutRootProblem } from "../client-install.js";
 
 // A valid-but-empty meta for the --findings-out scaffold when no engagement --meta was supplied.
 // Deliberately blank (not invented): the coverage ledger and findings are derived; client, health,
@@ -166,7 +167,9 @@ const deliveredNothing = (assembled: number, why: string): string =>
   `\nDELIVERED NOTHING — ${assembled} finding(s) were produced by the probes and assembled into the deliverable, and 0 were written to any export. ${why}. Any ledger PASS printed above concerns the produce → assemble seam only; nothing reached the client.`;
 
 const args = process.argv.slice(2);
-const targetArg = args.find((a) => !a.startsWith("--"));
+// A flag's value is never the target, whichever order the flags come in (438-R6-1, as quality-scan and mutation-scan).
+const VALUED_FLAGS = new Set(["--artifacts-dir", "--assemble", "--baseline", "--checkout-root", "--conservation-out", "--findings-out", "--html-out", "--journey-authorization", "--journey-confirmation", "--journey-run", "--meta", "--out", "--pdf-out", "--readiness-authorizations", "--readiness-execute-out", "--readiness-plan-out", "--replay-config", "--replay-manifest-sha256", "--retain-artifacts", "--sarif-out", "--sbom-out", "--schema", "--semgrep-registry-dir", "--supabase"]);
+const targetArg = args.find((a, index) => !a.startsWith("--") && !VALUED_FLAGS.has(args[index - 1] ?? ""));
 const flagValue = (flag: string): string | undefined => {
   const i = args.indexOf(flag);
   return i >= 0 ? args[i + 1] : undefined;
@@ -269,7 +272,7 @@ supabaseRefsArg.forEach((ref, i) => {
 });
 
 if (!targetArg) {
-  console.error("usage: tools/harvey-tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--journey-run run-dir | --journey-authorization authority.json] [--journey-confirmation journeys.json] [--baseline prior-findings.json]");
+  console.error("usage: tools/harvey-tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--checkout-root <dir>] [--journey-run run-dir | --journey-authorization authority.json] [--journey-confirmation journeys.json] [--baseline prior-findings.json]");
   process.exit(2);
 }
 
@@ -281,6 +284,21 @@ if (baselinePath && !findingsOut) {
 }
 
 const targetDir = resolve(targetArg);
+// 438-R6-1 (GitLab #2449): the client checkout that holds the target, as quality-scan and mutation-scan take it. It is the
+// outer limit for every module that uses one (RunContext.checkoutRoot): M8's --install copy of a monorepo member's root.
+const checkoutRootArg = flagValue("--checkout-root");
+if (args.includes("--checkout-root") && (!checkoutRootArg || checkoutRootArg.startsWith("--"))) {
+  console.error("--checkout-root requires the folder of the client checkout that holds the target");
+  process.exit(2);
+}
+const checkoutRoot = checkoutRootArg === undefined ? undefined : resolve(checkoutRootArg);
+if (checkoutRoot !== undefined) {
+  const problem = checkoutRootProblem(targetDir, checkoutRoot);
+  if (problem) {
+    console.error(problem);
+    process.exit(2);
+  }
+}
 const registryFlags = args.filter((value) => value === "--semgrep-registry-dir" || value.startsWith("--semgrep-registry-dir="));
 if (registryFlags.length > 1 || registryFlags.some((value) => value !== "--semgrep-registry-dir")) {
   console.error("--semgrep-registry-dir requires one explicit snapshot directory as a separate argument.");
@@ -290,7 +308,7 @@ if (registryFlags.length > 1 || registryFlags.some((value) => value !== "--semgr
 // The assembly branch is before discovery, probing and execution. Tier flags authorize fresh
 // execution; importing existing evidence never needs them and refuses them to avoid ambiguity.
 if (assembleDir) {
-  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation"].filter((flag) => args.includes(flag));
+  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--checkout-root", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation"].filter((flag) => args.includes(flag));
   if (incompatible.length) { console.error(`--assemble cannot be combined with execution/discovery flags: ${incompatible.join(", ")}`); process.exit(2); }
   try {
     await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config"), manifestSha256: flagValue("--replay-manifest-sha256") });
@@ -369,7 +387,7 @@ boundaryPhase = "replay-binding";
 const replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
 const freshCapture = captureDir ? beginFreshAuditContext({
   target: targetDir,
-  configuration: { ...env, schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
+  configuration: { ...env, ...(checkoutRoot ? { checkoutRoot: auditContextDigest(checkoutRoot) } : {}), schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
   inputs: [...(schemaHint ? [{ role: "schema", path: schemaHint }] : []), ...Object.entries(schemaHints).map(([name, path]) => ({ role: `schema:${name}`, path })), ...(artifactsDir ? [{ role: "historical pass artifacts", path: artifactsDir, historical: true }] : [])],
   retainedBinding: replayBinding,
 }) : undefined;
@@ -491,6 +509,7 @@ const ctx: RunContext = {
   supabaseRef,
   supabaseRefs: supabaseRefsArg,
   apps: appList,
+  ...(checkoutRoot ? { checkoutRoot } : {}),
   allowTargetInstall: args.includes("--allow-target-install"),
   ...(journeyRun || journeyAuthorization || journeyConfirmation ? { journey: {
     ...(journeyRun ? { runDir: resolve(journeyRun) } : {}),

@@ -4,6 +4,7 @@ import { accessSync, constants, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
+import { clientSandbox, noteUnsandboxed, sandboxedClientRun } from "./client-sandbox.js";
 import { DEFAULT_TERMINATION_GRACE_MS, boundChildTermination, describeTermination } from "./bounded-child-termination.js";
 import type { PackageManager } from "./package-manager.js";
 
@@ -13,6 +14,13 @@ export interface InstallInvocation {
   launcherArgs?: string[];
   args: string[];
   cwd: string;
+  /**
+   * GitLab #2449: the clone Harvey made that the install may write, under the client-code sandbox (default `cwd`; a
+   * workspace member's tool install runs in the member and writes the clone's root).
+   */
+  root?: string;
+  /** GitLab #2449: further folders Harvey made for this install that it may write under the sandbox: its package store. */
+  writeTrees?: string[];
   env: NodeJS.ProcessEnv;
   /** Test and bounded diagnostic override; production stages retain their established limits. */
   timeoutMs?: number;
@@ -113,10 +121,11 @@ export async function observePackageManager(
   invocation: InstallInvocation,
   boundSelection?: SelectedPackageManager,
 ): Promise<DependencyPreparationStage> {
-  const scratch = mkdtempSync(join(tmpdir(), "harvey-manager-observation-"));
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "harvey-manager-observation-")));
   const trace = join(scratch, "trace.jsonl");
   const preload = join(scratch, "observe.cjs");
   const result: DependencyPreparationStage = { stage, outcome: "failed", exitCode: null, command: [invocation.bin, ...(invocation.launcherArgs ?? []), ...invocation.args] };
+  let cleanupRun = (): void => {};
   try {
     // Run the target-selected entry point directly after setup. Native pnpm otherwise provisions
     // a second manager inside --store-dir, mixing selector state into the portable content store.
@@ -130,6 +139,14 @@ export async function observePackageManager(
     result.command = [launcher, ...args];
     writeFileSync(preload, MANAGER_TRACE);
     writeFileSync(trace, "");
+    // GitLab #2449 (operator rulings 2026-12-02 and 2026-12-03): where this host has a sandbox the manager and the
+    // target's lifecycle scripts run inside the client-code sandbox, with the registry network: they write only the clone
+    // Harvey made, the preparation's private package store and this observation's folder, and corepack's manager cache is
+    // read-only, so a manager it has not already downloaded is not provisioned and the stage fails with its reason.
+    const sandbox = clientSandbox();
+    noteUnsandboxed(sandbox, "the corpus package manager");
+    const launch = sandboxedClientRun(sandbox, { checkout: sandbox.kind === "none" ? invocation.cwd : realpathSync(invocation.root ?? invocation.cwd), checkoutIsRunCopy: true, network: "registry", writeTrees: [scratch, ...(invocation.writeTrees ?? [])], parent: invocation.env }, launcher, args);
+    cleanupRun = launch.cleanup;
     let stdout = "";
     let terminationNote: string | undefined;
     try {
@@ -143,13 +160,13 @@ export async function observePackageManager(
         const maxBuffer = 16 * 1024 * 1024;
         let remaining = maxBuffer;
         const retained = { stdout: 0, stderr: 0 };
-        const child = execFile(launcher, args, {
+        const child = execFile(launch.file, launch.args, {
           cwd: invocation.cwd,
           // GitLab #2350: an install runs the target's lifecycle scripts, so the caller's environment is cut to the
           // client-child allowlist, which holds every name preparationEnvironment hands its installs. That bounded,
           // receipt-bound environment carries no HARVEY_CLIENT_ENV_PASSTHROUGH list, so the operator's lever does not
           // apply to corpus installs, by design.
-          env: clientChildEnv(invocation.env, { NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, HARVEY_MANAGER_TRACE: trace }),
+          env: clientChildEnv(invocation.env, { ...launch.env, NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, HARVEY_MANAGER_TRACE: trace }),
           encoding: "buffer",
           maxBuffer,
           windowsHide: true,
@@ -244,6 +261,7 @@ export async function observePackageManager(
     result.outcome = "failed";
     result.reason = [result.reason, failureReason(error)].filter(Boolean).join("; ");
   } finally {
+    cleanupRun();
     rmSync(scratch, { recursive: true, force: true });
   }
   return result;

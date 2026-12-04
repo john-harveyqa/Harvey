@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import ts from "typescript";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { CLIENT_ENV_PASSTHROUGH } from "./client-child-env.js";
 import { installCorpusDependencyExtras, prepareCorpusDependencies, releaseCorpusDependencies } from "./corpus-dependency-preparation.js";
@@ -150,6 +150,9 @@ function mockStdinFailureChild(options: {
 }
 
 describe("corpus scanner execution across processes and checkout paths (#1871/#1872)", () => {
+  // GitLab #2449: these cases run stand-in package managers from folders the client-code sandbox does not open, so they
+  // pin the path of a host with no sandbox; the sandboxed install is tested in src/client-install.test.ts.
+  beforeEach(() => { vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable"); });
   const dirs: string[] = [];
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -1187,6 +1190,9 @@ process.argv = [process.execPath, entry, ...process.argv.slice(2)]; require(entr
 }
 
 describe("dependency installation reaches the M5 client artifact (#2047)", () => {
+  // GitLab #2449: these cases run stand-in package managers from folders the client-code sandbox does not open, so they
+  // pin the path of a host with no sandbox; the sandboxed install is tested in src/client-install.test.ts.
+  beforeEach(() => { vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable"); });
   const dirs: string[] = [];
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -1354,6 +1360,9 @@ function corpusMutationConsumer(onMutation: (appDir: string, out: string) => voi
 }
 
 describe("M8 consumes the live dependency installation (#2047)", () => {
+  // GitLab #2449: these cases run stand-in package managers from folders the client-code sandbox does not open, so they
+  // pin the path of a host with no sandbox; the sandboxed install is tested in src/client-install.test.ts.
+  beforeEach(() => { vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable"); });
   const dirs: string[] = [];
   const preparations: Awaited<ReturnType<typeof prepareCorpusDependencies>>[] = [];
   afterEach(() => {

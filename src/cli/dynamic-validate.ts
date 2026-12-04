@@ -6,6 +6,7 @@
 //                         [--webhook-contracts <{webhookContracts:[...]}.json>]  (#1177 — seeds webhook replay)
 //                         [--retain-probe-outputs <dir>]  (GitLab #1582 — keep each probe's seeds/results, redacted)
 //                         [--request-timeout-ms <n>]  (GitLab #2164 — bound each request every probe sends; default 30000)
+//                         [--checkout-root <dir>]  (GitLab #2449 — the client checkout holding the target; the install copy's limit)
 //
 // Default is ASSESS-ONLY: clone (if a URL) + report a go/no-go verdict with its coverage and any
 // limitations — useful for triaging which public repos are dynamic-validation candidates at all.
@@ -30,6 +31,7 @@ import {
   runMultiProjectDynamicValidation,
   splitLayoutByProject,
 } from "../dynamic-validate.js";
+import { checkoutRootProblem } from "../client-install.js";
 import { createLiveStandUp } from "../pentest/live-standup.js";
 import { loadUpstreamFindings, upstreamProvenanceReceipt } from "../pentest/active-exploit-input.js";
 import { readWebhookContracts, type WebhookContract } from "../pentest/webhook-replay.js";
@@ -41,7 +43,7 @@ import { createPrismaLiveStandUp } from "../pentest/prisma-standup.js";
 const args = process.argv.slice(2);
 // Refuse a typo'd, `=`-joined or repeated flag before any clone or stand-up: this CLI used to ignore
 // them, so `--webhook-contracts=<file>` ran with no contracts and exit 0 (GitLab #1644).
-const FLAGS = ["--pin", "--out", "--execute", "--upstream-findings", "--webhook-contracts", "--retain-probe-outputs", "--request-timeout-ms"];
+const FLAGS = ["--pin", "--out", "--execute", "--upstream-findings", "--webhook-contracts", "--retain-probe-outputs", "--request-timeout-ms", "--checkout-root"];
 assertKnownFlags(FLAGS, args, { positionals: 1 });
 const targetArg = positionalArgs(FLAGS, args)[0];
 const flag = (name: string): string | undefined => {
@@ -50,7 +52,7 @@ const flag = (name: string): string | undefined => {
 };
 
 if (!targetArg) {
-  console.error("usage: pnpm dynamic-validate <target-dir | repo-url> [--pin <commit>] [--out <artifacts-dir>] [--execute]");
+  console.error("usage: pnpm dynamic-validate <target-dir | repo-url> [--pin <commit>] [--out <artifacts-dir>] [--execute] [--checkout-root <dir>]");
   process.exit(2);
 }
 
@@ -117,6 +119,20 @@ const retainedNote = (): void => {
 };
 
 const isUrl = /^(https?:\/\/|git@)/.test(targetArg);
+// GitLab #2449 (438-R5-1, quality-scan's --checkout-root): the client checkout that holds a target which is one app of it.
+// A sandboxed install copies the target's install root, never above this folder, or above the target when it is not
+// given, so a monorepo member installs against its root's lockfile only when the operator names the monorepo here.
+let checkoutRoot: string | undefined;
+if (args.includes("--checkout-root")) {
+  const value = flag("--checkout-root");
+  if (!value || value.startsWith("--")) refuseFlag("--checkout-root", "requires the folder of the client checkout that holds the target");
+  else if (isUrl) refuseFlag("--checkout-root", "names a local checkout; a repository URL is cloned on its own, so there is none above it");
+  else {
+    const problem = checkoutRootProblem(resolve(targetArg), resolve(value));
+    if (problem) refuseFlag(`--checkout-root ${value}`, problem);
+    checkoutRoot = resolve(value);
+  }
+}
 const targetDir = isUrl ? mkdtempSync(join(tmpdir(), "harvey-dynval-clone-")) : resolve(targetArg);
 if (isUrl) {
   const pin = flag("--pin");
@@ -164,6 +180,7 @@ if (detectOrm(targetDir) === "prisma") {
   console.log(`  apply: \`prisma ${migrateCommand.join(" ")}\` against a Harvey-owned plain Postgres container`);
   const { runner, container, port, customAuth, stop } = createPrismaLiveStandUp({
     targetDir,
+    checkoutRoot,
     layout: prismaLayout,
     migrateCommand,
     safeScope: { allowDestructive: true, allowNonLocal: false },
@@ -240,6 +257,7 @@ const result = runMultiProjectDynamicValidation({
     if (clientSuite.present) console.log(`  ${tag}client suite (bonus): ${clientSuite.detail}`);
     const { runner, workdir, projectId, ports, customAuth, stop } = createLiveStandUp({
       plan,
+      installBound: { target: targetDir, checkoutRoot },
       safeScope: { allowDestructive: true, allowNonLocal: false },
       upstreamFindings,
       webhookContracts,

@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { prepareCorpusDependencies } from "./corpus-dependency-preparation.js";
 import { observePackageManager } from "./corpus-package-manager.js";
@@ -12,6 +12,9 @@ import type { PackageManager } from "./package-manager.js";
 
 describe("target-declared npm selection reaches dependency preparation (#2047)", () => {
   const dirs: string[] = [];
+  // GitLab #2449: these cases run stand-in managers from folders the client-code sandbox does not open, so they pin the
+  // path of a host with no sandbox; the sandboxed install is tested in src/client-install.test.ts.
+  beforeEach(() => { vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable"); });
   afterEach(() => {
     vi.unstubAllEnvs();
     dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));

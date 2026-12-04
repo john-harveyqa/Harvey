@@ -9,6 +9,7 @@ import { parse as parseYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe } from "./fs-walk.js";
 import { lineValue } from "./line-rest.js";
 import { detectPackageManager, installExtraCommand, npmOnlyFlags, resolvePackageManagerEvidence, withRestoredManifestAsync, type PackageManager, type PackageManagerResolution } from "./package-manager.js";
+import { clientSandbox } from "./client-sandbox.js";
 import { describePreparationStages, matchesSelectedPackageManager, observePackageManager, selectPackageManager, type DependencyPreparationStage, type InstallInvocation, type SelectedPackageManager } from "./corpus-package-manager.js";
 import { DEFAULT_TERMINATION_GRACE_MS, boundChildTermination, describeTermination } from "./bounded-child-termination.js";
 import type { CorpusInstallationPolicy } from "./scan/external-corpus.js";
@@ -1250,8 +1251,12 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
       snapshot.captured = true;
       options = { ...options, targetDir: snapshot.root };
     }
-    // Keep successful private stores live until the final consumer releases its session.
-    scratch = options.cacheDir && !options.installationPolicy ? undefined : mkdtempSync(join(tmpdir(), "harvey-dependency-store-"));
+    // Keep successful private stores live until the final consumer releases its session. GitLab #2449 (operator ruling
+    // 2026-12-03): an install under the client-code sandbox never writes a store shared between runs, so it always gets a
+    // private one, at its real path (the sandbox opens a folder only at its real path).
+    const sandboxed = clientSandbox().kind !== "none";
+    scratch = options.cacheDir && !options.installationPolicy && !sandboxed ? undefined : mkdtempSync(join(tmpdir(), "harvey-dependency-store-"));
+    if (scratch && sandboxed) scratch = realpathSync(scratch);
     result = await prepareDependencies(options, resolve(scratch ?? options.cacheDir!), environment, snapshot);
   } catch (error) {
     if (!options.installationPolicy) {
@@ -1320,7 +1325,7 @@ export async function installCorpusDependencyExtras(preparation: DependencyPrepa
   preparation.sourceTreeReason = "additional tool installation can change the installed population and execute lifecycle code";
   try {
     const observation = await withRestoredManifestAsync([session.targetDir, options.appDir], manager, () => observePackageManager(manager, "tool-install", {
-      bin, args, cwd: options.appDir, env: environment,
+      bin, args, cwd: options.appDir, root: session.targetDir, env: environment, writeTrees: [storeDir],
     }, selected));
     if (!matchesSelectedPackageManager(observation.selected, selected)) {
       observation.outcome = "failed";
@@ -1465,7 +1470,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
     removeInstalledTrees(options.targetDir);
     try {
       mkdirSync(storeDir, { recursive: true });
-      await runInstall({ bin: manager, args: managerArgs(manager, storeDir, installFlags, false), cwd: options.targetDir, env: environment }, "frozen");
+      await runInstall({ bin: manager, args: managerArgs(manager, storeDir, installFlags, false), cwd: options.targetDir, env: environment, writeTrees: [storeDir] }, "frozen");
       assertOperatorInputsUnchanged(operatorInputs!);
       const reason = `operator-selected ${manager}@${version} using ${policy.lockfile}; ${policy.provenance}; original source conflict retained: ${resolution.status === "not-assessed" ? resolution.detail : resolution.status}; frozen installation completed; cache reuse disabled`;
       options.onEvent?.(`DEPENDENCY PREP OPERATOR ${reason}`);
@@ -1484,7 +1489,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
           ? ["install", "--cache-folder", storeDir, "--non-interactive"]
           : ["install", "--no-audit", "--no-fund", "--cache", storeDir, ...installFlags];
       mkdirSync(storeDir, { recursive: true });
-      await runInstall({ bin: manager, args, cwd: options.targetDir, env: environment }, "legacy");
+      await runInstall({ bin: manager, args, cwd: options.targetDir, env: environment, writeTrees: [storeDir] }, "legacy");
       options.onEvent?.(`DEPENDENCY PREP BYPASS ${manager}: ${reason}; legacy install completed and quality-scan remains non-cacheable`);
       return { status: "non-cacheable", complete: true, cacheable: false, packageManager: manager, packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason, sourceTreeCacheable: false, sourceTreeReason: combineReasons(`unkeyed legacy ${manager} install may execute lifecycle code`, pnpmfileExecutionReason(options.targetDir, manager))! };
     } catch (error) {
@@ -1542,7 +1547,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
   mkdirSync(storeDir, { recursive: true });
   if (hit) {
     try {
-      await runInstall({ bin: manager, args: managerArgs(manager, storeDir, installFlags, true), cwd: options.targetDir, env: environment }, "offline");
+      await runInstall({ bin: manager, args: managerArgs(manager, storeDir, installFlags, true), cwd: options.targetDir, env: environment, writeTrees: [storeDir] }, "offline");
       if (manager === "pnpm") {
         const removed = sanitizePnpmStore(storeDir);
         if (removed > 0) options.onEvent?.(`DEPENDENCY PREP SANITIZE pnpm ${key.slice(0, 12)}: removed ${removed} path-bound project/global-link tree(s) after offline materialization`);
@@ -1569,7 +1574,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
   }
 
   try {
-    await runInstall({ bin: manager, args: managerArgs(manager, storeDir, installFlags, false), cwd: options.targetDir, env: environment }, "frozen");
+    await runInstall({ bin: manager, args: managerArgs(manager, storeDir, installFlags, false), cwd: options.targetDir, env: environment, writeTrees: [storeDir] }, "frozen");
     if (manager === "pnpm") {
       const removed = sanitizePnpmStore(storeDir);
       if (removed > 0) options.onEvent?.(`DEPENDENCY PREP SANITIZE pnpm ${key.slice(0, 12)}: removed ${removed} path-bound project/global-link tree(s) after clean materialization`);

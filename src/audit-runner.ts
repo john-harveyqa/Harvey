@@ -171,9 +171,10 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
 export interface RunContext {
   targetDir: string;
   /**
-   * GitLab #2349, !373 373-R2-1: the client checkout the operator gave run-audit, set when a probe runs once per app of
-   * it (perApp). quality-scan's knip sandbox reads inside it, so an app's configuration can import the repository's own
-   * shared packages.
+   * GitLab #2349, !373 373-R2-1: the client checkout that holds the target: the folder named to run-audit with
+   * `--checkout-root` (438-R6-1), else, when a probe runs once per app (perApp), the target the apps were enumerated
+   * from. An operator-named folder is the outer limit for every module that uses one: quality-scan's knip sandbox reads
+   * inside it, and M8's --install copy never reaches above it (mutation-scan --checkout-root).
    */
   checkoutRoot?: string;
   env: EngagementEnv;

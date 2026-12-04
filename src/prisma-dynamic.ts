@@ -180,7 +180,8 @@ export function assessPrismaStandUp(layout: PrismaLayout): PrismaStandUpVerdict 
 // explore step — the app routes are the whole surface.
 export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
-  runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean }; // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908
+  // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote)
+  runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string };
   pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[] }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786
   credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
 }
@@ -264,6 +265,7 @@ function prismaOutcome(opts: {
 
   if (coverage === "full") {
     const app = runner.runApp(targetDir);
+    if (app.installNote) notes.push(app.installNote);
     if (!app.ok) {
       // No PostgREST fallback on a Prisma app — a failed boot means no dynamic surface probed. Honest.
       coverage = "none";
