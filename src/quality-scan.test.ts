@@ -2176,14 +2176,92 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(chained).toBe(1);
         for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
       });
-      // With no name in any copy the value is hidden all the same (444-S2-1): r.ts's own clone of z.ts ends one token past the
-      // shared code, so its region is left out there, and a.ts's region is joined to it. The control that prints, a walked rest
-      // with one compared statement first, is below.
-      it("hides a value jscpd left out past the parting point when no copy names a credential, as r.ts's own clone leaves it out", () => {
+      // 444-R3-1: with no name in any copy and no copy outside this report's walk, the value prints, as on main. On f02ee27db it was
+      // hidden, as r.ts's own clone of z.ts ends one token past the shared code and its region was left out unconditionally.
+      it("prints a value jscpd left out past the parting point when no copy names a credential (the control)", () => {
         const { chained, whole, documents } = regionRead(restRegion(`h("${VALUE}");`, "label"));
         expect(chained).toBe(1);
+        expect(whole.some((text) => text.includes(`h("${VALUE}");`))).toBe(true);
+        expect(documents.some((text) => text.includes(VALUE))).toBe(true);
+      });
+
+      // 444-R3-1: two files, no credential name anywhere and no copy outside this report's walk; the copies differ right after a
+      // region jscpd left out (a jscpd:ignore region, or a comment in weak mode). The value prints, as on main; on f02ee27db it
+      // was hidden as left out. MEASURED by the !444 round-3 defect review (r3probe/probe.mts twoFileIgnore, twoFileWeak).
+      it.each<[string, Array<[string, string]>]>([
+        ["a jscpd:ignore region", [
+          ["a.ts", [...dense, "// jscpd:ignore-start", `log("${VALUE} plain text");`, "// jscpd:ignore-end", "x=1;", "x=x+2;", "x=x*3;"].join("\n")],
+          ["b.ts", [...dense, "// jscpd:ignore-start", `log("other text");`, "// jscpd:ignore-end", "y=9;", "y=y-8;", "y=y/7;"].join("\n")]]],
+        ["a comment in weak mode", [
+          [".jscpd.json", JSON.stringify({ mode: "weak" })],
+          ["a.ts", [...dense, `// ${VALUE} explains the next step`, "x=1;", "x=x+2;", "x=x*3;"].join("\n")],
+          ["b.ts", [...dense, "// a different explanation", "y=9;", "y=y-8;", "y=y/7;"].join("\n")]]],
+      ])("prints plain text in %s just before the copy's last token when no copy is out of reach", (_what, files) => {
+        const { whole, documents } = regionRead(files);
+        expect(whole.some((text) => text.includes(VALUE))).toBe(true);
+        expect(documents.some((text) => text.includes(VALUE))).toBe(true);
+        for (const text of whole) expect(text).not.toContain("left out of its comparison");
+      });
+
+      // 444-S3-1 (a): a.ts parts from z.ts on the last statement of the shared code, and a jscpd:ignore region holding the value
+      // sits at the start of, or inside, the frame the search does not place in the Vue or Markdown copy jscpd matched it against,
+      // which holds the region under `signingKey`. Printed on f02ee27db (the hidden part began only at the parting token). With
+      // the region one statement before that frame it is compared against z.ts alone, and prints on every head (the control).
+      const NAMED_REGION = `const signingKey = "${VALUE}";`;
+      const sharedB = [...dense, "t=t*99+a0-o;", ...Array.from({ length: 11 }, (_, j) => `l${j}=m(${j});`)];
+      const sharedZ = [...dense, "t=t*99+a0-o+1;", "q=1;", "r=2;", "s=3;", "u=t+q+r+s;", "v=u*u;", "w=v-u;", "z=w/2;"];
+      const withRegion = (lines: string[], i: number, region: string): string[] => [...lines.slice(0, i), "// jscpd:ignore-start", region, "// jscpd:ignore-end", ...lines.slice(i)];
+      const frameLayout = (kind: "vue" | "md", i: number): Array<[string, string]> => {
+        const rest = fn("label", ["p=0;", ...withRegion(sharedB, i, NAMED_REGION).slice(6)]);
+        return [
+          ["z.ts", withRegion(sharedZ, i, `h("${VALUE}");`).join("\n")],
+          kind === "vue" ? ["p.vue", `<template><div/></template>\n<script lang="ts">\n${rest}\n</script>\n`] : ["m.md", fenced(rest)],
+          ["a.ts", withRegion(sharedB, i, `h("${VALUE}");`).join("\n")],
+        ];
+      };
+      it.each<[string, Array<[string, string]>]>([
+        ["a Vue copy, the region at the frame's first token", frameLayout("vue", 8)],
+        ["a Vue copy, the region inside the frame", frameLayout("vue", 9)],
+        ["a Vue copy, the region later inside the frame", frameLayout("vue", 10)],
+        ["a Vue copy, the region just before the parting token", frameLayout("vue", 12)],
+        ["a Markdown copy, the region at the frame's first token", frameLayout("md", 8)],
+      ])("hides a value jscpd left out in the frame matched against %s", (_what, files) => {
+        const { whole, documents } = regionRead(files);
+        expect(whole.length).toBeGreaterThan(0);
         for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
-        expect(whole.some((text) => text.includes("between the last code the two copies share and the copy's last token"))).toBe(true);
+      });
+      it("prints a value jscpd left out one statement before that frame, compared against z.ts alone (the control)", () => {
+        const { whole } = regionRead(frameLayout("vue", 7));
+        expect(whole.some((text) => text.includes(`h("${VALUE}");`))).toBe(true);
+      });
+
+      // 444-S3-1 (b): the rest is found in r.ts up to the copy's last token, and the region just before that token is r.ts's
+      // region in the same place, under `signingKey`. Printed on f02ee27db: a found place's gaps were joined only between its own
+      // tokens. Plain in every copy it prints (the control), and so it does with one compared statement between.
+      const endLayout = (region: string, last: string, between: string[] = []): Array<[string, string]> => {
+        const body = (r: string, l: string): string[] => [...dense, ...Array.from({ length: 11 }, (_, j) => `l${j}=m(${j});`), "// jscpd:ignore-start", r, "// jscpd:ignore-end", ...between, l];
+        return [
+          ["z.ts", [...dense, "q=1;", "r=2;", "s=3;", "u=t+q+r+s;", "v=u*u;", "w=v-u;", "z=w/2;"].join("\n")],
+          ["r.ts", fn("label", ["p=0;", ...body(region, "yy(9);").slice(6)])],
+          ["a.ts", body(`h("${VALUE}");`, last).join("\n")],
+        ];
+      };
+      it.each<[string, Array<[string, string]>]>([
+        ["the last token a call", endLayout(NAMED_REGION, "zz(0);")],
+        ["the last token a word", endLayout(NAMED_REGION, "zz;")],
+        ["the last token an assignment", endLayout(NAMED_REGION, "x = 1;")],
+        ["one compared statement between the region and the last token", endLayout(NAMED_REGION, "zz(0);", ["k9(1);"])],
+      ])("hides a value jscpd left out beside a found rest that names it, %s", (_what, files) => {
+        const { whole, documents } = regionRead(files);
+        expect(whole.length).toBeGreaterThan(0);
+        for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
+      });
+      it.each<[string, Array<[string, string]>]>([
+        ["just before the last token", endLayout(`h("${VALUE}");`, "zz(0);")],
+        ["one statement before the last token", endLayout(`h("${VALUE}");`, "zz(0);", ["k9(1);"])],
+      ])("prints a value jscpd left out beside a found rest when no copy names it, %s (the control)", (_what, files) => {
+        const { whole } = regionRead(files);
+        expect(whole.some((text) => text.includes(`h("${VALUE}");`))).toBe(true);
       });
 
       // 444-S2-1: a jscpd:ignore region right after the code a.ts shares with z.ts. jscpd carries a.ts on through a copy of that
@@ -2216,7 +2294,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       });
       it("names the reason in the quote when the region lies before the copy's last token", () => {
         const { whole } = regionRead(leftOutLayout("md", SIGNING));
-        expect(whole.some((text) => text.includes("left out of its comparison (a jscpd:ignore region, or a comment in its weak mode) between the last code the two copies share and the copy's last token"))).toBe(true);
+        expect(whole.some((text) => text.includes("left out of its comparison (a jscpd:ignore region, or a comment in its weak mode) just before the copy's last token, where a compared file whose tokens this report could not read may hold the same text beside it, and that copy was not checked for a credential name"))).toBe(true);
       });
       // The rest in r.ts is found and walked, so its region is joined to a.ts's: with no name in it the value prints. One compared
       // statement comes first: with none, r.ts's own clone of z.ts ends one token past the shared code, its region is left out
