@@ -23,7 +23,7 @@ import { join, resolve } from "node:path";
 import { validateFindings, type Finding, type FindingsDocument } from "../findings.js";
 import type { FixExecution } from "../fix/execute.js";
 import { assembleHandoff, type FixOutcomeSummary, type HandoffStatus } from "../fix/handoff.js";
-import { ingestFixDiff } from "../fix/interactive.js";
+import { ingestFixDiff, recordedBaseline } from "../fix/interactive.js";
 import { intake, type EngagementManifest } from "../fix/pipeline.js";
 import { fileOfLocation } from "../fix/produce-plan.js";
 import { DEFAULT_CAPS, detectLateConflict, runScheduled, scheduleFixes, type ScheduleNode } from "../fix/schedule.js";
@@ -228,7 +228,10 @@ for (const { finding, screen } of result.recommendOnly) {
   outcomes.push({ findingId: finding.id, severity: finding.severity, bftb: bftb(finding), files: [], status: "recommend-only", reason: screen.reason });
 }
 
-const handoff = assembleHandoff({ client: manifest.client, baselineCommit: manifest.baselineCommit, outcomes, notApproved: result.notApproved });
+// GitLab #2492: the documents below carry the commit id the name resolved to, never the name. manifest.baselineCommit itself
+// stays as read: it was compared with meta.commit above.
+const baselineCommit = recordedBaseline(manifest.baselineCommit, executions);
+const handoff = assembleHandoff({ client: manifest.client, baselineCommit, outcomes, notApproved: result.notApproved });
 
 // BOTH caps now bind, and the numbers below are MEASURED per run, never asserted. #1464 converted
 // the ingest chain to async — spawn/execFile instead of spawnSync/execFileSync for the git worktree
@@ -250,7 +253,7 @@ writeFileSync(
   `${JSON.stringify(
     {
       client: manifest.client,
-      baselineCommit: manifest.baselineCommit,
+      baselineCommit,
       targetDir,
       concurrency: {
         ...DEFAULT_CAPS,
@@ -278,7 +281,7 @@ writeFileSync(
 // An operator folds fixHandoff into findings.<client>.json; report-template renders it (render.mjs).
 writeFileSync(join(outDir, "fix-handoff.json"), `${JSON.stringify(handoff, null, 2)}\n`);
 
-console.log(`Fix execution — ${manifest.client} @ ${manifest.baselineCommit} (target ${targetDir})`);
+console.log(`Fix execution — ${manifest.client} @ ${baselineCommit} (target ${targetDir})`);
 console.log(`Artifacts: ${outDir}  ·  inert diffs only — nothing was applied to ${targetDir}, no branch, no push, no PR.\n`);
 
 // The ✓ tracks GREEN, not apply-clean. A diff that applies and leaves the detector firing (or breaks

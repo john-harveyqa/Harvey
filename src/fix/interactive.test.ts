@@ -38,6 +38,9 @@ const plan: FixPlan = {
   blastRadius: { files: [M5_FILE], createdFiles: [], symbols: [], callers: [], behaviorPreserving: true, estimatedChangedLines: 1 },
   verifyCommands: [], testPlan: "", tier: "cheap", risks: [],
 };
+const stubOperatorIdentity = (): void => {
+  for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
+};
 const dropParam = (src: string) => src.replace("export async function GET(request: Request) {", "export async function GET() {");
 
 // A client check that is REALLY spawned (`npm run test`, no dependencies needed). Two flavours:
@@ -108,7 +111,7 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const c = corpus(clientRepo(src, "ok"));
     const diff = capturePatch(c, M5_FILE, dropParam(src));
 
-    for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
+    stubOperatorIdentity();
     const ingest = await ingestFixDiff({ finding, diff, targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
     expect(ingest.execution.outcome).toBe("diff-verified");
     // GitLab #2442: the evidence names the fix commit beside the baseline: the verified diff, committed on it as the operator.
@@ -200,6 +203,45 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     const good = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
     expect(good.evidence.baselineCommit).toBe(c.commit);
     expect(good.execution.baselineCommit).toBe(c.commit);
+  });
+
+  // 445-S1-1: a name that RESOLVES (a tag named like a credential) used to survive in execution.evidence and in every copy a
+  // batch makes of it. The name is resolved once to a commit id and only the id is carried on.
+  it("a credential-shaped TAG that resolves leaves no trace of its name anywhere in the result, and the id is what is recorded", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus(clientRepo(src, "ok"));
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    execFileSync("git", ["-C", c.dir, "tag", credential, c.commit]);
+    const ingest = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: credential, allowlist: ["app/**"], runner: NPM });
+    expect(ingest.execution.outcome).toBe("diff-verified");
+    expect(JSON.stringify(ingest)).not.toContain(credential);
+    expect(JSON.stringify(ingest)).not.toContain("A1b2C3d4E5f6");
+    expect(ingest.evidence.baselineCommit).toBe(c.commit);
+    expect(ingest.execution.baselineCommit).toBe(c.commit);
+    expect(ingest.execution.evidence?.baselineCommit).toBe(c.commit);
+  });
+
+  // 445-R1-1: in Harvey's clone `origin/x` is the checkout's LOCAL branch x, not the upstream commit the operator's
+  // checkout resolves it to. The suite below passes only on a tree that holds marker.txt, which exists on the upstream commit only.
+  it("a baseline name that means a different commit in a clone is verified, and recorded, as the commit the operator's checkout resolves", async () => {
+    const src = readCalibration(M5_FILE);
+    const suite = "if (!require('fs').existsSync('marker.txt')) { console.error('not built on the upstream commit'); process.exit(1); }\nconsole.log('client suite ok');\n";
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": suite, "marker.txt": "upstream\n" });
+    const upstream = c.commit;
+    stubOperatorIdentity();
+    execFileSync("git", ["-C", c.dir, "rm", "-q", "marker.txt"]);
+    execFileSync("git", ["-C", c.dir, "commit", "-qm", "local x has no marker"]);
+    const local = execFileSync("git", ["-C", c.dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    execFileSync("git", ["-C", c.dir, "branch", "x"]);
+    execFileSync("git", ["-C", c.dir, "update-ref", "refs/remotes/origin/x", upstream]);
+    execFileSync("git", ["-C", c.dir, "reset", "-q", "--hard", upstream]);
+    expect(local).not.toBe(upstream);
+    const ingest = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: "origin/x", allowlist: ["app/**"], runner: NPM });
+    expect(ingest.evidence.clientChecks[0]!.outputTail).not.toContain("not built on the upstream commit");
+    expect(ingest.green, ingest.rejectReason).toBe(true);
+    expect(ingest.evidence.baselineCommit).toBe(upstream);
+    expect(ingest.evidence.fixCommitNotMade).toBeUndefined();
+    expect(ingest.evidence.worktreeCommit).not.toBe(upstream);
   });
 
   it("a diff touching a denylisted path is rails-blocked, the detector is never re-run, and the result is rejected", async () => {

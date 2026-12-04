@@ -14,7 +14,7 @@
 // Spawned asynchronously so the file never blocks a vitest worker (#1120/#1133).
 
 import { describe, expect, it } from "vitest";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -296,6 +296,27 @@ describe("fix-execute CLI — a diff that merely APPLIES is not verified (#1272)
       disposeCorpus(c);
     }
   }
+
+  // 445-S1-1: the batch's documents were written with the name as the manifest spelled it. A tag named like a credential
+  // resolves, so redacting only what the ingest returned left it in fix-execution.json and fix-handoff.json.
+  it("a credential-shaped TAG as the baseline is written into neither fix-execution.json nor fix-handoff.json; the commit id is", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = materialize(clientRepo({ [M5_FILE]: src }));
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    try {
+      execFileSync("git", ["-C", c.dir, "tag", credential, c.commit]);
+      const cfg = engagement(c, [m5("F-1", capturePatch(c, M5_FILE, realFix(src)))]);
+      for (const file of ["findings.json", "manifest.json"]) writeFileSync(join(cfg, file), readFileSync(join(cfg, file), "utf8").replaceAll(c.commit, credential));
+      const { code } = await run(cfg, c.dir);
+      expect(code).toBe(0);
+      const written = [readFileSync(join(cfg, "out", "fix-execution.json"), "utf8"), readFileSync(join(cfg, "out", "fix-handoff.json"), "utf8")];
+      for (const text of written) expect(text).not.toContain("A1b2C3d4E5f6");
+      expect(JSON.parse(written[0]!).baselineCommit).toBe(c.commit);
+      expect(JSON.parse(written[1]!).baselineCommit).toBe(c.commit);
+    } finally {
+      disposeCorpus(c);
+    }
+  }, 120_000);
 
   it("GREEN: the real fix clears the detector AND the client's own suite, and only then gets a merge rank", async () => {
     const { code, out, handoff } = await batch(realFix);
