@@ -43,6 +43,8 @@ type Runner = (command: string, cwd: string, runCopy: string, options?: RunOptio
 interface RunOptions {
   observeDenials?: boolean;
   scriptShell?: string;
+  /** pnpm's own install before a check (warmUp): made only under the sandbox that watches runs, else nothing runs. */
+  warmUp?: boolean;
 }
 // 410-S1-1: the node_modules links Harvey made, by the checkout it made them in. A node_modules link in a checkout that
 // is not here came with the client's commit, and runCommand refuses to run beside it.
@@ -52,6 +54,8 @@ const linkedByHarvey = new Map<string, string>();
 // replace the installed folder with a link to anywhere. The client's commands are not run beside that.
 const notLinked = new Map<string, string>();
 const sandboxedRunner: Runner = async (command, cwd, runCopy, options) => {
+  // 446-R2-1: with no sandbox there is nothing to classify and nothing to warm, and an install would run the client's code once more.
+  if (options?.warmUp === true && clientSandbox().kind !== "seatbelt") return { command, cwd, exitCode: 0, durationMs: 0, outputTail: "" };
   const refused = notLinked.get(resolve(runCopy));
   if (refused !== undefined) return { command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${refused}`, notRun: refused };
   const copy = { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) };
@@ -280,8 +284,8 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
   for (const c of commands) {
     if (c.discoveryFailure) continue;
     // GitLab #2489: pnpm's first run in a checkout without installed dependencies also runs its own install, which the
-    // controls after the check would skip, so its denials would read as the check's. A run with the control shell comes
-    // first (its result is dropped), so the install is done before the check, and the check's own first run is judged.
+    // controls after the check would skip, so its denials would read as the check's. pnpm's install comes first (its
+    // result is dropped), so the install is done before the check, and the check's own first run is judged.
     if (c.command.startsWith("pnpm ") && PACKAGE_SCRIPT.test(c.command)) await warmUp(c, baselineRoot, run);
     const { denials, ...result } = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
     if (result.sandboxed && result.exitCode !== 0 && result.notRun === undefined) {
@@ -304,19 +308,14 @@ const CONTROL_RUNS = 2;
 // GitLab #2487: a package script a workflow step runs is the same script in the same checkout, so it has a control too.
 const PACKAGE_SCRIPT = /^(?:(?:pnpm|npm|yarn) run [\w:.-]+|(?:pnpm|npm|yarn) test)$/;
 
-/** One run of `c` with the control shell, for what it leaves behind (pnpm's install); its outcome is not read. */
+/**
+ * pnpm's own install, run before the check for what it leaves behind; its outcome is not read. 446-R2-1: it is the install
+ * pnpm's first run would make (MEASURED 2026-12-04, pnpm 11.18.0: `pnpm install`, then `pnpm run test` prints no second
+ * install, and the project's `prepare` ran once), started with the client's own shell, so the client's lifecycle scripts
+ * run as they do on the check's first run in the fixed worktree. The runner makes it only where the sandbox watches runs.
+ */
 async function warmUp(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<void> {
-  const shell = join(baselineRoot, `.harvey-control-shell-${randomUUID()}`);
-  try {
-    writeFileSync(shell, controlShell(`harvey-control-${randomUUID()}`), { mode: 0o755, flag: "wx" });
-  } catch {
-    return;
-  }
-  try {
-    await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { scriptShell: shell });
-  } finally {
-    rmSync(shell, { force: true });
-  }
+  await run("pnpm install", join(baselineRoot, c.workspace), baselineRoot, { warmUp: true });
 }
 
 /**

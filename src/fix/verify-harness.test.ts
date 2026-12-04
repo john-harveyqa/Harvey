@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientSandbox } from "../client-sandbox.js";
 import { readNamesSafe } from "../fs-walk.js";
 import type { CommandRun, DetectorRun } from "./verify.js";
@@ -454,8 +454,8 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
       expect(causes["npm ci && npm test"]).toMatchObject({ cause: "unknown", reason: expect.stringContaining("not an npm, pnpm or yarn package script") });
       expect(causes["bun run verify"]).toMatchObject({ cause: "unknown", reason: expect.stringContaining("run by bun, which has no setting that names the shell") });
       // Six checks failed; three of them have two controls each.
-      // Three checks have two controls each, and the pnpm one a warm-up before its check.
-      expect(calls.filter((call) => call.control)).toHaveLength(6 + 1);
+      // Three checks have two controls each, and the pnpm one a warm-up (pnpm's install, not a control) before its check.
+      expect(calls.filter((call) => call.control)).toHaveLength(6);
       expect(calls).toHaveLength(6 + 6 + 1);
     }
   });
@@ -474,8 +474,13 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
       let nth = 0;
       let installed = !installs;
       const { calls, run } = sandboxRunner(root, { denials: noise(100) });
-      const wrapped = async (command: string, cwd: string, copy: string, options?: { observeDenials?: boolean; scriptShell?: string }): Promise<CommandRun> => {
+      const wrapped = async (command: string, cwd: string, copy: string, options?: { observeDenials?: boolean; scriptShell?: string; warmUp?: boolean }): Promise<CommandRun> => {
         const answer = await run(command, cwd, copy, options);
+        // The warm-up (446-R2-1) is pnpm's install: it is no check and no control, and it leaves the checkout installed.
+        if (options?.warmUp === true) {
+          installed = true;
+          return answer;
+        }
         const first = command.startsWith("pnpm ") && !installed;
         if (command.startsWith("pnpm ")) installed = true;
         const extra = first ? install : [];
@@ -492,8 +497,8 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
       const root = scratch({ "package.json": MANIFEST });
       const { calls, run } = pnpmRunner(root, [{ exitCode: 1, denials: { denials: noise(100) } }]);
       const ev = await evidence(pnpmCheck, await runBaseline(pnpmCheck, root, run));
-      // The warm-up (control shell, not watched), the check, then two watched controls.
-      expect(calls.map((call) => [call.control, call.observeDenials])).toEqual([[true, undefined], [false, true], [true, true], [true, true]]);
+      // The warm-up (pnpm's install, not watched), the check, then two watched controls.
+      expect(calls.map((call) => [call.control, call.observeDenials])).toEqual([[false, undefined], [false, true], [true, true], [true, true]]);
       expect(ev.clientChecks[0]).toMatchObject({ skipped: "pre-existing-failure-on-baseline", sandboxCause: { cause: "client-code" } });
       expect(ev.green).toBe(true);
     });
@@ -513,7 +518,7 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
         const root = scratch({ "package.json": MANIFEST });
         const { calls, run } = pnpmRunner(root, [{ exitCode: 1, denials: { denials: [...noise(100), outside] } }, { exitCode: 1, denials: { denials: noise(200) } }]);
         const ev = await evidence(check, await runBaseline(check, root, run));
-        expect(calls.filter((call) => !call.control), check[0]!.command).toHaveLength(1);
+        expect(calls.filter((call) => !call.control && call.observeDenials === true), check[0]!.command).toHaveLength(1);
         expect(ev.clientChecks[0], check[0]!.command).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "sandbox-denial" } });
         expect(ev.green, check[0]!.command).toBe(false);
       }
@@ -524,7 +529,7 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
         const root = scratch({ "package.json": MANIFEST });
         const { calls, run } = pnpmRunner(root, [{ exitCode: 1, denials: { denials: noise(100) } }]);
         await runBaseline([command], root, run);
-        expect(calls[0]!.control, command.command).toBe(false);
+        expect(calls[0]!.observeDenials, command.command).toBe(true);
       }
     });
   });
@@ -572,6 +577,35 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
       denies((await verdict(command, source, { "t.js": `require("node:fs").readFileSync(${JSON.stringify(outside)});console.log("ok")` })).cause);
     }, 120_000);
   }
+  // 446-R2-1: pnpm's first-run install runs the project's own `prepare`, so a check that reads what `prepare` writes passes on
+  // the baseline as it does on the fixed worktree. A no-op control shell for the install made `prepare` do nothing, and the
+  // check read as the client's own failure, skipped on the fix.
+  it.runIf(clientSandbox().kind === "seatbelt" && available("pnpm"))("a pnpm check that reads what the project's prepare writes passes on the baseline, no dependencies installed", async () => {
+    const result = await verdict("pnpm run test", "package.json (root)", {
+      "gen.js": 'require("fs").writeFileSync("gen.txt","ok")',
+      "t.js": 'require("fs").readFileSync("gen.txt");console.log("pass")',
+      "package.json": JSON.stringify({ name: "p", scripts: { prepare: "node gen.js", test: "node t.js" } }),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.cause).toBeUndefined();
+  }, 120_000);
+
+  // 446-R2-1: with no sandbox the script shell is dropped, so a warm-up would run the client's own check once more and the
+  // baseline would judge its second run. A test that fails when it has run before must pass here.
+  it.runIf(available("pnpm"))("with no sandbox the check runs once on the baseline and passes", async () => {
+    const before = process.env.HARVEY_CLIENT_SANDBOX;
+    process.env.HARVEY_CLIENT_SANDBOX = "unavailable";
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await verdict("pnpm run test", "package.json (root)", { "t.js": 'require("fs").mkdirSync("out");console.log("pass")' });
+      expect(result.exitCode).toBe(0);
+    } finally {
+      logged.mockRestore();
+      if (before === undefined) delete process.env.HARVEY_CLIENT_SANDBOX;
+      else process.env.HARVEY_CLIENT_SANDBOX = before;
+    }
+  }, 120_000);
+
   // 446-R1-1: the check fills a cache in the checkout from a file outside it, so only its first run is denied. Its verdict
   // is the first run's, for pnpm (which installs before the check) and npm alike.
   for (const [command, source] of [["pnpm run test", "package.json (root)"], ["pnpm test", "ci-workflow (ci.yml)"], ["npm run test", "package.json (root)"]] as const) {
