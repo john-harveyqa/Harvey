@@ -2968,5 +2968,21 @@
     "approvedAt": "2026-12-04",
     "appliedAt": "2026-12-04",
     "appliedHash": "881e9d5a1cc0316ad2e9de629c35f056aba0d8dd1c5f86365d7c387e8ff8df85"
+  },
+  {
+    "id": "DD-0189",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "of the folders above the checkout below the home folder,",
+    "recommended": "of the folders above the checkout and, for Stryker, above Harvey's copy of it (beside M8's output file when one is named, otherwise in the temporary folder), up to but not including the first folder that is the home folder or contains it,",
+    "claim": "DD-0188's M8 read limit is false: the walk also covers Harvey's copy for Stryker and, for a checkout outside the home folder, every folder above it",
+    "provenance": "MEASURED 2026-12-03 — acceptance verifier on !440 ran suiteReadAccess() (src/mutation-sandbox.ts:55); review-440/verdict-acceptance-r1.json; operator approved v3 clause verbatim",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-04",
+    "status": "applied",
+    "approvedWording": "of the folders above the checkout and, for Stryker, above Harvey's copy of it (beside M8's output file when one is named, otherwise in the temporary folder), up to but not including the first folder that is the home folder or contains it,",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-04",
+    "appliedAt": "2026-12-04",
+    "appliedHash": "4a5c02957efe420985ea2d0c6245998487d4e4168569d656434d9d6709083d13"
   }
 ]
