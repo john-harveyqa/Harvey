@@ -286,7 +286,7 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
     // GitLab #2489: pnpm's first run in a checkout without installed dependencies also runs its own install, which the
     // controls after the check would skip, so its denials would read as the check's. pnpm's install comes first (its
     // result is dropped), so the install is done before the check, and the check's own first run is judged.
-    if (c.command.startsWith("pnpm ") && PACKAGE_SCRIPT.test(c.command)) await warmUp(c, baselineRoot, run);
+    await warmUp(c, baselineRoot, run);
     const { denials, ...result } = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
     if (result.sandboxed && result.exitCode !== 0 && result.notRun === undefined) {
       const controls = denials === undefined ? undefined : await controlRuns(c, baselineRoot, run);
@@ -313,9 +313,11 @@ const PACKAGE_SCRIPT = /^(?:(?:pnpm|npm|yarn) run [\w:.-]+|(?:pnpm|npm|yarn) tes
  * pnpm's first run would make (MEASURED 2026-12-04, pnpm 11.18.0: `pnpm install`, then `pnpm run test` prints no second
  * install, and the project's `prepare` ran once), started with the client's own shell, so the client's lifecycle scripts
  * run as they do on the check's first run in the fixed worktree. The runner makes it only where the sandbox watches runs.
+ * 446-R3-1: the fixed run is preceded by it too (pnpm 10, or verifyDepsBeforeRun: false, does not install on its own first run).
  */
-async function warmUp(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<void> {
-  await run("pnpm install", join(baselineRoot, c.workspace), baselineRoot, { warmUp: true });
+async function warmUp(c: DiscoveredCommand, root: string, run: Runner): Promise<void> {
+  if (!c.command.startsWith("pnpm ") || !PACKAGE_SCRIPT.test(c.command)) return;
+  await run("pnpm install", join(root, c.workspace), root, { warmUp: true });
 }
 
 /**
@@ -459,6 +461,8 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
       } else clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
       continue;
     }
+    // 446-R3-1: the same install before the check as on the baseline, whichever pnpm decides to install on its own first run.
+    await warmUp(c, fixedRoot, run);
     const fixedRun = await run(c.command, cwd, fixedRoot);
     clientChecks.push(fixedRun.notRun !== undefined ? { ...fixedRun, skipped: "not-verified-in-sandbox" } : fixedRun);
   }

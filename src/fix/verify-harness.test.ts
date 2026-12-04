@@ -253,7 +253,8 @@ describe("buildVerificationEvidence", () => {
         return okRun(command, cwd);
       },
     );
-    expect(invoked).toEqual([{ command: "pnpm run verify", cwd: "/fixed" }]);
+    // GitLab #2489, 446-R3-1: pnpm's install first, as on the baseline.
+    expect(invoked).toEqual([{ command: "pnpm install", cwd: "/fixed" }, { command: "pnpm run verify", cwd: "/fixed" }]);
     expect(ev.green).toBe(true);
   });
 
@@ -524,6 +525,24 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
       }
     });
 
+    // 446-R3-1: the fixed run is preceded by the same install, so both sides are judged after `pnpm install`.
+    it("runs the same warm-up before the check on the fixed side, for a pnpm package script only", async () => {
+      for (const [check, warmed] of [[pnpmCheck, true], [npmCheck, false], [[{ command: "pnpm install && pnpm test", workspace: "", source: "ci-workflow (ci.yml)" }], false]] as const) {
+        const seen: { command: string; warmUp: boolean | undefined }[] = [];
+        const run = async (command: string, cwd: string, _copy: string, options?: { warmUp?: boolean }): Promise<CommandRun> => {
+          seen.push({ command, warmUp: options?.warmUp });
+          return { command, cwd, exitCode: 0, durationMs: 1, outputTail: "ok" };
+        };
+        await buildVerificationEvidence(
+          { findingId: "F", baselineCommit: "b", worktreeCommit: "w", detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: cleanDetector, commands: [...check], baseline: new Map() },
+          "/fixed",
+          run,
+        );
+        expect(seen.map((call) => call.command), check[0]!.command).toEqual(warmed ? ["pnpm install", check[0]!.command] : [check[0]!.command]);
+        if (warmed) expect(seen[0]!.warmUp).toBe(true);
+      }
+    });
+
     it("makes no warm-up for another runner or for a command that is not a package script", async () => {
       for (const command of [npmCheck[0]!, { command: "pnpm install && pnpm test", workspace: "", source: "ci-workflow (ci.yml)" }]) {
         const root = scratch({ "package.json": MANIFEST });
@@ -589,6 +608,31 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
     expect(result.exitCode).toBe(0);
     expect(result.cause).toBeUndefined();
   }, 120_000);
+
+  // 446-R3-1: pnpm 10, or `verifyDepsBeforeRun: false`, does not install on its own first run, so the check's first run on the
+  // fixed worktree saw a tree the baseline's warm-up had installed and the fixed run's did not. Both are judged after the
+  // install: the baseline and the fixed run must agree, and the project's prepare (here a non-idempotent build step that
+  // appends to a log) must have run exactly once before the check on each side, never twice and never not at all.
+  for (const setting of ["pnpm's default", "verifyDepsBeforeRun: false"]) {
+    it.runIf(clientSandbox().kind === "seatbelt" && available("pnpm"))(`a pnpm check judged on the baseline and on the fix reads what prepare wrote, once (${setting})`, async () => {
+      const files = (): Record<string, string> => ({
+        "gen.js": 'const fs=require("fs");fs.appendFileSync("runs.log","x");fs.writeFileSync("gen.txt","ok")',
+        "t.js": 'const fs=require("fs");fs.readFileSync("gen.txt");if(fs.readFileSync("runs.log","utf8")!=="x")throw new Error("prepare ran "+fs.readFileSync("runs.log","utf8").length+" times");console.log("pass")',
+        "package.json": JSON.stringify({ name: "p", scripts: { prepare: "node gen.js", test: "node t.js" } }),
+        ...(setting === "pnpm's default" ? {} : { "pnpm-workspace.yaml": "verifyDepsBeforeRun: false\n" }),
+      });
+      const check: DiscoveredCommand = { command: "pnpm run test", workspace: "", source: "package.json (root)" };
+      const baselineRoot = realpathSync(scratch(files()));
+      const fixedRoot = realpathSync(scratch(files()));
+      const baseline = await runBaseline([check], baselineRoot);
+      const fixed = await buildVerificationEvidence(
+        { findingId: "F", baselineCommit: "b", worktreeCommit: "w", detectorBefore: { detectorId: "d", fired: true, output: "" }, detectorAfter: cleanDetector, commands: [check], baseline: new Map() },
+        fixedRoot,
+      );
+      expect(baseline.get(cmdKey(check))!.exitCode, baseline.get(cmdKey(check))!.outputTail).toBe(0);
+      expect(fixed.clientChecks[0]!.exitCode, fixed.clientChecks[0]!.outputTail).toBe(0);
+    }, 180_000);
+  }
 
   // 446-R2-1: with no sandbox the script shell is dropped, so a warm-up would run the client's own check once more and the
   // baseline would judge its second run. A test that fails when it has run before must pass here.
