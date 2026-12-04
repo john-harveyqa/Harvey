@@ -21,6 +21,11 @@ vi.mock("../credential-name.js", async (importOriginal) => {
       if (path.includes("listing-throws")) throw new RangeError("the name rule threw (GitLab #2469 test)");
       return real.credentialPathName(path, meter);
     },
+    // GitLab #2488: the listing asks this rule, which reads credentialPathName inside its own module.
+    credentialFileName: (path: string): boolean => {
+      if (path.includes("listing-throws")) throw new RangeError("the name rule threw (GitLab #2469 test)");
+      return real.credentialFileName(path);
+    },
   };
 });
 // GitLab #2469: realpath throws for a path holding this word, as it does when a listed file goes away before it is resolved.

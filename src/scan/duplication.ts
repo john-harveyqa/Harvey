@@ -13,7 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken } from "../clone-evidence.js";
-import { credentialPathName } from "../credential-name.js";
+import { credentialFileName } from "../credential-name.js";
 import { boundedGlobFileSystem, readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { type IgnoredCredentialFiles, JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
@@ -326,7 +326,7 @@ function credentialFileListing(scanDir: string, configDir: string, honoured: Rec
     [`./${pattern}`],
     { ignore: ignoreSpellings(scanDir, configDir, ignore), onlyFiles: true, dot: true, absolute: false, cwd: scanDir, ...glob },
   );
-  return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialPathName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "")).sort();
+  return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialFileName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "")).sort();
 }
 
 /** The ignore entries of jscpd's configuration file as its finder hands them to fast-glob (resolveIgnorePattern, then the finder's spellings). */
