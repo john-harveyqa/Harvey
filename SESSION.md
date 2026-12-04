@@ -1,6 +1,25 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-04 14:00 CST (20:00Z): the issue sweep is PAUSED at the operator's request ("lets wrap up this session") with one merge request open; this is a session pause, NOT the sweep's wrap-up, and this block supersedes every sweep status line below
+
+The session ran from 2026-12-04 05:21Z ("resume") through the night and the morning. The working ledger `issue-sweep-ledger.json` stays in the primary checkout (`phase: paused`, `no_new_batches: true`); every operator ruling is in its `operator_rulings_20261204`, word for word. The next session resumes the same sweep: re-entrancy rule 2, do not re-triage. "resume" lifts the hold.
+
+- **Counts, MEASURED from GitLab at 20:00Z (window from 05:21Z):**
+  - 6 merge requests merged: !438, !441, !442, !443, !445, !446.
+  - 9 issues closed: GitLab #2449, #2526 (split onto #2533), #2534, #2535, #2487, #2489, #2491, #2492, #2519.
+  - 14 issues filed: GitLab #2533 to #2546.
+- **Escapes, MEASURED** (`escape-rate.ts --since 2026-12-04T05:21:00Z`, log `~/.cache/claude-raw-logs/Harvey/2026-12-04-wrapup-escape-rate.log`): `main` red 0.0 h over 90 push pipelines, 6 merges, 11 bug issues, 1 traced to a merged change (GitLab #2540 from !424, should-have-caught none). Earlier in the session 18 untraced bug issues got trace lines and the 11 owed review-replay cases merged in !443.
+- **Operator rulings on 2026-12-04:** "you can make any necessary changes to ci and 438 can do extra rounds if you think they'll be benficial" (read it as covering every MR at the round limit, not only !438; see the memory note); !438 redaction-guard sign-off; one extra narrow round each for !446 and !444; #2534 option 1; #2493 limit accepted; #2510 stop leftover sandboxed processes; #2507 withhold the quote; #2486 deny at the source.
+- **Open: !444 (GitLab #2516, #2509, #2493, #2488, M4 clone-preview credential leaks).** Round-4 defect and security reviews are clean at `8208184ed` (verdicts under `~/.cache/claude-raw-logs/Harvey/2026-12-01-sweep-verdicts/review-444/`). The acceptance verifier was running when this was written. Next: read its verdict, rebase onto main, play `ci:ready`, run `review-scope.ts gate --closes 2516,2509,2493,2488` with defect-r4, security-r4 and the acceptance verdict, merge, and close the four issues with per-criterion notes. Follow-ups #2544, #2545, #2546 are filed.
+- **macOS sandbox job:** the operator ran `fix-macos-runner-path.sh` (service PATH now names Node's real folder, for GitLab #2527). Re-run pipeline 3155284612 was running when this was written. If it passes with only the four report-reading tests skipped for the account reason, close GitLab #2456 and #2527 with the run as evidence.
+- **Lessons recorded in memory:** an operator's extra-rounds approval covers every MR at the round limit with a narrow fix; reviewer agents hang on an `rm` whose target is a shell variable (filed as GitLab #2541 for the reviewer profiles).
+
+**Queue for the next session, in order:** standup-sandbox-2450 (unblocked by !438), journey-prisma-2497 (GitLab #2497, #2508, #2523), m8-stryker-2520, redaction-audit-context-2494, then the rest of `triage_20261204.batches` in the ledger. The weekly usage window reset at 16:00 CST on 2026-12-04; re-arm the session-limit timer from `~/.cache/claude-rate-limits.json`.
+
+**Owed:** proposed runbook wording collected this sweep (the installs sentence for `docs/runbooks/full-engagement-run.md` from the !438 executor reports, the admin-account sentence for GitLab #2533, README step 2d) needs a fact-check, then the operator's verbatim approval, in one docs MR from current main.
+
+
 ## 2026-12-03 23:10 CST (05:10Z on 2026-12-04): the issue sweep resumed on 2026-12-02 is PAUSED at the operator's request ("Let's wrap up this session") with two merge requests open; this is a session pause, NOT the sweep's wrap-up, and this block supersedes every sweep status line below
 
 The ledger stays (`issue-sweep-ledger.json`, 40 batches plus `extra_batches_20261203`, `docs_mr_440` and `macos_runner_2456`). The next session RESUMES from it. No agent is running. `main` is at `c85b39bef` and its push pipeline 3151451559 passed.
