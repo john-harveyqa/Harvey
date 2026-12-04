@@ -20,9 +20,14 @@ describe("advisory waivers (GitLab #2485)", () => {
   it("waives every retired free-report curated advisory with the free-tier kind, so osv-staleness keeps its SEMVER check", () => {
     expect(RETIRED_FREE_REPORT_CURATED.length).toBeGreaterThan(0);
     expect(misclassified(ADVISORY_WAIVERS)).toEqual([]);
+  });
+
+  it("promises each retired free-report advisory once", () => {
     for (const { pkg, advisory } of RETIRED_FREE_REPORT_CURATED) {
-      expect(FREE_TIER_PROMISES.some((promise) => promise.pkg === pkg && promise.advisory === advisory), `${pkg} ${advisory}`).toBe(true);
+      expect(FREE_TIER_PROMISES.filter((promise) => promise.pkg === pkg && promise.advisory === advisory), `${pkg} ${advisory}`).toHaveLength(1);
     }
+    const keys = FREE_TIER_PROMISES.map((promise) => key(promise.pkg, promise.advisory));
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it("goes red when such an advisory is waived with the plain kind, or left without a waiver, in either order", () => {

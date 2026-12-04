@@ -673,7 +673,7 @@ describe("every spawn of a scanner that starts git is reviewed and isolated (Git
 // arrays themselves, and asks the refusal itself (not a second list) whether it skips that value.
 // Bound, stated so it is explicit: an argv assembled outside an array literal, and a value-taking option that is the
 // array's last pair with a non-literal value, are not seen; a flag followed by an expression that is neither
-// `--config`'s path nor the array's last element is reported, because it cannot be told from a value.
+// `--config`'s path nor the array's last element is reported, because it looks the same as a value.
 const FLAG = /^-(?:-[A-Za-z][A-Za-z0-9-]*|[A-Za-z])$/;
 const ARGV_MARKERS = new Set(["--config", "--json", "--x-parmap", "--metrics=off"]);
 const PATH_OPTIONS = new Set(["--config"]);

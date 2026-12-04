@@ -60,7 +60,7 @@ export interface AdvisoryWaiver {
 const OSV_DELIVERED = "OSV carries this advisory for this package with SEMVER ranges, so the live OSV pass delivers it on every target (osv-scanner for lockfiles, the declared-range query for lockfile-less manifests), at high tier where the version is lockfile-resolved or exactly pinned and review tier for a declared range. Nothing about it is missing or wrong in OSV, so no curated entry is kept.";
 
 // GitLab #2485: the date a waiver was recorded is an argument of the helper that builds it, never a literal inside it, so a
-// waiver added later cannot inherit an earlier batch's date. Each batch below binds the date it was recorded on once.
+// waiver added later never inherits an earlier batch's date. Each batch below binds the date it was recorded on once.
 const waiveOn = (recorded: string) => (pkg: string, advisory: string, summary: string): AdvisoryWaiver => ({ advisory, pkg, kind: "osv-delivered", summary, reason: OSV_DELIVERED, recorded });
 const waive = waiveOn("2026-10-22");
 
@@ -90,7 +90,7 @@ const wsIngested = ingestedBy("ws", "2026-12-02", "#2462");
  * GitLab #2485: curated entries that were retired because OSV now carries the advisory, and that reached the free report
  * while they were curated. Each must be waived with the free-tier kind, so osv-staleness keeps checking that OSV still
  * states it in plain SEMVER ranges at high severity; a plain `osv-delivered` waiver would let it move to review tier
- * without failing anything. Add the entry here when a curated one is retired this way (osv-waivers.test.ts holds the rule).
+ * without failing anything. Add the entry here when a curated one is retired this way (advisory-waivers.test.ts holds the rule).
  */
 export const RETIRED_FREE_REPORT_CURATED: readonly { pkg: string; advisory: string; retired: string }[] = [
   { pkg: "ws", advisory: "GHSA-37g9-w4hg-h9qr", retired: "GHSA-37g9-w4hg-h9qr" },
@@ -230,4 +230,6 @@ export interface FreeTierPromise {
 export const FREE_TIER_PROMISES: readonly FreeTierPromise[] = [
   ...ADVISORY_WAIVERS.filter((waiver) => waiver.kind === "osv-delivered-free-tier").map((waiver) => ({ pkg: waiver.pkg, advisory: waiver.advisory, madeBy: "its free-tier waiver" })),
   ...RETIRED_BELOW_HIGH.map(({ pkg, advisory, retired }) => ({ pkg, advisory, madeBy: `retired curated entry ${retired}` })),
-];
+  // GitLab #2485: the ledger holds the promise even if a waiver is later written with the plain kind.
+  ...RETIRED_FREE_REPORT_CURATED.map(({ pkg, advisory, retired }) => ({ pkg, advisory, madeBy: `retired curated entry ${retired}` })),
+].filter((promise, index, all) => all.findIndex((other) => other.pkg === promise.pkg && other.advisory === promise.advisory) === index);
