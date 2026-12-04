@@ -336,8 +336,8 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
       // which runs the client's script instead of the control shell unless Harvey turns it off for the controls. Then
       // the controls ran Harvey's shell (its proof arrived), so the cause is a comparison, not "no control". This fixture
       // has no installed dependencies, so pnpm's first run (the check) also runs its own install, which the controls
-      // after it skip; runBaseline runs a held pnpm check once more for that (GitLab #2489, its verdict is asserted in
-      // verify-harness.test.ts), so the verdict itself is not asserted here.
+      // after it skip; runBaseline runs a pnpm check once with the control shell first for that (GitLab #2489, its verdict is
+      // asserted in verify-harness.test.ts), so the verdict itself is not asserted here.
       const p = corpus({ ...clientRepo(src, "red"), "pnpm-workspace.yaml": "shellEmulator: true\n" });
       const viaPnpm = await ingestFixDiff({ finding, diff: capturePatch(p, M5_FILE, dropParam(src)), targetDir: p.dir, baselineCommit: p.commit, allowlist: ["app/**"], runner: "pnpm" });
       const pnpmCheck = viaPnpm.evidence.clientChecks[0]!;

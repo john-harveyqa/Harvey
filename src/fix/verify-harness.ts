@@ -279,24 +279,16 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
   const m = new Map<string, CommandRun>();
   for (const c of commands) {
     if (c.discoveryFailure) continue;
+    // GitLab #2489: pnpm's first run in a checkout without installed dependencies also runs its own install, which the
+    // controls after the check would skip, so its denials would read as the check's. A run with the control shell comes
+    // first (its result is dropped), so the install is done before the check, and the check's own first run is judged.
+    if (c.command.startsWith("pnpm ") && PACKAGE_SCRIPT.test(c.command)) await warmUp(c, baselineRoot, run);
     const { denials, ...result } = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
     if (result.sandboxed && result.exitCode !== 0 && result.notRun === undefined) {
       const controls = denials === undefined ? undefined : await controlRuns(c, baselineRoot, run);
       result.sandboxCause = denials === undefined
         ? { cause: "unknown", reason: "the run was not watched for what the sandbox denied it" }
         : typeof controls === "string" ? { cause: "unknown", reason: controls } : classifySandboxedFailure(denials, controls ?? [], realOrSelf(baselineRoot));
-      const cause = result.sandboxCause;
-      // GitLab #2489: pnpm's first run in a checkout without installed dependencies also runs its own install, which the
-      // controls after it skip, so that install's denials read as the check's. A check held on denials is run once more,
-      // the install done, and judged on that run, which the controls match; a rerun that passes or is not watched
-      // changes nothing.
-      if (cause.cause === "sandbox-denial" && cause.runnerFailed !== true && typeof controls !== "string" && controls !== undefined && c.command.startsWith("pnpm ")) {
-        const again = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
-        if (again.sandboxed && again.exitCode !== 0 && again.notRun === undefined && again.denials !== undefined) {
-          const second = classifySandboxedFailure(again.denials, controls, realOrSelf(baselineRoot));
-          if (second.cause !== "unknown") result.sandboxCause = second;
-        }
-      }
     }
     m.set(cmdKey(c), result);
   }
@@ -311,6 +303,21 @@ const controlShell = (proof: string): string => `#!/bin/sh\necho ${proof}\nexec 
 const CONTROL_RUNS = 2;
 // GitLab #2487: a package script a workflow step runs is the same script in the same checkout, so it has a control too.
 const PACKAGE_SCRIPT = /^(?:(?:pnpm|npm|yarn) run [\w:.-]+|(?:pnpm|npm|yarn) test)$/;
+
+/** One run of `c` with the control shell, for what it leaves behind (pnpm's install); its outcome is not read. */
+async function warmUp(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<void> {
+  const shell = join(baselineRoot, `.harvey-control-shell-${randomUUID()}`);
+  try {
+    writeFileSync(shell, controlShell(`harvey-control-${randomUUID()}`), { mode: 0o755, flag: "wx" });
+  } catch {
+    return;
+  }
+  try {
+    await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { scriptShell: shell });
+  } finally {
+    rmSync(shell, { force: true });
+  }
+}
 
 /**
  * Control runs for a check that failed inside the sandbox: the same command in the same checkout and folder, with the
