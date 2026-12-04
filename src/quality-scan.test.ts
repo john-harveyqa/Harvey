@@ -2176,11 +2176,54 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(chained).toBe(1);
         for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
       });
-      it("prints a value jscpd left out past the parting point when no copy names a credential (the control)", () => {
+      // With no name in any copy the value is hidden all the same (444-S2-1): r.ts's own clone of z.ts ends one token past the
+      // shared code, so its region is left out there, and a.ts's region is joined to it. The control that prints, a walked rest
+      // with one compared statement first, is below.
+      it("hides a value jscpd left out past the parting point when no copy names a credential, as r.ts's own clone leaves it out", () => {
         const { chained, whole, documents } = regionRead(restRegion(`h("${VALUE}");`, "label"));
         expect(chained).toBe(1);
+        for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
+        expect(whole.some((text) => text.includes("between the last code the two copies share and the copy's last token"))).toBe(true);
+      });
+
+      // 444-S2-1: a jscpd:ignore region right after the code a.ts shares with z.ts. jscpd carries a.ts on through a copy of that
+      // code and region in a Markdown, Vue or Svelte file, whose region holds the value under `signingKey`; that file gives no
+      // tokens to search. On head fe96efc34 a.ts's h("<value>") printed in each: for Vue and Svelte the hidden part began at
+      // the first token not covered, after the region; for Markdown jscpd ended the clone one token past the shared code, so
+      // nothing was parted and the region lay before the copy's last token. `lead` puts one compared statement before it.
+      const leftOutTail = (region: string, lead: string[]): string[] => [...lead, "l0=k(1); // jscpd:ignore-start", region, "l1=k(2); // jscpd:ignore-end", ...Array.from({ length: 9 }, (_, i) => `l${i + 2}=m(${i});`)];
+      const leftOutLayout = (kind: "md" | "vue" | "svelte" | "ts", region: string, lead: string[] = []): Array<[string, string]> => {
+        const body = fn("label", ["p=0;", ...dense.slice(6), ...leftOutTail(region, lead)]);
+        const held: [string, string] = kind === "md" ? ["m.md", fenced(body)]
+          : kind === "vue" ? ["p.vue", `<template><div/></template>\n<script lang="ts">\n${body}\n</script>\n`]
+          : kind === "svelte" ? ["p.svelte", `<script lang="ts">\n${body}\n</script>\n<div>hi</div>\n`]
+          : ["r.ts", body];
+        return [["z.ts", [...dense, "q=1;", "r=2;", "s=3;", "u=t+q+r+s;", "v=u*u;", "w=v-u;", "z=w/2;"].join("\n")], held, ["a.ts", [...dense, ...leftOutTail(`h("${VALUE}");`, lead)].join("\n")]];
+      };
+      const SIGNING = `const signingKey = "${VALUE}";`;
+      it.each<[string, Array<[string, string]>]>([
+        ["a Markdown block, the region right after the shared code", leftOutLayout("md", SIGNING)],
+        ["a Vue script block, the region right after the shared code", leftOutLayout("vue", SIGNING)],
+        ["a Svelte script block, the region right after the shared code", leftOutLayout("svelte", SIGNING)],
+        // The controls: one compared statement before the region (hidden on fe96efc34 as well: the region lay past the parted point).
+        ["a Markdown block, one statement later", leftOutLayout("md", SIGNING, ["x0=n(7);"])],
+        ["a Vue script block, one statement later", leftOutLayout("vue", SIGNING, ["x0=n(7);"])],
+        ["a Svelte script block, one statement later", leftOutLayout("svelte", SIGNING, ["x0=n(7);"])],
+      ])("hides a value jscpd left out beside a rest in %s, which names it", (_what, files) => {
+        const { whole, documents } = regionRead(files);
+        expect(whole.length).toBeGreaterThan(0);
+        for (const text of [...whole, ...documents]) expect(text).not.toContain(VALUE);
+      });
+      it("names the reason in the quote when the region lies before the copy's last token", () => {
+        const { whole } = regionRead(leftOutLayout("md", SIGNING));
+        expect(whole.some((text) => text.includes("left out of its comparison (a jscpd:ignore region, or a comment in its weak mode) between the last code the two copies share and the copy's last token"))).toBe(true);
+      });
+      // The rest in r.ts is found and walked, so its region is joined to a.ts's: with no name in it the value prints. One compared
+      // statement comes first: with none, r.ts's own clone of z.ts ends one token past the shared code, its region is left out
+      // there, and that hide reaches a.ts's joined region too.
+      it("prints the value beside a rest in r.ts that the search walked, when no copy names it (the control)", () => {
+        const { whole } = regionRead(leftOutLayout("ts", `h("${VALUE}");`, ["x0=n(7);"]));
         expect(whole.some((text) => text.includes(`h("${VALUE}");`))).toBe(true);
-        expect(documents.some((text) => text.includes(VALUE))).toBe(true);
       });
 
       // Controls: with no credential name in any file the value prints, the rest's own copy or the plain copy being found for it.
