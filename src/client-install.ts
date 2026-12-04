@@ -6,16 +6,18 @@
 // Where the host has no sandbox, each caller installs as before, in the checkout, and says so. The corpus package
 // manager installs into a clone Harvey made already; it is sandboxed at its own spawn (src/corpus-package-manager.ts).
 //
-// 438-R1-1, 438-R2-1: the copy is of the target's install root, never above its checkout: the workspace root that governs
-// the target (its package.json `workspaces` or pnpm-workspace.yaml `packages` name the target's folder), when one lies
-// within the checkout, so a workspace member installs against its root's lockfile and sibling packages; otherwise the
-// target folder alone. The install and the target's later steps run in the matching subfolder of the copy.
+// 438-R1-1, 438-R2-1, 438-R3-1: the copy is of the target's install root, never above its checkout: the workspace root
+// that governs the target (its package.json `workspaces` or pnpm-workspace.yaml `packages` name the target's folder), when
+// one lies within the checkout, so a workspace member installs against its root's lockfile and sibling packages;
+// otherwise the target folder alone, and no install at all when a folder above it in the checkout holds a lockfile that
+// does not govern it. The install and the target's later steps run in the matching subfolder of the copy.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { type ClientSandbox, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
+import { readEntriesLstatSafe } from "./fs-walk.js";
 import { findOnPath, makeRunFolder, runFolderIntact } from "./mutation-sandbox.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "./secret-redact.js";
 import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
@@ -55,58 +57,68 @@ function workspacePatterns(dir: string): string[] {
 
 /**
  * Whether `patterns` include the folder `path` (relative, `/`-separated): `*` one name, `**` any depth, `?` one character,
- * a leading `!` excluding. A pattern in any other shape (braces, character classes) matches nothing, so the target is
- * then copied alone.
+ * `{a,b}` either alternative (not nested), a leading `!` excluding. A pattern in any other shape (a character class, a
+ * nested brace) throws InstallCopyError naming `where`: whether it includes the target is unknown, so nothing is installed
+ * rather than installing the target alone, unlocked (438-R3-1).
  */
-function workspaceIncludes(patterns: readonly string[], path: string): boolean {
+function workspaceIncludes(patterns: readonly string[], path: string, where: string): boolean {
   const matches = (pattern: string): boolean => {
     const clean = pattern.replace(/^\.\//, "").replace(/\/+$/, "");
-    if (/[{}[\]]/.test(clean)) return false;
-    const source = clean.split("/").map((part) => (part === "**" ? ".*" : part.replace(/[.+^$()|\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]"))).join("/");
+    if (/[[\]]|\{[^}]*\{/.test(clean) || (clean.match(/[{}]/g) ?? []).length % 2 !== 0) {
+      throw new InstallCopyError(`the workspace pattern "${pattern}" in ${where} is in a form Harvey does not read, so whether it includes the target is unknown and the install was not run`);
+    }
+    const part = (text: string): string => text.replace(/[.+^$()|\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\{([^}]*)\}/g, (_all, list: string) => `(?:${list.split(",").join("|")})`);
+    const source = clean.split("/").map((segment) => (segment === "**" ? ".*" : part(segment))).join("/");
     return new RegExp(`^${source.replace(/\/\.\*$/, "(/.*)?").replace(/^\.\*\//, "(.*/)?")}$`).test(path);
   };
   return patterns.some((pattern) => !pattern.startsWith("!") && matches(pattern)) && !patterns.some((pattern) => pattern.startsWith("!") && matches(pattern.slice(1)));
 }
 
 /**
- * The folder an install for `dir` copies (438-R2-1): never above `dir`'s checkout, the first folder at or above it that
- * holds `.git` (a folder or a worktree's file), nor above `auditTarget`, the folder the operator named, when that is at or
- * above `dir`; with neither, `dir` itself. Inside that bound, the nearest folder above `dir` whose workspace patterns
- * include `dir` governs it and is returned; when none does, `dir` (its real path) is, as main installed a target with no
- * workspace of its own.
+ * The folder an install for `dir` copies (438-R2-1, 438-R3-1). The walk stays inside `dir`'s checkout, the first folder at
+ * or above it that holds `.git` (a folder or a worktree's or submodule's file); with no `.git` at or above `dir`, `dir`
+ * alone. Inside the checkout, the nearest folder above `dir` whose workspace patterns include `dir` governs it and is
+ * returned. When none does, `dir` (its real path) is, unless a folder above it in the checkout holds a lockfile: npm, pnpm
+ * and Yarn would not use that lockfile for a target its workspaces do not list, so an install of the target alone would
+ * resolve versions the client never locked, and InstallCopyError says so instead.
  */
-function installRoot(dir: string, auditTarget?: string): string {
+function installRoot(dir: string): string {
   const start = realOrSelf(dir);
   const home = realOrSelf(homedir());
-  const target = auditTarget === undefined ? undefined : realOrSelf(auditTarget);
-  const operatorBound = target !== undefined && (target === start || start.startsWith(`${target}${sep}`)) ? target : undefined;
-  let bound = start;
-  for (let at = start; ; at = dirname(at)) {
+  let checkout: string | undefined;
+  for (let at = start; !(at === home || home.startsWith(`${at}${sep}`)); at = dirname(at)) {
     if (existsSync(join(at, ".git"))) {
-      bound = at;
+      checkout = at;
       break;
     }
-    if (at === operatorBound || at === home || home.startsWith(`${at}${sep}`) || dirname(at) === at) {
-      bound = operatorBound ?? start;
-      break;
-    }
+    if (dirname(at) === at) break;
   }
-  for (let at = dirname(start); at.length >= bound.length && (at === bound || at.startsWith(`${bound}${sep}`)); at = dirname(at)) {
-    if (workspaceIncludes(workspacePatterns(at), relative(at, start).split(sep).join("/"))) return at;
-    if (at === bound) break;
+  if (checkout === undefined || checkout === start) return start;
+  const where = (at: string): string => (at === checkout ? "the top folder of the checkout" : `the checkout's folder ${relative(checkout!, at).split(sep).join("/")}`);
+  const above: string[] = [];
+  for (let at = dirname(start); at === checkout || at.startsWith(`${checkout}${sep}`); at = dirname(at)) {
+    above.push(at);
+    if (workspaceIncludes(workspacePatterns(at), relative(at, start).split(sep).join("/"), where(at))) return at;
+    if (at === checkout) break;
+  }
+  for (const at of above) {
+    const lockfile = LOCKFILES.find((name) => existsSync(join(at, name)));
+    if (lockfile !== undefined) {
+      throw new InstallCopyError(`${where(at)} holds ${lockfile}, but its workspaces do not list the target (${relative(checkout, start).split(sep).join("/")}), so an install in the target alone would not use the client's locked versions and was not run; if the target was unpacked inside another repository, move it out of that repository and run again`);
+    }
   }
   return start;
 }
 
 /**
- * Copies the install root of `dir` (installRoot, bounded by `auditTarget`) into `destination`, an empty folder Harvey made: every file but
+ * Copies the install root of `dir` (installRoot) into `destination`, an empty folder Harvey made: every file but
  * node_modules folders and .git, and inside `dir` only what `appInclude` keeps (given a path relative to `dir`). Returns
  * the root and the copy's folder for `dir`. Throws InstallCopyError naming the cause when the root holds a link that leads
  * out of it, a file Harvey may not read, or a lockfile the copy did not get (an install there would resolve an unlocked
  * tree).
  */
-export function copyInstallRoot(dir: string, destination: string, appInclude: (relativePath: string) => boolean = () => true, auditTarget?: string): { root: string; appDir: string } {
-  const root = installRoot(dir, auditTarget);
+export function copyInstallRoot(dir: string, destination: string, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string } {
+  const root = installRoot(dir);
   const app = relative(root, realOrSelf(dir)).split(sep).join("/");
   const unreadable: string[] = [];
   const include = (path: string): boolean => {
@@ -137,48 +149,47 @@ export function copyInstallRoot(dir: string, destination: string, appInclude: (r
  * A throwaway copy of the install root of `dir` (copyInstallRoot) in a folder Harvey records when it makes it
  * (makeRunFolder, the folder-identity check of GitLab #2448), so the install and the steps that need its packages run there
  * and the checkout is never written. On any failure the folder, which holds the client's files, is removed before the
- * error is thrown. GitLab #2450 (the stand-ups' build and start under the sandbox) runs in this copy.
+ * error is thrown. GitLab #2450 (the stand-ups' build and start under the sandbox) runs in this copy. The folder's name
+ * carries this process's id (its owner record), and copies an earlier run left are swept first (sweepDeadOwnerCopies).
  */
-export function stageInstallCopy(dir: string, prefix: string, auditTarget?: string): { copy: string; appDir: string } {
-  const copy = registerCopy(makeRunFolder(join(tmpdir(), prefix)));
+export function stageInstallCopy(dir: string, prefix: string): { copy: string; appDir: string } {
+  sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
+  const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {
-    return { copy, ...copyInstallRoot(dir, copy, () => true, auditTarget) };
+    return { copy, ...copyInstallRoot(dir, copy) };
   } catch (error) {
     releaseCopy(copy);
     throw error;
   }
 }
 
-// 438-R2-2: a copy holds the client's files (its .env among them) and, after an install, its whole dependency tree. A
-// process that ends on a signal runs neither `finally` blocks nor its `exit` listeners' callers' cleanup (stop()), so
-// every copy is registered here when it is made and removed on `exit`, SIGINT, SIGTERM and SIGHUP. On a signal, once the
-// copies are gone the signal is raised again, so the process ends as it would have; when another listener for that
-// signal is installed, that listener owns how the process ends and the signal is not raised again. SIGKILL runs nothing.
+// 438-R2-2, 438-R3-2: a copy holds the client's files (its .env among them) and, after an install, its whole dependency
+// tree. It is removed when the process exits normally (an `exit` listener; every copy is tried, a failure is one line on
+// stderr and changes no exit status). No signal listener is installed: Node runs one only when the event loop is free,
+// and these processes block in synchronous children, so a listener held a SIGTERM until the child ended (MEASURED by the
+// defect review of !438: a kill at 1 s acted on at 6 s). A run ended by a signal leaves its copies; each copy's folder
+// name carries its owner's process id, and the next run's sweep removes the copies whose owner is gone.
 // 431-S2-1 holds here too: a copy is removed only while the run folder Harvey recorded for it (the copy itself, or M8's
 // work folder that holds its source copy) is still that folder, so nothing is deleted through a folder a child replaced.
 const liveCopies = new Map<string, string>();
-const COPY_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-let copyHandlers = false;
+let exitListener = false;
 function removeLiveCopies(): void {
-  for (const [path, guard] of liveCopies) if (runFolderIntact(guard)) rmSync(path, { recursive: true, force: true });
+  for (const [path, guard] of liveCopies) {
+    try {
+      if (runFolderIntact(guard)) rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      console.error(`⚠ a copy of the client's files was not removed (${(error as NodeJS.ErrnoException).code ?? "error"}): ${path}`);
+    }
+  }
   liveCopies.clear();
 }
 
-/**
- * Registers `path`, a copy Harvey just made inside `guard` (a recorded run folder: the copy itself by default), for
- * removal when the process exits or is ended by a signal.
- */
+/** Registers `path`, a copy Harvey just made inside `guard` (a recorded run folder: the copy itself by default), for removal at exit. */
 export function registerCopy(path: string, guard: string = path): string {
   liveCopies.set(path, guard);
-  if (!copyHandlers) {
-    copyHandlers = true;
+  if (!exitListener) {
+    exitListener = true;
     process.once("exit", removeLiveCopies);
-    for (const signal of COPY_SIGNALS) {
-      process.once(signal, () => {
-        removeLiveCopies();
-        if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
-      });
-    }
   }
   return path;
 }
@@ -187,6 +198,67 @@ export function registerCopy(path: string, guard: string = path): string {
 export function releaseCopy(path: string): void {
   if (runFolderIntact(liveCopies.get(path) ?? path)) rmSync(path, { recursive: true, force: true });
   liveCopies.delete(path);
+}
+
+/** `prefix` with this process's id, the owner record a later run's sweep reads: `<prefix><pid>-`. */
+export function ownedPrefix(prefix: string): string {
+  return `${prefix}${process.pid}-`;
+}
+
+/** Whether the process `pid` exists. One that exists but is not Harvey (a reused id) counts as alive: its copy is left. */
+function ownerAlive(pid: number): boolean {
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** A real folder at `path`: not a link, owned by this user, at its own real path. */
+function ownFolder(path: string): boolean {
+  try {
+    const entry = lstatSync(path);
+    return entry.isDirectory() && !entry.isSymbolicLink() && entry.uid === process.getuid?.() && realpathSync(path) === path;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 438-R3-2: removes the copies runs ended by a signal left in `parent`: a folder named `<prefix><pid>-<6 characters>`
+ * (ownedPrefix and mkdtemp) whose owner process no longer exists, and inside it each of `inside` (relative; "" is the folder
+ * itself). Only real folders this user owns, at their own real paths, are entered or removed, never a link, so nothing is
+ * deleted through a path a client's code could have replaced; anything else is left. A removal that fails is one line on
+ * stderr.
+ */
+export function sweepDeadOwnerCopies(parent: string, prefix: string, inside: readonly string[]): void {
+  const named = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)-[A-Za-z0-9]{6}$`);
+  let entries: ReturnType<typeof readEntriesLstatSafe> = [];
+  try {
+    entries = readEntriesLstatSafe(realOrSelf(parent));
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const owner = named.exec(entry.name)?.[1];
+    if (owner === undefined || entry.isSymbolicLink || !entry.isDirectory || ownerAlive(Number(owner))) continue;
+    for (const relativePath of inside) {
+      let path = entry.path;
+      let safe = ownFolder(path);
+      for (const part of relativePath.split("/").filter(Boolean)) {
+        path = join(path, part);
+        safe = safe && ownFolder(path);
+      }
+      if (!safe) continue;
+      try {
+        rmSync(path, { recursive: true, force: true });
+      } catch (error) {
+        console.error(`⚠ a copy an earlier run left was not removed (${(error as NodeJS.ErrnoException).code ?? "error"}): ${path}`);
+      }
+    }
+  }
 }
 
 /**

@@ -115,7 +115,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
-import { copyInstallRoot, INSTALL_SANDBOX_NOTE, InstallCopyError, installInRunCopy, registerCopy } from "../client-install.js";
+import { copyInstallRoot, INSTALL_SANDBOX_NOTE, InstallCopyError, installInRunCopy, ownedPrefix, registerCopy, sweepDeadOwnerCopies } from "../client-install.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
 import { checkRunFolder, childFileRefusal, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
@@ -525,15 +525,18 @@ const mirrorSourceDependencies = (root: string, destination: string) => {
 function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | undefined): string {
   const copy = join(workFolder, "source");
   mkdirSync(copy);
-  // 438-R2-2: removed with every other copy if the run is ended by a signal (src/client-install.ts registerCopy).
-  registerCopy(copy, workFolder);
   const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readFileSync(cfgPath, "utf8")) : undefined;
   if (copyInstall) {
     // GitLab #2449 (438-R1-1): the copy the Stryker packages are installed into is of the install's project root (the
     // workspace root and its lockfile, sibling packages), with `dir`'s own files filtered as Stryker reads them; Stryker
     // runs in `dir`'s folder inside it. A tsconfig chain that leaves `dir` resolves inside the copied root, so it is not
     // rewritten to the checkout's paths, which the sandboxed run does not read. Its inputs are still protected.
-    const staged = copyInstallRoot(dir, copy, strykerProjectInclude(dir, config), targetDir);
+    // 438-R2-2, 438-R3-2: a copy holding a full install is removed at exit (src/client-install.ts registerCopy), and
+    // those runs ended by a signal left beside this one are swept first: their capture folders' names carry their owner's
+    // process id, and only their disposable parts go, as this process's own exit handler removes them.
+    sweepDeadOwnerCopies(dirname(dirname(workFolder)), CAPTURE_PREFIX, ["target/source", "target/stryker-tmp", "root-scoped/source", "root-scoped/stryker-tmp"]);
+    registerCopy(copy, workFolder);
+    const staged = copyInstallRoot(dir, copy, strykerProjectInclude(dir, config));
     tsconfigChainRewrites(dir);
     copyInstall.copy = copy;
     return staged.appDir;
@@ -672,6 +675,7 @@ const loadSourceFiles = (root: string): SourceInput[] => walkRelPaths(root).filt
 // Retained captures belong beside the engagement output when it is outside the client
 // checkout. Without --out, retain a named temporary capture and print its location.
 let strykerScratchRoot: string | undefined;
+const CAPTURE_PREFIX = "harvey-stryker-capture-";
 function scratchRoot(): string {
   if (!strykerScratchRoot) {
     const storage = receiptArtifactBesideOutput("stryker");
@@ -679,7 +683,8 @@ function scratchRoot(): string {
       assertOwnedAllocationDestination(storage, "capture storage");
       mkdirSync(storage, { recursive: true });
     }
-    const prefix = storage ? join(storage, "harvey-stryker-capture-") : temporaryPrefix("harvey-stryker-capture-");
+    // 438-R3-2: the name carries this process's id, the owner record sweepDeadOwnerCopies reads.
+    const prefix = storage ? join(storage, ownedPrefix(CAPTURE_PREFIX)) : temporaryPrefix(ownedPrefix(CAPTURE_PREFIX));
     const root = realpathSync(mkdtempSync(prefix));
     strykerScratchRoot = root;
     process.on("exit", () => {
