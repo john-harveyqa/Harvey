@@ -564,7 +564,7 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
     copyInstall.copy = copy;
     if (staged.reach.aboveTarget !== undefined) copyInstall.aboveTarget = staged.reach.aboveTarget;
     installCopyNote = checkoutRootCopyNote(staged.reach);
-    if (installCopyNote) console.error(`#2449: ${installCopyNote}`);
+    if (installCopyNote) console.error(`GitLab #2449: ${installCopyNote}`);
     return staged.appDir;
   }
   copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config));
@@ -587,7 +587,7 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
 function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[]; copy?: string }, of: string): string | undefined {
   checkRunFolder(workFolder);
   const command = `${request.bin} ${request.args.join(" ")}`;
-  console.error(`#2449: installing ${request.packages.join(" + ")} into the copy of the ${of} Harvey made for Stryker, inside the client-code sandbox (${command})...`);
+  console.error(`GitLab #2449: installing ${request.packages.join(" + ")} into the copy of the ${of} Harvey made for Stryker, inside the client-code sandbox (${command})...`);
   try {
     const result = installInRunCopy(clientSandbox(), request.copy ?? appCopy, appCopy, request.bin, request.args);
     if (result.ok) return undefined;
@@ -929,7 +929,7 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
   if (missingPkgs.length && clientSandbox().kind !== "none") {
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     copyInstall = { bin, args, packages: missingPkgs };
-    console.error(`#2449: ${missingPkgs.join(" + ")} will be installed into the copy of the workspace root Harvey stages for Stryker, inside the client-code sandbox (${bin} ${args.join(" ")}); ${rootSuite.root} itself is not written`);
+    console.error(`GitLab #2449: ${missingPkgs.join(" + ")} will be installed into the copy of the workspace root Harvey stages for Stryker, inside the client-code sandbox (${bin} ${args.join(" ")}); ${rootSuite.root} itself is not written`);
   } else if (missingPkgs.length) {
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     console.error(`#655/#1284: installing ${missingPkgs.join(" + ")} into the workspace root ${rootSuite.root} (${bin} ${args.join(" ")})...`);
@@ -2019,7 +2019,7 @@ if (!reportPath && !effectiveConfigPath) {
   if (missingPkgs.length && clientSandbox().kind !== "none") {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     copyInstall = { bin, args, packages: missingPkgs };
-    console.error(`#2449: ${missingPkgs.join(" + ")} will be installed into the copy of the target's install root Harvey stages for Stryker, inside the client-code sandbox (${bin} ${args.join(" ")}); the target itself is not written`);
+    console.error(`GitLab #2449: ${missingPkgs.join(" + ")} will be installed into the copy of the target's install root Harvey stages for Stryker, inside the client-code sandbox (${bin} ${args.join(" ")}); the target itself is not written`);
   } else if (missingPkgs.length) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
