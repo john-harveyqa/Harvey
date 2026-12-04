@@ -1888,6 +1888,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       // GitLab #2516: each printed on main e71c35a04 with the plain copy quoted.
       ["#2516 N3: a value inside jscpd:ignore markers, returned by getSigningKey() between the same markers in the other copy", "name", "ts", [markedOut(`h("${LATER}");`), markedOut(`export function getSigningKey() { return "${LATER}"; }`)]],
       ["#2516: weak mode, a comment that holds the value, the other copy's comment there names a signing key", "name", "ts", [aroundLeftOut(`run(); /* ${LATER} */`), aroundLeftOut(`run(); /* signing key ${LATER} */`)], WEAK],
+      // Only the gapNames hide handles this: the other copy's region names a credential but holds no literal, so the gap union
+      // (which needs the value in both copies) hides nothing, and without gapNames the plain copy's quote prints the value.
+      ["#2516: the other copy's region names a credential and holds no literal", "name", "ts", [markedOut(`h("${LATER}");`), markedOut(`useSigningKey(cfg);`)]],
       // 444-S1-2 (B): three copies of one region. jscpd reports a<->c and b<->c; with the name in a.ts (or, the files swapped, in
       // b.ts) the b<->c quote printed the value on head 14d4a790, as the gap was checked against its own clone's other copy only.
       ["444-S1-2 B: three copies of one jscpd:ignore region, the credential name in one copy, the other two plain", "name", "ts", [markedOut(`export function getSigningKey() { return "${LATER}"; }`), markedOut(`h("${LATER}");`), markedOut(`h("${LATER}");`)]],
