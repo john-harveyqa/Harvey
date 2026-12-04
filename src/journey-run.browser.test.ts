@@ -14,7 +14,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { readEntriesSafe, readNamesSafe } from "./fs-walk.js";
-import { checkoutDrift, checkoutSnapshot } from "./journey-run-checkout-test-support.js";
+import { checkoutDrift, checkoutSnapshot } from "./cli/journey-run-checkout-test-support.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { parseJourneyRunAuthorizationV1, sha256Text, validateJourneyRunArtifactV1 } from "./journey-run-schema.js";

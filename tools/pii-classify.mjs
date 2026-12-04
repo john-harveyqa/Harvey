@@ -49,7 +49,6 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
-import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, packageReadAccess, sandboxedClientRun } from "../src/client-sandbox.js";
 import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
@@ -1193,11 +1192,16 @@ function prismaProjectRoot(schemaPath) {
 // GitLab #2523: on a host with the client-code sandbox (macOS) the CLI runs under it, as the next-auth mint does: it
 // reads the project folder, the packages Prisma loads (packageReadAccess: in the project or a node_modules folder above
 // it) and the toolchain, writes only its own run folder, and has no network. A sandbox that cannot be built or did not
-// start is a failure with its reason, never a run without one.
-function prismaSchemaToSql(schemaPath) {
+// start is a failure with its reason, never a run without one. The sandbox module is loaded here, when a CLI is there to
+// run: its module setup builds caches, and the environment census holds this tool's import-time code to inert data.
+async function prismaSchemaToSql(schemaPath) {
   const projectRoot = prismaProjectRoot(schemaPath);
   const bin = join(projectRoot, "node_modules", ".bin", process.platform === "win32" ? "prisma.cmd" : "prisma");
   if (!existsSync(bin)) return { sql: null };
+  // Built once before anything starts, so a malformed HARVEY_CLIENT_ENV_PASSTHROUGH fails the step loudly rather than
+  // reading as a CLI that failed (the call below builds the same environment with the sandbox's HOME and TMPDIR).
+  clientChildEnv(process.env);
+  const { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, packageReadAccess, sandboxedClientRun } = await import("../src/client-sandbox.js");
   const sandbox = clientSandbox();
   noteUnsandboxed(sandbox, "M10's schema step (the target's Prisma CLI)");
   let run;
@@ -1207,20 +1211,12 @@ function prismaSchemaToSql(schemaPath) {
     if (error instanceof ClientSandboxRefusal) return { sql: null, failure: { how: `it was not started: ${error.message}`, stderr: "" } };
     throw error;
   }
-  // Built outside the try below, so a malformed HARVEY_CLIENT_ENV_PASSTHROUGH still fails the step loudly.
-  let env;
-  try {
-    env = clientChildEnv(process.env, run.env);
-  } catch (error) {
-    run.cleanup();
-    throw error;
-  }
   try {
     const sql = execFileSync(run.file, run.args, {
       cwd: projectRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      env,
+      env: clientChildEnv(process.env, run.env),
     });
     return sql.trim() ? { sql } : { sql: null, failure: { how: "it exited 0 but printed no SQL", stderr: "", sandboxed: run.sandboxed } };
   } catch (error) {
@@ -1240,7 +1236,7 @@ const DATA_MAP_SOURCE_PREFIX = "M10-DATAMAP-SOURCE: ";
 // else the fallback DSL parser (#758) — either way the same {table_name, column_name, data_type}
 // shape a SQL-schema target's columns already have, in the {columns, unknownType} envelope.
 async function columnsFromPrismaSchema(schemaPath) {
-  const { sql, failure } = prismaSchemaToSql(schemaPath);
+  const { sql, failure } = await prismaSchemaToSql(schemaPath);
   if (sql) return parseClassifiableColumns(sql);
   if (failure) {
     // Review 384-S2-1: terminal controls stripped, the WHOLE stderr redacted (with the operator's credential values) and

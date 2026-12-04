@@ -4,7 +4,7 @@
 // there are not what this check is about.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { readEntriesSafe } from "./fs-walk.js";
+import { readEntriesSafe } from "../fs-walk.js";
 
 export function checkoutSnapshot(root: string): Map<string, string> {
   const paths = new Map<string, string>();
