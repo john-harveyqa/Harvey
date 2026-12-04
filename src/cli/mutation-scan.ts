@@ -2008,6 +2008,10 @@ if (!reportPath && !effectiveConfigPath) {
   // GitLab #2530: a member's install that fails says which manager ran it and where that choice came from.
   const managerNote = managerRoot === realOrSelf(targetDir) ? undefined : `M8 installs a workspace member with its workspace's own package manager, here ${targetPm}, which the lockfile of the workspace root that governs the target names`;
   if (missingPkgs.length && !install) {
+    // 451-R1-1: with the install root not settled (a member whose workspace root lies above the named target), the
+    // target folder's own lockfile would name the wrong manager, so no command is named; installRoot's reason names
+    // --checkout-root.
+    if (managerRootProblem) degradeExit(`the target has a ${runner.runner} suite but no Stryker install (${missingPkgs.join(", ")} missing), and the package manager of its install root is not settled, so no install command is named: ${managerRootProblem}`);
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     degradeExit(`the target has a ${runner.runner} suite but no Stryker install (${missingPkgs.join(", ")} missing) — re-run with --install to provision them into the target via \`${bin} ${args.join(" ")}\` and score mutation with a scaffolded config`);
   }

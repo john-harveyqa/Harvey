@@ -396,6 +396,23 @@ describe("mutation-scan scaffold degradation ladder (#513, child process)", () =
     expect(note).not.toContain("npm install");
   });
 
+  // 451-R1-1: run-audit passes --checkout-root only when the operator names one, so a member is also audited without it.
+  // Its workspace root then lies above the named target and its manager is not settled (a reviewed refusal, !438): M8
+  // names no install command (main named npm's) and says why, naming --checkout-root, through to the M8 row and report.
+  it.each(["pnpm", "yarn"] as const)("names --checkout-root, not an install command, for a %s member audited without it (GitLab #2530, 451-R1-1)", async (manager) => {
+    const { root, member } = workspaceMember(manager);
+    const { status, out } = await runCli(member, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { moduleRecord: { note: string } };
+    const row = await m8RowAndReport(member, root, artifact);
+    for (const text of [artifact.moduleRecord.note, row.reason, row.html]) {
+      expect(text).toContain("--checkout-root");
+      expect(text).toContain("the package manager of its install root is not settled");
+      expect(text).not.toContain("npm install");
+      expect(text).not.toContain("re-run with --install");
+    }
+  });
+
   // The install itself, with stand-ins for the three managers that each fail: M8's reason quotes the command that ran and
   // says which manager it was and why. With the sandbox (macOS) the install goes into Stryker's copy; without it, in place.
   it.each([
