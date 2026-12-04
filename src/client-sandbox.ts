@@ -17,7 +17,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { readEntriesLstatSafe } from "./fs-walk.js";
+import { holdRegistryCredentialFile, INSTALL_CREDENTIAL_FILE, REGISTRY_CREDENTIAL_MIN_LENGTH, registryCredentialValues } from "./secret-redact.js";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 // A Node linked against a shared OpenSSL (Homebrew's) reads its configuration file at start, outside every folder the
@@ -167,8 +169,10 @@ function ancestors(path: string): string[] {
  *
  * What `registry` opens (GitLab #2449): a connection to any host on the internet, or on this machine or its network, on
  * TCP port 443, and every name the system resolver answers. So an install's lifecycle script can send what it can read
- * (the checkout, the toolchain) to any HTTPS server, or out through a looked-up name. No bind, no inbound connection and
- * no other port. A caller that grants it says so wherever the install's result is reported.
+ * (the checkout, the toolchain) to any HTTPS server, or out through a looked-up name. The resolver also browses the local
+ * network's advertised services (MEASURED 2026-12-03: `dns-sd -B _services._dns-sd._udp local.` listed 29 service types
+ * with `registry`, and failed with "Service Not Running" with `none`). No bind, no inbound connection and no other port.
+ * Each caller says so where the install's result is reported (src/client-install.ts INSTALL_SANDBOX_NOTE).
  *
  * Process isolation (GitLab #2383, carried from #2371). MEASURED 2026-12-01 on macOS 27 with a raw sysctl(2) call from
  * /usr/bin/perl inside the profile: with `(allow sysctl-read)` alone, kern.procargs2, kern.procargs, kern.proc.pid and
@@ -418,7 +422,7 @@ const WRITE_TREE_MOVED = "a folder Harvey made for this step of the client's cod
  * folder). A private registry's credential comes only from a file the engagement supplies, named by the operator in this
  * variable, and only for a child that has the registry network.
  */
-const INSTALL_NPMRC = "HARVEY_CLIENT_INSTALL_NPMRC";
+const INSTALL_NPMRC = INSTALL_CREDENTIAL_FILE;
 const CREDENTIAL_FIELDS = new Set(["_authToken", "_auth", "username", "_password"]);
 
 /**
@@ -427,9 +431,11 @@ const CREDENTIAL_FIELDS = new Set(["_authToken", "_auth", "username", "_password
  * opens); or a credential field (`_authToken`, `_auth`, `username`, `_password`) for an address one of those registry
  * lines names, or a folder above it on the same host, as npm looks credentials up. Anything else (a setting such as
  * `script-shell` or `node-options`, a proxy, a credential for another host, a `${...}` that reads an environment value)
- * refuses the run. The reason names the line, never its value.
+ * refuses the run, and so does a credential value (or its decoded form) shorter than Harvey hides by value (438-S1-2). The
+ * reason names the line, never its value. Returns the text and the host of every registry line, and holds the file's
+ * credential values for redaction in this process (holdRegistryCredentialFile).
  */
-function registryCredential(path: string): string {
+function registryCredential(path: string): { text: string; hosts: Set<string> } {
   const refuse = (why: string): never => {
     throw new ClientSandboxRefusal(`the engagement's registry credential file (${INSTALL_NPMRC}) was not used, so the install was not run: ${why}`);
   };
@@ -440,6 +446,7 @@ function registryCredential(path: string): string {
     refuse(`it could not be read (${(error as NodeJS.ErrnoException).code ?? "error"})`);
   }
   const registries: string[] = [];
+  const hosts = new Set<string>();
   const credentials: { line: number; scope: string }[] = [];
   const kept: string[] = [];
   text.split(/\r?\n/).forEach((raw, index) => {
@@ -462,19 +469,95 @@ function registryCredential(path: string): string {
         refuse(`${at} names a registry other than an https address on port ${REGISTRY_PORT} with no credential in it`);
       }
       registries.push(`//${address!.hostname}${address!.pathname.endsWith("/") ? address!.pathname : `${address!.pathname}/`}`);
+      hosts.add(address!.hostname);
     } else {
       const colon = key.lastIndexOf(":");
       if (!key.startsWith("//") || colon < 0 || !CREDENTIAL_FIELDS.has(key.slice(colon + 1))) refuse(`${at} is a setting other than a registry or a registry credential`);
       const scope = key.slice(0, colon);
       credentials.push({ line: index + 1, scope: scope.endsWith("/") ? scope : `${scope}/` });
+      if (registryCredentialValues(`${key}=${value}`).some((secret) => secret.length < REGISTRY_CREDENTIAL_MIN_LENGTH)) {
+        refuse(`${at} holds a credential (or a decoded part of one) shorter than ${REGISTRY_CREDENTIAL_MIN_LENGTH} characters, too short for Harvey to hide by value in what the install prints`);
+      }
     }
     kept.push(`${key}=${value}`);
   });
   for (const credential of credentials) {
     if (!registries.some((registry) => registry.startsWith(credential.scope))) refuse(`line ${credential.line} is a credential for an address no registry line in the file names`);
   }
-  return `${kept.join("\n")}\n`;
+  holdRegistryCredentialFile(path);
+  return { text: `${kept.join("\n")}\n`, hosts };
 }
+
+// 438-S1-1: the package manager reads the checkout's own configuration as project configuration, above the run HOME's
+// .npmrc, so a hostile checkout could send the engagement's authenticated request through its own proxy or switch TLS
+// checks off. With a credential in use, a run whose copy sets any of these is refused (keys compared lower-cased, with
+// `-` and `_` removed: npm's `https-proxy`, pnpm's and Yarn Berry's `httpsProxy`, `enableStrictSsl`, `caFilePath` ...).
+const TRANSPORT_KEYS = new Set(["proxy", "httpproxy", "httpsproxy", "noproxy", "strictssl", "enablestrictssl", "ca", "cafile", "cafilepath", "httpscafilepath", "cert", "key", "certfile", "keyfile", "httpscertfilepath", "httpskeyfilepath", "networksettings", "unsafehttpwhitelist", "replaceregistryhost", "registries", "npmregistries", "npmscopes"]);
+// Keys naming a registry address: refused when the address's host is not one the engagement's file names.
+const REGISTRY_KEYS = new Set(["registry", "npmregistryserver"]);
+const CONFIG_FILES = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml"]);
+const SKIPPED_FOLDERS = new Set(["node_modules", ".git"]);
+
+/** The host an address names, or undefined. */
+function hostOf(value: string): string | undefined {
+  try {
+    return new URL(value.replace(/^["']|["']$/g, "")).hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Why the copy at `root` may not run with the engagement's credential, or undefined: its first package-manager configuration
+ * file (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml`, outside node_modules and .git) that sets a transport
+ * setting, or a registry on a host the engagement's file does not name. Read as text, each `key=value`, `key: value` or
+ * `key value` line at any depth, so a setting in a shape the reading does not know is refused rather than passed.
+ */
+function transportSettingRefusal(root: string, hosts: ReadonlySet<string>): string | undefined {
+  const pending = [root];
+  while (pending.length > 0) {
+    const dir = pending.pop()!;
+    for (const entry of readEntriesLstatSafe(dir)) {
+      if (entry.isDirectory && !entry.isSymbolicLink) {
+        if (!SKIPPED_FOLDERS.has(entry.name)) pending.push(entry.path);
+        continue;
+      }
+      if (!CONFIG_FILES.has(entry.name)) continue;
+      let text = "";
+      try {
+        text = readFileSync(entry.path, "utf8");
+      } catch (error) {
+        return `the copy's ${relative(root, entry.path)} could not be read (${(error as NodeJS.ErrnoException).code ?? "error"}), so what it sets for the install's network is unknown`;
+      }
+      for (const raw of text.split(/\r?\n/)) {
+        const match = /^\s*-?\s*["']?([@A-Za-z0-9_./:-]+?)["']?\s*(?:=|:\s|:$|\s)\s*(.*)$/.exec(raw);
+        if (!match || /^\s*[#;]/.test(raw)) continue;
+        const key = match[1]!;
+        const setting = key.slice(key.lastIndexOf(":") + 1).toLowerCase().replace(/[-_]/g, "");
+        const named = key.toLowerCase().replace(/[-_]/g, "");
+        const value = match[2]!.trim();
+        const where = `the copy's ${relative(root, entry.path)} sets ${key}`;
+        if (TRANSPORT_KEYS.has(named) || TRANSPORT_KEYS.has(setting)) return `${where}, which decides where the install's requests go or whether their certificates are checked`;
+        if (REGISTRY_KEYS.has(named) || (setting === "registry" && key.includes(":"))) {
+          const host = hostOf(value);
+          if (host === undefined || !hosts.has(host)) return `${where} to a registry the engagement's credential file does not name`;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+// 438-S1-1: environment values above project configuration in precedence. MEASURED 2026-12-03 (npm 11.17.0, pnpm 11.18.0,
+// a project .npmrc setting proxy and https-proxy to a local listener): npm_config_proxy=null and npm_config_https_proxy=null
+// sent npm straight to the registry (0 proxy connections), as did pnpm_config_proxy=null and pnpm_config_https_proxy=null
+// for pnpm, while an empty value and npm_config_noproxy=* did not (2 connections). npm_config_strict_ssl=true overrode a
+// project strict-ssl=false (measured by the security review of !438); pnpm_config_strict_ssl was not measured on its own.
+// Yarn was not measured, so a credential run under Yarn is refused.
+const CREDENTIAL_TRANSPORT_ENV: Record<string, string> = {
+  npm_config_proxy: "null", npm_config_https_proxy: "null", npm_config_strict_ssl: "true",
+  pnpm_config_proxy: "null", pnpm_config_https_proxy: "null", pnpm_config_strict_ssl: "true",
+};
 
 /**
  * `file args` as a sandboxed client-code child. The run gets one folder (profile, HOME, TMPDIR), the only place outside
@@ -537,13 +620,24 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       network: request.network,
       ...(request.denialMessage === undefined ? {} : { denialMessage: request.denialMessage }),
     }));
-    const credential = request.network === "registry" ? parent[INSTALL_NPMRC] : undefined;
-    if (credential !== undefined && credential !== "") writeFileSync(join(runHome, ".npmrc"), registryCredential(credential), { mode: 0o600 });
+    const credentialPath = request.network === "registry" ? parent[INSTALL_NPMRC] : undefined;
+    let transport: Record<string, string> = {};
+    if (credentialPath !== undefined && credentialPath !== "") {
+      const credential = registryCredential(credentialPath);
+      const unsafe = /^yarn/.test(basename(file))
+        ? "Yarn reads its proxy and certificate settings from the checkout, and Harvey has not measured that it can override them, so the credential is not handed to a Yarn install"
+        : transportSettingRefusal(checkout, credential.hosts);
+      if (unsafe !== undefined) {
+        throw new ClientSandboxRefusal(`the engagement's registry credential file (${INSTALL_NPMRC}) was not used, so the install was not run: ${unsafe}`);
+      }
+      writeFileSync(join(runHome, ".npmrc"), credential.text, { mode: 0o600 });
+      transport = CREDENTIAL_TRANSPORT_ENV;
+    }
     const corepack = toolchain.find((path) => path.endsWith(join("node", "corepack")));
     const command = seatbeltCommand(profilePath, file, args);
     // 424-R2-1: pnpm's shell emulator ignores script-shell (a client's pnpm-workspace.yaml can turn it on), so it is off.
     const shell: Record<string, string> = request.scriptShell === undefined ? {} : { npm_config_script_shell: request.scriptShell, pnpm_config_script_shell: request.scriptShell, pnpm_config_shell_emulator: "false" };
-    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}), ...shell }, sandboxed: true, cleanup };
+    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}), ...shell, ...transport }, sandboxed: true, cleanup };
   } catch (error) {
     cleanup();
     throw error;

@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientChildEnv } from "./client-child-env.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, detectClientSandbox, noteUnsandboxed, packageReadAccess, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
 import { mintNextAuthSession } from "./pentest/next-auth-session.js";
+import { heldCredentials } from "./secret-redact.js";
 
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
@@ -278,8 +279,8 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
 
     it.each([
       ["a setting that is not a registry or a credential", "registry=https://r.example/\nscript-shell=/tmp/zq-2449.sh\n", "line 2 is a setting other than a registry or a registry credential"],
-      ["a credential for a host no registry line names", "registry=https://r.example/\n//other.example/:_authToken=x\n", "line 2 is a credential for an address no registry line in the file names"],
-      ["a credential for a host whose name only starts like the registry's", "registry=https://r.example.evil/\n//r.example/:_authToken=x\n", "line 2 is a credential"],
+      ["a credential for a host no registry line names", "registry=https://r.example/\n//other.example/:_authToken=made-up-token-2449\n", "line 2 is a credential for an address no registry line in the file names"],
+      ["a credential for a host whose name only starts like the registry's", "registry=https://r.example.evil/\n//r.example/:_authToken=made-up-token-2449\n", "line 2 is a credential"],
       ["a registry over http", "registry=http://r.example/\n", "line 1 names a registry other than an https address on port 443"],
       ["a registry on another port", "registry=https://r.example:8443/\n", "line 1 names a registry other than an https address on port 443"],
       ["a registry address carrying a credential", "registry=https://u:p@r.example/\n", "with no credential in it"],
@@ -302,6 +303,69 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
       const checkout = fresh("harvey-client-sandbox-2449-");
       const parent = { PATH: "/usr/bin:/bin", HARVEY_CLIENT_INSTALL_NPMRC: join(checkout, "absent-npmrc") };
       expect(() => sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: true, network: "registry", parent }, "npm", ["install"])).toThrow("it could not be read (ENOENT)");
+    });
+
+    // 438-S1-2: a value too short to hide by value would reach the install's printed output unhidden.
+    it("refuses a credential, or a decoded part of one, too short to hide by value, and holds an accepted one for redaction", () => {
+      const short = "registry=https://r.example/\n//r.example/:_auth=" + Buffer.from("u:pw").toString("base64") + "\n";
+      expect(() => runWith(short)).toThrow("line 2 holds a credential (or a decoded part of one) shorter than 8 characters");
+      runWith(GOOD).cleanup();
+      expect(heldCredentials()).toContain(TOKEN);
+    });
+
+    // 438-S1-2: a process the operator started with the variable set (run-audit, and every Harvey child it starts) holds
+    // the file's values from the start, before any sandbox ran: the token, and `_auth` and `_password` decoded.
+    it("holds the credential values of the file the variable names, for any process started with it", () => {
+      const npmrc = join(fresh("harvey-client-sandbox-2449-engagement-"), "npmrc");
+      const auth = Buffer.from("zq-user:zq-made-up-password-2449").toString("base64");
+      write(npmrc, `registry=https://npm.zq-2449.example/\n//npm.zq-2449.example/:_authToken=zq-held-token-2449-abcdef\n//npm.zq-2449.example/:_auth=${auth}\n`);
+      expect(heldCredentials()).not.toContain("zq-held-token-2449-abcdef");
+      vi.stubEnv("HARVEY_CLIENT_INSTALL_NPMRC", npmrc);
+      expect(heldCredentials()).toEqual(expect.arrayContaining(["zq-held-token-2449-abcdef", auth, "zq-user:zq-made-up-password-2449", "zq-made-up-password-2449"]));
+    });
+
+    // 438-S1-1: the checkout's own configuration outranks the run HOME's .npmrc, so with a credential in use any setting
+    // there that decides where requests go or whether certificates are checked refuses the run.
+    function credentialRunOn(files: Record<string, string>, program = "npm"): ReturnType<typeof sandboxedClientRun> {
+      const checkout = fresh("harvey-client-sandbox-2449-copy-");
+      for (const [path, text] of Object.entries(files)) write(join(checkout, path), text);
+      const npmrc = join(fresh("harvey-client-sandbox-2449-engagement-"), "npmrc");
+      write(npmrc, GOOD);
+      return sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: true, network: "registry", parent: { PATH: "/usr/bin:/bin", HARVEY_CLIENT_INSTALL_NPMRC: npmrc } }, program, ["install"]);
+    }
+
+    it.each([
+      ["an npm proxy", { ".npmrc": "fetch-retries=0\nhttps-proxy=http://127.0.0.1:443/\n" }, "the copy's .npmrc sets https-proxy"],
+      ["TLS checks switched off", { ".npmrc": "strict-ssl=false\n" }, "the copy's .npmrc sets strict-ssl"],
+      ["a certificate file", { ".npmrc": "cafile=/tmp/zq.pem\n" }, "the copy's .npmrc sets cafile"],
+      ["a registry's own certificate file", { ".npmrc": "//npm.zq-2449.example/:cafile=/tmp/zq.pem\n" }, "sets //npm.zq-2449.example/:cafile"],
+      ["a registry on another host", { ".npmrc": "registry=https://evil.zq-2449.example/\n" }, "sets registry to a registry the engagement's credential file does not name"],
+      ["a scope registry on another host", { "apps/web/.npmrc": "@zq:registry=https://evil.zq-2449.example/\n" }, "the copy's apps/web/.npmrc sets @zq:registry to a registry"],
+      ["a pnpm workspace proxy", { "pnpm-workspace.yaml": "packages:\n  - apps/*\nhttpsProxy: http://127.0.0.1:443\n" }, "the copy's pnpm-workspace.yaml sets httpsProxy"],
+      ["Yarn Berry's TLS switch", { ".yarnrc.yml": "enableStrictSsl: false\n" }, "the copy's .yarnrc.yml sets enableStrictSsl"],
+      ["a Yarn Berry scope map", { ".yarnrc.yml": "npmScopes:\n  zq:\n    npmRegistryServer: https://evil.zq-2449.example\n" }, "sets npmScopes"],
+      ["a classic Yarn proxy", { ".yarnrc": "https-proxy \"http://127.0.0.1:443\"\n" }, "the copy's .yarnrc sets https-proxy"],
+    ])("refuses a credential run whose copy sets %s, naming the file and the setting", (_shape, files, reason) => {
+      expect(() => credentialRunOn(files).cleanup()).toThrow(reason);
+    });
+
+    it("accepts a copy whose configuration names only the engagement's registries, and sends its transport values", () => {
+      const run = credentialRunOn({ ".npmrc": "; the client's own\nregistry=https://registry.npmjs.org/\n@zq:registry=https://npm.zq-2449.example/team/\nfetch-retries=0\n", "node_modules/zq/.npmrc": "proxy=http://127.0.0.1:443/\n" });
+      try {
+        expect(run.env).toMatchObject({ npm_config_proxy: "null", npm_config_https_proxy: "null", npm_config_strict_ssl: "true", pnpm_config_proxy: "null", pnpm_config_https_proxy: "null", pnpm_config_strict_ssl: "true" });
+      } finally {
+        run.cleanup();
+      }
+      // Without a credential nothing is refused and nothing is added.
+      const checkout = fresh("harvey-client-sandbox-2449-copy-");
+      write(join(checkout, ".npmrc"), "https-proxy=http://127.0.0.1:443/\n");
+      const plain = sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: true, network: "registry", parent: { PATH: "/usr/bin:/bin" } }, "npm", ["install"]);
+      plain.cleanup();
+      expect(Object.keys(plain.env).filter((name) => name.includes("_config_"))).toEqual([]);
+    });
+
+    it("refuses a credential run under Yarn, whose transport settings Harvey has not measured an override for", () => {
+      expect(() => credentialRunOn({}, "/opt/zq/bin/yarn").cleanup()).toThrow("the credential is not handed to a Yarn install");
     });
   });
 });

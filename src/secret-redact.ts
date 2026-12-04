@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 // A credential word. The suffix of `secret` (`secret_key`, `secretary`) is taken whole by a lookahead and consumed by its
 // backreference, so a long run of word characters is never given back and read again (283-S1-2).
 const CREDENTIAL_WORD = String.raw`(bearer|token|api[_-]?key|password|passwd|pwd|secret(?=([_-]?[A-Za-z_-]*))\2)`;
@@ -1475,9 +1477,70 @@ function namedDeclaredCredentials(): string[] {
   });
 }
 
-/** Every credential value this process holds: the declared ones and the environment's (GitLab #1848, #2367, #2411). */
+// GitLab #2449 (438-S1-2): the engagement's registry credential file (HARVEY_CLIENT_INSTALL_NPMRC) is written into a
+// sandboxed install's HOME, where the client's install scripts can read it and print it bare, a shape no pattern rule
+// finds. Its credential values are held by value: those of the file the variable names (so a run-audit parent and every
+// Harvey child holds them from the start), and those of every file the sandbox wrote for a child in this process.
+export const INSTALL_CREDENTIAL_FILE = "HARVEY_CLIENT_INSTALL_NPMRC";
+const REGISTRY_SECRET_FIELDS = new Set(["_authToken", "_auth", "_password"]);
+
+/**
+ * The credential values of an npm configuration text, each as written and, for `_auth` and `_password` (base64), decoded
+ * too; for `_auth` (`user:password`) also the password alone.
+ */
+export function registryCredentialValues(text: string): string[] {
+  const values: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const equals = line.indexOf("=");
+    if (!line.startsWith("//") || equals < 0) continue;
+    const key = line.slice(0, equals).trim();
+    const field = key.slice(key.lastIndexOf(":") + 1);
+    const value = line.slice(equals + 1).trim();
+    if (!REGISTRY_SECRET_FIELDS.has(field) || value === "") continue;
+    values.push(value);
+    if (field === "_authToken") continue;
+    const decoded = Buffer.from(value, "base64").toString("utf8");
+    values.push(decoded);
+    if (field === "_auth" && decoded.includes(":")) values.push(decoded.slice(decoded.indexOf(":") + 1));
+  }
+  return [...new Set(values)];
+}
+
+/** The fewest characters a registry credential value may have for Harvey to hide it by value (MIN_BARE_SECRET). */
+export const REGISTRY_CREDENTIAL_MIN_LENGTH = MIN_BARE_SECRET;
+
+const heldCredentialFiles = new Set<string>();
+// A plain object, not a Map: the environment census reads this module's constants and does not model a Map.
+const credentialFileValues: Record<string, string[]> = {};
+/** Holds the credential values of the registry credential file at `path` for the rest of this process. */
+export function holdRegistryCredentialFile(path: string): void {
+  heldCredentialFiles.add(path);
+}
+function registryFileCredentials(): string[] {
+  const paths = new Set(heldCredentialFiles);
+  const named = process.env[INSTALL_CREDENTIAL_FILE];
+  if (named) paths.add(named);
+  return [...paths].flatMap((path) => {
+    let values = Object.hasOwn(credentialFileValues, path) ? credentialFileValues[path] : undefined;
+    if (values === undefined) {
+      try {
+        values = registryCredentialValues(readFileSync(path, "utf8")).filter((value) => value.length >= MIN_BARE_SECRET);
+      } catch {
+        values = [];
+      }
+      credentialFileValues[path] = values;
+    }
+    return values;
+  });
+}
+
+/**
+ * Every credential value this process holds: the declared ones, the environment's and the registry credential file's
+ * (GitLab #1848, #2367, #2411, #2449).
+ */
 export function heldCredentials(): string[] {
-  return [...declaredCredentials, ...namedDeclaredCredentials(), ...environmentCredentialValues(process.env)];
+  return [...declaredCredentials, ...namedDeclaredCredentials(), ...environmentCredentialValues(process.env), ...registryFileCredentials()];
 }
 
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into

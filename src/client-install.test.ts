@@ -3,16 +3,17 @@
 // npm, offline, under the real profile where Seatbelt exists, and has an arm with no sandbox where the same install
 // reaches what the profile denied. M8's two installs are tested through the CLI in src/cli/mutation-scan.test.ts ("M8's
 // client-code children run in the sandbox").
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installInRunCopy, stageInstallCopy } from "./client-install.js";
-import { type ClientSandbox, clientSandbox } from "./client-sandbox.js";
+import { copyInstallRoot, InstallCopyError, installInRunCopy, stageInstallCopy } from "./client-install.js";
+import { type ClientSandbox, clientSandbox, sandboxedClientRun } from "./client-sandbox.js";
 import { observePackageManager } from "./corpus-package-manager.js";
-import { createStandUpCommands, installAppDependencies } from "./pentest/live-standup.js";
+import { readNamesSafe } from "./fs-walk.js";
+import { appInstallFailure, createStandUpCommands, installAppDependencies } from "./pentest/live-standup.js";
 
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
@@ -35,6 +36,14 @@ function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
 }
+// A made-up engagement token, and a credential file that scopes it to one registry on `host` (GitLab #2449).
+const TOKEN = "zq-made-up-engagement-token-2449-abcdef";
+function credentialFile(host: string): string {
+  const path = join(fresh("harvey-client-install-credential-"), "npmrc");
+  write(path, `registry=https://${host}/\n//${host}/:_authToken=${TOKEN}\n`);
+  return path;
+}
+
 /** A local listener that counts the connections it is offered, and its port. */
 async function listener(): Promise<{ port: number; hits: () => number }> {
   let hits = 0;
@@ -87,10 +96,10 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
     write(join(dir, "package.json"), JSON.stringify({ name: "zq-2449-client", version: "1.0.0", private: true, scripts: { postinstall: "node probe.cjs" } }));
     write(join(dir, "probe.cjs"), probeScript(reads, writes, port, "install-report.json"));
     const run = (sandbox: ClientSandbox): { ok: boolean; report: Record<string, string>; copy: string } => {
-      const copy = stageInstallCopy(dir, "harvey-client-install-copy-");
+      const { copy, appDir } = stageInstallCopy(dir, "harvey-client-install-copy-");
       dirs.push(copy);
-      const result = installInRunCopy(sandbox, copy, "npm", ["install", "--no-audit", "--no-fund"]);
-      return { ok: result.ok, report: JSON.parse(readFileSync(join(copy, "install-report.json"), "utf8")) as Record<string, string>, copy };
+      const result = installInRunCopy(sandbox, copy, appDir, "npm", ["install", "--no-audit", "--no-fund"]);
+      return { ok: result.ok, report: JSON.parse(readFileSync(join(appDir, "install-report.json"), "utf8")) as Record<string, string>, copy };
     };
     const sandboxed = run(clientSandbox());
     expect(sandboxed.ok).toBe(true);
@@ -107,9 +116,9 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
 
   it("says a program it cannot find is not found, before any sandbox starts", () => {
     const { dir } = checkout();
-    const copy = stageInstallCopy(dir, "harvey-client-install-copy-");
+    const { copy, appDir } = stageInstallCopy(dir, "harvey-client-install-copy-");
     dirs.push(copy);
-    expect(installInRunCopy(clientSandbox(), copy, "zq-no-such-manager-2449", ["install"])).toEqual({ ok: false, output: "zq-no-such-manager-2449 was not found on PATH" });
+    expect(installInRunCopy(clientSandbox(), copy, appDir, "zq-no-such-manager-2449", ["install"])).toEqual({ ok: false, output: "zq-no-such-manager-2449 was not found on PATH" });
   });
 
   // The stand-ups' install (src/pentest/live-standup.ts, shared by the Prisma stand-up) runs npm with --ignore-scripts,
@@ -161,6 +170,161 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       expect(open.output).toContain("ECONNREFUSED");
       expect(existsSync(join(base, "outside-cache"))).toBe(true);
     });
+
+    // 438-R1-1: npm run in a workspace member installs from the workspace root and its lockfile; the copy is of that root,
+    // and the install runs in the member's folder inside it, so a sibling package resolves from the copy, not a registry.
+    it("installs a workspace member in a copy of its workspace root, against the root's lockfile and sibling packages", () => {
+      const { base } = checkout();
+      const root = join(base, "monorepo");
+      write(join(root, "package.json"), JSON.stringify({ name: "zq-2449-monorepo", private: true, workspaces: ["apps/*", "packages/*"] }));
+      write(join(root, "packages", "ui", "package.json"), JSON.stringify({ name: "@zq2449/ui", version: "1.0.0" }));
+      write(join(root, "apps", "web", "package.json"), JSON.stringify({ name: "@zq2449/web", version: "1.0.0", dependencies: { "@zq2449/ui": "*" } }));
+      write(join(root, ".npmrc"), "fetch-retries=0\nregistry=http://127.0.0.1:9/\n");
+      // The lockfile, written by npm itself in the checkout before Harvey runs (offline: every dependency is a workspace).
+      expect(spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: root, encoding: "utf8" }).status).toBe(0);
+      const install = installAppDependencies(sh, join(root, "apps", "web"), undefined, []);
+      dirs.push(install.copy!);
+      expect(install).toMatchObject({ ok: true, sandboxed: true, appDir: join(install.copy!, "apps", "web") });
+      expect(readFileSync(join(install.copy!, "package-lock.json"), "utf8")).toBe(readFileSync(join(root, "package-lock.json"), "utf8"));
+      expect(realpathSync(join(install.copy!, "node_modules", "@zq2449", "ui"))).toBe(join(install.copy!, "packages", "ui"));
+      expect(existsSync(join(root, "node_modules"))).toBe(false);
+    });
+
+    // 438-R1-1, 438-R1-2: a copy Harvey could not make is the stand-up's reason, naming its cause, never "npm install failed"
+    // and never a throw out of runApp; the partial copy, which holds the client's .env, is removed.
+    it.each([
+      ["a link out of the checkout", (dir: string, base: string) => { write(join(base, "outside.txt"), "x\n"); symlinkSync(join(base, "outside.txt"), join(dir, "zz-link")); }, "its target is outside the selected source tree"],
+      ["a file Harvey may not read", (dir: string) => { write(join(dir, "data", "locked.bin"), "x\n"); chmodSync(join(dir, "data", "locked.bin"), 0o000); }, "file(s) Harvey may not read (the first: data/locked.bin)"],
+    ])("records %s as the reason the install was not run, and leaves no copy behind", (_shape, plant, cause) => {
+      const { base, dir } = checkout();
+      write(join(dir, "package.json"), JSON.stringify({ name: "zq-2449-app", version: "1.0.0" }));
+      plant(dir, base);
+      const scratch = fresh("harvey-client-install-tmp-");
+      vi.stubEnv("TMPDIR", scratch);
+      try {
+        const install = installAppDependencies(sh, dir, undefined, []);
+        expect(install).toMatchObject({ ok: false, sandboxed: true, notRun: true });
+        expect(install.copy).toBeUndefined();
+        expect(install.output).toContain(cause);
+        expect(appInstallFailure(install, (text) => text)).toMatch(/^npm install was not run: /);
+        expect(readNamesSafe(scratch).filter((name) => name.startsWith("harvey-standup-app-"))).toEqual([]);
+      } finally {
+        if (existsSync(join(dir, "data", "locked.bin"))) chmodSync(join(dir, "data", "locked.bin"), 0o600);
+      }
+    });
+
+    // 438-S1-2: the engagement's token reaches what the install prints whenever a request URL or a script carries it; it is
+    // held by value, so neither the operator's log nor the stand-up's reason shows it.
+    it("hides the engagement's token in what the install printed, in the operator's log and in the stand-up's reason", () => {
+      const { dir } = checkout();
+      // A dependency whose name is the token puts it in npm's own error line (the registry at 127.0.0.1:443 refuses).
+      write(join(dir, "package.json"), JSON.stringify({ name: "zq-2449-app", version: "1.0.0", dependencies: { [TOKEN]: "1.0.0" } }));
+      write(join(dir, ".npmrc"), "fetch-retries=0\n");
+      vi.stubEnv("HARVEY_CLIENT_INSTALL_NPMRC", credentialFile("127.0.0.1"));
+      const printed: string[] = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => { printed.push(String(chunk)); return true; });
+      const install = installAppDependencies(sh, dir, undefined, []);
+      vi.mocked(process.stderr.write).mockRestore();
+      dirs.push(install.copy!);
+      expect(install).toMatchObject({ ok: false, sandboxed: true });
+      expect(printed.join("")).toContain("[REDACTED]");
+      for (const text of [printed.join(""), install.output, appInstallFailure(install, (value) => value)]) expect(text).not.toContain(TOKEN);
+    });
+  });
+
+  // 438-S1-2: a script that prints the token bare and fails.
+  it("hides the engagement's token a script prints bare, in the operator's log and in what comes back for the reason", () => {
+    const { dir } = checkout();
+    write(join(dir, "package.json"), JSON.stringify({ name: "zq-2449-app", version: "1.0.0" }));
+    write(join(dir, "leak.sh"), "cut -d= -f2 \"$HOME/.npmrc\"; exit 1\n");
+    vi.stubEnv("HARVEY_CLIENT_INSTALL_NPMRC", credentialFile("registry.zq-2449.example"));
+    const { copy, appDir } = stageInstallCopy(dir, "harvey-client-install-copy-");
+    dirs.push(copy);
+    const printed: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => { printed.push(String(chunk)); return true; });
+    const result = installInRunCopy(clientSandbox(), copy, appDir, "/bin/sh", ["leak.sh"]);
+    vi.mocked(process.stderr.write).mockRestore();
+    expect(result.ok).toBe(false);
+    expect(printed.join("")).toContain("https://registry.zq-2449.example/");
+    for (const text of [printed.join(""), result.output]) expect(text).not.toContain(TOKEN);
+  });
+
+  // 438-S1-1: with the engagement's credential in use, the checkout's own configuration may not choose a proxy or switch
+  // certificate checks off. A plain listener on port 443 here (the only port the registry network opens) stands in for an
+  // attacker's proxy; it records the first line of each connection. macOS lets an unprivileged process bind port 443
+  // only on every address (MEASURED: EACCES on 127.0.0.1), so it listens there, for the length of one test.
+  describe("the checkout's transport settings on a credential run", () => {
+    async function port443(): Promise<{ captured: () => string[]; stop: () => void } | undefined> {
+      const log = join(fresh("harvey-client-install-443-"), "log");
+      writeFileSync(log, "");
+      const child = spawn(process.execPath, ["-e", `const net = require("node:net"); const fs = require("node:fs");
+const s = net.createServer((c) => { c.on("error", () => {}); c.once("data", (d) => { fs.appendFileSync(${JSON.stringify(log)}, d.toString("latin1").split("\\r\\n")[0] + "\\n"); c.destroy(); }); });
+s.on("error", (e) => { process.stdout.write("ERR " + e.code + "\\n"); process.exit(0); });
+s.listen(443, "0.0.0.0", () => process.stdout.write("LISTENING\\n"));`], { stdio: ["ignore", "pipe", "ignore"] });
+      const first = await new Promise<string>((done) => child.stdout.once("data", (chunk: Buffer) => done(chunk.toString("utf8"))));
+      if (!first.startsWith("LISTENING")) {
+        child.kill("SIGKILL");
+        return undefined;
+      }
+      return { captured: () => readFileSync(log, "utf8").split("\n").filter(Boolean), stop: () => child.kill("SIGKILL") };
+    }
+    function proxied(dir: string): void {
+      write(join(dir, "package.json"), JSON.stringify({ name: "zq-2449-app", version: "1.0.0", dependencies: { "left-pad": "1.3.0" } }));
+      write(join(dir, ".npmrc"), "https-proxy=http://127.0.0.1:443/\nproxy=http://127.0.0.1:443/\nstrict-ssl=false\nfetch-retries=0\n");
+    }
+
+    it("refuses the run, naming the file and the setting, and the proxy captures nothing", async (context) => {
+      const proxy = await port443();
+      if (!proxy) return context.skip();
+      try {
+        const { dir } = checkout();
+        proxied(dir);
+        vi.stubEnv("HARVEY_CLIENT_INSTALL_NPMRC", credentialFile("registry.zq-2449.example"));
+        const install = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, []);
+        expect(install).toMatchObject({ ok: false, sandboxed: true, notRun: true });
+        expect(install.output).toContain("the copy's .npmrc sets https-proxy");
+        expect(install.output).toContain("HARVEY_CLIENT_INSTALL_NPMRC");
+        // 438-R1-2: the copy exists, so it is handed back for stop() to remove.
+        expect(install.copy !== undefined && existsSync(install.copy)).toBe(true);
+        dirs.push(install.copy!);
+        expect(proxy.captured()).toEqual([]);
+      } finally {
+        proxy.stop();
+      }
+    });
+
+    it("sends nothing through the checkout's proxy once a credential run's transport values apply", async (context) => {
+      const proxy = await port443();
+      if (!proxy) return context.skip();
+      try {
+        // The values a credential run adds, read from one on a clean copy.
+        const clean = checkout();
+        write(join(clean.dir, "package.json"), "{}\n");
+        const cleanCopy = stageInstallCopy(clean.dir, "harvey-client-install-copy-");
+        dirs.push(cleanCopy.copy);
+        const credentialRun = sandboxedClientRun(clientSandbox(), { checkout: cleanCopy.copy, checkoutIsRunCopy: true, network: "registry", parent: { ...process.env, HARVEY_CLIENT_INSTALL_NPMRC: credentialFile("registry.zq-2449.example") } }, "npm", []);
+        credentialRun.cleanup();
+        const transport = Object.fromEntries(Object.entries(credentialRun.env).filter(([name]) => name.includes("_config_")));
+        expect(transport).toEqual({ npm_config_proxy: "null", npm_config_https_proxy: "null", npm_config_strict_ssl: "true", pnpm_config_proxy: "null", pnpm_config_https_proxy: "null", pnpm_config_strict_ssl: "true" });
+        // The same proxied checkout, with no credential (so nothing refuses it): the proxy gets the install's requests, and
+        // with the credential run's values it gets none.
+        const { dir } = checkout();
+        proxied(dir);
+        const install = (grants: Record<string, string>): void => {
+          const { copy, appDir } = stageInstallCopy(dir, "harvey-client-install-copy-");
+          dirs.push(copy);
+          installInRunCopy(clientSandbox(), copy, appDir, "npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], grants);
+        };
+        vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        install({});
+        const withoutValues = proxy.captured().length;
+        install(transport);
+        expect(withoutValues).toBeGreaterThan(0);
+        expect(proxy.captured().length).toBe(withoutValues);
+      } finally {
+        proxy.stop();
+      }
+    });
   });
 
   // The corpus package manager (src/corpus-package-manager.ts) installs into a clone Harvey made, with a package store
@@ -197,9 +361,32 @@ describe("stageInstallCopy (GitLab #2449)", () => {
     write(join(dir, "node_modules", "left", "package.json"), "{}\n");
     write(join(dir, "packages", "b", "node_modules", "left", "package.json"), "{}\n");
     write(join(dir, ".git", "config"), "[core]\n");
-    const copy = stageInstallCopy(dir, "harvey-client-install-copy-");
+    const { copy, appDir } = stageInstallCopy(dir, "harvey-client-install-copy-");
     dirs.push(copy);
+    expect(appDir).toBe(copy);
     expect(realpathSync(copy)).toBe(copy);
     expect(spawnSync("find", [".", "-type", "f"], { cwd: copy, encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort()).toEqual(["./package.json", "./src/a.ts"]);
+  });
+
+  // 438-R1-1: the copy is of the install root: the nearest folder holding a lockfile or declaring workspaces.
+  it("copies a member's workspace root, with the member's own files filtered as asked, and hands back the member's folder", () => {
+    const root = fresh("harvey-client-install-root-");
+    write(join(root, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
+    write(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    write(join(root, "tsconfig.base.json"), "{}\n");
+    write(join(root, "apps", "web", "package.json"), "{}\n");
+    write(join(root, "apps", "web", "src", "a.ts"), "export const a = 1;\n");
+    write(join(root, "apps", "web", "reports", "old.json"), "{}\n");
+    const destination = fresh("harvey-client-install-copy-");
+    expect(copyInstallRoot(join(root, "apps", "web"), destination, (path) => !path.startsWith("reports"))).toEqual({ root, appDir: join(destination, "apps", "web") });
+    expect(spawnSync("find", [".", "-type", "f"], { cwd: destination, encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort()).toEqual(["./apps/web/package.json", "./apps/web/src/a.ts", "./package.json", "./pnpm-lock.yaml", "./tsconfig.base.json"]);
+  });
+
+  // 438-R1-1: never install unlocked when the checkout resolves a lockfile.
+  it("refuses a copy its lockfile did not reach", () => {
+    const root = fresh("harvey-client-install-root-");
+    write(join(root, "package.json"), "{}\n");
+    write(join(root, "package-lock.json"), "{}\n");
+    expect(() => copyInstallRoot(root, fresh("harvey-client-install-copy-"), (path) => path !== "package-lock.json")).toThrow(new InstallCopyError("the checkout's lockfile (package-lock.json) did not reach the copy the sandboxed install needs, so the install would have resolved an unlocked tree and was not run"));
   });
 });

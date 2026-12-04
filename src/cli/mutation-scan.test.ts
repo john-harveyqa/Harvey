@@ -2431,14 +2431,15 @@ probe().then((out) => {
   // Stryker packages as local tarballs, so the install runs offline. Stryker's postinstall script tries what an install
   // was not admitted for and writes what happened beside the manifest it was installed for (INIT_CWD); the fake Stryker
   // binary puts that into its report.
-  function strykerTarballs(root: string, base: string, checkout: string, reported: string): Record<string, string> {
+  function strykerTarballs(root: string, base: string, checkout: string, reported: string, options: { typescript?: string; postinstall?: string } = {}): Record<string, string> {
     const vendor = join(root, "vendor");
     mkdirSync(vendor, { recursive: true });
     const packages: Record<string, { files: Record<string, string>; manifest: Record<string, unknown> }> = {
+      ...(options.typescript ? { typescript: { manifest: { name: "typescript", version: options.typescript }, files: { "index.js": "module.exports = {};\n" } } } : {}),
       vitest: { manifest: { name: "vitest", version: "3.2.7" }, files: { "index.js": "module.exports = {};\n" } },
       "@stryker-mutator/vitest-runner": { manifest: { name: "@stryker-mutator/vitest-runner", version: "9.6.1" }, files: { "index.js": "module.exports = {};\n" } },
       "@stryker-mutator/core": {
-        manifest: { name: "@stryker-mutator/core", version: "9.6.1", bin: { stryker: "bin/stryker.js" }, scripts: { postinstall: "node probe.cjs" } },
+        manifest: { name: "@stryker-mutator/core", version: "9.6.1", bin: { stryker: "bin/stryker.js" }, scripts: { postinstall: options.postinstall ?? "node probe.cjs" } },
         files: {
           "probe.cjs": `const fs = require("node:fs");\nconst net = require("node:net");\nconst path = require("node:path");\n${probeSource(base, checkout)}
 probe().then((out) => {
@@ -2452,7 +2453,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 let installProbe = "absent";
 try { installProbe = JSON.parse(fs.readFileSync(path.join(process.cwd(), "install-probe.json"), "utf8")); } catch {}
 const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
-const report = { schemaVersion: "1", config: { testRunner: "vitest", installProbe }, testFiles: {}, files: { ${JSON.stringify(reported)}: { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+const report = { schemaVersion: "1", config: { testRunner: "vitest", installProbe, tsconfigFile: cfg.tsconfigFile ?? null }, testFiles: {}, files: { ${JSON.stringify(reported)}: { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
 const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
 fs.mkdirSync(path.dirname(file), { recursive: true });
 fs.writeFileSync(file, JSON.stringify(report));
@@ -2523,6 +2524,46 @@ process.exit(0);
     const open = await probed({ HARVEY_CLIENT_SANDBOX: "unavailable" });
     expect(open).toMatchObject({ read: "ok", readCheckout: "ok", writeOutside: "ok", writeTarget: "ok" });
     expect(existsSync(join(root, "node_modules", "@stryker-mutator", "core", "package.json"))).toBe(true);
+  });
+
+  // 438-R1-3: the checkout holds no TypeScript; the install puts TypeScript 7 in the copy, so #773's bypass is read from
+  // there, after the install, and applied to the config Stryker runs.
+  it("applies the TypeScript 7 bypass from the TypeScript the install put in the copy (GitLab #2449, 438-R1-3)", async () => {
+    const { base, target } = sandboxFixture();
+    const devDependencies = strykerTarballs(target, base, target, "src/add.ts", { typescript: "7.0.0" });
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies }));
+    const { status, out } = await runCli(target, ["--install"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { rawReport: { config: { tsconfigFile: string | null } } }).rawReport.config.tsconfigFile).toBe(TS7_TSCONFIG_BYPASS_FILENAME);
+    expect(readNamesSafe(join(target, "node_modules"))).toEqual([".bin"]);
+  });
+
+  // 438-S1-2: an install script prints the engagement's token bare and fails. The token is held by value, so it is in
+  // neither the M8 reason, the artifact, nor the operator's log.
+  it("hides the engagement's token an install script prints, in the M8 reason, the artifact and the log (GitLab #2449, 438-S1-2)", async () => {
+    const { base, target } = sandboxFixture();
+    const token = "zq-made-up-engagement-token-2449-m8-abcdef";
+    const devDependencies = strykerTarballs(target, base, target, "src/add.ts", { postinstall: "cut -d= -f2 \"$HOME/.npmrc\"; exit 1" });
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies }));
+    const credential = join(base, "engagement-npmrc");
+    writeFileSync(credential, `registry=https://registry.zq-2449.example/\n//registry.zq-2449.example/:_authToken=${token}\n`);
+    const outPath = join(target, "m8-token-out.json");
+    const log = await new Promise<{ status: number | null; stderr: string }>((done) => {
+      const child = spawn("node_modules/.bin/tsx", [CLI, target, "--install", "--out", outPath], {
+        cwd: REPO_ROOT,
+        stdio: ["ignore", "ignore", "pipe"],
+        env: { ...process.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HARVEY_CLIENT_INSTALL_NPMRC: credential },
+      });
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+      child.on("close", (status) => done({ status, stderr }));
+    });
+    expect(log.status).toBe(0);
+    const artifact = readFileSync(outPath, "utf8");
+    const parsed = JSON.parse(artifact) as { moduleRecord: { status: string; sandboxed?: boolean; note: string } };
+    expect(parsed.moduleRecord).toMatchObject({ status: "partial", sandboxed: true, note: expect.stringContaining("could not be installed into the copy of the target Harvey made for Stryker") });
+    expect(log.stderr).toContain("https://registry.zq-2449.example/");
+    for (const text of [parsed.moduleRecord.note, artifact, log.stderr]) expect(text).not.toContain(token);
   });
 
   // GitLab #2449: an install the sandbox stops is mutation testing not assessed, with the reason and the note, in the M8
