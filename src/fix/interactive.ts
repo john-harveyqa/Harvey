@@ -308,13 +308,25 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
               ? `the detector is clean but ${unverified.length} client check(s) were not-verified-in-sandbox, so the client half has no verdict: ${unverified.map((c) => `${c.command} (${c.notRun !== undefined ? `not run: ${c.notRun}` : sandboxedBaselineFailure(c.sandboxCause)})`).join("; ")}. ${unverified.some((c) => c.notRun === undefined) ? "For a check that failed inside the sandbox, HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server. " : ""}HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox`
             : `no client verify command could be discovered in the target checkout — the §2.1 client half cannot be evidenced, so this fix is not verifiable green (add a verify/check/ci/test script, or a pull_request-triggered workflow, to the target)`;
 
+  // 424-S2-1: the reason reaches the client handoff (fix-handoff.json), so it goes through the shared redaction.
+  const hide = (text: string): string => redactSecrets(text, environmentCredentialValues(process.env));
+  // 2492: the operator-supplied baseline name also reaches the evidence (the fix-ingest and findings documents, and the
+  // draft PR body's "Engagement commit" line). Redaction leaves a 40-hex sha and an ordinary ref name unchanged.
+  const shownBaseline = hide(input.baselineCommit);
+  const shownDetectorAfter: DetectorRun = evidence.detectorAfter.notRun === undefined ? evidence.detectorAfter : { ...evidence.detectorAfter, notRun: hide(evidence.detectorAfter.notRun) };
+
   return {
-    execution,
-    evidence: { ...evidence, green },
+    execution: { ...execution, baselineCommit: shownBaseline, ...(execution.abortReason === undefined ? {} : { abortReason: hide(execution.abortReason) }) },
+    evidence: {
+      ...evidence,
+      green,
+      baselineCommit: shownBaseline,
+      worktreeCommit: evidence.worktreeCommit === input.baselineCommit ? shownBaseline : evidence.worktreeCommit,
+      detectorAfter: shownDetectorAfter,
+    },
     green,
     rejected: !green,
-    // 424-S2-1: the reason reaches the client handoff (fix-handoff.json), so it goes through the shared redaction.
-    ...(rejectReason === undefined ? {} : { rejectReason: redactSecrets(rejectReason, environmentCredentialValues(process.env)) }),
+    ...(rejectReason === undefined ? {} : { rejectReason: hide(rejectReason) }),
     // Zeroes here mean the baseline was never REACHED (a rails-blocked or non-applying diff), which
     // is a different fact from "it ran and cost nothing".
     baseline: {

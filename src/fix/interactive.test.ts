@@ -181,6 +181,27 @@ describe("interactive fix — diff ingest through the existing rails", () => {
     expect(ingest.rejectReason).not.toContain(c.dir);
   });
 
+  // 2492: the same mistyped name reaches the evidence, which lands in the operator's fix-ingest and findings documents and the
+  // draft PR body, so no part of the returned record may carry it; a real 40-hex sha is unchanged.
+  it("a credential-shaped baseline name appears nowhere in the returned evidence, and a real sha survives", async () => {
+    const src = readCalibration(M5_FILE);
+    const c = corpus(clientRepo(src, "ok"));
+    const credential = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    const bad = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: credential, allowlist: ["app/**"], runner: NPM });
+    expect(bad.rejected).toBe(true);
+    const json = JSON.stringify(bad);
+    expect(json).not.toContain(credential);
+    expect(json).not.toContain("A1b2C3d4E5f6");
+    expect(bad.evidence.baselineCommit).toBe("[REDACTED]");
+    expect(bad.evidence.worktreeCommit).toBe("[REDACTED]");
+    expect(bad.evidence.detectorAfter.notRun).toContain("not found in the target checkout");
+    expect(bad.execution.baselineCommit).toBe("[REDACTED]");
+    expect(c.commit).toMatch(/^[0-9a-f]{40}$/);
+    const good = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+    expect(good.evidence.baselineCommit).toBe(c.commit);
+    expect(good.execution.baselineCommit).toBe(c.commit);
+  });
+
   it("a diff touching a denylisted path is rails-blocked, the detector is never re-run, and the result is rejected", async () => {
     const src = readCalibration(M5_FILE);
     const c = corpus({ [M5_FILE]: src, ".env": "SECRET=1\n" });
@@ -359,6 +380,31 @@ describe("interactive fix — the §2.1 client-check half (#1272)", () => {
     expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
     expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
     expect(check.sandboxCause, check.outputTail).toHaveProperty("denied", expect.arrayContaining(["file-write-unlink (a path outside the checkout)"]));
+    expect(sandboxed.green).toBe(false);
+  });
+
+  // 2519: the row above also draws an unrelated system-info denial, so with the write-root rule untagged its check is still held
+  // back and only the named-denial assertion goes red. A rename draws no other report: with the rule untagged it is
+  // classified client-code, a false green. The suite refuses to touch any folder that is not a sandbox run's own TMPDIR, and
+  // it renames that folder to a sibling name, so a sandbox that allowed it moves only the run's own folder.
+  it.runIf(clientSandbox().kind === "seatbelt")("a check that renames its whole TMPDIR under the sandbox is a sandbox denial, never client code (needs sandbox reports)", async () => {
+    const src = readCalibration(M5_FILE);
+    const suite = [
+      "const fs = require(\"node:fs\");",
+      "const t = (process.env.TMPDIR ?? \"\").replace(/\\/+$/, \"\");",
+      "if (!/\\/harvey-client-run-[^/]+\\/tmp$/.test(t)) { console.error(\"not a sandbox run folder\"); process.exit(3); }",
+      "try { fs.renameSync(t, `${t}-moved`); } catch (error) { console.error(`client suite could not move its folder: ${error.code}`); process.exit(1); }",
+      "console.log(\"client suite ok\");",
+      "",
+    ].join("\n");
+    const c = corpus({ ...clientRepo(src, "ok"), "client-test.js": suite });
+    const sandboxed = await ingestFixDiff({ finding, diff: capturePatch(c, M5_FILE, dropParam(src)), targetDir: c.dir, baselineCommit: c.commit, allowlist: ["app/**"], runner: NPM });
+    const check = sandboxed.evidence.clientChecks[0]!;
+    expect(check.outputTail).not.toContain("not a sandbox run folder");
+    expect(check.outputTail).toContain("client suite could not move its folder: EPERM");
+    expect(check.sandboxCause, check.outputTail).toMatchObject({ cause: "sandbox-denial" });
+    expect(check.skipped, check.outputTail).toBe("not-verified-in-sandbox");
+    expect(check.sandboxCause).not.toMatchObject({ cause: "client-code" });
     expect(sandboxed.green).toBe(false);
   });
 
