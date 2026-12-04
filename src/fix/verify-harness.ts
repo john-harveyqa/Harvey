@@ -13,7 +13,7 @@ import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
-import { classifySandboxedFailure, newDenialTag, watchSandboxDenials, type DenialObservation, type SandboxedFailureCause } from "../sandbox-denials.js";
+import { classifySandboxedFailure, namedDenials, newDenialTag, watchSandboxDenials, type DenialObservation, type SandboxedFailureCause } from "../sandbox-denials.js";
 import {
   computeGreen,
   DEFAULT_COMMAND_TIMEOUT_MS,
@@ -43,6 +43,8 @@ type Runner = (command: string, cwd: string, runCopy: string, options?: RunOptio
 interface RunOptions {
   observeDenials?: boolean;
   scriptShell?: string;
+  /** pnpm's own install before a check (warmUp): made only under the sandbox that watches runs, else nothing runs. */
+  warmUp?: boolean;
 }
 // 410-S1-1: the node_modules links Harvey made, by the checkout it made them in. A node_modules link in a checkout that
 // is not here came with the client's commit, and runCommand refuses to run beside it.
@@ -52,6 +54,8 @@ const linkedByHarvey = new Map<string, string>();
 // replace the installed folder with a link to anywhere. The client's commands are not run beside that.
 const notLinked = new Map<string, string>();
 const sandboxedRunner: Runner = async (command, cwd, runCopy, options) => {
+  // 446-R2-1: with no sandbox there is nothing to classify and nothing to warm, and an install would run the client's code once more.
+  if (options?.warmUp === true && clientSandbox().kind !== "seatbelt") return { command, cwd, exitCode: 0, durationMs: 0, outputTail: "" };
   const refused = notLinked.get(resolve(runCopy));
   if (refused !== undefined) return { command, cwd, exitCode: 1, durationMs: 0, outputTail: `[harvey] not run: ${refused}`, notRun: refused };
   const copy = { root: runCopy, linkedPackages: linkedByHarvey.get(resolve(runCopy)) };
@@ -279,6 +283,10 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
   const m = new Map<string, CommandRun>();
   for (const c of commands) {
     if (c.discoveryFailure) continue;
+    // GitLab #2489: pnpm's first run in a checkout without installed dependencies also runs its own install, which the
+    // controls after the check would skip, so its denials would read as the check's. pnpm's install comes first (its
+    // result is dropped), so the install is done before the check, and the check's own first run is judged.
+    await warmUp(c, baselineRoot, run);
     const { denials, ...result } = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
     if (result.sandboxed && result.exitCode !== 0 && result.notRun === undefined) {
       const controls = denials === undefined ? undefined : await controlRuns(c, baselineRoot, run);
@@ -297,6 +305,20 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
  */
 const controlShell = (proof: string): string => `#!/bin/sh\necho ${proof}\nexec node -e 0\n`;
 const CONTROL_RUNS = 2;
+// GitLab #2487: a package script a workflow step runs is the same script in the same checkout, so it has a control too.
+const PACKAGE_SCRIPT = /^(?:(?:pnpm|npm|yarn) run [\w:.-]+|(?:pnpm|npm|yarn) test)$/;
+
+/**
+ * pnpm's own install, run before the check for what it leaves behind; its outcome is not read. 446-R2-1: it is the install
+ * pnpm's first run would make (MEASURED 2026-12-04, pnpm 11.18.0: `pnpm install`, then `pnpm run test` prints no second
+ * install, and the project's `prepare` ran once), started with the client's own shell, so the client's lifecycle scripts
+ * run as they do on the check's first run in the fixed worktree. The runner makes it only where the sandbox watches runs.
+ * 446-R3-1: the fixed run is preceded by it too (pnpm 10, or verifyDepsBeforeRun: false, does not install on its own first run).
+ */
+async function warmUp(c: DiscoveredCommand, root: string, run: Runner): Promise<void> {
+  if (!c.command.startsWith("pnpm ") || !PACKAGE_SCRIPT.test(c.command)) return;
+  await run("pnpm install", join(root, c.workspace), root, { warmUp: true });
+}
 
 /**
  * Control runs for a check that failed inside the sandbox: the same command in the same checkout and folder, with the
@@ -305,8 +327,9 @@ const CONTROL_RUNS = 2;
  * committed is opened or changed (an earlier swap of the script in package.json wrote through a link the client
  * committed); the shell is a new file in Harvey's own clone root, created exclusively (an existing name or link is
  * refused) and removed afterwards. npm and pnpm read `script-shell` from the environment (MEASURED 2026-12-02 inside the
- * client profile: npm 11 and pnpm 11 ran the shell instead of the script); yarn and bun have no such setting, so a check
- * they run, like one that is not a package script, has no control run.
+ * client profile: npm 11 and pnpm 11 ran the shell instead of the script; yarn 1.22 reads the same variable, MEASURED
+ * 2026-12-04). A package script a workflow step runs has the same control (GitLab #2487). bun has no setting that names a
+ * shell, and a yarn that does not read it (berry) fails the proof below, so a check they run has no control.
  *
  * 424-R2-1: a runner can still ignore `script-shell` and run the client's script: MEASURED by the round-2 review, pnpm
  * 11.1.3 did with `shellEmulator: true` in the client's pnpm-workspace.yaml (and used the shell again with
@@ -315,7 +338,8 @@ const CONTROL_RUNS = 2;
  * The proof is in no evidence: a control's output is read here and dropped.
  */
 async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<{ exitCode: number; observation: DenialObservation }[] | string> {
-  if (!c.source.startsWith("package.json") || !/^(?:pnpm|npm) run \S+$/.test(c.command)) return "the check is not an npm or pnpm package script, so no control run of its runner exists to compare its denials with";
+  if (/^bun(?: |$)/.test(c.command)) return "the check is run by bun, which has no setting that names the shell it starts a package script with (only --shell=bun or --shell=system), so no control run of it exists to compare its denials with";
+  if (!PACKAGE_SCRIPT.test(c.command)) return "the check is not an npm, pnpm or yarn package script, so no control run of its runner exists to compare its denials with";
   const controls: { exitCode: number; observation: DenialObservation }[] = [];
   for (let i = 0; i < CONTROL_RUNS; i++) {
     const proof = `harvey-control-${randomUUID()}`;
@@ -327,7 +351,12 @@ async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runn
     }
     try {
       const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true, scriptShell: shell });
-      if (!control.outputTail.includes(proof)) return "the runner did not start the package script with Harvey's control shell (a setting of the project's, such as pnpm's shellEmulator, can override it), so the control run ran something else and nothing compares the check's denials with a no-op";
+      if (!control.outputTail.includes(proof)) {
+        if (control.exitCode === 0) return "the runner did not start the package script with Harvey's control shell (a setting of the project's, such as pnpm's shellEmulator, can override it), so the control run ran something else and nothing compares the check's denials with a no-op";
+        // GitLab #2491: a control that failed has not shown which: the runner can have failed before it started any script.
+        const denied = control.denials === undefined ? [] : namedDenials(control.denials, realOrSelf(baselineRoot));
+        return `the control run's output does not show that Harvey's control shell ran, either because the runner failed before it started the package script or because a setting of the project's (such as pnpm's shellEmulator) overrode the shell, so nothing compares the check's denials with a no-op${denied.length > 0 ? `; the control run was denied: ${denied.join(", ")}` : ""}`;
+      }
       controls.push({ exitCode: control.exitCode, observation: control.denials ?? { unobserved: "the control run was not watched for what the sandbox denied it" } });
     } finally {
       rmSync(shell, { force: true });
@@ -432,6 +461,8 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
       } else clientChecks.push({ ...baselineRun, cwd, skipped: "pre-existing-failure-on-baseline" });
       continue;
     }
+    // 446-R3-1: the same install before the check as on the baseline, whichever pnpm decides to install on its own first run.
+    await warmUp(c, fixedRoot, run);
     const fixedRun = await run(c.command, cwd, fixedRoot);
     clientChecks.push(fixedRun.notRun !== undefined ? { ...fixedRun, skipped: "not-verified-in-sandbox" } : fixedRun);
   }
