@@ -219,7 +219,6 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
       `(allow file-read-data (regex #"^${at}/(.*/)?\\.git/info/exclude$") (regex #"${modules}/\\.bin(/.*)?$") (regex #"${modules}/\\.pnpm$") (regex #"${modules}/\\.pnpm/([^/]*@[^/]*|node_modules)(/.*)?$"))`,
     ];
   });
-  const envFiles = (access.withoutEnvFiles ?? []).map((root) => `(deny file-read-data (regex #"^${sbRegexLiteral(root)}/(.*/)?\\.env[^/]*$")${reported})`);
   const port = typeof access.network === "object" ? access.network.loopbackPort : undefined;
   if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) throw new Error("a loopback port must be an integer from 1 to 65535");
   const network = access.network === "loopback"
@@ -242,7 +241,7 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
     `(allow file-read-metadata (literal "/") ${list("subpath", [...trees, ...LINKED_PROGRAM_TREES, ...(access.metadataTrees ?? [])])} ${list("literal", [...files, ...onTheWay])})`,
     `(allow file-read* (literal "/") ${list("subpath", trees)} ${list("literal", files)})`,
     ...localState,
-    ...envFiles,
+    ...(access.withoutEnvFiles ?? []).map((root) => `(deny file-read-data (regex #"^${sbRegexLiteral(root)}/(.*/)?\\.env[^/]*$")${reported})`),
     `(allow file-write* (literal "/dev/null") ${list("subpath", access.writeTrees)} ${list("literal", access.writeFiles)})`,
     ...(pinned.length > 0 ? [`(deny file-write-unlink file-write-create ${list("literal", pinned)}${reported})`] : []),
     "(allow file-ioctl (literal \"/dev/null\"))",
