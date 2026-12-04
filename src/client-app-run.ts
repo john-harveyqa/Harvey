@@ -22,7 +22,7 @@ import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
 export const APP_SANDBOX_NOTE = "The app's build and server ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: they read only that copy, the checkout's installed packages and named toolchain folders, and wrote only the copy and a folder made for the run. The server could listen only on the app's own local port and connect only to that port and, in an M2 stand-up, to the ports of the disposable stack Harvey stood up for it (on this machine and, on the same ports, at its local-network address); the build could also connect to port 443 on any host and look up names through the system resolver, for the downloads a build makes (fonts, for example). A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs these steps with no sandbox, in the checkout itself.";
 
 /** What a sandboxed app step may reach besides its copy: its network, and further folders it reads (Lighthouse's checkout). */
-export interface AppStepAccess {
+interface AppStepAccess {
   /** The copy Harvey made for this run, at the real path recorded when it was made; the step's checkout. Unused with no sandbox. */
   copy: string | undefined;
   ports: LocalPorts;
