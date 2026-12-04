@@ -13,7 +13,7 @@ import { readNamesSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
-import { classifySandboxedFailure, newDenialTag, watchSandboxDenials, type DenialObservation, type SandboxedFailureCause } from "../sandbox-denials.js";
+import { classifySandboxedFailure, namedDenials, newDenialTag, watchSandboxDenials, type DenialObservation, type SandboxedFailureCause } from "../sandbox-denials.js";
 import {
   computeGreen,
   DEFAULT_COMMAND_TIMEOUT_MS,
@@ -285,6 +285,18 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
       result.sandboxCause = denials === undefined
         ? { cause: "unknown", reason: "the run was not watched for what the sandbox denied it" }
         : typeof controls === "string" ? { cause: "unknown", reason: controls } : classifySandboxedFailure(denials, controls ?? [], realOrSelf(baselineRoot));
+      const cause = result.sandboxCause;
+      // GitLab #2489: pnpm's first run in a checkout without installed dependencies also runs its own install, which the
+      // controls after it skip, so that install's denials read as the check's. A check held on denials is run once more,
+      // the install done, and judged on that run, which the controls match; a rerun that passes or is not watched
+      // changes nothing.
+      if (cause.cause === "sandbox-denial" && cause.runnerFailed !== true && typeof controls !== "string" && controls !== undefined && c.command.startsWith("pnpm ")) {
+        const again = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
+        if (again.sandboxed && again.exitCode !== 0 && again.notRun === undefined && again.denials !== undefined) {
+          const second = classifySandboxedFailure(again.denials, controls, realOrSelf(baselineRoot));
+          if (second.cause !== "unknown") result.sandboxCause = second;
+        }
+      }
     }
     m.set(cmdKey(c), result);
   }
@@ -297,6 +309,8 @@ export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: s
  */
 const controlShell = (proof: string): string => `#!/bin/sh\necho ${proof}\nexec node -e 0\n`;
 const CONTROL_RUNS = 2;
+// GitLab #2487: a package script a workflow step runs is the same script in the same checkout, so it has a control too.
+const PACKAGE_SCRIPT = /^(?:(?:pnpm|npm|yarn) run [\w:.-]+|(?:pnpm|npm|yarn) test)$/;
 
 /**
  * Control runs for a check that failed inside the sandbox: the same command in the same checkout and folder, with the
@@ -305,8 +319,9 @@ const CONTROL_RUNS = 2;
  * committed is opened or changed (an earlier swap of the script in package.json wrote through a link the client
  * committed); the shell is a new file in Harvey's own clone root, created exclusively (an existing name or link is
  * refused) and removed afterwards. npm and pnpm read `script-shell` from the environment (MEASURED 2026-12-02 inside the
- * client profile: npm 11 and pnpm 11 ran the shell instead of the script); yarn and bun have no such setting, so a check
- * they run, like one that is not a package script, has no control run.
+ * client profile: npm 11 and pnpm 11 ran the shell instead of the script; yarn 1.22 reads the same variable, MEASURED
+ * 2026-12-04). A package script a workflow step runs has the same control (GitLab #2487). bun has no setting that names a
+ * shell, and a yarn that does not read it (berry) fails the proof below, so a check they run has no control.
  *
  * 424-R2-1: a runner can still ignore `script-shell` and run the client's script: MEASURED by the round-2 review, pnpm
  * 11.1.3 did with `shellEmulator: true` in the client's pnpm-workspace.yaml (and used the shell again with
@@ -315,7 +330,8 @@ const CONTROL_RUNS = 2;
  * The proof is in no evidence: a control's output is read here and dropped.
  */
 async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<{ exitCode: number; observation: DenialObservation }[] | string> {
-  if (!c.source.startsWith("package.json") || !/^(?:pnpm|npm) run \S+$/.test(c.command)) return "the check is not an npm or pnpm package script, so no control run of its runner exists to compare its denials with";
+  if (/^bun(?: |$)/.test(c.command)) return "the check is run by bun, which has no setting that names the shell it starts a package script with (only --shell=bun or --shell=system), so no control run of it exists to compare its denials with";
+  if (!PACKAGE_SCRIPT.test(c.command)) return "the check is not an npm, pnpm or yarn package script, so no control run of its runner exists to compare its denials with";
   const controls: { exitCode: number; observation: DenialObservation }[] = [];
   for (let i = 0; i < CONTROL_RUNS; i++) {
     const proof = `harvey-control-${randomUUID()}`;
@@ -327,7 +343,12 @@ async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runn
     }
     try {
       const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true, scriptShell: shell });
-      if (!control.outputTail.includes(proof)) return "the runner did not start the package script with Harvey's control shell (a setting of the project's, such as pnpm's shellEmulator, can override it), so the control run ran something else and nothing compares the check's denials with a no-op";
+      if (!control.outputTail.includes(proof)) {
+        if (control.exitCode === 0) return "the runner did not start the package script with Harvey's control shell (a setting of the project's, such as pnpm's shellEmulator, can override it), so the control run ran something else and nothing compares the check's denials with a no-op";
+        // GitLab #2491: a control that failed has not shown which: the runner can have failed before it started any script.
+        const denied = control.denials === undefined ? [] : namedDenials(control.denials, realOrSelf(baselineRoot));
+        return `the control run's output does not show that Harvey's control shell ran, either because the runner failed before it started the package script or because a setting of the project's (such as pnpm's shellEmulator) overrode the shell, so nothing compares the check's denials with a no-op${denied.length > 0 ? `; the control run was denied: ${denied.join(", ")}` : ""}`;
+      }
       controls.push({ exitCode: control.exitCode, observation: control.denials ?? { unobserved: "the control run was not watched for what the sandbox denied it" } });
     } finally {
       rmSync(shell, { force: true });

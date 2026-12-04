@@ -224,6 +224,11 @@ function describeDenial(d: Denial, checkout: string): string {
   return redactSecrets(what === "" ? operation : `${operation} ${what}`, environmentCredentialValues(process.env));
 }
 
+/** The denials an observation holds, as client-facing text (describeDenial, at most SHOWN of them); none when it was not observed. */
+export function namedDenials(observation: DenialObservation, checkout: string): string[] {
+  return "unobserved" in observation ? [] : named(observation.denials.map((d) => describeDenial(d, checkout)));
+}
+
 /**
  * The cause of a failed sandboxed check, from its denials and those of control runs: the same runner in the same checkout
  * with a script that does nothing. A process that drew only what every control process of its name drew is a program

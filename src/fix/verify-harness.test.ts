@@ -9,6 +9,7 @@ import type { CommandRun, DetectorRun } from "./verify.js";
 import { disposeCorpus, materialize } from "./materialize-calibration.js";
 import {
   buildVerificationEvidence,
+  cmdKey,
   detectRunner,
   discoverClientCommands,
   extractCiRunSteps,
@@ -278,13 +279,16 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
    * A runner that answers as the sandbox did: a control (started with a script shell) passes with `control`, the check
    * fails with `check`. Each call records the bytes of `watched` at that moment, the file a manifest link leads to.
    */
-  function sandboxRunner(root: string, check: CommandRun["denials"], control: { exitCode: number; denials?: CommandRun["denials"]; ignoresShell?: true } = { exitCode: 0, denials: { denials: noise(1) } }, watched = join(root, "package.json")) {
+  function sandboxRunner(root: string, check: CommandRun["denials"], control: { exitCode: number; denials?: CommandRun["denials"]; ignoresShell?: true; ranShell?: true } = { exitCode: 0, denials: { denials: noise(1) } }, watched = join(root, "package.json")) {
     const calls: Call[] = [];
     const run = async (command: string, cwd: string, _runCopy: string, options?: { observeDenials?: boolean; scriptShell?: string }): Promise<CommandRun> => {
       const isControl = options?.scriptShell !== undefined;
       calls.push({ control: isControl, observeDenials: options?.observeDenials, manifest: readFileSync(watched, "utf8"), ...(isControl ? { shell: readFileSync(options.scriptShell!, "utf8") } : {}) });
-      // A runner that used the control shell printed its proof; one that ignores it (424-R2-1) ran the client script.
-      const proof = isControl && control.ignoresShell !== true ? /^echo (\S+)$/m.exec(readFileSync(options.scriptShell!, "utf8"))?.[1] ?? "" : "suite output";
+      // A runner that used the control shell printed its proof; one that ignores it (424-R2-1) ran the client script. A control
+      // that failed printed it only when the shell ran and then its Node failed (`ranShell`): otherwise the runner failed at
+      // start (GitLab #2491) and ran no script at all.
+      const ranShell = isControl && control.ignoresShell !== true && (control.exitCode === 0 || control.ranShell === true);
+      const proof = ranShell ? /^echo (\S+)$/m.exec(readFileSync(options.scriptShell!, "utf8"))?.[1] ?? "" : isControl && control.ignoresShell !== true ? "ERR runner failed at start" : "suite output";
       return isControl
         ? { command, cwd, exitCode: control.exitCode, durationMs: 1, outputTail: `> verify\n${proof}\n`, sandboxed: true, ...(control.denials ? { denials: control.denials } : {}) }
         : { command, cwd, exitCode: 1, durationMs: 1, outputTail: "suite failed", sandboxed: true, ...(check ? { denials: check } : {}) };
@@ -367,13 +371,13 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
     expect(ev.clientChecks[0]).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown" } });
     expect(ev.clientChecks[0]!.outputTail).toContain("Harvey has no deterministic signal of whether the sandbox caused the failure (the sandbox's report stream (log stream) printed no header within 10 s)");
     expect(ev.green).toBe(false);
-    // A workflow step, and a yarn script (yarn has no script-shell setting), have no control run.
-    for (const command of [{ command: "make test", workspace: "", source: "ci-workflow (ci.yml)" }, { command: "yarn run verify", workspace: "", source: "package.json (root)" }]) {
+    // A workflow step that is a shell program has no control run.
+    for (const command of [{ command: "make test", workspace: "", source: "ci-workflow (ci.yml)" }, { command: "npm ci && npm test", workspace: "", source: "ci-workflow (ci.yml)" }]) {
       const ci = scratch({ "package.json": MANIFEST });
       const ciRunner = sandboxRunner(ci, { denials: noise(100) });
       ev = await evidence([command], await runBaseline([command], ci, ciRunner.run));
       expect(ciRunner.calls, command.command).toHaveLength(1);
-      expect(ev.clientChecks[0]!.outputTail).toContain("no deterministic signal of whether the sandbox caused the failure (the check is not an npm or pnpm package script");
+      expect(ev.clientChecks[0]!.outputTail).toContain("no deterministic signal of whether the sandbox caused the failure (the check is not an npm, pnpm or yarn package script");
       expect(ev.green).toBe(false);
     }
     // A run the runner did not watch at all.
@@ -392,7 +396,8 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
       const { calls, run } = sandboxRunner(root, { denials: noise(100) }, { exitCode, denials: { denials: noise(1) }, ignoresShell: true });
       const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
       const check = ev.clientChecks[0]!;
-      expect(check, String(exitCode)).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown", reason: expect.stringContaining("the runner did not start the package script with Harvey's control shell") } });
+      const wording = exitCode === 0 ? "the runner did not start the package script with Harvey's control shell" : "the control run's output does not show that Harvey's control shell ran";
+      expect(check, String(exitCode)).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown", reason: expect.stringContaining(wording) } });
       expect(check.outputTail).not.toContain("also failed inside the sandbox");
       expect(check.outputTail).not.toMatch(/harvey-control-[0-9a-f]/);
       expect(calls.filter((call) => call.control)).toHaveLength(1);
@@ -403,10 +408,105 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
   it("holds back a failure whose runner also fails inside the sandbox with a no-op script", async () => {
     const root = scratch({ "package.json": MANIFEST });
     const blocked = { denials: [denial("node", 1, "file-read-data", "/opt/homebrew/etc/npmrc")] };
-    const { run } = sandboxRunner(root, blocked, { exitCode: 1, denials: blocked });
+    const { run } = sandboxRunner(root, blocked, { exitCode: 1, denials: blocked, ranShell: true });
     const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
     expect(ev.clientChecks[0]!.outputTail).toContain("the same runner with a script that does nothing also failed inside the sandbox, which denied it: file-read-data (a path outside the checkout)");
     expect(ev.green).toBe(false);
+  });
+
+  // GitLab #2491: a control that failed and printed no proof was not shown to have run anything: the runner can have failed
+  // before it started the package script (pnpm's own install denied a write), so "a project setting overrode the shell" is
+  // not the only reading. The strict outcome stands, and the control's denials are named.
+  it("names a control's denials, without blaming a setting alone, when its runner failed before the package script", async () => {
+    const root = scratch({ "package.json": MANIFEST });
+    const blocked = { denials: [denial("node", 1, "file-write-create", join(realpathSync(root), "node_modules", ".pnpm-state")), denial("node", 1, "network-outbound", "/private/var/run/mDNSResponder")] };
+    const { calls, run } = sandboxRunner(root, { denials: noise(100) }, { exitCode: 1, denials: blocked });
+    const ev = await evidence(packageCheck, await runBaseline(packageCheck, root, run));
+    const check = ev.clientChecks[0]!;
+    expect(check).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "unknown" } });
+    expect(check.outputTail).toContain("the control run's output does not show that Harvey's control shell ran, either because the runner failed before it started the package script or because a setting of the project's (such as pnpm's shellEmulator) overrode the shell");
+    expect(check.outputTail).toContain("the control run was denied: file-write-create node_modules/.pnpm-state, network-outbound (a local socket)");
+    expect(calls.filter((call) => call.control)).toHaveLength(1);
+    expect(ev.green).toBe(false);
+    // With no denial to name, the line names none.
+    const quiet = scratch({ "package.json": MANIFEST });
+    const bare = sandboxRunner(quiet, { denials: noise(100) }, { exitCode: 1 });
+    const bareEv = await evidence(packageCheck, await runBaseline(packageCheck, quiet, bare.run));
+    expect(bareEv.clientChecks[0]!.outputTail).toContain("overrode the shell, so nothing compares");
+    expect(bareEv.clientChecks[0]!.outputTail).not.toContain("the control run was denied");
+  });
+
+  // GitLab #2487: yarn 1 reads the same script-shell variable (MEASURED 2026-12-04), and a package script a workflow step
+  // runs is the same script in the same checkout, so both have controls. bun has no setting that names a shell, and a
+  // shell program (make, a multi-line step) has no no-op equivalent: those keep the strict outcome, each saying why.
+  // Several units share one run, in both orders: a verdict is per check.
+  it("gives yarn scripts and workflow package-script steps their controls, and each other check its own reason, several in one run", async () => {
+    const pkg = (command: string): DiscoveredCommand => ({ command, workspace: "", source: "package.json (root)" });
+    const step = (command: string): DiscoveredCommand => ({ command, workspace: "", source: "ci-workflow (ci.yml)" });
+    const units = [pkg("yarn run verify"), step("npm run verify"), step("pnpm test"), step("make test"), pkg("bun run verify"), step("npm ci && npm test")];
+    for (const order of [units, [...units].reverse()]) {
+      const root = scratch({ "package.json": MANIFEST });
+      const { calls, run } = sandboxRunner(root, { denials: noise(100) });
+      const baseline = await runBaseline(order, root, run);
+      const causes = Object.fromEntries(order.map((unit) => [unit.command, baseline.get(cmdKey(unit))?.sandboxCause]));
+      for (const command of ["yarn run verify", "npm run verify", "pnpm test"]) expect(causes[command], command).toMatchObject({ cause: "client-code" });
+      expect(causes["make test"]).toMatchObject({ cause: "unknown", reason: expect.stringContaining("not an npm, pnpm or yarn package script") });
+      expect(causes["npm ci && npm test"]).toMatchObject({ cause: "unknown", reason: expect.stringContaining("not an npm, pnpm or yarn package script") });
+      expect(causes["bun run verify"]).toMatchObject({ cause: "unknown", reason: expect.stringContaining("run by bun, which has no setting that names the shell") });
+      // Six checks failed; three of them have two controls each.
+      expect(calls.filter((call) => call.control)).toHaveLength(6);
+      expect(calls).toHaveLength(6 + 6);
+    }
+  });
+
+  // GitLab #2489: pnpm's first run in a checkout without installed dependencies runs its own install, which the controls
+  // after it skip. The held check is run once more, the install done, and judged on that run.
+  describe("a pnpm check whose first run drew its own install's denials (GitLab #2489)", () => {
+    const install = [denial("node", 90, "network-outbound", "/private/var/run/mDNSResponder"), denial("node", 90, "system-info", "net.link.addr")];
+    /** Check runs answer in turn from `checks`; the last answer repeats. */
+    function pnpmRunner(root: string, checks: { exitCode: number; denials: CommandRun["denials"] }[]) {
+      let nth = 0;
+      const { calls, run } = sandboxRunner(root, { denials: noise(100) });
+      const wrapped = async (command: string, cwd: string, copy: string, options?: { observeDenials?: boolean; scriptShell?: string }): Promise<CommandRun> => {
+        const answer = await run(command, cwd, copy, options);
+        if (options?.scriptShell !== undefined) return answer;
+        const next = checks[Math.min(nth++, checks.length - 1)]!;
+        return { ...answer, exitCode: next.exitCode, denials: next.denials };
+      };
+      return { calls, run: wrapped };
+    }
+    const pnpmCheck: DiscoveredCommand[] = [{ command: "pnpm run verify", workspace: "", source: "package.json (root)" }];
+
+    it("is the client's own failure when the rerun, which skips the install, draws what the controls drew", async () => {
+      const root = scratch({ "package.json": MANIFEST });
+      const { calls, run } = pnpmRunner(root, [{ exitCode: 1, denials: { denials: [...noise(100), ...install] } }, { exitCode: 1, denials: { denials: noise(200) } }]);
+      const ev = await evidence(pnpmCheck, await runBaseline(pnpmCheck, root, run));
+      expect(calls.map((call) => call.control)).toEqual([false, true, true, false]);
+      expect(ev.clientChecks[0]).toMatchObject({ skipped: "pre-existing-failure-on-baseline", sandboxCause: { cause: "client-code" } });
+      expect(ev.green).toBe(true);
+    });
+
+    it("stays not-verified-in-sandbox, naming it, when the rerun is denied something the controls were not", async () => {
+      const root = scratch({ "package.json": MANIFEST });
+      const outside = denial("node", 202, "file-read-data", "/etc/outside");
+      const { calls, run } = pnpmRunner(root, [{ exitCode: 1, denials: { denials: [...noise(100), ...install, outside] } }, { exitCode: 1, denials: { denials: [...noise(200), outside] } }]);
+      const ev = await evidence(pnpmCheck, await runBaseline(pnpmCheck, root, run));
+      expect(calls).toHaveLength(4);
+      expect(ev.clientChecks[0]).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "sandbox-denial", denied: ["file-read-data (a path outside the checkout)"] } });
+      expect(ev.green).toBe(false);
+    });
+
+    it("keeps the first run's verdict when the rerun passes, and makes no rerun for another runner", async () => {
+      const root = scratch({ "package.json": MANIFEST });
+      const { calls, run } = pnpmRunner(root, [{ exitCode: 1, denials: { denials: [...noise(100), ...install] } }, { exitCode: 0, denials: { denials: noise(200) } }]);
+      const ev = await evidence(pnpmCheck, await runBaseline(pnpmCheck, root, run));
+      expect(calls).toHaveLength(4);
+      expect(ev.clientChecks[0]).toMatchObject({ skipped: "not-verified-in-sandbox", sandboxCause: { cause: "sandbox-denial" } });
+      const other = scratch({ "package.json": MANIFEST });
+      const npm = pnpmRunner(other, [{ exitCode: 1, denials: { denials: [...noise(100), ...install] } }]);
+      await runBaseline([{ command: "npm run verify", workspace: "", source: "package.json (root)" }], other, npm.run);
+      expect(npm.calls).toHaveLength(3);
+    });
   });
 
   // 424-S1-3: a run that throws used to leave its `log stream` child running for good. A NUL in the command (a workflow
@@ -419,6 +519,39 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
     for (let i = 0; i < 40 && streams().length > before; i++) await new Promise((wake) => setTimeout(wake, 50));
     expect(streams()).toHaveLength(before);
   });
+});
+
+// GitLab #2487 and #2489, through the real sandbox: a check red for a code reason is the client's own failure, and one that
+// fails only because the sandbox denied it a read outside the checkout is not, for a workflow step that runs a package
+// script, a yarn script, and a pnpm script in a checkout with no installed dependencies (pnpm's first run installs).
+describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm checkout, in the real sandbox (GitLab #2487, #2489)", () => {
+  const available = (bin: string): boolean => spawnSync(bin, ["--version"], { stdio: "ignore", cwd: tmpdir() }).status === 0;
+  const cases: { name: string; command: string; source: string; runner: string }[] = [
+    { name: "an npm workflow step", command: "npm run test", source: "ci-workflow (ci.yml)", runner: "npm" },
+    { name: "a pnpm workflow step", command: "pnpm test", source: "ci-workflow (ci.yml)", runner: "pnpm" },
+    { name: "a yarn script", command: "yarn run test", source: "package.json (root)", runner: "yarn" },
+    { name: "a pnpm script, no dependencies installed", command: "pnpm run test", source: "package.json (root)", runner: "pnpm" },
+  ];
+  for (const { name, command, source, runner } of cases) {
+    it.runIf(clientSandbox().kind === "seatbelt" && available(runner))(`${name}: red for a code reason is the client's, a denied read is the sandbox's (needs sandbox reports)`, async () => {
+      const outside = join(realpathSync(scratch({ "outside.txt": "ok" })), "outside.txt");
+      const verdict = async (script: string): Promise<{ exitCode: number; cause: unknown }> => {
+        const root = realpathSync(scratch({ "t.js": script, "package.json": JSON.stringify({ name: "p", scripts: { test: "node t.js" } }) }));
+        const check: DiscoveredCommand = { command, workspace: "", source };
+        const run = (await runBaseline([check], root)).get(cmdKey(check))!;
+        return { exitCode: run.exitCode, cause: run.sandboxCause };
+      };
+      // MEASURED 2026-12-04: about one run in ten of the same red fixture drew one process more of a mach-lookup kind than its
+      // controls did (the flake src/sandbox-denials.ts describes), so the red check is judged on up to three runs; a
+      // classifier that never reads it as the client's still fails all three.
+      let red = await verdict("process.exit(1)");
+      for (let again = 0; again < 2 && (red.cause as { cause?: string }).cause !== "client-code"; again++) red = await verdict("process.exit(1)");
+      expect(red.exitCode).toBe(1);
+      expect(red.cause, JSON.stringify(red.cause)).toMatchObject({ cause: "client-code" });
+      const denied = await verdict(`require("node:fs").readFileSync(${JSON.stringify(outside)});console.log("ok")`);
+      expect(denied.cause).toMatchObject({ cause: "sandbox-denial", denied: expect.arrayContaining(["file-read-data (a path outside the checkout)"]) });
+    }, 120_000);
+  }
 });
 
 describe("detectRunner — the client's own runner, read off the lockfile (#1272)", () => {
