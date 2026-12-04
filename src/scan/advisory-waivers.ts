@@ -59,23 +59,42 @@ export interface AdvisoryWaiver {
 
 const OSV_DELIVERED = "OSV carries this advisory for this package with SEMVER ranges, so the live OSV pass delivers it on every target (osv-scanner for lockfiles, the declared-range query for lockfile-less manifests), at high tier where the version is lockfile-resolved or exactly pinned and review tier for a declared range. Nothing about it is missing or wrong in OSV, so no curated entry is kept.";
 
-const waive = (pkg: string, advisory: string, summary: string): AdvisoryWaiver => ({ advisory, pkg, kind: "osv-delivered", summary, reason: OSV_DELIVERED, recorded: "2026-10-22" });
+// GitLab #2485: the date a waiver was recorded is an argument of the helper that builds it, never a literal inside it, so a
+// waiver added later cannot inherit an earlier batch's date. Each batch below binds the date it was recorded on once.
+const waiveOn = (recorded: string) => (pkg: string, advisory: string, summary: string): AdvisoryWaiver => ({ advisory, pkg, kind: "osv-delivered", summary, reason: OSV_DELIVERED, recorded });
+const waive = waiveOn("2026-10-22");
 
 // GitLab #1509: `retired` names the curated entry the advisory had until the operator's 2026-10-22
 // ruling, whose only reason to exist was carrying the advisory into the free report.
-const freeTier = (pkg: string, advisory: string, summary: string, retired?: string): AdvisoryWaiver => ({
-  advisory, pkg, kind: "osv-delivered-free-tier", summary, recorded: "2026-10-23",
+const freeTierOn = (recorded: string) => (pkg: string, advisory: string, summary: string, retired?: string): AdvisoryWaiver => ({
+  advisory, pkg, kind: "osv-delivered-free-tier", summary, recorded,
   reason: `${retired ? `Retired curated entry ${retired} (kept "free-tier" until GitLab #1509). ` : "Named by the GitLab #1509 scope note as a Critical RCE that must reach the free report. "}OSV carries this advisory for this package with plain SEMVER ranges, so a lockfile-resolved or exactly pinned version inside one is delivered at high (free-report) tier by the live OSV pass, and a declared range at review tier. osv-staleness fails this waiver if OSV stops stating it as plain SEMVER.`,
 });
+const freeTier = freeTierOn("2026-10-23");
 
 // GitLab #1553: the five undici advisories GitLab #1503 curated as `osv-missing` from the vendor's
 // repository advisories. OSV ingested each on 2026-10-23/27 with the curated ranges verbatim and a
 // HIGH rating (MEASURED 2026-10-30), so the entries were retired; while curated each reached the free
 // report at high tier, so each keeps that promise here.
-const ingested = (advisory: string, summary: string, retired: string): AdvisoryWaiver => ({
-  advisory, pkg: "undici", kind: "osv-delivered-free-tier", summary, recorded: "2026-10-30",
-  reason: `Retired curated entry ${retired} (kept "osv-missing" until OSV ingested the advisory; GitLab #1553). OSV carries this advisory for this package with plain SEMVER ranges, so a lockfile-resolved or exactly pinned version inside one is delivered at high (free-report) tier by the live OSV pass, and a declared range at review tier. osv-staleness fails this waiver if OSV stops stating it as plain SEMVER.`,
+// GitLab #2485: the same shape for any package, with the date and the issue that retired the entry as arguments; the ws
+// GHSA-37g9 entries (GitLab #2462) were curated "osv-missing" and reached the free report at high tier the same way.
+const ingestedBy = (pkg: string, recorded: string, issue: string) => (advisory: string, summary: string, retired: string): AdvisoryWaiver => ({
+  advisory, pkg, kind: "osv-delivered-free-tier", summary, recorded,
+  reason: `Retired curated entry ${retired} (kept "osv-missing" until OSV ingested the advisory; GitLab ${issue}). OSV carries this advisory for this package with plain SEMVER ranges, so a lockfile-resolved or exactly pinned version inside one is delivered at high (free-report) tier by the live OSV pass, and a declared range at review tier. osv-staleness fails this waiver if OSV stops stating it as plain SEMVER.`,
 });
+
+const ingested = ingestedBy("undici", "2026-10-30", "#1553");
+const wsIngested = ingestedBy("ws", "2026-12-02", "#2462");
+
+/**
+ * GitLab #2485: curated entries that were retired because OSV now carries the advisory, and that reached the free report
+ * while they were curated. Each must be waived with the free-tier kind, so osv-staleness keeps checking that OSV still
+ * states it in plain SEMVER ranges at high severity; a plain `osv-delivered` waiver would let it move to review tier
+ * without failing anything. Add the entry here when a curated one is retired this way (osv-waivers.test.ts holds the rule).
+ */
+export const RETIRED_FREE_REPORT_CURATED: readonly { pkg: string; advisory: string; retired: string }[] = [
+  { pkg: "ws", advisory: "GHSA-37g9-w4hg-h9qr", retired: "GHSA-37g9-w4hg-h9qr" },
+];
 
 export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("axios", "GHSA-35jp-ww65-95wh", "axios Vulnerable to Full Man-in-the-Middle via Prototype Pollution Gadget in `config.proxy`"),
@@ -177,7 +196,7 @@ export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("undici", "GHSA-vrm6-8vpv-qv8q", "Undici has Unbounded Memory Consumption in WebSocket permessage-deflate Decompression"),
   waive("undici", "GHSA-vxpw-j846-p89q", "undici WebSocket client vulnerable to denial of service via fragment count bypass"),
   waive("undici", "GHSA-w293-vg96-wgc3", "undici vulnerable to TLS certificate validation bypass via dropped connect options in BalancedPool"),
-  waive("ws", "GHSA-37g9-w4hg-h9qr", "ws: Memory exhaustion DoS via unbounded automatic pong responses"),
+  wsIngested("GHSA-37g9-w4hg-h9qr", "ws: Memory exhaustion DoS via unbounded automatic pong responses", "GHSA-37g9-w4hg-h9qr"),
   waive("ws", "GHSA-3h5v-q93c-6h6q","ws affected by a DoS when handling a request with many HTTP headers"),
   waive("ws", "GHSA-5v72-xg48-5rpm", "Denial of Service in ws"),
   waive("ws", "GHSA-6663-c963-2gqg", "DoS due to excessively large websocket message in ws"),
