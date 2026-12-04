@@ -8,7 +8,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -443,7 +443,34 @@ describe("lighthouse-scan's target build sees no parent credential (GitLab #2350
     mkdirSync(target);
     const build = `node -e "require('fs').writeFileSync('${marker}', 'token=' + (process.env.HARVEY_FAKE_ENGAGEMENT_TOKEN || 'hidden')); process.exit(1)"`;
     writeFileSync(join(target, "package.json"), JSON.stringify({ name: "client", private: true, scripts: { build } }));
-    await run([CLI, target, "--out", join(workDir, "findings.json")], { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", HARVEY_FAKE_ENGAGEMENT_TOKEN: "harvey-fake-engagement-token-2350" });
+    // With no sandbox, so the build can write its marker beside the target (GitLab #2450 refuses that write in one).
+    await run([CLI, target, "--out", join(workDir, "findings.json")], { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", HARVEY_FAKE_ENGAGEMENT_TOKEN: "harvey-fake-engagement-token-2350", HARVEY_CLIENT_SANDBOX: "unavailable" });
     expect(readFileSync(marker, "utf8")).toBe("token=hidden");
+  });
+});
+
+// GitLab #2450 marker: where the host has a sandbox the target's build runs in a copy Harvey made, under it. A build that
+// writes beside the target and into the target itself is refused both (the disclosure says the sandbox ran it), and the
+// same build with no sandbox writes both.
+describe.runIf(process.platform === "darwin")("lighthouse-scan builds the target in the sandbox, in a copy (GitLab #2450)", () => {
+  let workDir: string;
+  beforeEach(() => (workDir = mkdtempSync(join(tmpdir(), "harvey-lh-sandbox-"))));
+  afterEach(() => rmSync(workDir, { recursive: true, force: true }));
+
+  it("refuses the build a write outside its copy, which it makes with no sandbox", async () => {
+    const target = join(workDir, "target");
+    mkdirSync(target);
+    const outside = join(workDir, "outside-write");
+    const inTarget = join(target, "in-target-write");
+    const build = `node -e "const fs = require('fs'); for (const p of ['${outside}', '${inTarget}']) { try { fs.writeFileSync(p, 'x'); } catch (e) { console.error(e.code); } } fs.writeFileSync('copy-write', 'x'); process.exit(1)"`;
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "client", private: true, scripts: { build } }));
+    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
+    const sandboxed = await run([CLI, target, "--out", join(workDir, "sandboxed.json")], env);
+    expect(existsSync(outside) || existsSync(inTarget) || existsSync(join(target, "copy-write"))).toBe(false);
+    expect(sandboxed.stderr).toContain("building target (npm run build) in a copy of");
+    expect(readFileSync(join(workDir, "sandboxed.json"), "utf8")).toContain("ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout");
+    await run([CLI, target, "--out", join(workDir, "open.json")], { ...env, HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect(existsSync(outside) && existsSync(inTarget) && existsSync(join(target, "copy-write"))).toBe(true);
+    expect(readFileSync(join(workDir, "open.json"), "utf8")).not.toContain("client-code sandbox");
   });
 });

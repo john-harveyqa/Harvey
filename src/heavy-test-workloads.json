@@ -57,6 +57,7 @@
         "src/process-group-cpu.ts",
         "src/python-child.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
@@ -70,6 +71,7 @@
         "src/fix/",
         "src/cli/fix-",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
@@ -147,6 +149,7 @@
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
         "src/scan/knip-sandbox.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
@@ -187,6 +190,7 @@
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
         "src/scan/knip-sandbox.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
@@ -289,6 +293,7 @@
         "src/scan/semgrep.ts",
         "src/python-child.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
@@ -325,6 +330,7 @@
         "src/fs-walk.ts",
         "src/source-inventory.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/mutation-sandbox.ts"
@@ -354,6 +360,7 @@
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
         "src/scan/knip-sandbox.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/scan/duplication.ts",
@@ -378,6 +385,7 @@
         "src/lighthouse-chrome-candidates.test.ts",
         "src/fs-walk.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts"
       ]
@@ -419,6 +427,7 @@
         "src/fix/",
         "src/cli/fix-",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/sandbox-reports-test-support.ts"
@@ -449,6 +458,7 @@
         "src/secret-argv.ts",
         "src/cli/cpu-bound-child-test-support.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts"
       ]
@@ -551,6 +561,7 @@
         "src/line-rest.ts",
         "src/client-path-text.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "report-template/",
@@ -670,6 +681,7 @@
         "src/line-rest.ts",
         "src/client-path-text.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "report-template/",
@@ -729,6 +741,7 @@
         "src/cli/corpus-preflight-cpu-bound-test-support.ts",
         "src/cli/cpu-bound-child-test-support.ts",
         "src/client-child-env.ts",
+        "src/client-app-run.ts",
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"

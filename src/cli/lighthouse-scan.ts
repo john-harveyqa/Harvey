@@ -52,7 +52,6 @@
 // lighthouse-scan.test.ts.
 
 import "./sync-stdio.js";
-import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -61,7 +60,9 @@ import { join, resolve } from "node:path";
 import { Browser, detectBrowserPlatform, install as installBrowser, resolveBuildId } from "@puppeteer/browsers";
 import { launch, type LaunchedChrome, type Options as LaunchOptions } from "chrome-launcher";
 import runLighthouse from "lighthouse";
-import { clientChildEnv } from "../client-child-env.js";
+import { APP_SANDBOX_NOTE, runClientStep, stageBuildCopy, startClientApp } from "../client-app-run.js";
+import { releaseCopy } from "../client-install.js";
+import { clientSandbox, noteUnsandboxed } from "../client-sandbox.js";
 import type { Finding } from "../findings.js";
 import { lighthouseRunErrorReason, lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding, parseLighthouseFindings, serveCommand, SPILLED_BASE_DISCLOSURE, type LighthousePageResult, type LighthouseResult } from "../lighthouse.js";
 import { tryChromeCandidates, type ChromeCandidate } from "../lighthouse-chrome-candidates.js";
@@ -344,25 +345,52 @@ async function resolveTarget(): Promise<{ base: string; cleanup: () => void }> {
   if (baseUrl) return { base: baseUrl.replace(/\/$/, ""), cleanup: () => {} };
 
   const targetDir = resolve(targetArg!);
-  console.error(`building target (npm run build) in ${targetDir} …`);
-  // GitLab #2350: the build and the server run the target's own scripts, so they get the client-child allowlist.
-  const build = spawnSync("npm", ["run", "build"], { cwd: targetDir, env: clientChildEnv(process.env), stdio: "inherit" });
-  if (build.status !== 0) throw new Error(`\`npm run build\` in ${targetDir} exited ${build.status ?? "with a signal"} — no servable build to audit`);
+  // GitLab #2450: with a sandbox, the build and the server run in a copy Harvey makes (stageBuildCopy), under the
+  // client-code sandbox: the build may reach the registry network for its downloads, the server only its own port. With
+  // none they run in the target itself, as before. GitLab #2350: either way with the client-child allowlist.
+  const sandbox = clientSandbox();
+  noteUnsandboxed(sandbox, "Lighthouse's build and server of the target");
+  const staged = sandbox.kind === "none" ? undefined : stageBuildCopy(targetDir, "harvey-lighthouse-build-", "build");
+  const cwd = staged?.copy ?? targetDir;
+  const access = { copy: staged?.copy, ...(staged ? staged.access : {}) };
+  const sandboxNote = (reason: string): string => (staged ? `${reason} ${APP_SANDBOX_NOTE}` : reason);
+  console.error(`building target (npm run build) in ${staged ? "a copy of " : ""}${targetDir} …`);
+  const build = runClientStep(sandbox, { ...access, ports: { connect: [], registry: true } }, "npm", ["run", "build"], cwd, {});
+  process.stderr.write(build.output);
+  if (!build.ok) {
+    if (staged) releaseCopy(staged.copy);
+    throw new Error(sandboxNote(build.notRun ? `\`npm run build\` in ${targetDir} was not run (${build.output.trim()}) — no servable build to audit` : `\`npm run build\` in ${targetDir} failed — no servable build to audit`));
+  }
 
   // Vite has no `start` script — its build is served by `vite preview --port` (#577).
   const framework = detectTargetFramework(targetDir);
   const serve = serveCommand(framework, port);
   console.error(`starting target (${serve.label}) [framework: ${framework}] …`);
-  const server = spawn("npm", serve.args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: "inherit" });
+  const started = startClientApp(sandbox, { ...access, ports: { listen: port, connect: [] } }, "npm", serve.args, cwd, {}, { detached: false });
+  if ("refused" in started) {
+    if (staged) releaseCopy(staged.copy);
+    throw new Error(sandboxNote(`the target's server was not started: ${started.refused}`));
+  }
+  const server = started.child;
+  // The server's output goes to the operator's log, as it did when it inherited Lighthouse's stdio.
+  server.stdout?.pipe(process.stderr, { end: false });
+  server.stderr?.pipe(process.stderr, { end: false });
   const base = `http://localhost:${port}`;
   const cleanup = () => {
     if (!server.killed) server.kill("SIGTERM");
+    started.cleanup();
+    // A server still shutting down can be writing in the copy; the exit listener tries again (src/client-install.ts).
+    try {
+      if (staged) releaseCopy(staged.copy);
+    } catch (error) {
+      console.error(`⚠ Lighthouse's copy of the target was not removed yet (${(error as NodeJS.ErrnoException).code ?? "error"})`);
+    }
   };
   server.on("error", (e) => console.error(`server process error: ${e.message}`));
 
   if (!(await waitForServer(base, 60_000))) {
     cleanup();
-    throw new Error(`target server at ${base} did not become ready within 60s (check its \`${framework === "vite" ? "preview" : "start"}\` script and that port ${port} is free)`);
+    throw new Error(sandboxNote(`target server at ${base} did not become ready within 60s (check its \`${framework === "vite" ? "preview" : "start"}\` script and that port ${port} is free)`));
   }
   return { base, cleanup };
 }

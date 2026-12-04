@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientChildEnv } from "./client-child-env.js";
-import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, detectClientSandbox, noteUnsandboxed, packageReadAccess, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
+import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, detectClientSandbox, type LocalPorts, noteUnsandboxed, packageReadAccess, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
 import { mintNextAuthSession } from "./pentest/next-auth-session.js";
 import { heldCredentials } from "./secret-redact.js";
 
@@ -88,6 +88,25 @@ describe("seatbeltProfile (GitLab #2349, #2383)", () => {
     expect(profile.split("\n").filter((line) => line.includes("network"))).toEqual([
       '(allow network-outbound (remote tcp "*:443") (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
     ]);
+  });
+
+  // GitLab #2450: an app the stand-ups and Lighthouse serve binds its own port only, and connects to that port, to the
+  // named stack ports, and to the registry network only when asked. A port it does not name stays closed.
+  it("opens an app's own port, its stack's ports and, when asked, the registry network, and nothing else", () => {
+    const network = (localPorts: LocalPorts): string[] => seatbeltProfile({ readTrees: [], readFiles: [], writeTrees: [], writeFiles: [], network: { localPorts } }).split("\n").filter((line) => line.includes("network"));
+    expect(network({ listen: 3000, connect: [54401, 54402, 54401] })).toEqual([
+      '(allow network-bind (local ip "localhost:3000"))', '(allow network-inbound (local ip "localhost:3000"))', '(allow network-outbound (remote ip "localhost:3000"))',
+      '(allow network-outbound (remote ip "localhost:54401"))', '(allow network-outbound (remote ip "localhost:54402"))',
+    ]);
+    expect(network({ connect: [5499], connectAnyHost: [5433], registry: true })).toEqual([
+      '(allow network-outbound (remote ip "localhost:5499"))', '(allow network-outbound (remote tcp "*:5433"))',
+      '(allow network-outbound (remote tcp "*:443") (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
+    ]);
+    expect(network({ connect: [] })).toEqual([]);
+    for (const port of [0, 65536, 3000.5, Number.NaN]) {
+      expect(() => network({ listen: port, connect: [] })).toThrow("a loopback port must be an integer from 1 to 65535");
+      expect(() => network({ connect: [port] })).toThrow("a loopback port must be an integer from 1 to 65535");
+    }
   });
 
   // GitLab #2454: every deny rule carries the run's tag, so src/sandbox-denials.ts reads that run's reports and no other's.
