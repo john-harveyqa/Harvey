@@ -142,6 +142,7 @@
         "src/findings.ts",
         "src/sarif.ts",
         "src/scan/duplication.ts",
+        "src/scan/jscpd-primed.mjs",
         "src/source-inventory.ts",
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
@@ -180,6 +181,8 @@
         "src/findings.ts",
         "src/sarif.ts",
         "src/scan/duplication.ts",
+        "src/scan/jscpd-primed.mjs",
+        "src/__tests__/fake-jscpd.ts",
         "src/source-inventory.ts",
         "src/scan/knip-settings.ts",
         "src/scan/glob-spelling-bound.ts",
@@ -354,6 +357,8 @@
         "src/client-install.ts",
         "src/client-sandbox.ts",
         "src/scan/duplication.ts",
+        "src/scan/jscpd-primed.mjs",
+        "src/__tests__/fake-jscpd.ts",
         "src/source-inventory.ts",
         "src/sarif.ts"
       ]

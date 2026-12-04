@@ -3,13 +3,14 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { jscpdToFindings, matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
 import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
 import { cloneSourceIn, isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
+import { writeFakeJscpdPreload } from "../__tests__/fake-jscpd.js";
 
 // GitLab #2469: the name rule throws for a path holding this word, so a test can make the credential-file listing fail. Every
 // other path is answered by the real rule.
@@ -1572,3 +1573,36 @@ describe("a credential-file listing that fails hides every preview value and say
     expect(cred?.evidence).toContain(SAID);
   });
 });
+
+// GitLab #2547: the heavy quality-scan and quick-scan CLI tests swap a made-up script in for jscpd through
+// writeFakeJscpdPreload, so they can make the duplication pass fail on purpose. When !437 changed how runJscpd starts
+// jscpd, their copies of that preload stopped matching, the real jscpd ran in their place, and only the nightly heavy
+// run noticed (nine tests). This light row runs runJscpd under the same preload and requires the made-up script to have
+// run, with runJscpd's own arguments and folder, so a change to the launch fails here first.
+describe("the fake-jscpd preload the CLI tests use (GitLab #2547)", () => {
+  it("replaces the jscpd child runJscpd starts and hands it runJscpd's own arguments and folder", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-fake-jscpd-")));
+    dirs.push(root);
+    const target = join(root, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(target, "b.ts"), "export const b = 2;\n");
+    const marker = join(root, "fake-ran.json");
+    const fake = join(root, "fake-jscpd.cjs");
+    writeFileSync(fake, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));\n`);
+    const preload = join(root, "native-jscpd.cjs");
+    writeFakeJscpdPreload(preload, fake);
+    const duplication = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "duplication.ts")).href;
+    const script = `const { runJscpd } = await import(${JSON.stringify(duplication)});
+runJscpd(${JSON.stringify(target)}, { timeoutMs: 20_000, sourceFileCount: () => 0 });`;
+    const child = spawnSync(process.execPath, ["--require", preload, "--import", "tsx", "--input-type=module", "-e", script],
+      { cwd: join(dirname(fileURLToPath(import.meta.url)), "..", ".."), encoding: "utf8", timeout: 25_000 });
+    expect(child.status, child.stderr).toBe(0);
+    expect(existsSync(marker), "the made-up jscpd did not run: the preload no longer matches runJscpd's launch").toBe(true);
+    const seen = JSON.parse(readFileSync(marker, "utf8")) as { argv: string[]; cwd: string };
+    expect(seen.cwd).toBe(target);
+    expect(seen.argv.slice(0, 2)).toEqual([".", "--config"]);
+    expect(seen.argv).toContain("--output");
+  });
+});
+
