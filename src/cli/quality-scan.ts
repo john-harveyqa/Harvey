@@ -1300,7 +1300,7 @@ for (const path of observedProductSources) {
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
   // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
-  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit was not permitted to read this file, so Knip did not see its imports; files and exports only it uses may be listed as unused (files are shown at review tier), and its own results were not assessed` });
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit was not permitted to read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
@@ -1348,19 +1348,34 @@ const divergedScopeDisclosure = wholeRepoDiverged || eligibleFileCount === 0
 
 const knipReport = knipReports.length ? mergeKnipReports(knipReports) : undefined;
 
-// 457-R3-1: knip never saw the imports of a file this process may not read, so in a scope holding one, a file only that
-// file imports looks unused and the file itself looks unused. Every row of such a scope is shown at review tier, and a row
-// naming the unreadable file is left out: the knip gap for it says its own results were not assessed, and the dropped
-// row is accounted there (it is not a produced finding, so the conservation equation has nothing to balance for it).
+// 457-R3-1, 457-R4-1: knip never saw the imports of a source file this process may not read, so any row drawn from the
+// scopes that knip run covered may be wrong (a file, export or dependency only that file uses looks unused). Each such row
+// is shown at review tier with a sentence of its own (knipToFindings). The reach is the knip run: one run over a monorepo
+// graph covers every scope in it, so a use can cross workspaces (MEASURED 2026-12-05, a relative import from apps/a into
+// packages/b: a Confirmed "Unused file" in packages/b while the file was unreadable, none while it was readable); runs per
+// scope see no other scope's files whether or not they can be read, so only that scope is affected. A row naming the
+// unreadable file itself is left out: the knip gap says its own results were not assessed, and the dropped row is not a
+// produced finding, so the conservation equation has nothing to balance for it.
 const unreadableSourceFiles = new Set([...unreadablePaths].filter((path) => observedProductSources.has(path)));
+const unreadableScopeFiles = new Map<string, string[]>();
 if (knipReport && unreadableSourceFiles.size > 0) {
-  const memberPrefixes = memberScopes.map((scope) => `${relative(targetDir, scope).replaceAll("\\", "/")}/`);
-  const ownerOf = (file: string): string => memberPrefixes.find((prefix) => file.startsWith(prefix)) ?? "";
-  const affected = new Set([...unreadableSourceFiles].map(ownerOf));
+  const scopeOf = (file: string): string | undefined => deepestScopes.find((scope) => scope === targetDir || file.startsWith(`${relative(targetDir, scope).replaceAll("\\", "/")}/`));
+  const runOf = (file: string): (typeof knipRuns)[number] | undefined => {
+    const scope = scopeOf(file);
+    return scope === undefined ? undefined : knipRuns.find((run) => run.covered.includes(scope));
+  };
   knipReport.files = knipReport.files.filter((file) => !unreadableSourceFiles.has(file));
   knipReport.issues = knipReport.issues.filter((issue) => !unreadableSourceFiles.has(issue.file));
-  for (const file of knipReport.files) if (affected.has(ownerOf(file))) inferredEntryFiles.add(file);
-  for (const issue of knipReport.issues) if (affected.has(ownerOf(issue.file))) unresolvedDepScopes.add(issue.file);
+  const unreadableByRun = new Map<(typeof knipRuns)[number], string[]>();
+  for (const file of [...unreadableSourceFiles].sort()) {
+    const run = runOf(file);
+    if (run) unreadableByRun.set(run, [...(unreadableByRun.get(run) ?? []), file]);
+  }
+  for (const path of [...knipReport.files, ...knipReport.issues.map((issue) => issue.file)]) {
+    const run = runOf(path);
+    const held = run ? unreadableByRun.get(run) : undefined;
+    if (held) unreadableScopeFiles.set(path, held);
+  }
 }
 
 const fileLineCounts: Record<string, number> = {};
@@ -1429,6 +1444,7 @@ const findings: Finding[] = [
         unresolvedUnlistedImportPaths,
         citedFileText,
         uninstalledDependencyPaths,
+        unreadableScopeFiles,
       )
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),
