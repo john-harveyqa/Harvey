@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,6 +21,8 @@ const scanSecrets = vi.fn(() => []);
 // on a string rather than proving the wiring, since parseSemgrepFindings below is ALSO mocked to
 // ignore its argument. Kept a well-formed no-failure result so the two describe blocks lower down
 // (which override this per-test to exercise the failure branch) have an honest baseline to diff.
+// GitLab #2483: a test that sets this answers the explicit-target Semgrep runs (Vite config, cross-file passes) itself.
+const semgrepChild = vi.hoisted(() => ({ answer: undefined as undefined | ((args: string[]) => string) }));
 const runSemgrep = vi.fn(() => ({
   result: { results: [], errors: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } },
 }) as { result: object; executionPlan?: object; failure?: string });
@@ -31,6 +33,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, execFileSync: vi.fn((bin: string, args: string[], opts: unknown) => {
     if (bin === "osv-scanner") throw Object.assign(new Error("offline fixture"), { code: "ENOENT" });
+    if (bin === "semgrep" && semgrepChild.answer) return semgrepChild.answer(args);
     return actual.execFileSync(bin as never, args as never, opts as never);
   }) };
 });
@@ -970,5 +973,129 @@ describe("runMechanicalScan hands a git refusal from the scan scope to the secre
     delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
     await runMechanicalScanDetailed({ dir, skipNetworkChecks: true, ...offline });
     expect(secretsOptions()).not.toHaveProperty("scopeGitRefusal");
+  });
+});
+
+// GitLab #2483: the cross-file path-builder re-check narrows the open redirects the directory scan reported. When it is
+// refused or fails, those findings stay reported, and the client must be told the re-check did not run.
+describe("runMechanicalScan discloses a cross-file open-redirect re-check that did not run (#2483)", () => {
+  const OPEN_REDIRECT = "src.scan.rules.semgrep.harvey-open-redirect";
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-mechanical-builder-recheck-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture" }));
+    writeFileSync(join(dir, "paths.ts"), "export const path = { to: { a: (id: string) => `/x/${id}` } };\n");
+    writeFileSync(join(dir, "use.ts"), 'import { path } from "./paths";\nexport const go = (v: string) => path.to.a(v);\n');
+    runSemgrep.mockReturnValueOnce({
+      result: {
+        results: [{ check_id: OPEN_REDIRECT, path: "use.ts", start: { line: 2, col: 9 }, end: { line: 2, col: 30 } }],
+        errors: [], paths: { scanned: ["use.ts", "paths.ts"], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] },
+      },
+    });
+  });
+  afterEach(() => {
+    semgrepChild.answer = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("emits SEM-SCOPE-02 with the refusal's reason when the scan copy is shaped as a bare git repository", async () => {
+    writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(dir, "objects"));
+    mkdirSync(join(dir, "refs"));
+    const findings = await runMechanicalScan({ dir, skipNetworkChecks: true, ...offline });
+    const row = findings.find((f) => f.id === "SEM-SCOPE-02");
+    expect(row).toBeDefined();
+    expect(row?.evidence).toContain("use.ts");
+    expect(row?.evidence).toContain("inside a git repository");
+    expect(row?.confidence).toBe("N/A");
+  });
+
+  it("emits SEM-SCOPE-02 with the exit code when the re-check's Semgrep run fails, and none when it runs and clears the finding", async () => {
+    semgrepChild.answer = () => { throw Object.assign(new Error("semgrep failed"), { status: 2 }); };
+    const failed = (await runMechanicalScan({ dir, skipNetworkChecks: true, ...offline })).find((f) => f.id === "SEM-SCOPE-02");
+    expect(failed?.evidence).toContain("use.ts");
+    expect(failed?.evidence).toContain("exited with code 2");
+    runSemgrep.mockReturnValueOnce({
+      result: {
+        results: [{ check_id: OPEN_REDIRECT, path: "use.ts", start: { line: 2, col: 9 }, end: { line: 2, col: 30 } }],
+        errors: [], paths: { scanned: ["use.ts", "paths.ts"], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] },
+      },
+    });
+    semgrepChild.answer = () => JSON.stringify({ results: [], errors: [], paths: { scanned: [] } });
+    expect((await runMechanicalScan({ dir, skipNetworkChecks: true, ...offline })).some((f) => f.id === "SEM-SCOPE-02")).toBe(false);
+  });
+
+  it("names a Vite .mts config in SEM-SCOPE-00 when the explicit pass was refused, and not when it read it", async () => {
+    writeFileSync(join(dir, "vite.config.mts"), "export default { envPrefix: '' };\n");
+    // The explicit pass reads the config: Semgrep lists it as scanned and reports nothing.
+    semgrepChild.answer = (args) => JSON.stringify({ results: [], errors: [], paths: { scanned: args.filter((arg) => arg.endsWith("vite.config.mts")) } });
+    // beforeEach queued one directory-scan answer; the second run needs its own.
+    const scoped = async (): Promise<string> => {
+      return (await runMechanicalScan({ dir, skipNetworkChecks: true, ...offline })).find((f) => f.id === "SEM-SCOPE-00")?.evidence ?? "";
+    };
+    expect(await scoped()).not.toContain("vite.config.mts");
+    runSemgrep.mockReturnValueOnce({ result: { results: [], errors: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } } });
+    writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(dir, "objects"));
+    mkdirSync(join(dir, "refs"));
+    expect(await scoped()).toContain("vite.config.mts");
+  });
+
+  // 452-S1-1: Semgrep's own error line reaches the client row, so it names no path and quotes no credential.
+  describe("a Semgrep failure's own text does not reach the client deliverable raw", () => {
+    const TOKEN = "sk_live_4eC39HqLyjWDarjtT1zdp7dcAbCd";
+    const delivered = async (findings: { id: string; evidence: string }[], ids: string[]): Promise<{ json: string; html: string }> => {
+      const { assembleEngagementDocument } = await import("../audit-report.js");
+      const { buildHtml } = await import("../../report-template/render.mjs");
+      const rows = findings.filter((f) => ids.includes(f.id));
+      expect(rows.map((f) => f.id).sort()).toEqual(ids.slice().sort());
+      const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, rows as never, {
+        client: "Acme", subtitle: "Full audit", date: "2026-12-04", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 6,
+        tenantIsolation: "Not verified", authModel: "none", headline: "audit", scope: "the app", methodology: "M1", outOfScope: "none",
+      });
+      return { json: JSON.stringify(doc.findings), html: buildHtml(doc) };
+    };
+
+    it("shortens the scan copy's and the generated config's absolute paths and redacts a credential in SEM-SCOPE-02", async () => {
+      const paths: string[] = [];
+      semgrepChild.answer = (args) => {
+        const copy = args.find((arg) => isAbsolute(arg) && arg.endsWith("use.ts"));
+        const config = args[args.indexOf("--config") + 1];
+        if (copy === undefined || config === undefined || !isAbsolute(config)) return JSON.stringify({ results: [], errors: [], paths: { scanned: [] } });
+        paths.push(copy, config);
+        const messages = [`Invalid scanning root: ${copy}`, `Invalid YAML file ${config}:`, `bad value api_key=${TOKEN}`];
+        throw Object.assign(new Error("semgrep failed"), { status: 2, stdout: JSON.stringify({ errors: messages.map((message) => ({ message })) }) });
+      };
+      const findings = await runMechanicalScan({ dir, skipNetworkChecks: true, ...offline });
+      const row = findings.find((f) => f.id === "SEM-SCOPE-02")!;
+      const { json, html } = await delivered(findings, ["SEM-SCOPE-02"]);
+      expect(paths.length).toBeGreaterThanOrEqual(2);
+      expect(row.evidence).toContain("exited with code 2");
+      for (const text of [row.evidence, json, html]) {
+        for (const path of paths) expect(text).not.toContain(path);
+        expect(text).not.toContain(tmpdir());
+        expect(text).not.toContain(TOKEN);
+      }
+      expect(row.evidence).toContain("api_key=[REDACTED]");
+      expect(row.evidence).toContain("<tmp>/harvey-");
+    });
+
+    it("does the same for the SEM-00 row a failed directory scan produces", async () => {
+      runSemgrep.mockReset();
+      const copy = join(tmpdir(), "harvey-scan-scope-AbC123", "src", "missing.ts");
+      const config = join(tmpdir(), "harvey-cross-file-builder-AbC123", "bad.yml");
+      runSemgrep.mockReturnValueOnce({ result: {}, failure: `semgrep run did not complete (exited with code 2): Invalid scanning root: ${copy}; Invalid YAML file ${config}:; bad value api_key=${TOKEN}` });
+      const findings = await runMechanicalScan({ dir, skipNetworkChecks: true, ...offline });
+      const row = findings.find((f) => f.id === "SEM-00")!;
+      const { json, html } = await delivered(findings, ["SEM-00"]);
+      for (const text of [row.evidence, json, html]) {
+        expect(text).not.toContain(copy);
+        expect(text).not.toContain(config);
+        expect(text).not.toContain(tmpdir());
+        expect(text).not.toContain(TOKEN);
+      }
+      expect(row.evidence).toContain("api_key=[REDACTED]");
+      expect(row.evidence).toContain("exited with code 2");
+    });
   });
 });

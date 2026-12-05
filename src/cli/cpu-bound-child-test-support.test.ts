@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isProcessRunning as alive, startCpuBoundedChild } from "./cpu-bound-child-test-support.js";
 import { waitUntilGone } from "./wait-until-gone-test-support.js";
+import type { AliveProbe } from "./process-group-zombie-test-support.js";
 
 const never = (stage: string) => async (): Promise<Map<number, number>> => { throw new Error(stage); };
 // Busy for ~1.6 s of its own CPU, then exits 0 with a marker: three times the 500 ms stall window below.
@@ -100,5 +101,30 @@ describe.each(["SIGTERM", "SIGINT", "SIGHUP"] as const)("a worker stopped by %s 
       if (spinner > 1) { try { process.kill(-spinner, "SIGKILL"); } catch { /* already gone */ } }
       worker.kill("SIGKILL");
     }
+  });
+});
+
+// GitLab #2496 (452-R1-1): the single-probe checks after a SIGKILL read this helper, and init reaping the grandchild shows
+// as /proc state X while kill(pid, 0) still succeeds. Nothing here waits for a real process: the probe is injected.
+describe("isProcessRunning reads a process being reaped as gone", () => {
+  const present = (line: string): AliveProbe => ({ kill: () => {}, platform: "linux", readStat: () => line });
+  const isRunning = (probe: AliveProbe): boolean => alive(4242, probe);
+
+  it("counts Z, X and x as not running, and R and S as running", () => {
+    for (const state of ["Z", "X", "x"]) expect(isRunning(present(`4242 (node) ${state} 1 4242`)), state).toBe(false);
+    for (const state of ["R", "S"]) expect(isRunning(present(`4242 (node) ${state} 1 4242`)), state).toBe(true);
+  });
+
+  it("reads the state after the last parenthesis", () => {
+    expect(isRunning(present("4242 (a) Z b) S 1 4242"))).toBe(true);
+    expect(isRunning(present("4242 (a) S b) X 1 4242"))).toBe(false);
+  });
+
+  it("counts a vanished process, an unreadable /proc entry and a failed kill probe as not running", () => {
+    const gone = (code: string) => (): never => { throw Object.assign(new Error(code), { code }); };
+    expect(isRunning({ kill: () => {}, platform: "linux", readStat: gone("ENOENT") })).toBe(false);
+    expect(isRunning({ kill: () => {}, platform: "linux", readStat: gone("EACCES") })).toBe(false);
+    expect(isRunning({ kill: gone("ESRCH"), platform: "linux", readStat: () => "4242 (node) S 1" })).toBe(false);
+    expect(isRunning({ kill: () => {}, platform: "darwin" })).toBe(true);
   });
 });
