@@ -5,7 +5,7 @@
 // and reads the client's tree and its installed packages from here.
 import { constants as bufferLimits } from "node:buffer";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
@@ -127,6 +127,20 @@ export function runFolderIntact(path: string): boolean {
 }
 
 /**
+ * GitLab #2524: the cleanup of a run folder, which removes it only while it is still the folder recorded for it
+ * (runFolderIntact); a moved one is left in place, with one line on stderr, so nothing is deleted through a path a child
+ * could have replaced. True when it was removed.
+ */
+export function removeRunFolder(path: string): boolean {
+  if (!runFolderIntact(path)) {
+    console.error(`⚠ M8: the run folder ${path} is no longer the folder Harvey made, so nothing was deleted through it`);
+    return false;
+  }
+  rmSync(path, { recursive: true, force: true });
+  return true;
+}
+
+/**
  * The M8 CLI's answer to a moved run folder: it records mutation testing as not assessed with RUN_FOLDER_MOVED and exits,
  * whatever step found it. Without one (a library caller), checkRunFolder throws RunFolderMovedError.
  */
@@ -197,6 +211,43 @@ export function readChildBytes(root: string, path: string, maxBytes = childFileB
 
 export function readChildFile(root: string, path: string, maxBytes = childFileByteLimit()): string {
   return readChildBytes(root, path, maxBytes).toString("utf8");
+}
+
+/** A report artifact for createCommandExecutionReceipt (src/producer-execution-receipt.ts). */
+export interface ChildReportArtifact {
+  readonly role: "report";
+  readonly path: string;
+  readonly unread?: { readonly reason: "missing" | "unreadable"; readonly errorCode?: string };
+}
+
+/**
+ * 431-S1-1, GitLab #2520: the report artifact a command receipt binds for `path`, a report a sandboxed run left in the run
+ * folder holding `root`, so that the receipt never opens a path the run could write, where a process the run left behind
+ * can put a link or a FIFO at any time. A report read as a regular file there (readChildBytes) is copied to `retained()`,
+ * a path Harvey owns, which the receipt binds. A report refused for its size is not read: `retained()` holds Harvey's note
+ * of the refusal instead, so the receipt records no artifact failure and M8's row keeps the size reason (431-R3-2). Any
+ * other report (absent, a folder, a link, a FIFO) is named at its declared path with its failure, which the receipt
+ * records without opening it.
+ */
+export function retainedChildReport(root: string, path: string, retained: () => string, maxBytes = childFileByteLimit()): ChildReportArtifact {
+  let bytes: Buffer;
+  try {
+    bytes = readChildBytes(root, path, maxBytes);
+  } catch (error) {
+    if (error instanceof RefusedTargetFileError && error.limit !== undefined) {
+      bytes = Buffer.from(`${JSON.stringify({ notRetained: childFileRefusal(error, "The report this run left in its run folder", "") })}\n`);
+    } else {
+      try {
+        return { role: "report", path, unread: lstatSync(path).isDirectory() ? { reason: "unreadable", errorCode: "EISDIR" } : { reason: "unreadable" } };
+      } catch {
+        return { role: "report", path, unread: { reason: "missing", errorCode: "ENOENT" } };
+      }
+    }
+  }
+  const destination = retained();
+  mkdirSync(dirname(destination), { recursive: true });
+  writeFileSync(destination, bytes);
+  return { role: "report", path: destination };
 }
 
 /**

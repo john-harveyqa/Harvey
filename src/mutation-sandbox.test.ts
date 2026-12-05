@@ -1,14 +1,18 @@
 // GitLab #2448: the M8 sandbox helpers that hold on every host. The sandboxed children themselves are tested on macOS in
 // src/cli/mutation-scan.test.ts ("M8's client-code children run in the sandbox").
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, lstatSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { seatbeltProfile } from "./client-sandbox.js";
-import { readBytesInside, readNamesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { readBytesInside, readNamesSafe, readRecursiveSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { constants as bufferLimits } from "node:buffer";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
+import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -199,6 +203,161 @@ describe("a run folder that is no longer the folder Harvey recorded (431-S2-1)",
     setRunFolderMovedHandler(() => { throw new Error("handled-2448"); });
     expect(() => checkRunFolder(run)).toThrow("handled-2448");
     expect(() => checkRunFolder(run)).toThrow(RunFolderMovedError);
+  });
+
+  // GitLab #2524: the cleanup is a use like the others. A link left at the folder's path stays, as does what it leads to.
+  it("removes the folder it recorded, and leaves a link or another folder at that path where it is", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const intact = fresh().run;
+      expect(removeRunFolder(intact)).toBe(true);
+      expect(existsSync(intact)).toBe(false);
+      const { run, victim } = swapped();
+      expect(removeRunFolder(run)).toBe(false);
+      expect(lstatSync(run).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(victim, "report.json"), "utf8")).toBe("VICTIM-2448");
+      const { base, run: replaced } = fresh();
+      renameSync(replaced, join(base, "run.moved"));
+      mkdirSync(replaced);
+      writeFileSync(join(replaced, "kept.txt"), "KEPT-2524");
+      expect(removeRunFolder(replaced)).toBe(false);
+      expect(readFileSync(join(replaced, "kept.txt"), "utf8")).toBe("KEPT-2524");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+});
+
+// GitLab #2524: every cleanup of a folder Harvey hands a sandboxed child checks first that it is still that folder. The
+// ratchet reads every first-party module that records run folders: a variable that holds one (made by makeRunFolder or
+// recordRunFolder, or passed to recordRunFolder) is removed only by removeRunFolder, or by an rmSync inside an `if` that
+// calls runFolderIntact on it.
+describe("cleanups of run folders check the folder first (GitLab #2524)", () => {
+  const SRC = fileURLToPath(new URL(".", import.meta.url));
+
+  function uncheckedRemovals(path: string, text: string): string[] {
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+    const scopeOf = (node: ts.Node): ts.Node => {
+      for (let at = node.parent; at; at = at.parent) if (ts.isFunctionLike(at)) return at;
+      return source;
+    };
+    const recordsFolder = (node: ts.Node): boolean => {
+      let found = false;
+      const visit = (child: ts.Node): void => {
+        if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && ["makeRunFolder", "recordRunFolder"].includes(child.expression.text)) found = true;
+        else ts.forEachChild(child, visit);
+      };
+      visit(node);
+      return found;
+    };
+    const folders: { name: string; scope: ts.Node }[] = [];
+    const removals: { name: string; node: ts.CallExpression }[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && recordsFolder(node.initializer)) folders.push({ name: node.name.text, scope: scopeOf(node) });
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const [first] = node.arguments;
+        if (node.expression.text === "recordRunFolder" && first && ts.isIdentifier(first)) folders.push({ name: first.text, scope: scopeOf(node) });
+        if (node.expression.text === "rmSync" && first && ts.isIdentifier(first)) removals.push({ name: first.text, node });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    const checked = (removal: { name: string; node: ts.Node }): boolean => {
+      for (let at = removal.node.parent; at; at = at.parent) {
+        if (ts.isIfStatement(at) && at.expression.getText(source).includes(`runFolderIntact(${removal.name})`)) return true;
+      }
+      return false;
+    };
+    return removals
+      .filter((removal) => folders.some((folder) => folder.name === removal.name && (folder.scope === source || removal.node.pos >= folder.scope.pos && removal.node.end <= folder.scope.end)))
+      .filter((removal) => !checked(removal))
+      .map((removal) => `${path}:${source.getLineAndCharacterOfPosition(removal.node.getStart(source)).line + 1} rmSync(${removal.name})`);
+  }
+
+  it("finds no first-party removal of a run folder that skips the check", () => {
+    const modules = readRecursiveSafe(SRC).filter((rel) => /\.(?:ts|mts)$/.test(rel) && !/\.test\.ts$|(?:^|\/)__fixtures__\//.test(rel));
+    const holders = modules.filter((rel) => /\b(?:makeRunFolder|recordRunFolder)\(/.test(readFileSync(join(SRC, rel), "utf8")));
+    // The census is not empty: the modules that hand run folders to children are read.
+    expect(holders).toEqual(expect.arrayContaining(["cli/mutation-scan.ts", "client-install.ts", "mutation-workspace-runner.ts"]));
+    expect(holders.flatMap((rel) => uncheckedRemovals(rel, readFileSync(join(SRC, rel), "utf8")))).toEqual([]);
+  });
+
+  it("flags an unchecked removal and passes a checked one, in the shapes the modules use", () => {
+    const made = "function f() {\n  const workDir = makeRunFolder(prefix);\n  const cleanUp = () => rmSync(workDir, { recursive: true });\n}\n";
+    expect(uncheckedRemovals("made.ts", made)).toEqual(["made.ts:3 rmSync(workDir)"]);
+    expect(uncheckedRemovals("made.ts", made.replace("rmSync(workDir, { recursive: true })", "removeRunFolder(workDir)"))).toEqual([]);
+    const recorded = "function g() {\n  const child = recordRunFolder(realpathSync(p));\n  try {} finally { if (runFolderIntact(child)) rmSync(child, {}); }\n  rmSync(child, {});\n}\n";
+    expect(uncheckedRemovals("recorded.ts", recorded)).toEqual(["recorded.ts:4 rmSync(child)"]);
+    const passed = "function h(root) {\n  recordRunFolder(root);\n  rmSync(root, {});\n}\nfunction other(root) { rmSync(root, {}); }\n";
+    expect(uncheckedRemovals("passed.ts", passed)).toEqual(["passed.ts:3 rmSync(root)"]);
+  });
+});
+
+// GitLab #2520 (431-S4-1): a report a sandboxed run left is bound in its command receipt without the receipt opening the
+// run's path, even when the report was refused for its size and a process the run left behind swaps it afterwards.
+describe("the report a command receipt binds for a run (GitLab #2520)", () => {
+  const receiptOf = (cwd: string, artifact: ReturnType<typeof retainedChildReport>) => createCommandExecutionReceipt({
+    invocationId: "receipt-2520", command: { executable: "stryker", argv: ["run"], cwd }, target: { identity: "target-2520", value: {} },
+    toolchain: [{ name: "StrykerJS", version: "9.6.1" }], configuration: { identity: "config-2520", value: {} },
+    startedAt: "2026-12-04T00:00:00.000Z", finishedAt: "2026-12-04T00:00:01.000Z", outcome: { state: "exited", exitCode: 0, signal: null },
+    stdout: "", stderr: "", artifacts: [artifact],
+  });
+  const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+  // An oversize report, refused for its size, then swapped for `swap` before the receipt is made.
+  function refusedThenSwapped(swap: (report: string, outside: string) => void): { run: string; artifact: ReturnType<typeof retainedChildReport>; retained: string; outside: string } {
+    const { base, run, outside } = fresh();
+    const report = join(run, "mutation.json");
+    writeFileSync(report, "x".repeat(11));
+    const retained = join(base, "harvey-owned", "raw-stryker.json");
+    const artifact = retainedChildReport(run, report, () => retained, 10);
+    rmSync(report);
+    swap(report, outside);
+    return { run, artifact, retained, outside };
+  }
+
+  it("binds Harvey's own note of a size refusal, so a link swapped in afterwards is never followed", () => {
+    const { run, artifact, retained } = refusedThenSwapped((report, outside) => symlinkSync(outside, report));
+    const receipt = receiptOf(run, artifact);
+    expect(receipt.artifacts.map((entry) => entry.sha256)).not.toContain(sha("OUTSIDE-2448\n"));
+    expect(receipt.artifacts.map((entry) => entry.path)).toEqual([retained]);
+    expect(receipt.artifactFailures).toEqual([]);
+    expect(artifact).toEqual({ role: "report", path: retained });
+    expect(readFileSync(retained, "utf8")).toContain("is larger than 10 bytes");
+  });
+
+  it("never opens a FIFO swapped in afterwards", async () => {
+    const { run, artifact, retained } = refusedThenSwapped((report) => expect(spawnSync("mkfifo", [report]).status).toBe(0));
+    // A writer waits on the FIFO, so a receipt that opened it would hash these bytes rather than block.
+    const writer = spawn("/bin/sh", ["-c", `printf FIFO-2520 > '${join(run, "mutation.json")}'`], { stdio: "ignore" });
+    try {
+      await new Promise((ready) => setTimeout(ready, 200));
+      const receipt = receiptOf(run, artifact);
+      expect(receipt.artifacts.map((entry) => entry.sha256)).not.toContain(sha("FIFO-2520"));
+      expect(receipt.artifacts.map((entry) => entry.path)).toEqual([retained]);
+      expect(readFileSync(retained, "utf8")).toContain("is larger than 10 bytes");
+    } finally {
+      writer.kill("SIGKILL");
+    }
+  });
+
+  it("copies a report it may read, and records an absent report, a folder and a link as failures without opening them", () => {
+    const { base, run, outside } = fresh();
+    const readable = join(run, "readable.json");
+    writeFileSync(readable, "{}");
+    const copied = retainedChildReport(run, readable, () => join(base, "copy.json"));
+    expect(copied).toEqual({ role: "report", path: join(base, "copy.json") });
+    expect(readFileSync(copied.path, "utf8")).toBe("{}");
+    mkdirSync(join(run, "folder.json"));
+    symlinkSync(outside, join(run, "link.json"));
+    const never = (): string => { throw new Error("no copy is made for a report that was not read"); };
+    expect(retainedChildReport(run, join(run, "absent.json"), never)).toEqual({ role: "report", path: join(run, "absent.json"), unread: { reason: "missing", errorCode: "ENOENT" } });
+    expect(retainedChildReport(run, join(run, "folder.json"), never)).toEqual({ role: "report", path: join(run, "folder.json"), unread: { reason: "unreadable", errorCode: "EISDIR" } });
+    const link = retainedChildReport(run, join(run, "link.json"), never);
+    expect(link).toEqual({ role: "report", path: join(run, "link.json"), unread: { reason: "unreadable" } });
+    const receipt = receiptOf(run, link);
+    expect(receipt.artifacts).toEqual([]);
+    expect(receipt.artifactFailures).toEqual([{ role: "report", path: join(run, "link.json"), reason: "unreadable" }]);
   });
 });
 

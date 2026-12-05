@@ -95,7 +95,12 @@ interface CommandExecutionReceiptInput {
     readonly stdout: "complete" | "truncated" | "unknown";
     readonly stderr: "complete" | "truncated" | "unknown";
   };
-  readonly artifacts?: readonly { readonly role: CommandArtifactReceipt["role"]; readonly path: string }[];
+  /**
+   * Each artifact is opened and hashed, unless it carries `unread`: the caller already knows why it is not a file Harvey
+   * may read, and the receipt records that failure without opening the path (GitLab #2520: a path a client's run could
+   * have left a link or a FIFO at since the caller looked).
+   */
+  readonly artifacts?: readonly { readonly role: CommandArtifactReceipt["role"]; readonly path: string; readonly unread?: Pick<CommandArtifactFailure, "reason" | "errorCode"> }[];
   readonly measurements?: CommandExecutionReceipt["measurements"];
   /** Exact values are replaced everywhere in argv before anything is retained or hashed. */
   readonly secretValues?: readonly string[];
@@ -266,8 +271,12 @@ export function createCommandExecutionReceipt(input: CommandExecutionReceiptInpu
   const secretValues = input.secretValues ?? [];
   const artifactFailures: CommandArtifactFailure[] = [];
   const artifacts = [...(input.artifacts ?? [])]
-    .flatMap(({ role, path: declaredPath }): CommandArtifactReceipt[] => {
+    .flatMap(({ role, path: declaredPath, unread }): CommandArtifactReceipt[] => {
       const path = resolve(input.command.cwd, declaredPath);
+      if (unread) {
+        artifactFailures.push({ role, path, reason: unread.reason, ...(unread.errorCode ? { errorCode: unread.errorCode } : {}) });
+        return [];
+      }
       try {
         const bytes = readFileSync(path);
         return [{ role, path, bytes: bytes.byteLength, sha256: createHash("sha256").update(bytes).digest("hex") }];

@@ -115,10 +115,10 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
-import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, ownedPrefix, registerCopy, sweepDeadOwnerCopies } from "../client-install.js";
-import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
+import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies } from "../client-install.js";
+import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { checkRunFolder, childFileRefusal, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, replaceChildFile, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, childFileRefusal, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
@@ -246,7 +246,7 @@ let coverageCwd = targetDir;
 const install = process.argv.includes("--install");
 // GitLab #2449 (operator ruling 2026-12-03, option B): under the client-code sandbox the Stryker packages --install adds
 // go into the copy Harvey stages for Stryker (stageStrykerSource), never into the checkout; set when they are missing.
-let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; aboveTarget?: string } | undefined;
+let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; aboveTarget?: string; managerNote?: string } | undefined;
 // 438-S6-1: set when --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote); every
 // artifact this run writes after that carries it as `installCopy.note`.
 let installCopyNote: string | undefined;
@@ -584,14 +584,14 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
  * network; the install may write the whole copy. Undefined when they installed; otherwise M8's not-assessed reason,
  * client-facing.
  */
-function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[]; copy?: string }, of: string): string | undefined {
+function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[]; copy?: string; managerNote?: string }, of: string): string | undefined {
   checkRunFolder(workFolder);
   const command = `${request.bin} ${request.args.join(" ")}`;
   console.error(`GitLab #2449: installing ${request.packages.join(" + ")} into the copy of the ${of} Harvey made for Stryker, inside the client-code sandbox (${command})...`);
   try {
     const result = installInRunCopy(clientSandbox(), request.copy ?? appCopy, appCopy, request.bin, request.args);
     if (result.ok) return undefined;
-    return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}). ${INSTALL_SANDBOX_NOTE}`;
+    return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}).${request.managerNote ? ` ${request.managerNote}.` : ""} ${INSTALL_SANDBOX_NOTE}`;
   } catch (error) {
     if (!(error instanceof ClientSandboxRefusal)) throw error;
     return `Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`;
@@ -1384,26 +1384,10 @@ function finalizeStrykerReceipt(report?: StrykerReport, measurements?: CommandEx
   const execution = strykerExecution;
   const source = originalStrykerReportPath ?? execution.expectedReportPath;
   // A malformed producer artifact must not erase proof that the producer completed. Retain a
-  // readable report when possible; otherwise bind the declared path and let the receipt record an
-  // explicit artifactFailure (directory/EISDIR, missing file, etc.) alongside the exited outcome.
-  // 431-S1-1: the report sits in the run's work folder. It is read once, as a regular file inside that folder, into a
-  // copy Harvey owns, and the receipt binds the copy: the receipt never opens a path the run could have left a link or a
-  // FIFO at. Only a folder or an absent path is bound as declared: reading one follows nothing and does not block.
-  let artifact = source;
-  try {
-    const bytes = readChildBytes(strykerWorkFolder ?? dirname(source), source);
-    const retained = receiptArtifactBesideOutput(`raw-stryker-${execution.invocationId}.json`) ?? join(mkdtempSync(temporaryPrefix("harvey-m8-raw-report-")), "mutation.json");
-    mkdirSync(dirname(retained), { recursive: true });
-    writeFileSync(retained, bytes);
-    artifact = retained;
-  } catch (error) {
-    let entry: "folder" | "absent" | "other" = "absent";
-    try {
-      entry = lstatSync(source).isDirectory() ? "folder" : "other";
-    } catch { /* absent */ }
-    // 431-R3-2: a regular file refused only for its size is bound as declared, as main bound every report.
-    artifact = entry === "other" && !(error instanceof RefusedTargetFileError && error.limit !== undefined) ? join(mkdtempSync(temporaryPrefix("harvey-m8-refused-report-")), "not-a-regular-file.json") : source;
-  }
+  // readable report when possible; otherwise the receipt records an explicit artifactFailure
+  // (directory/EISDIR, missing file, etc.) alongside the exited outcome.
+  // 431-S1-1, GitLab #2520: the report sits in the run's work folder, so the receipt never opens it (retainedChildReport).
+  const artifact = retainedChildReport(strykerWorkFolder ?? dirname(source), source, () => receiptArtifactBesideOutput(`raw-stryker-${execution.invocationId}.json`) ?? join(mkdtempSync(temporaryPrefix("harvey-m8-raw-report-")), "mutation.json"));
   return createCommandExecutionReceipt({
     invocationId: execution.invocationId,
     command: { executable: execution.executable, argv: execution.argv, cwd: execution.cwd },
@@ -1419,7 +1403,7 @@ function finalizeStrykerReceipt(report?: StrykerReport, measurements?: CommandEx
     stdout: execution.stdout,
     stderr: execution.stderr,
     ...(execution.outputCompleteness ? { outputCompleteness: execution.outputCompleteness } : {}),
-    artifacts: [{ role: "report", path: artifact }],
+    artifacts: [artifact],
     comparisonIdentity: execution.comparisonIdentity,
     ...(measurements ? { measurements } : {}),
   });
@@ -1696,7 +1680,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
       ? ["run", "--coverage", "--coverage.reporter=json-summary", `--coverage.reportsDirectory=${outDir}`]
       : ["--coverage", "--coverageReporters=json-summary", `--coverageDirectory=${outDir}`];
 
-  const cleanUp = () => rmSync(workDir, { recursive: true, force: true });
+  const cleanUp = () => removeRunFolder(workDir);
 
   try {
     copySource(cwd, runDir);
@@ -1805,7 +1789,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   const testOperands = selectedTests.map(sourceOperand);
   const configOperand = typeof vitestConfig === "string" ? sourceOperand(vitestConfig) : undefined;
   if (testOperands.some((path) => !path) || (typeof vitestConfig === "string" && !configOperand)) {
-    rmSync(workDir, { recursive: true, force: true });
+    removeRunFolder(workDir);
     return undefined;
   }
   const args = ["run", ...(configOperand ? ["--config", configOperand] : []), ...(testOperands as string[]), "--reporter=json", `--outputFile=${resultPath}`];
@@ -1821,7 +1805,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
     launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, launchBin ?? bin, args);
   } catch (error) {
-    rmSync(workDir, { recursive: true, force: true });
+    removeRunFolder(workDir);
     // The comparison is an oracle beside Stryker's own result; without it the survivor keeps Stryker's report.
     if (error instanceof ClientSandboxRefusal) return undefined;
     throw error;
@@ -1932,7 +1916,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
       suiteLoadErrors: suiteErrors.length,
     },
   });
-  rmSync(workDir, { recursive: true, force: true });
+  removeRunFolder(workDir);
   return { command: ["vitest", ...args], selectedTests, exitCode, signal, completedTests, suiteErrors: [...new Set(suiteErrors)], stdoutSha256: sha256Text(stdout), stderrSha256: sha256Text(stderr), receipt };
 }
 
@@ -2008,25 +1992,43 @@ if (!reportPath && !effectiveConfigPath) {
     degradeExit("target has no Stryker config and no recognized test runner (vitest/jest/mocha) to scaffold one for");
   }
   const missingPkgs = ["@stryker-mutator/core", runner.plugin].filter((p) => !existsSync(join(targetDir, "node_modules", ...p.split("/"))));
-  // #1284/#1268: the package manager the TARGET's own lockfile implies, not a hardcoded npm — a
+  // #1284/#1268: the package manager the target's lockfile implies, not a hardcoded npm — a
   // pnpm-workspace target's `npm install --no-save` here resolved only root packages (or, for a
-  // pnpm-catalog dependency, failed outright with EUNSUPPORTEDPROTOCOL).
-  const targetPm = detectPackageManager(targetDir);
+  // pnpm-catalog dependency, failed outright with EUNSUPPORTEDPROTOCOL). GitLab #2530: the lockfile is its install
+  // root's (installRoot: the workspace root that governs a member), since a member's own folder holds none and read as npm.
+  let managerRoot = realOrSelf(targetDir);
+  let managerRootProblem: string | undefined;
+  try {
+    managerRoot = installRoot(targetDir, { target: targetDir, checkoutRoot });
+  } catch (error) {
+    if (!(error instanceof InstallCopyError)) throw error;
+    managerRootProblem = error.message;
+  }
+  const targetPm = detectPackageManager(managerRoot);
+  // GitLab #2530: a member's install that fails says which manager ran it and where that choice came from.
+  const managerNote = managerRoot === realOrSelf(targetDir) ? undefined : `M8 installs a workspace member with its workspace's own package manager, here ${targetPm}, which the lockfile of the workspace root that governs the target names`;
   if (missingPkgs.length && !install) {
+    // 451-R1-1: with the install root not settled (a member whose workspace root lies above the named target), the
+    // target folder's own lockfile would name the wrong manager, so no command is named; installRoot's reason names
+    // --checkout-root.
+    if (managerRootProblem) degradeExit(`the target has a ${runner.runner} suite but no Stryker install (${missingPkgs.join(", ")} missing), and the package manager of its install root is not settled, so no install command is named: ${managerRootProblem}`);
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     degradeExit(`the target has a ${runner.runner} suite but no Stryker install (${missingPkgs.join(", ")} missing) — re-run with --install to provision them into the target via \`${bin} ${args.join(" ")}\` and score mutation with a scaffolded config`);
   }
   if (missingPkgs.length && clientSandbox().kind !== "none") {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
-    copyInstall = { bin, args, packages: missingPkgs };
+    copyInstall = { bin, args, packages: missingPkgs, ...(managerNote ? { managerNote } : {}) };
     console.error(`GitLab #2449: ${missingPkgs.join(" + ")} will be installed into the copy of the target's install root Harvey stages for Stryker, inside the client-code sandbox (${bin} ${args.join(" ")}); the target itself is not written`);
   } else if (missingPkgs.length) {
+    // GitLab #2530: in place too, the install runs with the install root's manager, and only when that root is settled; a
+    // member's install also writes its workspace root's lockfile, which is restored with the member's manifest.
+    if (managerRootProblem) degradeExit(`${missingPkgs.join(" + ")} could not be installed into the target with the package manager of its install root: ${managerRootProblem}`);
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest(targetDir, targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest([managerRoot, targetDir], targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
     } catch (err) {
-      degradeExit(`could not install ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})`);
+      degradeExit(`could not install ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})${managerNote ? `. ${managerNote}` : ""}`);
     }
   }
   const cfg = scaffoldStrykerConfig(runner.runner, SCAFFOLD_SOURCE_DIRS.filter((d) => existsSync(join(targetDir, d))));
