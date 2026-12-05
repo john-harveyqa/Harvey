@@ -84,6 +84,9 @@ interface AppStepAccess {
   treeBounds?: string[];
   /** Further folders Harvey made for this step at their real paths (the Prisma 7 config folder); see ClientRunRequest. */
   writeTrees?: string[];
+  /** ClientRunRequest.withoutLocalState and withoutEnvFiles (GitLab #2497): folders read whose .git, state and .env stay closed. */
+  withoutLocalState?: string[];
+  withoutEnvFiles?: string[];
 }
 
 /**
@@ -123,6 +126,8 @@ function stepRequest(sandbox: ClientSandbox, access: AppStepAccess, bin: string,
       ...(access.readTrees ? { readTrees: access.readTrees } : {}),
       ...(access.treeBounds ? { treeBounds: access.treeBounds } : {}),
       ...(access.writeTrees ? { writeTrees: access.writeTrees } : {}),
+      ...(access.withoutLocalState ? { withoutLocalState: access.withoutLocalState } : {}),
+      ...(access.withoutEnvFiles ? { withoutEnvFiles: access.withoutEnvFiles } : {}),
     },
   };
 }
@@ -199,7 +204,7 @@ const BUILD_OUTPUT = ".next";
  * local files or anything the copy left out. `step` names the step in a refusal ("build"). The copy is recorded, named
  * for this process (`prefix`), and registered for removal at exit; an earlier run's are swept.
  */
-export function stageBuildCopy(target: string, bound: InstallBound, prefix: string, step: string): { copy: string; appDir: string; reach: InstallCopyReach; access: { readTrees: string[]; treeBounds: string[] } } {
+export function stageBuildCopy(target: string, bound: InstallBound, prefix: string, step: string): { copy: string; appDir: string; reach: InstallCopyReach; access: { readTrees: string[]; treeBounds: string[]; withoutLocalState: string[]; withoutEnvFiles: string[] } } {
   sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
   const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {
@@ -215,8 +220,11 @@ export function stageBuildCopy(target: string, bound: InstallBound, prefix: stri
     const outside = packagesOutsideAccess(staged.root, { readTrees: [join(staged.root, "node_modules"), ...above] });
     if (outside !== undefined) throw new BuildCopyError(outside.replace("so the client's tests were not run", `so the ${step} was not run`));
     mirrorEveryNodeModules(staged.root, copy, mirrored, true);
-    const trees = [...new Set([...mirrored, ...workspacePackageTargets(staged.root, mirrored), ...above])];
-    return { copy, appDir: staged.appDir, reach: staged.reach, access: { readTrees: trees, treeBounds: trees } };
+    const packages = workspacePackageTargets(staged.root, mirrored);
+    const trees = [...new Set([...mirrored, ...packages, ...above])];
+    // The original workspace package folders are read for their code only: their .git, package-manager state and .env
+    // files stay closed (withoutLocalState and withoutEnvFiles, GitLab #2497); the copy holds the client's own.
+    return { copy, appDir: staged.appDir, reach: staged.reach, access: { readTrees: trees, treeBounds: trees, withoutLocalState: packages, withoutEnvFiles: packages } };
   } catch (error) {
     releaseCopy(copy);
     throw error;

@@ -548,6 +548,28 @@ describe.runIf(SEATBELT)("the build copy of a really installed checkout (GitLab 
     }
     expect(snapshot(root)).toEqual(before);
   });
+
+  // The original workspace packages pnpm's links lead to are read for their code only: a package's .git and .env stay
+  // closed (withoutLocalState, withoutEnvFiles), and with no sandbox both are read.
+  it.skipIf(PNPM === undefined)(`keeps a linked workspace package's .git and .env closed while its code is read${PNPM === undefined ? " (skipped: pnpm is not on PATH)" : ""}`, () => {
+    const root = fresh("harvey-2450-ws-");
+    pnpmWorkspace(root, fresh("harvey-2450-home-"));
+    writeTree(root, { "packages/ui/.env": "UI_SECRET=FAKE-2450-ENV\n", "packages/ui/.git/config": "[remote \"origin\"]\n\turl = https://oauth2:glpat-FAKE2450PKG@gitlab.example/ui.git\n" });
+    const target = join(root, "apps", "web");
+    const staged = stageBuildCopy(target, { target, checkoutRoot: root }, "harvey-2450-ws-build-", "build");
+    try {
+      const cat = (sandbox: ClientSandbox, path: string): { ok: boolean; output: string } => runClientStep(sandbox, { copy: staged.copy, ...staged.access, ports: { connect: [], registry: true } }, "/bin/cat", [path], staged.appDir, {});
+      expect(cat(clientSandbox(), join(root, "packages", "ui", "index.js")).ok).toBe(true);
+      for (const secret of [".env", ".git/config"]) {
+        const read = cat(clientSandbox(), join(root, "packages", "ui", secret));
+        expect(read.ok, secret).toBe(false);
+        expect(read.output, secret).toMatch(/Operation not permitted/);
+        expect(cat(NONE, join(root, "packages", "ui", secret)).output, secret).toMatch(/FAKE-?2450/);
+      }
+    } finally {
+      releaseCopy(staged.copy);
+    }
+  });
 });
 
 // In-repo fixtures (448-R2-3): Harvey's own targets sit under its root pnpm-lock.yaml, whose workspace does not list
