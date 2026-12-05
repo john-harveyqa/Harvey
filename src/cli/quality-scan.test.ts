@@ -3558,6 +3558,60 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
     expect(rows[0]!.evidence).not.toContain("src/ok.ts");
     expect(rendered(findings)).toContain("locked/");
     expect(rendered(findings)).toContain("the audit was not permitted to read not assessed");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-R1-2: no row of the findings file and no part of the rendered report quotes the operator's folders or temp root.
+  function expectNoMachinePath(findings: Finding[], repo: string): void {
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }).replace(/&#x2F;/g, "/")];
+    for (const document of documents) {
+      for (const leaked of [repo, realpathSync(repo), tmpdir()]) expect(document, leaked).not.toContain(leaked);
+    }
+  }
+
+  it("keeps a Harvey-side error's folders out of every row and the rendered report when a tsconfig.json cannot be read", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "tsconfig.json"), "{}\n");
+    chmodSync(join(repo, "tsconfig.json"), 0);
+    locked.push(join(repo, "tsconfig.json"));
+    const findings = await runCli(repo);
+    expect(findings.some((finding) => finding.id === "M5-00" || finding.id === "M5-98")).toBe(true);
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  it("names a source file it may not read and completes, in securityPathFiles and in the whole-repo pass", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "src", "secret.ts"), "export const secret = 1;\n");
+    chmodSync(join(repo, "src", "secret.ts"), 0);
+    locked.push(join(repo, "src", "secret.ts"));
+    for (const args of [[], ["--whole-repo-diverged"]]) {
+      const findings = await runCli(repo, args);
+      const row = findings.find((finding) => finding.id === "M4-UNREAD-00");
+      expect(row?.evidence, args.join(" ")).toContain("src/secret.ts");
+      expect(row?.evidence).not.toContain("src/secret.ts/");
+      expectNoMachinePath(findings, repo);
+    }
+  }, 240_000);
+
+  it("completes with --whole-repo-diverged on a target holding an unreadable folder and names it once", async () => {
+    const repo = lockedFixture("locked");
+    const findings = await runCli(repo, ["--whole-repo-diverged"]);
+    const rows = findings.filter((finding) => finding.id === "M4-UNREAD-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("locked/");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-R1-1: Harvey's own framework-detection walk skips the folder, so it is the dead-code engine that is started and
+  // stops on it (its own exit), not that walk throwing first. #2572 holds the engine's own failure.
+  it("starts the dead-code engine on a target with an unlistable folder and says nothing of the file-system error", async () => {
+    const repo = lockedFixture("locked");
+    const outPath = join(repo, "quality-out.json");
+    const stderr = await spawnCli("node_modules/.bin/tsx", [CLI, repo, TRUSTED, "--out", outPath], REPO_ROOT, undefined, {});
+    const findings = JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
+    expect(stderr).toContain("the dead-code engine stopped with an error");
+    const m5 = findings.filter((finding) => finding.id === "M5-00" || finding.id === "M5-98").map((finding) => finding.evidence).join("\n");
+    expect(m5).not.toContain("EACCES");
   }, 240_000);
 
   it("names several folders once each, however many passes walk them, in sorted order and below the first level too", async () => {

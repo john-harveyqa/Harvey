@@ -696,14 +696,26 @@ function withProductInventoryIgnore(config: Record<string, unknown>, inventory: 
   return { ...config, ignore: [...new Set([...existing, ...generated])] };
 }
 
+// GitLab #2499 (457-R1-1): the folders this run found it may not list, as detectTargetFramework's source loader is
+// told them (`root`-relative, a directory with a trailing `/`), so it leaves them out as the other walks do.
+function unlistableFolders(root: string, inventory: ProductSourceInventory): ReadonlySet<string> {
+  const folders = new Set<string>();
+  for (const gap of inventory.unresolvedConfigurations) if (gap.kind === "unreadable") folders.add(gap.path);
+  for (const folder of unreadablePaths) {
+    const inside = relative(root, join(targetDir, folder)).split(sep).join("/");
+    if (inside !== "" && inside !== ".." && !inside.startsWith("../")) folders.add(folder.endsWith("/") ? `${inside}/` : inside);
+  }
+  return folders;
+}
+
 function sourceOnlyKnipConfig(dir: string, inventory: ProductSourceInventory, graph?: KnipGraph): Record<string, unknown> {
-  const config = buildDegradedKnipConfig(detectTargetFramework(dir, { root: dir, inventory }), KNIP_PLUGIN_NAMES);
+  const config = buildDegradedKnipConfig(detectTargetFramework(dir, { root: dir, inventory, disclosedUnreadable: unlistableFolders(dir, inventory) }), KNIP_PLUGIN_NAMES);
   const project = ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}"];
   const members = graph?.members ?? discoverTargets(dir).apps.map((app) => app.path);
   const workspaces = Object.fromEntries([...new Set([dir, ...members])].map((member) => {
     const memberInventory = productSourceInventoryForScope(dir, member, inventory);
     const inferred = member === dir ? config
-      : buildDegradedKnipConfig(detectTargetFramework(member, { root: member, inventory: memberInventory }), KNIP_PLUGIN_NAMES);
+      : buildDegradedKnipConfig(detectTargetFramework(member, { root: member, inventory: memberInventory, disclosedUnreadable: unlistableFolders(member, memberInventory) }), KNIP_PLUGIN_NAMES);
     return [relative(dir, member).replaceAll("\\", "/") || ".", { entry: inferred.entry, project }];
   }));
   // Knip shallow-merges package.json#knip even with -c. Reset authored selection/report settings
@@ -766,7 +778,7 @@ function runKnip(
     } else if (existing === undefined) {
       // No config of its own: knip can't infer non-app entries (tests above all) and floods the
       // unused-files list. Generate framework-derived + universal entry globs so it doesn't (#696).
-      const framework = detectTargetFramework(dir, { root: dir, inventory });
+      const framework = detectTargetFramework(dir, { root: dir, inventory, disclosedUnreadable: unlistableFolders(dir, inventory) });
       config = buildInferredKnipConfig(framework);
       // A package-manager workspace may keep Vite in the root manifest while the member owns the
       // Vite config. Knip's direct-member run does not inherit that dependency declaration, so its
@@ -883,7 +895,7 @@ function excludedProductPath(relPath: string): boolean {
 // GitLab #2499: a folder the process may not list is recorded and read as empty, so one of them does not end every
 // in-process walk below (and with it the findings file); M4-UNREAD-00 names each, relative to the target. The target
 // itself, or a folder outside it, is not a folder inside the project, so its error still ends the run.
-const unreadableFolders = new Set<string>();
+const unreadablePaths = new Set<string>();
 function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe>["entries"] {
   const path = join(dir, rel);
   try {
@@ -891,8 +903,19 @@ function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe
   } catch (error) {
     const named = relative(targetDir, path).split(sep).join("/");
     if (named === "" || named === ".." || named.startsWith("../") || isAbsolute(named) || !isPermissionError(error)) throw error;
-    unreadableFolders.add(`${named}/`);
+    unreadablePaths.add(`${named}/`);
     return [];
+  }
+}
+
+// 457-R1-3: the same for a source file the process may not read; named without a trailing `/`.
+function readSource(dir: string, relPath: string): string | undefined {
+  try {
+    return readFileSync(join(dir, relPath), "utf8");
+  } catch (error) {
+    if (!isPermissionError(error)) throw error;
+    unreadablePaths.add(relPath);
+    return undefined;
   }
 }
 
@@ -904,12 +927,9 @@ function securityPathFiles(dir: string, rel = "", observed?: Set<string>): Secur
       if (!excludedProductPath(relPath)) files.push(...securityPathFiles(dir, relPath, observed));
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
       observed?.add(relPath);
-      if (touchesSecurityPath(relPath)) {
-        files.push({ path: relPath, source: readFileSync(join(dir, relPath), "utf8") });
-      } else {
-        const source = readFileSync(join(dir, relPath), "utf8");
-        if (touchesTenantSupabasePath(source)) files.push({ path: relPath, source });
-      }
+      const source = readSource(dir, relPath);
+      if (source === undefined) continue;
+      if (touchesSecurityPath(relPath) || touchesTenantSupabasePath(source)) files.push({ path: relPath, source });
     }
   }
   return files;
@@ -926,7 +946,8 @@ function allSourceFiles(dir: string, rel = ""): SecurityPathFile[] {
     if (entry.isDirectory) {
       if (!excludedProductPath(relPath)) files.push(...allSourceFiles(dir, relPath));
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
-      files.push({ path: relPath, source: readFileSync(join(dir, relPath), "utf8") });
+      const source = readSource(dir, relPath);
+      if (source !== undefined) files.push({ path: relPath, source });
     }
   }
   return files;
@@ -1223,7 +1244,9 @@ for (const run of knipRuns) {
     // GitLab #2324: a refusal is Harvey's own bounded sentence about the client's configuration, kept whole. It quotes
     // only relative text, and is still rendered for the client frame, which withholds it whole if it holds one of the
     // operator's own folders (!367 367-S1-2).
-    const detail = err instanceof KnipConfigRefusal ? renderClientText([err.message], reportFrame(targetDir)) : knipFailureReason(err);
+    // 457-R1-2: a Harvey-side error keeps its text (knipFailureReason) but is rendered for the client frame too, so the
+    // operator's own folders in it are not printed.
+    const detail = renderClientText([err instanceof KnipConfigRefusal ? err.message : knipFailureReason(err)], reportFrame(targetDir));
     if (!(err instanceof KnipConfigRefusal)) console.error(knipOperatorLine(label, err));
     const reason = degradedKnipReason ? `${degradedKnipReason}; source-only Knip failed: ${detail}` : detail;
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason });
@@ -1371,9 +1394,9 @@ const findings: Finding[] = [
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),
-  ...checkUnreadablePaths([...unreadableFolders], "M4-UNREAD-00", {
-    evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them:",
-    impact: "No product source beneath these folders was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
+  ...checkUnreadablePaths([...unreadablePaths], "M4-UNREAD-00", {
+    evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
+    impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
   }),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),
   ...(jscpdSettingsDisclosure ? [jscpdSettingsDisclosure] : []),
