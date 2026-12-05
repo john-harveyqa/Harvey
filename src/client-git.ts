@@ -696,7 +696,14 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
     if (commit !== fixCommit) throw new Error(`client-git: the fix commit rebuilt from the baseline and the verified diff is ${commit}, not the verified ${fixCommit} (the baseline, the operator's git identity or the diff changed since verification); Harvey pushes only the commit it verified`);
     // The URL can hold a credential the client wrote into it, so it travels in the environment, never in the argv.
     const env = { ...operatorEnv(OPERATOR_TRANSPORT), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `remote.${PUSH_REMOTE}.url`, GIT_CONFIG_VALUE_0: url };
-    execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", PUSH_REMOTE, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    // GitLab #2504 (433-S1-1): git hides a URL's user and password in its push error but prints its query, which a client
+    // can fill with a token, and the error names this temporary clone. The error is summarised as every other launcher
+    // error is (refusal), so neither reaches the operator's terminal through an uncaught throw.
+    try {
+      execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", PUSH_REMOTE, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      throw summarized(error, clone, "push");
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

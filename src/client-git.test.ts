@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { delimiter, dirname, extname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
@@ -944,6 +945,31 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     } finally {
       child.kill();
     }
+  });
+
+  // GitLab #2504 (433-S1-1): the push ran with no summary of its error, so a failed push threw Node's own error, whose
+  // message and enumerable fields hold git's whole stderr. Git hides a URL's user and password there but prints its query
+  // (MEASURED on git 2.54.0, below), and the text names Harvey's temporary clone. Port 1 on the loopback refuses at once.
+  it("summarises a failed push: no query-string token and no temporary clone path, however the error is printed", () => {
+    const token = "Zq9QueryToken2504xyz";
+    const client = pushClient(() => `https://127.0.0.1:1/acme/app.git?private_token=${token}`, { ssh: false });
+    const raw = spawnSync("git", ["-C", client.repo, "push", "origin", "HEAD:refs/heads/plain"], { env: { ...SETUP_ENV(), ...client.operator } as NodeJS.ProcessEnv, encoding: "utf8" });
+    expect(raw.stderr, "git itself prints the query, so a raw error carries the token").toContain(token);
+    const fix = fixOf(client);
+    let thrown: unknown;
+    try {
+      withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const failure = thrown as Error & Record<string, unknown>;
+    for (const printed of [failure.message, String(thrown), failure.stack ?? "", inspect(thrown, { depth: 6 }), JSON.stringify(Object.entries(failure))]) {
+      expect(printed).not.toContain(token);
+      expect(printed).not.toContain("harvey-push-");
+    }
+    expect(failure.message).toMatch(/^git push failed \(exit 128\): fatal: /);
+    expect(client.ran().filter((line) => line !== "operator-credential")).toEqual([]);
   });
 
   it("starts gh outside the checkout, naming the repository with GH_REPO, with no HARVEY_* variable", () => {
