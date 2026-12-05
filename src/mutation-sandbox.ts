@@ -82,6 +82,33 @@ export function packagesOutsideAccess(root: string, access: { readTrees: readonl
 export const SANDBOXED_SUITE_NOTE = "The client's tests ran inside Harvey's client-code sandbox: only the checkout, its installed packages and named toolchain folders readable, only a folder Harvey made for the run writable, and no network, except that Stryker's run may use one local port Harvey chose and holds Stryker's own logging server to; through it a test reaches only that logging server (it can send it log lines), no other service on the auditing machine and no outside host (unless the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the test runs). A failure the sandbox caused is not told apart from one the tests have on their own; HARVEY_CLIENT_SANDBOX=unavailable reruns them with no sandbox.";
 
 /**
+ * GitLab #2525 (operator ruling 2026-12-04, option A): the node_modules folders --install filled in M8's install copy
+ * (`copy`, made inside the recorded run folder `workFolder`) that a later step's runner reads, for the checkout folder whose
+ * place in the copy is `folder`: the folder's own node_modules, then the copy's top one, where a workspace hoists its
+ * packages. The client's code has already run in that copy (the install's scripts, Stryker and the suite it ran), so each
+ * folder is taken only as a real folder at its own real path inside the copy, never through a link, and the run folder is
+ * checked first (checkRunFolder). Read-only: the caller opens these to the step's child with no write grant, and with their
+ * `.git` contents and `.env` files closed (withoutLocalState and withoutEnvFiles in src/client-sandbox.ts). Undefined when the copy holds none of them.
+ */
+export function installCopyModules(copy: string, folder: string, workFolder: string): { folder: string; modules: string[] } | { refused: string } | undefined {
+  checkRunFolder(workFolder);
+  const refused = { refused: "the copy of the install root Harvey made for Stryker, where --install put the client's packages, is no longer a folder at the path Harvey made it (a link stands somewhere on the way to its node_modules), so its packages were not read" };
+  if (!within(workFolder, copy) || !within(copy, folder) || kindOf(copy) !== "folder" || realOrSelf(copy) !== copy) return refused;
+  const modules: string[] = [];
+  for (const candidate of [...new Set([join(folder, "node_modules"), join(copy, "node_modules")])]) {
+    let entry: ReturnType<typeof lstatSync>;
+    try {
+      entry = lstatSync(candidate);
+    } catch {
+      continue;
+    }
+    if (entry.isSymbolicLink() || !entry.isDirectory() || realOrSelf(candidate) !== candidate) return refused;
+    modules.push(candidate);
+  }
+  return modules.length === 0 ? undefined : { folder, modules };
+}
+
+/**
  * 431-S2-1: M8's reason when a run folder is no longer the folder Harvey recorded for it. Client-facing; names no path.
  */
 export const RUN_FOLDER_MOVED = "Mutation testing was not assessed: a folder Harvey made for a sandboxed run of the client's tests is no longer the folder Harvey recorded when it made it (it is gone, it is a link, or another folder stands at its path), so a command the client's code ran may have replaced it; Harvey read, wrote and deleted nothing through it. Provenance: MEASURED, Harvey's check of the folder before each use. Falsifier: rerun M8; a run whose folders stay where Harvey made them is assessed";
@@ -144,8 +171,23 @@ export function removeRunFolder(path: string): boolean {
  * The M8 CLI's answer to a moved run folder: it records mutation testing as not assessed with RUN_FOLDER_MOVED and exits,
  * whatever step found it. Without one (a library caller), checkRunFolder throws RunFolderMovedError.
  */
-export function setRunFolderMovedHandler(handler: () => never): void {
+export function setRunFolderMovedHandler(handler: (() => never) | undefined): void {
   onRunFolderMoved = handler;
+}
+
+/**
+ * GitLab #2521 (item 1): `run` with the handler switched off, so a moved run folder throws RunFolderMovedError to `run`'s
+ * own handling instead of ending the process. The workspace runner records it as that one workspace's state and keeps
+ * the other workspaces' results; the M8 CLI's handler would have ended the whole run. The handler is restored after.
+ */
+export function withoutRunFolderMovedHandler<T>(run: () => T): T {
+  const saved = onRunFolderMoved;
+  onRunFolderMoved = undefined;
+  try {
+    return run();
+  } finally {
+    onRunFolderMoved = saved;
+  }
 }
 
 /** `path` when it is still the folder recorded for it; otherwise the handler's not-assessed exit, or RunFolderMovedError. */
@@ -189,9 +231,12 @@ export function childFileByteLimit(env: Readonly<Record<string, string | undefin
  * path out of the run folder) gets `planted`.
  */
 export function childFileRefusal(error: RefusedTargetFileError, subject: string, planted: string): string {
-  return error.limit !== undefined
-    ? `${subject} is larger than ${error.limit} bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it`
-    : `${subject} ${planted}`;
+  if (error.limit === undefined) return `${subject} ${planted}`;
+  // GitLab #2521 (item 6): a bound the operator lowered names the setting that lowered it.
+  const bound = error.limit < CHILD_FILE_BYTE_LIMIT
+    ? "the most Harvey reads of one file a run produced as the operator set it with HARVEY_M8_CHILD_FILE_BYTE_LIMIT (by default the longest text Node.js can decode)"
+    : "the most Harvey reads of one file a run produced (by default the longest text Node.js can decode)";
+  return `${subject} is larger than ${error.limit} bytes, ${bound}, so Harvey did not read it`;
 }
 
 /**
@@ -316,6 +361,15 @@ export function strykerProjectInclude(root: string, config: Record<string, unkno
     }
     return included;
   };
+}
+
+/**
+ * GitLab #2521 (item 4): the version of the Stryker core whose file rules strykerProjectInclude applies: Harvey's own (a dev
+ * dependency of Harvey), not the client's installed Stryker, which the M8 record names beside it.
+ */
+export function strykerRulesVersion(): string {
+  const manifest = createRequire(import.meta.url)("@stryker-mutator/core/package.json") as { version?: unknown };
+  return typeof manifest.version === "string" ? manifest.version : "unknown";
 }
 
 /**

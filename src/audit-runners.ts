@@ -884,14 +884,17 @@ const mutationVerdict = (
   input: string | Record<string, unknown>,
 ): { kind: "ran" } | { kind: "partial"; note: string } | { kind: "no-suite"; note: string } | { kind: "unknown" } => {
   try {
-    const parsed = (typeof input === "string" ? JSON.parse(input) : input) as { moduleRecord?: { note?: string; noSuite?: boolean; sandboxed?: boolean; leadsRow?: boolean }; summary?: unknown };
+    const parsed = (typeof input === "string" ? JSON.parse(input) : input) as { moduleRecord?: { note?: string; noSuite?: boolean; sandboxed?: boolean; leadsRow?: boolean; clientSandbox?: { note?: unknown } }; summary?: unknown };
     const executionReason = mutationExecutionFailureReason(parsed);
+    // GitLab #2522: whether the client's tests ran sandboxed (the record's note ends with it) is said in a row that leads
+    // with a failed receipt's reason too.
+    const sandboxState = typeof parsed.moduleRecord?.clientSandbox?.note === "string" ? `${parsed.moduleRecord.clientSandbox.note}.` : undefined;
     // GitLab #2448 (431-R1-2, 431-R2-3): a record the client-code sandbox caused (a sandboxed dry run, Stryker's port
     // rule, a report a sandboxed run did not leave, a run folder that moved) carries no finding, so its note is the only
     // place the client reads that mutation testing was not assessed and why; it leads the row whenever it is flagged.
     // 431-R3-1: so does a staged dry run the checkout itself did not confirm (`leadsRow`), whose rerun leaves no report.
     if ((parsed.moduleRecord?.sandboxed || parsed.moduleRecord?.leadsRow) && typeof parsed.moduleRecord.note === "string") return { kind: "partial", note: [parsed.moduleRecord.note, executionReason].filter(Boolean).join(" ") };
-    if (executionReason) return { kind: "partial", note: executionReason };
+    if (executionReason) return { kind: "partial", note: [executionReason, sandboxState].filter(Boolean).join(" ") };
     const runnerReason = mutationRunnerValidityReason(parsed);
     if (runnerReason) return { kind: "partial", note: [parsed.moduleRecord?.note, runnerReason].filter(Boolean).join(" ") };
     if (parsed.moduleRecord && typeof parsed.moduleRecord.note === "string") {

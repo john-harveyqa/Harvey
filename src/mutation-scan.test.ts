@@ -5,6 +5,7 @@ import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./p
 import { redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
 import {
   applyReportedMutation,
+  clientSandboxState,
   coveredScopeLine,
   compareMutationRuns,
   detectDryRunFailure,
@@ -49,6 +50,7 @@ import {
   vacuousTestFindings,
   verifyMutationScope,
   validateMutationRunnerReport,
+  withClientSandboxState,
   withOffTreeScratch,
   withTs7TsconfigBypass,
   workspaceTestSuiteFinding,
@@ -58,6 +60,33 @@ import {
   type StrykerMutant,
   type StrykerReport,
 } from "./mutation-scan.js";
+
+// GitLab #2522, #2525: the record says whether the client's tests ran sandboxed and where --install put their runner, and
+// the report's scope statement says both.
+describe("the M8 record's sandbox state and install copy (GitLab #2522, #2525)", () => {
+  const report: StrykerReport = { files: { "a.ts": { mutants: [{ id: "1", mutatorName: "BooleanLiteral", status: "Killed", testsCompleted: 1, location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } } }] } } };
+  const run = { summary: summarizeMutationReport(report), reportRows: toReportRows(summarizeMutationReport(report)), scope: { verified: true, scoped: false, note: "Complete fixture population" } };
+
+  it("states seatbelt, or none with the host's reason, and nothing for a sandbox that never started a child", () => {
+    expect(clientSandboxState({ kind: "seatbelt" })).toMatchObject({ state: "seatbelt", note: expect.stringContaining("(macOS Seatbelt)") });
+    expect(clientSandboxState({ kind: "none", reason: "this host (linux) has no sandbox Harvey can apply" })).toEqual({ state: "none", reason: "this host (linux) has no sandbox Harvey can apply", note: "Client-code sandbox: none. The client's tests ran with no sandbox (this host (linux) has no sandbox Harvey can apply), so they could read and write the auditing machine's files and use the network" });
+    expect(clientSandboxState({ kind: "failed", reason: "sandbox-exec did not start" })).toBeUndefined();
+  });
+
+  it("puts the state in the artifact and in a moduleRecord, whose note ends with it, and leaves an artifact alone with none", () => {
+    const state = clientSandboxState({ kind: "none", reason: "the operator turned the sandbox off for this run" })!;
+    expect(withClientSandboxState({ moduleRecord: { status: "partial", note: "Mutation scoring did not run: x." } }, state)).toEqual({ clientSandbox: state, moduleRecord: { status: "partial", note: `Mutation scoring did not run: x. ${state.note}.`, clientSandbox: state } });
+    expect(withClientSandboxState({ summary: 1 }, state)).toEqual({ summary: 1, clientSandbox: state });
+    expect(withClientSandboxState({ summary: 1 }, undefined)).toEqual({ summary: 1 });
+  });
+
+  it("says both in the scope statement the report renders", () => {
+    const scopeNote = testQualityFromArtifact({ ...run, clientSandbox: clientSandboxState({ kind: "seatbelt" }), installCopy: { packages: "--install put the Stryker packages into a copy (zq-2525)" } })?.scopeNote;
+    expect(scopeNote).toContain("--install put the Stryker packages into a copy (zq-2525)");
+    expect(scopeNote).toContain("(macOS Seatbelt)");
+    expect(testQualityFromArtifact(run)?.scopeNote).toBe("Complete fixture population");
+  });
+});
 
 describe("mutation result receipt policy (#2215)", () => {
   const report: StrykerReport = {

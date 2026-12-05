@@ -15,9 +15,9 @@
 // operator's HARVEY_CLIENT_SANDBOX=unavailable runs the client's code unsandboxed there. What a profile does not stop is
 // written beside seatbeltProfile.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { holdRegistryCredentialFile, INSTALL_CREDENTIAL_FILE, REGISTRY_CREDENTIAL_MIN_LENGTH, registryCredentialValues } from "./secret-redact.js";
 
@@ -104,6 +104,12 @@ interface SeatbeltAccess {
    * node_modules folder whose packages are links to one another (pnpm), of which only some are in `readTrees`.
    */
   metadataTrees?: string[];
+  /**
+   * Links whose own entry may be named and followed, nothing else about them: a link on the way to a folder on the
+   * child's PATH (toolchainPathLinks). What a link leads to is opened only by the lists above, because the profile
+   * matches the real path of what is read.
+   */
+  links?: string[];
   /**
    * Checkouts whose machine-local state stays unread although the checkout is in `readTrees`: everything inside a
    * `.git` folder at any depth (410-S1-4: a vendored or nested clone has a config and logs too), its `info/exclude`
@@ -204,7 +210,7 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
   const reported = access.denialMessage === undefined ? "" : ` (with message ${sbString(access.denialMessage)})`;
   const trees = [...SYSTEM_READ_TREES, ...access.readTrees];
   const files = [...DEVICE_FILES, ...access.readFiles];
-  const onTheWay = [...ROOT_LINKS, ...[...trees, ...files, ...access.writeTrees, ...access.writeFiles, ...(access.metadataTrees ?? [])].flatMap(ancestors)];
+  const onTheWay = [...ROOT_LINKS, ...(access.links ?? []), ...[...trees, ...files, ...access.writeTrees, ...access.writeFiles, ...(access.metadataTrees ?? []), ...(access.links ?? [])].flatMap(ancestors)];
   const writeRoots = [...new Set(access.writeTrees)];
   const pinned = [...writeRoots, ...writeRoots.flatMap((root) => writeRoots
     .filter((outer) => outer !== root && contains(outer, root))
@@ -277,6 +283,46 @@ function toolchainReadTrees(parent: Readonly<Record<string, string | undefined>>
     ...HOMEBREW_PREFIXES.flatMap((prefix) => HOMEBREW_FOLDERS.map((name) => join(prefix, name))),
     DEVELOPER_LINK,
   ].filter((path) => existsSync(path)).map(realOrSelf);
+}
+
+/** The links met while resolving `path`, a link a link leads through included, at most `budget` of them. */
+function linksOnTheWay(path: string, budget = { left: 32 }): string[] {
+  const links: string[] = [];
+  let resolved = "/";
+  for (const part of path.split("/").filter(Boolean)) {
+    const next = join(resolved, part);
+    let entry: ReturnType<typeof lstatSync>;
+    try {
+      entry = lstatSync(next);
+    } catch {
+      return links;
+    }
+    if (entry.isSymbolicLink()) {
+      if (--budget.left < 0) return links;
+      links.push(next, ...linksOnTheWay(resolve(dirname(next), readlinkSync(next)), budget));
+      resolved = realOrSelf(next);
+    } else resolved = next;
+  }
+  return links;
+}
+
+/**
+ * GitLab #2527: the links on the way to each folder on the child's PATH whose real folder lies in a toolchain folder the
+ * child may read. A version manager's `current` link, or a runner's `node` link to `node-v24.19.0`, put on PATH: the
+ * child finds `npm` by name through that link, so the link itself is opened as a link, never the folder holding it.
+ * MEASURED 2026-12-04 (macOS 27): with PATH through a link to the running Node's prefix, `npm --version` under the
+ * profile exited 71 (sandbox-exec's execvp found nothing); through the real prefix, and through /opt/homebrew/bin
+ * (whose program folders the profile opens), it exited 0. A PATH folder that leads anywhere else opens nothing.
+ */
+function toolchainPathLinks(pathVariable: string | undefined, toolchain: readonly string[]): string[] {
+  const links = new Set<string>();
+  for (const entry of (pathVariable ?? "").split(":")) {
+    if (!isAbsolute(entry)) continue;
+    const real = realOrSelf(entry);
+    if (real === entry || !toolchain.some((tree) => contains(tree, real))) continue;
+    for (const link of linksOnTheWay(entry)) links.add(link);
+  }
+  return [...links];
 }
 
 /**
@@ -385,6 +431,11 @@ interface ClientRunRequest {
   withoutEnvFiles?: string[];
   /** SeatbeltAccess.denialMessage (GitLab #2454). */
   denialMessage?: string;
+  /**
+   * GitLab #2532: the folder of `checkout` that holds what the operator named, when the checkout is a copy of a folder above
+   * it; a refusal names a file outside it only by `..` segments, or not at all. Defaults to `checkout`.
+   */
+  namedFolder?: string;
   /**
    * GitLab #2454 (424-S1-1): a file in `checkout` Harvey wrote, which npm and pnpm start the package script with
    * instead of /bin/sh (`script-shell`), so a control run swaps no file of the client's. Only under the sandbox. Granted
@@ -529,7 +580,15 @@ function hostOf(value: string): string | undefined {
  * proxy and certificate settings above project configuration: with it npm and pnpm went straight to the registry, with
  * no connection to the proxy, while the same files without it let the proxy capture the token.
  */
-function transportSettingRefusal(root: string, hosts: ReadonlySet<string>): string | undefined {
+function transportSettingRefusal(root: string, hosts: ReadonlySet<string>, named: string = root): string | undefined {
+  // GitLab #2532: a file is named by its path inside `named`, the folder the operator named, or by `..` segments from it
+  // when it sits in a folder above it; a file elsewhere in the copy (a sibling workspace) is not named (GitLab #2535).
+  const place = (path: string): string => {
+    const inside = relative(named, path);
+    if (!inside.startsWith("..") && !isAbsolute(inside)) return `the copy's ${inside}`;
+    const up = relative(named, dirname(path));
+    return up.split("/").every((segment) => segment === "..") ? `the copy's ${join(up, basename(path))}` : "a configuration file in the copy outside the target's folder";
+  };
   const pending = [root];
   while (pending.length > 0) {
     const dir = pending.pop()!;
@@ -543,7 +602,7 @@ function transportSettingRefusal(root: string, hosts: ReadonlySet<string>): stri
       try {
         text = readFileSync(entry.path, "utf8");
       } catch (error) {
-        return `the copy's ${relative(root, entry.path)} could not be read (${(error as NodeJS.ErrnoException).code ?? "error"}), so what it sets for the install's network is unknown`;
+        return `${place(entry.path)} could not be read (${(error as NodeJS.ErrnoException).code ?? "error"}), so what it sets for the install's network is unknown`;
       }
       for (const raw of text.split(/\r?\n/)) {
         const match = /^\s*-?\s*["']?([@A-Za-z0-9_./:-]+?)["']?\s*(?:=|:\s|:$|\s)\s*(.*)$/.exec(raw);
@@ -552,7 +611,7 @@ function transportSettingRefusal(root: string, hosts: ReadonlySet<string>): stri
         const setting = key.slice(key.lastIndexOf(":") + 1).toLowerCase().replace(/[-_]/g, "");
         const named = key.toLowerCase().replace(/[-_]/g, "");
         const value = match[2]!.trim();
-        const where = `the copy's ${relative(root, entry.path)} sets ${key}`;
+        const where = `${place(entry.path)} sets ${key}`;
         if (TRANSPORT_KEYS.has(named) || TRANSPORT_KEYS.has(setting)) return `${where}, which decides where the install's requests go or whether their certificates are checked`;
         if (REGISTRY_KEYS.has(named) || (setting === "registry" && key.includes(":"))) {
           const host = hostOf(value);
@@ -635,6 +694,7 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       metadataTrees: extraMetadata,
       ...(request.withoutLocalState === undefined ? {} : { withoutLocalState: request.withoutLocalState }),
       ...(request.withoutEnvFiles === undefined ? {} : { withoutEnvFiles: request.withoutEnvFiles }),
+      links: toolchainPathLinks(parent.PATH, toolchain),
       network: request.network,
       ...(request.denialMessage === undefined ? {} : { denialMessage: request.denialMessage }),
     }));
@@ -644,7 +704,7 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       const credential = registryCredential(credentialPath);
       const unsafe = /^yarn/.test(basename(file))
         ? "Yarn reads its proxy and certificate settings from the checkout, and Harvey has not measured that it can override them, so the credential is not handed to a Yarn install"
-        : transportSettingRefusal(checkout, credential.hosts);
+        : transportSettingRefusal(checkout, credential.hosts, request.namedFolder);
       if (unsafe !== undefined) {
         throw new ClientSandboxRefusal(`the engagement's registry credential file (${INSTALL_NPMRC}) was not used, so the install was not run: ${unsafe}`);
       }
