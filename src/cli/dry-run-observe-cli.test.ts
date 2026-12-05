@@ -142,13 +142,18 @@ describe("child bound (GitLab #1668)", () => {
   // The group kill is asynchronous: wait for the grandchild to be gone instead of probing the instant the leader is.
   // The bound is generous (load only lengthens the wait) and a grandchild that survives is killed at it (GitLab #2050).
   const GONE_MS = 20_000;
-  const goneWithin = (pid: number): Promise<boolean> => waitUntilGone(pid, { timeoutMs: GONE_MS });
   const grandchildPid = (result: ChildResult): number => Number(result.stdout.split("\n")[0]);
+  // A child killed before it printed its pid parses to 0 (or NaN): that is a failed row, never a pid to wait on or signal.
+  const expectGrandchildGone = async (result: ChildResult): Promise<void> => {
+    const pid = grandchildPid(result);
+    expect(pid, `no grandchild pid in the child's output: ${JSON.stringify(result.stdout)}`).toBeGreaterThan(1);
+    expect(await waitUntilGone(pid, { timeoutMs: GONE_MS }), `grandchild ${pid} still running ${GONE_MS} ms after the group kill`).toBe(true);
+  };
 
   it("kills a child hung inside a grandchild, because the group is what is measured, and the grandchild is gone", async () => {
     const hung = await runBounded(["-e", withGrandchild("setInterval(() => {}, 1000)")], {}, { stallMs: 1_500 });
     expect(hung.killed).toBe("cpu-stall");
-    expect(await goneWithin(grandchildPid(hung))).toBe(true);
+    await expectGrandchildGone(hung);
   }, TEST_MS);
 
   // #1684: both processes of the control above idle, so a meter that read the leader alone passed it too.
@@ -158,7 +163,7 @@ describe("child bound (GitLab #1668)", () => {
     const spinning = await runBounded(["-e", withGrandchild("for (;;);")], {}, { stallMs: 1_500, wallCeilingMs: 6_000 });
     expect(spinning.killed).toBe("wall-ceiling");
     expect(spinning.cpuMs).toBeGreaterThan(1_500);
-    expect(await goneWithin(grandchildPid(spinning))).toBe(true);
+    await expectGrandchildGone(spinning);
   }, TEST_MS);
 
   it("kills a child that spins forever at the wall backstop", async () => {

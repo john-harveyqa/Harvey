@@ -9,6 +9,8 @@ import { isProcessRunning } from "./cpu-bound-child-test-support.js";
  * leave it behind.
  */
 export async function waitUntilGone(pid: number, options: { timeoutMs?: number; pollMs?: number; running?: (pid: number) => boolean; kill?: (pid: number) => void } = {}): Promise<boolean> {
+  // Mirrors signalOwnedGroup: pid 0 is the caller's own process group and pid 1 is init, never a child to wait on or signal.
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`refusing to wait on or signal process ${pid}`);
   const { timeoutMs = 20_000, pollMs = 25, running = isProcessRunning, kill = (target) => { process.kill(target, "SIGKILL"); } } = options;
   const deadline = performance.now() + timeoutMs;
   while (running(pid)) {

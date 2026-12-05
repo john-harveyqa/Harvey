@@ -8,12 +8,12 @@
  * once instead of each spending its own bound, so a hang-every-invocation regression fails test by test
  * inside the job timeout (arithmetic beside MAX_BOUND_HITS in corpus-cache-preflight.test.ts).
  */
-export function createBoundHitCap(max: number) {
+export function createBoundHitCap(max: number, subject = "corpus CLI invocations") {
   let hits = 0;
   return {
     hit(): void { hits += 1; },
     assertRoom(): void {
-      if (hits >= max) throw new Error(`not run: ${hits} earlier corpus CLI invocations were ended by their CPU or wall bound, so this one is not started (the hang-cost cap, GitLab #1757); read the first failures`);
+      if (hits >= max) throw new Error(`not run: ${hits} earlier ${subject} were ended by their CPU or wall bound, so this one is not started (the hang-cost cap, GitLab #1757); read the first failures`);
     },
   };
 }

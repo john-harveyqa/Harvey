@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readNamesSafe } from "../fs-walk.js";
 import { spawnSync } from "node:child_process";
 import { startCpuBoundedChild } from "../cli/cpu-bound-child-test-support.js";
+import { createBoundHitCap } from "../cli/corpus-preflight-cpu-bound-test-support.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { runAudit, type RunContext } from "../audit-runner.js";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -49,19 +50,25 @@ function copyFixture(): string {
 // GitLab #2553 (the class of #1668): a fixed wall limit on the real-Stryker CLI measured the host. The two 431-R2-1 rows ran
 // 18 s and 22 s at a load average of 7-8 against a fixed 25 s kill and the second was killed (exit 143) once the host was
 // busier. A load-scaled spawnSync limit would block the vitest worker past its 60 s RPC ack (flaky-test-policy.md,
-// "Timing"), so the CLI is the CPU-bound runner's child: it is ended only when its process group gains no CPU for the
-// stall window, and a wall ceiling is only the backstop for one that spins forever.
+// "Timing"), so the CLI is the CPU-bound runner's child. The stall window ends a group that gains NO CPU for 60 s; a stuck
+// tsx group keeps gaining a little (reviewer probe of !454: 240 to 280 ms over 60 s, and the judge counts any gain as progress),
+// so a hung CLI in practice ends at the wall ceiling. The ceiling is 150 s: the slowest row measured at load 11-12 took
+// 43 s, so it holds 3.5 times that. One bound hit refuses every later row (the hang-cost cap, createBoundHitCap), so a
+// hung CLI costs one ceiling, not one per row.
 const MUTATION_CLI_STALL_MS = 60_000;
-const MUTATION_CLI_WALL_CEILING_MS = 300_000;
+const MUTATION_CLI_WALL_CEILING_MS = 150_000;
 // The row's own timeout must outlast the backstop so the runner's bound fires first.
 const MUTATION_CLI_TEST_MS = MUTATION_CLI_WALL_CEILING_MS + 60_000;
+const mutationCliBoundCap = createBoundHitCap(1, "mutation CLI invocations");
 
 async function runMutationCli(dir: string, artifactPath: string) {
+  mutationCliBoundCap.assertRoom();
   const owned = startCpuBoundedChild({
     command: join(ROOT, "node_modules", ".bin", "tsx"), args: [join(ROOT, "src", "cli", "mutation-scan.ts"), dir, "--out", artifactPath],
     cwd: ROOT, stallMs: MUTATION_CLI_STALL_MS, wallCeilingMs: MUTATION_CLI_WALL_CEILING_MS,
   });
   const result = await owned.result;
+  if (result.killed) mutationCliBoundCap.hit();
   return { status: result.code, stdout: result.stdout, stderr: result.stderr, killed: result.killed, cause: result.cause };
 }
 
