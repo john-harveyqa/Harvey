@@ -30,7 +30,7 @@ const PIN_CANARY = "73915824";
 const CHILD_DEADLINE_MS = 20_000;
 const temporary: string[] = [];
 
-// A case below leaves a folder its owner cannot empty (450-R1-1); every folder is made writable again before removal.
+// A case below leaves a read-only folder in a task folder (450-R1-1); every folder is made writable again before removal.
 function makeWritable(directory: string): void {
   for (const entry of readEntriesSafe(directory).entries) {
     if (!entry.isDirectory || entry.name === "node_modules") continue;
@@ -247,12 +247,12 @@ describe("journey run — real Playwright directions (#1159)", () => {
     expect(result.artifact.conservation).toMatchObject({ ok: true, suites: { inventory: 2, rows: 2 }, tests: { inventory: 2, rows: 2, bound: 1 } });
   });
 
-  // 450-R1-1: Harvey removes Playwright's raw output folder after each task. A suite can leave a folder there its owner
-  // cannot empty (read-only), which makes the removal fail; that is recorded on the task, and the run still writes every
-  // task's verdict. The locking spec goes into one workspace or the other, so the task that cannot be cleaned up runs
-  // first in one case and second in the other (task order follows a hash of the task identity: beta's task runs first,
-  // asserted below, so renaming a workspace can swap the two cases). Root removes a read-only folder's entries anyway, so the case needs a
-  // user without that privilege (as the repository's other permission cases do).
+  // 450-R1-1: Harvey removes Playwright's raw output folder after each task. A suite can leave a read-only folder there,
+  // which makes the removal fail; that is recorded on the task, and the run still writes every task's verdict. The locking
+  // spec goes into one workspace or the other, so the task whose folder stays behind runs first in one case and second in
+  // the other (task order follows a hash of the task identity: beta's task runs first, asserted below, so renaming a
+  // workspace can swap the two cases). Root removes a read-only folder's entries anyway, so the case needs a user
+  // without that privilege (as the repository's other permission cases do).
   it.skipIf(process.getuid?.() === 0).each([["beta", 0], ["alpha", 1]] as const)("a raw output folder Harvey cannot remove is recorded on its task, and every verdict is still written: locked in %s, the task at position %i (450-R1-1)", async (app, position) => {
     const lockingSpec = [
       "import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';",

@@ -1,5 +1,5 @@
 import { defineConfig } from 'playwright/test';
 
 // Harvey-owned fixture (GitLab #2497, 450-R1-1): one of two workspaces run as sibling tasks; src/journey-run.e2e.test.ts
-// swaps in a spec that leaves a folder its owner cannot empty in the task's output folder, in one workspace or the other.
+// swaps in a spec that leaves a read-only folder in the task's output folder, in one workspace or the other.
 export default defineConfig({ testDir: './e2e', reporter: 'list', workers: 1 });
