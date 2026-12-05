@@ -26,19 +26,29 @@ const TOOL_CACHE = /^\.(?:cache|vite|vite-temp)$/;
 
 // A symlink is a workspace package when its real path lives inside the target tree but outside
 // node_modules — i.e. it points at first-party source the copy already mirrors.
-function classifyLink(real: string, targetDir: string): { workspaceRel: string } | undefined {
+// GitLab #2450 (448-R2-1): `anyDepth` reads a path with a node_modules folder anywhere in it as a package, not only one
+// under the base's own node_modules (a member's nested node_modules, when the base is the workspace root).
+function classifyLink(real: string, targetDir: string, anyDepth = false): { workspaceRel: string } | undefined {
   const relFromTarget = relative(targetDir, real);
   const insideTarget = relFromTarget !== "" && !relFromTarget.startsWith("..") && !isAbsolute(relFromTarget);
-  const insideNodeModules = relFromTarget.split(sep)[0] === "node_modules";
+  const parts = relFromTarget.split(sep);
+  const insideNodeModules = anyDepth ? parts.includes("node_modules") : parts[0] === "node_modules";
   return insideTarget && !insideNodeModules ? { workspaceRel: relFromTarget } : undefined;
 }
 
-export function mirrorNodeModules(targetDir: string, copyDir: string): NodeModulesMirror {
+/**
+ * `workspace` (GitLab #2450, 448-R2-1): the root the copy was made of and its copy. Each link is then judged against that
+ * root, not against `targetDir`, so a member's link to a sibling package (pnpm's `apps/web/node_modules/@repo/ui ->
+ * ../../../../packages/ui`) is re-pointed at the sibling's copy; and the original package's node_modules is never linked
+ * into the copied package, because the caller mirrors every node_modules folder of the root itself, and a mirror made
+ * through such a link would write into the client's own folder.
+ */
+export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?: { source: string; copy: string }): NodeModulesMirror {
   const targetNM = join(targetDir, "node_modules");
   const copyNM = join(copyDir, "node_modules");
   // realpathSync (below, on each symlink) canonicalizes through OS-level symlinks (e.g. macOS
   // /var → /private/var), so the base we measure "inside the target?" against must be canonical too.
-  const realTargetDir = realpathSync(targetDir);
+  const realTargetDir = realpathSync(workspace?.source ?? targetDir);
   const mirror: NodeModulesMirror = { repointed: [], unresolvedWorkspacePkgs: [] };
   mkdirSync(copyNM, { recursive: true });
 
@@ -59,9 +69,9 @@ export function mirrorNodeModules(targetDir: string, copyDir: string): NodeModul
         symlinkSync(src, dest); // broken link — mirror it as-is, resolution stays the original's problem
         return;
       }
-      const workspace = classifyLink(real, realTargetDir);
-      if (workspace) {
-        const copyPath = join(copyDir, workspace.workspaceRel);
+      const local = classifyLink(real, realTargetDir, workspace !== undefined);
+      if (local) {
+        const copyPath = join(workspace?.copy ?? copyDir, local.workspaceRel);
         if (existsSync(copyPath)) {
           symlinkSync(copyPath, dest, "dir");
           mirror.repointed.push(rel);
@@ -69,7 +79,7 @@ export function mirrorNodeModules(targetDir: string, copyDir: string): NodeModul
           // give it the original's so its local (non-hoisted) deps still resolve.
           const realNM = join(real, "node_modules");
           const copyPkgNM = join(copyPath, "node_modules");
-          if (existsSync(realNM) && !existsSync(copyPkgNM)) symlinkSync(realNM, copyPkgNM, "dir");
+          if (workspace === undefined && existsSync(realNM) && !existsSync(copyPkgNM)) symlinkSync(realNM, copyPkgNM, "dir");
         } else {
           symlinkSync(src, dest, "dir"); // copy missing (excluded dir?) — fall back to original, disclosed below
           mirror.unresolvedWorkspacePkgs.push(rel);

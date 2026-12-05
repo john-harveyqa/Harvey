@@ -7,7 +7,8 @@
 //   - no network. A caller may open one localhost port Harvey chose (M8's Stryker run, for the logging server Harvey
 //     holds it to; GitLab #2448), or, only when the operator sets HARVEY_CLIENT_SANDBOX_LOOPBACK=1, the whole loopback
 //     interface, and then the child reaches every service this machine already runs (see seatbeltProfile); an install
-//     may be given the registry network, every host on port 443 and the system resolver (GitLab #2449);
+//     may be given the registry network, every host on port 443 and the system resolver (GitLab #2449); an app the
+//     stand-ups or Lighthouse build and serve gets its own port and its stack's ports (GitLab #2450);
 //   - no view of another process: its command line, its existence, or a signal to it.
 // src/scan/knip-sandbox.ts builds knip's profile from the same rules (GitLab #2349). Where the host has no sandbox
 // (Linux, GitLab #2368) the child runs as before, with the bounded environment of src/client-child-env.ts only, and the
@@ -128,14 +129,30 @@ interface SeatbeltAccess {
   /**
    * `loopback`: bind, accept and connect on the loopback interface. `{ loopbackPort }`: accept and connect on that one
    * localhost port only, no bind (the listening socket is Harvey's, inherited; GitLab #2448). `registry`: connect to any
-   * host on TCP port 443 and ask the system resolver, no bind (GitLab #2449). Default: no network at all.
+   * host on TCP port 443 and ask the system resolver, no bind (GitLab #2449). `{ localPorts }`: the ports of LocalPorts
+   * (GitLab #2450). Default: no network at all.
    */
   network?: ClientNetwork;
   /** GitLab #2454: a tag every deny rule's reports carry (`with message`), so src/sandbox-denials.ts reads this run's. */
   denialMessage?: string;
 }
 
-export type ClientNetwork = "none" | "loopback" | "registry" | { loopbackPort: number };
+/**
+ * GitLab #2450: an app the stand-ups and Lighthouse build and serve. `listen`: the localhost ports it may bind, accept
+ * on and connect to (the app's own port, and the ports Harvey assigned to the services its start script boots).
+ * `connect`: localhost ports it may connect to (the disposable stack's services, never a port the client's files name,
+ * 448-S1-1). `connectAnyHost`: ports it may connect to on any host (a stand-up database a remote Docker daemon
+ * publishes, whose address is another machine's, and Seatbelt names a remote address only as any host). `registry`:
+ * also the registry network (a build's downloads, the Prisma CLI's).
+ */
+export interface LocalPorts {
+  listen?: readonly number[];
+  connect: readonly number[];
+  connectAnyHost?: readonly number[];
+  registry?: boolean;
+}
+
+export type ClientNetwork = "none" | "loopback" | "registry" | { loopbackPort: number } | { localPorts: LocalPorts };
 
 // GitLab #2449 (operator ruling 2026-12-02): an install reaches its package registry. Seatbelt names a remote address
 // only as `*` or `localhost`, never a host name, so "the registry" is every host on TCP port 443, plus name resolution
@@ -166,6 +183,24 @@ function ancestors(path: string): string[] {
 }
 
 /**
+ * The rules of a `{ localPorts }` network (GitLab #2450). MEASURED 2026-12-04 (macOS 27, Node v24.19.0, a server in the
+ * profile with these rules for one listen port and one connect port): it listened on the listen port at 127.0.0.1, at
+ * ::1 and at 0.0.0.0 (Seatbelt's `localhost` matches a wide bind, which the stand-ups' bind read refuses), answered a
+ * request from outside the sandbox, and connected to itself and to the connect port; a listen on another port and a
+ * connect to another local port both failed with EPERM.
+ */
+function localPortRules(ports: LocalPorts, checkPort: (port: number) => number, registry: string): string[] {
+  const listen = [...new Set(ports.listen ?? [])].flatMap((port) => [
+    `(allow network-bind (local ip "localhost:${checkPort(port)}"))`,
+    `(allow network-inbound (local ip "localhost:${port}"))`,
+    `(allow network-outbound (remote ip "localhost:${port}"))`,
+  ]);
+  const connect = [...new Set(ports.connect)].map((port) => `(allow network-outbound (remote ip "localhost:${checkPort(port)}"))`);
+  const anyHost = [...new Set(ports.connectAnyHost ?? [])].map((port) => `(allow network-outbound (remote tcp "*:${checkPort(port)}"))`);
+  return [...listen, ...connect, ...anyHost, ...(ports.registry === true ? [registry] : [])];
+}
+
+/**
  * A deny-by-default Seatbelt profile: only the named reads and writes, no network unless `network` opens loopback, no
  * mach lookup, and no information about a process outside the sandbox.
  *
@@ -185,6 +220,10 @@ function ancestors(path: string): string[] {
  * network's advertised services (MEASURED 2026-12-03: `dns-sd -B _services._dns-sd._udp local.` listed 29 service types
  * with `registry`, and failed with "Service Not Running" with `none`). No bind, no inbound connection and no other port.
  * Each caller says so where the install's result is reported (src/client-install.ts INSTALL_SANDBOX_NOTE).
+ *
+ * What `{ localPorts }` opens (GitLab #2450): the named localhost ports, each matching this machine's LAN address on the
+ * same port too, as `{ loopbackPort }` does; a `connectAnyHost` port on every host; and, with `registry`, what that opens.
+ * src/client-app-run.ts APP_SANDBOX_NOTE says so where the stand-up's or Lighthouse's result is reported.
  *
  * Process isolation (GitLab #2383, carried from #2371). MEASURED 2026-12-01 on macOS 27 with a raw sysctl(2) call from
  * /usr/bin/perl inside the profile: with `(allow sysctl-read)` alone, kern.procargs2, kern.procargs, kern.proc.pid and
@@ -225,15 +264,21 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
       `(allow file-read-data (regex #"^${at}/(.*/)?\\.git/info/exclude$") (regex #"${modules}/\\.bin(/.*)?$") (regex #"${modules}/\\.pnpm$") (regex #"${modules}/\\.pnpm/([^/]*@[^/]*|node_modules)(/.*)?$"))`,
     ];
   });
-  const port = typeof access.network === "object" ? access.network.loopbackPort : undefined;
-  if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) throw new Error("a loopback port must be an integer from 1 to 65535");
-  const network = access.network === "loopback"
+  const checkPort = (port: number): number => {
+    if (!(Number.isInteger(port) && port >= 1 && port <= 65535)) throw new Error("a loopback port must be an integer from 1 to 65535");
+    return port;
+  };
+  const registry = `(allow network-outbound (remote tcp "*:${REGISTRY_PORT}") (remote unix-socket (path-literal ${sbString(RESOLVER_SOCKET)})))`;
+  const net = access.network;
+  const network = net === "loopback"
     ? ["(allow network-bind (local ip \"localhost:*\"))", "(allow network-inbound (local ip \"localhost:*\"))", "(allow network-outbound (remote ip \"localhost:*\"))"]
-    : access.network === "registry"
-      ? [`(allow network-outbound (remote tcp "*:${REGISTRY_PORT}") (remote unix-socket (path-literal ${sbString(RESOLVER_SOCKET)})))`]
-      : port !== undefined
-        ? [`(allow network-inbound (local ip "localhost:${port}"))`, `(allow network-outbound (remote ip "localhost:${port}"))`]
-        : [];
+    : net === "registry"
+      ? [registry]
+      : typeof net === "object" && "loopbackPort" in net
+        ? [`(allow network-inbound (local ip "localhost:${checkPort(net.loopbackPort)}"))`, `(allow network-outbound (remote ip "localhost:${net.loopbackPort}"))`]
+        : typeof net === "object"
+          ? localPortRules(net.localPorts, checkPort, registry)
+          : [];
   return [
     "(version 1)",
     `(deny default${reported})`,

@@ -4,7 +4,10 @@
 // `npm run start`) and points Lighthouse at that local server, NOT a client staging URL. Pass
 // `--url <base>` to skip build/serve and audit an already-running instance instead.
 //
-//   pnpm lighthouse-scan <target-dir> [--route /path]... [--port 3000] [--out findings.lh.json]
+//   pnpm lighthouse-scan <target-dir> [--route /path]... [--port 3000] [--out findings.lh.json] [--checkout-root <dir>]
+//   --checkout-root names the client checkout that holds the target, the outer limit of the copy a sandboxed build
+//   runs in (GitLab #2450, as dynamic-validate and quality-scan take it): a workspace member builds in a copy of the
+//   workspace root that lists it.
 //   pnpm lighthouse-scan --url http://localhost:3000 --route / --route /dashboard --out …
 //   --lhr-dir <dir> keeps each route's RAW Lighthouse result plus lighthouse-run.json (target git
 //   remote/commit/package, sha256 of every LHR) so a measurement stays re-readable (#274). A
@@ -52,7 +55,6 @@
 // lighthouse-scan.test.ts.
 
 import "./sync-stdio.js";
-import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -61,7 +63,9 @@ import { join, resolve } from "node:path";
 import { Browser, detectBrowserPlatform, install as installBrowser, resolveBuildId } from "@puppeteer/browsers";
 import { launch, type LaunchedChrome, type Options as LaunchOptions } from "chrome-launcher";
 import runLighthouse from "lighthouse";
-import { clientChildEnv } from "../client-child-env.js";
+import { runClientStep, sandboxDenialLine, sandboxStepNote, stageBuildCopy, startClientApp } from "../client-app-run.js";
+import { checkoutRootProblem, releaseCopy } from "../client-install.js";
+import { clientSandbox, type LocalPorts, noteUnsandboxed } from "../client-sandbox.js";
 import type { Finding } from "../findings.js";
 import { lighthouseRunErrorReason, lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding, parseLighthouseFindings, serveCommand, SPILLED_BASE_DISCLOSURE, type LighthousePageResult, type LighthouseResult } from "../lighthouse.js";
 import { tryChromeCandidates, type ChromeCandidate } from "../lighthouse-chrome-candidates.js";
@@ -70,7 +74,7 @@ import { detectTargetFramework } from "../scan/framework-detect.js";
 import { credentialSecretsFromUrl, redactConfiguredSecrets, redactJsonStrings, routeCredentialSecrets, spilledBaseSecrets } from "../secret-redact.js";
 
 // Value-flags consume the next token; --route repeats. Anything left over is the target dir.
-const VALUE_FLAGS = new Set(["--url", "--out", "--port", "--route", "--lhr-dir"]);
+const VALUE_FLAGS = new Set(["--url", "--out", "--port", "--route", "--lhr-dir", "--checkout-root"]);
 const rawArgs = process.argv.slice(2);
 const flags: Record<string, string> = {};
 const routes: string[] = [];
@@ -91,6 +95,14 @@ const targetArg = positionals[0];
 const outPath = flags["--out"];
 const lhrDir = flags["--lhr-dir"];
 const port = flags["--port"] ? Number(flags["--port"]) : 3000;
+const checkoutRoot = flags["--checkout-root"] === undefined ? undefined : resolve(flags["--checkout-root"]);
+if (checkoutRoot !== undefined && targetArg !== undefined) {
+  const problem = checkoutRootProblem(resolve(targetArg), checkoutRoot);
+  if (problem !== undefined) {
+    console.error(problem);
+    process.exit(2);
+  }
+}
 if (routes.length === 0) routes.push("/");
 
 // GitLab #1470/#1571: the one redaction path every output of this CLI goes through. A credential in
@@ -344,25 +356,65 @@ async function resolveTarget(): Promise<{ base: string; cleanup: () => void }> {
   if (baseUrl) return { base: baseUrl.replace(/\/$/, ""), cleanup: () => {} };
 
   const targetDir = resolve(targetArg!);
-  console.error(`building target (npm run build) in ${targetDir} …`);
-  // GitLab #2350: the build and the server run the target's own scripts, so they get the client-child allowlist.
-  const build = spawnSync("npm", ["run", "build"], { cwd: targetDir, env: clientChildEnv(process.env), stdio: "inherit" });
-  if (build.status !== 0) throw new Error(`\`npm run build\` in ${targetDir} exited ${build.status ?? "with a signal"} — no servable build to audit`);
+  // GitLab #2450: with a sandbox, the build and the server run in a copy Harvey makes (stageBuildCopy), under the
+  // client-code sandbox: the build may reach the registry network for its downloads, the server only its own port. With
+  // none they run in the target itself, as before. GitLab #2350: either way with the client-child allowlist.
+  const sandbox = clientSandbox();
+  noteUnsandboxed(sandbox, "Lighthouse's build and server of the target");
+  // 448-R1-2: the copy is of the target's install root, bounded by --checkout-root as the stand-ups' install copy is.
+  const staged = sandbox.kind === "none" ? undefined : stageBuildCopy(targetDir, { target: targetDir, checkoutRoot }, "harvey-lighthouse-build-", "build");
+  const cwd = staged?.appDir ?? targetDir;
+  const access = { copy: staged?.copy, ...(staged ? staged.access : {}) };
+  const buildPorts = { connect: [], registry: true };
+  const serverPorts = { listen: [port], connect: [] };
+  // 448-S1-3: the note is built from the grant the step had, and names the operation the sandbox refused, if any.
+  const sandboxNote = (reason: string, step: string, ports: LocalPorts, output: string): string => {
+    if (!staged) return reason;
+    const denied = sandboxDenialLine(scrub(output), targetDir);
+    return `${reason}${denied ? `; the sandbox refused an operation: ${denied}` : ""} ${sandboxStepNote(step, "checkout-packages", ports)}`;
+  };
+  // 448-S1-P1: the machine-local path goes to the operator's log only; a reason that reaches the client says "the target".
+  console.error(`building target (npm run build) in ${staged ? "a copy of " : ""}${targetDir} …`);
+  const build = runClientStep(sandbox, { ...access, ports: buildPorts }, "npm", ["run", "build"], cwd, {});
+  process.stderr.write(build.output);
+  if (!build.ok) {
+    if (staged) releaseCopy(staged.copy);
+    throw new Error(sandboxNote(build.notRun ? `\`npm run build\` in the target was not run (${build.output.trim()}) — no servable build to audit` : "`npm run build` in the target failed — no servable build to audit", "The target's build", buildPorts, build.output));
+  }
 
   // Vite has no `start` script — its build is served by `vite preview --port` (#577).
   const framework = detectTargetFramework(targetDir);
   const serve = serveCommand(framework, port);
   console.error(`starting target (${serve.label}) [framework: ${framework}] …`);
-  const server = spawn("npm", serve.args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: "inherit" });
+  const started = startClientApp(sandbox, { ...access, ports: serverPorts }, "npm", serve.args, cwd, {}, { detached: false });
+  if ("refused" in started) {
+    if (staged) releaseCopy(staged.copy);
+    throw new Error(sandboxNote(`the target's server was not started: ${started.refused}`, "The target's server", serverPorts, ""));
+  }
+  const server = started.child;
+  // The server's output goes to the operator's log, as it did when it inherited Lighthouse's stdio, and is kept for the
+  // reason a server that never answers gets (sandboxDenialLine).
+  let serverLog = "";
+  server.stdout?.on("data", (data: Buffer) => { serverLog += data.toString("utf8"); });
+  server.stderr?.on("data", (data: Buffer) => { serverLog += data.toString("utf8"); });
+  server.stdout?.pipe(process.stderr, { end: false });
+  server.stderr?.pipe(process.stderr, { end: false });
   const base = `http://localhost:${port}`;
   const cleanup = () => {
     if (!server.killed) server.kill("SIGTERM");
+    started.cleanup();
+    // A server still shutting down can be writing in the copy; the exit listener tries again (src/client-install.ts).
+    try {
+      if (staged) releaseCopy(staged.copy);
+    } catch (error) {
+      console.error(`⚠ Lighthouse's copy of the target was not removed yet (${(error as NodeJS.ErrnoException).code ?? "error"})`);
+    }
   };
   server.on("error", (e) => console.error(`server process error: ${e.message}`));
 
   if (!(await waitForServer(base, 60_000))) {
     cleanup();
-    throw new Error(`target server at ${base} did not become ready within 60s (check its \`${framework === "vite" ? "preview" : "start"}\` script and that port ${port} is free)`);
+    throw new Error(sandboxNote(`target server at ${base} did not become ready within 60s (check its \`${framework === "vite" ? "preview" : "start"}\` script and that port ${port} is free)`, "The target's server", serverPorts, serverLog));
   }
   return { base, cleanup };
 }

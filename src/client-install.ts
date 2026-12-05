@@ -297,7 +297,93 @@ export function checkoutRootCopyNote(reach: InstallCopyReach): string | undefine
  * (M8's root-scoped run, GitLab #2532) has its paths left out of that cause, since they spell folders above the target.
  */
 export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string; reach: InstallCopyReach } {
-  const root = installRoot(dir, bound);
+  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install");
+}
+
+/**
+ * GitLab #2450 (448-R2-3): the folder a step that installs nothing copies (Lighthouse's build and server, the Prisma
+ * stand-up's Prisma CLI), by its own rule, not the install's: such a step resolves whatever packages the checkout already
+ * installed, exactly as in place, so no lockfile governs it and a lockfile above the target refuses nothing.
+ *
+ * The walk goes up from `dir` to its checkout (the first folder holding `.git`) or, with none, to the filesystem root,
+ * never into the home folder or a folder holding it. The folder copied is:
+ *   1. the nearest folder above `dir` whose workspace patterns include it (its workspace root, whose node_modules and
+ *      sibling packages it resolves), as for the install;
+ *   2. else the nearest folder at or above `dir` whose node_modules holds a package `dir`'s package.json names
+ *      (dependencies, devDependencies, peer and optional ones), or, when it names none, whose node_modules holds any
+ *      package: where Node resolves its packages from;
+ *   3. else `dir` alone (nothing it needs is installed in the walk; it builds in the copy as it would in place).
+ * A chosen folder above what `bound` names is refused (InstallCopyError), naming it by its `..` segments from the target
+ * and both remedies: `--checkout-root` naming it, or HARVEY_CLIENT_SANDBOX=unavailable to run the step in place.
+ */
+function buildRoot(dir: string, bound: InstallBound, step: string): string {
+  const start = realOrSelf(dir);
+  const home = realOrSelf(homedir());
+  const { outer, byCheckoutRoot, named, place } = operatorNames(bound);
+  const limit = holds(outer, start) ? outer : undefined;
+  const walk: string[] = [];
+  for (let at = start; !(at === home || home.startsWith(`${at}${sep}`)); at = dirname(at)) {
+    walk.push(at);
+    if (existsSync(join(at, ".git")) || dirname(at) === at) break;
+  }
+  const allowed = (at: string): string => {
+    if (limit === undefined || holds(limit, at)) return at;
+    const fromTarget = place(at).replace(/^the folder (.*) from the target$/, "$1");
+    throw new InstallCopyError(`the ${step} resolves its packages from ${fromTarget} from the folder named as the audit target, above ${byCheckoutRoot ? "the folder named with --checkout-root" : "that folder"}, and Harvey copies nothing above it for a sandboxed ${step}, so the ${step} was not run; rerun with --checkout-root naming that folder (${fromTarget} from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the ${step} with no sandbox, in the checkout itself`);
+  };
+  for (const at of walk.slice(1)) {
+    if (workspaceIncludes(workspacePatterns(at), posix(relative(at, start)), place(at), named(at))) return allowed(at);
+  }
+  const declared = declaredPackages(start);
+  const installedHere = (at: string): boolean => {
+    const modules = join(at, "node_modules");
+    if (declared.length > 0) return declared.some((name) => existsSync(join(modules, name, "package.json")));
+    return readEntriesLstatSafe(modules).some((entry) => !entry.name.startsWith("."));
+  };
+  const found = walk.find((at) => existsSync(join(at, "node_modules")) && installedHere(at));
+  return found === undefined ? start : allowed(found);
+}
+
+/** The package names `dir`'s package.json declares, of every dependency kind; none when it has no readable manifest. */
+function declaredPackages(dir: string): string[] {
+  try {
+    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Record<string, unknown>;
+    const names = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((kind) => {
+      const value = manifest[kind];
+      return value !== null && typeof value === "object" ? Object.keys(value) : [];
+    });
+    return [...new Set(names)];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * GitLab #2450: copyInstallRoot for a step that installs nothing (buildRoot's choice of folder), its refusals said of
+ * `step` ("build", "Prisma CLI"). No lockfile check: the step installs nothing.
+ */
+export function copyBuildRoot(dir: string, destination: string, bound: InstallBound, step: string, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string; reach: InstallCopyReach } {
+  return copyRootInto(buildRoot(dir, bound, step), dir, destination, bound, appInclude, step);
+}
+
+/**
+ * GitLab #2450 (448-S3-1): whether `dir`, a real path inside `root`, is one of `root`'s workspace packages: a folder holding
+ * a package.json, no part of whose path below `root` starts with `.` (so never .git or anything under it), that `root`'s
+ * workspace patterns include. A pattern this reading does not parse includes nothing.
+ */
+export function isWorkspacePackage(root: string, dir: string): boolean {
+  const rel = relative(root, dir);
+  if (rel === "" || rel.startsWith("..") || rel.split(sep).some((part) => part.startsWith("."))) return false;
+  if (!existsSync(join(dir, "package.json"))) return false;
+  try {
+    return workspaceIncludes(workspacePatterns(root), posix(rel), "the workspace root", false);
+  } catch (error) {
+    if (error instanceof InstallCopyError) return false;
+    throw error;
+  }
+}
+
+function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string): { root: string; appDir: string; reach: InstallCopyReach } {
   const names = operatorNames(bound);
   const quotable = names.named(root);
   const target = realOrSelf(bound.target);
@@ -317,15 +403,15 @@ export function copyInstallRoot(dir: string, destination: string, bound: Install
   try {
     copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path));
   } catch (error) {
-    if (error instanceof SourceCopyError) throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed install: ${quotable ? error.message : "a link in the workspace root above the target leads out of it, or out of what Harvey copies"}`);
+    if (error instanceof SourceCopyError) throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed ${step}: ${quotable ? error.message : "a link in the workspace root above the target leads out of it, or out of what Harvey copies"}`);
     const code = (error as NodeJS.ErrnoException).code;
-    if (typeof code === "string") throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed install (${code} on a file or folder Harvey may not read)`);
+    if (typeof code === "string") throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed ${step} (${code} on a file or folder Harvey may not read)`);
     throw error;
   }
   if (unreadable.length > 0) {
-    throw new InstallCopyError(`the checkout holds ${unreadable.length} file(s) Harvey may not read${quotable ? ` (the first: ${unreadable[0]})` : ""}, so the copy the sandboxed install needs is incomplete and the install was not run`);
+    throw new InstallCopyError(`the checkout holds ${unreadable.length} file(s) Harvey may not read${quotable ? ` (the first: ${unreadable[0]})` : ""}, so the copy the sandboxed ${step} needs is incomplete and the ${step} was not run`);
   }
-  const lost = LOCKFILES.filter((name) => existsSync(join(root, name)) && !existsSync(join(destination, name)));
+  const lost = step === "install" ? LOCKFILES.filter((name) => existsSync(join(root, name)) && !existsSync(join(destination, name))) : [];
   if (lost.length > 0) {
     throw new InstallCopyError(`the checkout's lockfile (${lost.join(", ")}) did not reach the copy the sandboxed install needs, so the install would have resolved an unlocked tree and was not run`);
   }
