@@ -382,6 +382,23 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
       expect(Object.keys(plain.env).filter((name) => name.includes("_config_"))).toEqual([]);
     });
 
+    // GitLab #2532: M8's root-scoped run copies a workspace root above the named target; a refusal names a file only from
+    // the target's folder in the copy, by `..` segments for a folder above it, and a sibling workspace's file not at all.
+    it.each([
+      ["the target's own folder", "apps/web/.npmrc", "the copy's .npmrc sets https-proxy"],
+      ["the workspace root above it", ".npmrc", "the copy's ../../.npmrc sets https-proxy"],
+      ["a sibling workspace", "apps/zq-sibling-2532/.npmrc", "a configuration file in the copy outside the target's folder sets https-proxy"],
+    ])("names a refused file in %s only from the folder the operator named", (_where, path, reason) => {
+      const checkout = fresh("harvey-client-sandbox-2532-copy-");
+      write(join(checkout, path), "https-proxy=http://127.0.0.1:443/\n");
+      mkdirSync(join(checkout, "apps", "web"), { recursive: true });
+      const npmrc = join(fresh("harvey-client-sandbox-2532-engagement-"), "npmrc");
+      write(npmrc, GOOD);
+      const run = (): void => sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: true, network: "registry", namedFolder: join(checkout, "apps", "web"), parent: { PATH: "/usr/bin:/bin", HARVEY_CLIENT_INSTALL_NPMRC: npmrc } }, "npm", ["install"]).cleanup();
+      expect(run).toThrow(reason);
+      expect(run).not.toThrow("zq-sibling-2532");
+    });
+
     it("refuses a credential run under Yarn, whose transport settings Harvey has not measured an override for", () => {
       expect(() => credentialRunOn({}, "/opt/zq/bin/yarn").cleanup()).toThrow("the credential is not handed to a Yarn install");
     });
@@ -504,6 +521,63 @@ function local() {
     const runFolder = dirname(run.env.TMPDIR!);
     run.cleanup();
     expect(existsSync(runFolder)).toBe(false);
+  });
+
+  // GitLab #2525: M8's later steps read the node_modules of a copy the client's code already wrote into. Opened with
+  // withoutLocalState and withoutEnvFiles, its packages read and its `.git` contents and `.env` files, at any depth, do
+  // not; a folder beside it in the copy stays closed, and so does a link out of it. Without them the same reads succeed.
+  it("reads an opened node_modules folder's packages and not its .git or .env* entries when asked", () => {
+    const base = fresh("harvey-client-sandbox-2525-");
+    const modules = join(base, "copy", "node_modules");
+    write(join(modules, "zq-pkg", "index.js"), "module.exports = 1;\n");
+    write(join(modules, ".env"), "made-up-modules-env-2525\n");
+    write(join(modules, "zq-pkg", ".env.local"), "made-up-package-env-2525\n");
+    write(join(modules, "zq-pkg", ".git", "config"), "[core]\n");
+    write(join(base, "copy", ".env"), "made-up-copy-env-2525\n");
+    write(join(base, "outside", "secret.txt"), "made-up-outside-2525\n");
+    symlinkSync(join(base, "outside", "secret.txt"), join(modules, "zq-link"));
+    const checkout = fresh("harvey-client-sandbox-2525-checkout-");
+    const reads = { pkg: "zq-pkg/index.js", modulesEnv: ".env", packageEnv: "zq-pkg/.env.local", git: "zq-pkg/.git/config", link: "zq-link", copyEnv: "../.env" };
+    const script = Object.entries(reads).map(([name, path]) => `cat "$M/${path}" >/dev/null 2>&1 && echo ${name}=ok || echo ${name}=denied`).join("; ");
+    const outcome = (closed: boolean): string[] => {
+      const run = sandboxedClientRun(clientSandbox(), { checkout, checkoutIsRunCopy: false, network: "none", readTrees: [modules], treeBounds: [modules], ...(closed ? { withoutLocalState: [modules], withoutEnvFiles: [modules] } : {}) }, "/bin/sh", ["-c", script]);
+      try {
+        return spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv(process.env, { ...run.env, M: modules }), encoding: "utf8" }).stdout.trim().split("\n");
+      } finally {
+        run.cleanup();
+      }
+    };
+    expect(outcome(true)).toEqual(["pkg=ok", "modulesEnv=denied", "packageEnv=denied", "git=denied", "link=denied", "copyEnv=denied"]);
+    expect(outcome(false)).toEqual(["pkg=ok", "modulesEnv=ok", "packageEnv=ok", "git=ok", "link=denied", "copyEnv=denied"]);
+  });
+
+  // GitLab #2527: the macOS runner's PATH reaches Node through a link (`node` to `node-v24.19.0`); npm started by name
+  // through it was refused (exit 71, or EPERM from a child). The link is opened as a link; the folder holding it, and a
+  // PATH link that leads anywhere but the toolchain, stay closed. With the link not opened (main fc358c215) it fails on
+  // `npm=127`: the shell finds no npm.
+  it("finds npm through a linked Node folder on PATH, and opens nothing beside that link or behind a link that leads elsewhere", () => {
+    const base = fresh("harvey-client-sandbox-2527-");
+    const nodeLink = join(base, "toolchain", "node");
+    write(join(base, "toolchain", "secret.txt"), "made-up-beside-the-link-2527\n");
+    mkdirSync(dirname(nodeLink), { recursive: true });
+    symlinkSync(dirname(dirname(realpathSync(process.execPath))), nodeLink, "dir");
+    write(join(base, "elsewhere", "zq-2527-tool"), "#!/bin/sh\necho reached\n");
+    spawnSync("/bin/chmod", ["+x", join(base, "elsewhere", "zq-2527-tool")]);
+    symlinkSync(join(base, "elsewhere"), join(base, "toolchain", "tools"), "dir");
+    const checkout = fresh("harvey-client-sandbox-2527-checkout-");
+    const PATH = `${join(nodeLink, "bin")}:${join(base, "toolchain", "tools")}:/usr/bin:/bin`;
+    const script = `npm --version >/dev/null 2>&1; echo "npm=$?"; cat "$B/toolchain/secret.txt" >/dev/null 2>&1; echo "beside=$?"; zq-2527-tool >/dev/null 2>&1; echo "elsewhere=$?"; ls "$B/toolchain" >/dev/null 2>&1; echo "listing=$?"`;
+    const outcome = (sandbox: ClientSandbox): string[] => {
+      const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: false, network: "none", parent: { ...process.env, PATH } }, "/bin/sh", ["-c", script]);
+      try {
+        return spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, PATH }, { ...run.env, B: base }), encoding: "utf8" }).stdout.trim().split("\n");
+      } finally {
+        run.cleanup();
+      }
+    };
+    expect(outcome(clientSandbox())).toEqual(["npm=0", "beside=1", "elsewhere=127", "listing=1"]);
+    // The same script with no sandbox reaches all four: each refusal above is the profile's.
+    expect(outcome(NONE)).toEqual(["npm=0", "beside=0", "elsewhere=0", "listing=0"]);
   });
 
   // The next-auth mint's seam: the target's own next-auth module is the client's code. This stand-in reports what it

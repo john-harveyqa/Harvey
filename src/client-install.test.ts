@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, type InstallBound, InstallCopyError, installInRunCopy, stageInstallCopy, sweepDeadOwnerCopies } from "./client-install.js";
+import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, type InstallBound, InstallCopyError, installInRunCopy, stageInstallCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "./client-install.js";
 import { type ClientSandbox, clientSandbox, sandboxedClientRun } from "./client-sandbox.js";
 import { observePackageManager } from "./corpus-package-manager.js";
 import { readNamesSafe } from "./fs-walk.js";
@@ -364,6 +364,45 @@ s.listen(443, "0.0.0.0", () => process.stdout.write("LISTENING\\n"));`], { stdio
 });
 
 // Runs on every host: the copy itself, before any sandbox.
+// GitLab #2532: M8's root-scoped run takes a workspace root above the named target only when the root's workspaces list it.
+describe("workspaceListsFolder (GitLab #2532)", () => {
+  it.each([
+    ["a package.json workspaces list", { "package.json": JSON.stringify({ workspaces: ["apps/*"] }) }, true],
+    ["a pnpm-workspace.yaml packages list", { "pnpm-workspace.yaml": "packages:\n  - \"apps/**\"\n" }, true],
+    ["a list that names other folders only", { "package.json": JSON.stringify({ workspaces: ["packages/*"] }), "pnpm-workspace.yaml": "packages:\n  - site\n" }, false],
+    ["an exclusion of the folder", { "package.json": JSON.stringify({ workspaces: ["apps/*", "!apps/web"] }) }, false],
+    ["no workspaces at all", { "package.json": JSON.stringify({ name: "zq-root" }) }, false],
+  ])("answers for %s", (_shape, files, expected) => {
+    const root = fresh("harvey-client-install-2532-");
+    for (const [path, text] of Object.entries(files)) write(join(root, path), text);
+    mkdirSync(join(root, "apps", "web"), { recursive: true });
+    expect(workspaceListsFolder(root, join(root, "apps", "web"))).toBe(expected);
+  });
+
+  // 455-R1-1: a vitest workspace or projects list is what made the folder a root for M8, so it lists the target too. Read
+  // from the file's syntax, never run; an entry it does not read leaves the answer unknown.
+  it.each([
+    ["a vitest.workspace.ts default export", { "vitest.workspace.ts": "export default [\"apps/*\"];\n" }, true],
+    ["a defineWorkspace call naming the project's config file", { "vitest.workspace.mjs": "import { defineWorkspace } from \"vitest/config\";\nexport default defineWorkspace([\"./apps/web/vitest.config.ts\"]);\n" }, true],
+    ["a vitest.workspace.json list", { "vitest.workspace.json": "[\"apps/**\"]" }, true],
+    ["vitest.config test.projects", { "vitest.config.ts": "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { projects: [\"apps/*\"] } });\n" }, true],
+    ["a list naming other folders only", { "vitest.workspace.ts": "export default [\"packages/*\"];\n" }, false],
+    ["an inline project object", { "vitest.workspace.ts": "export default [{ test: { name: \"zq\", include: [\"apps/**/*.test.ts\"] } }];\n" }, "one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config, so whether it lists the target is unknown"],
+    ["projects built by a function", { "vitest.config.ts": "export default defineConfig(() => ({ test: { projects: zqList() } }));\n" }, "one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config, so whether it lists the target is unknown"],
+  ])("reads %s", (_shape, files, expected) => {
+    const root = fresh("harvey-client-install-455-");
+    for (const [path, text] of Object.entries(files)) write(join(root, path), text);
+    mkdirSync(join(root, "apps", "web"), { recursive: true });
+    expect(workspaceListsFolder(root, join(root, "apps", "web"))).toBe(expected);
+  });
+
+  it("says a pattern it does not read leaves the answer unknown, quoting no pattern", () => {
+    const root = fresh("harvey-client-install-2532-");
+    write(join(root, "package.json"), JSON.stringify({ workspaces: ["apps/[zq]*"] }));
+    expect(workspaceListsFolder(root, join(root, "apps", "web"))).toBe("one of its workspace patterns is in a form Harvey does not read, so whether it lists the target is unknown");
+  });
+});
+
 describe("stageInstallCopy (GitLab #2449)", () => {
   const files = (dir: string): string[] => spawnSync("find", [".", "-type", "f"], { cwd: dir, encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort();
 

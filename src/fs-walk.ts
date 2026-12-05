@@ -188,15 +188,21 @@ function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: 
     if (maxBytes === undefined) return readFileSync(descriptor);
     const tooLarge = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`), { limit: maxBytes });
     if (stat.size > maxBytes) throw tooLarge();
-    const chunks: Buffer[] = [];
+    // GitLab #2521 (item 10): read into one buffer of the size fstat gave (plus a byte, to see the file grow), not chunks
+    // that a final concat copies, which held about twice the file at the peak. A file that grows while it is read gets a
+    // larger buffer, up to one byte over the bound.
+    let buffer = Buffer.allocUnsafe(Math.min(maxBytes, stat.size) + 1);
     let total = 0;
-    const chunk = Buffer.alloc(Math.min(maxBytes + 1, 1024 * 1024));
-    for (let read = readSync(descriptor, chunk, 0, chunk.length, null); read > 0; read = readSync(descriptor, chunk, 0, chunk.length, null)) {
+    for (let read = readSync(descriptor, buffer, total, buffer.length - total, null); read > 0; read = readSync(descriptor, buffer, total, buffer.length - total, null)) {
       total += read;
       if (total > maxBytes) throw tooLarge();
-      chunks.push(Buffer.from(chunk.subarray(0, read)));
+      if (total === buffer.length) {
+        const larger = Buffer.allocUnsafe(Math.min(maxBytes + 1, buffer.length * 2));
+        buffer.copy(larger, 0, 0, total);
+        buffer = larger;
+      }
     }
-    return Buffer.concat(chunks, total);
+    return buffer.subarray(0, total);
   } finally {
     closeSync(descriptor);
   }

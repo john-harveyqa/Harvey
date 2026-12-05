@@ -115,13 +115,13 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
-import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies } from "../client-install.js";
-import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
+import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
+import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { checkRunFolder, childFileRefusal, findOnPath, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, childFileRefusal, findOnPath, installCopyModules, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
-import { readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -136,6 +136,8 @@ import {
   coveredScopeLine,
   compareMutationRuns,
   applyReportedMutation,
+  clientSandboxState,
+  combineClientSandboxStates,
   detectDryRunFailure,
   detectNoTestSuite,
   detectRootWorkspaceTestSuite,
@@ -178,10 +180,13 @@ import {
   verifyMutationScope,
   validateMutationRunnerReport,
   withOffTreeScratch,
+  withClientSandboxState,
   withTs7TsconfigBypass,
   workspaceTestSuiteFinding,
   workspaceTestSuiteModuleRecord,
   type AncestorTestSignals,
+  type ClientSandboxState,
+  type SuiteNetwork,
   type DetectedEnvVar,
   type IstanbulCoverageSummary,
   type NativeMutationComparison,
@@ -246,7 +251,24 @@ let coverageCwd = targetDir;
 const install = process.argv.includes("--install");
 // GitLab #2449 (operator ruling 2026-12-03, option B): under the client-code sandbox the Stryker packages --install adds
 // go into the copy Harvey stages for Stryker (stageStrykerSource), never into the checkout; set when they are missing.
-let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; aboveTarget?: string; managerNote?: string } | undefined;
+// GitLab #2525: `root` is the checkout folder the copy is of, `workFolder` the run folder holding it, and `installed` is
+// set once the install there succeeded.
+let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; root?: string; workFolder?: string; installed?: boolean; aboveTarget?: string; managerNote?: string } | undefined;
+// GitLab #2525: the steps besides Stryker that read their runner from that copy, for the record.
+const copyPackagesReadBy = new Set<string>();
+// GitLab #2522: the sandbox the children that ran the client's suite ran under, set when the first one starts, and
+// (455-R1-2) the widest network any of them was granted, which the record's sentence says.
+let suiteSandboxKind: ClientSandbox | undefined;
+let suiteNetworkUsed: SuiteNetwork = "none";
+const NETWORK_WIDTH: Record<SuiteNetwork, number> = { none: 0, "logging-port": 1, loopback: 2 };
+function startedSuiteChild(sandbox: ClientSandbox, network: ClientNetwork): void {
+  suiteSandboxKind ??= sandbox;
+  const granted: SuiteNetwork = network === "loopback" ? "loopback" : typeof network === "object" ? "logging-port" : "none";
+  if (NETWORK_WIDTH[granted] > NETWORK_WIDTH[suiteNetworkUsed]) suiteNetworkUsed = granted;
+}
+function suiteSandbox(): ClientSandboxState | undefined {
+  return suiteSandboxKind === undefined ? undefined : clientSandboxState(suiteSandboxKind, suiteNetworkUsed);
+}
 // 438-S6-1: set when --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote); every
 // artifact this run writes after that carries it as `installCopy.note`.
 let installCopyNote: string | undefined;
@@ -562,11 +584,16 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
     const staged = copyInstallRoot(dir, copy, bound, strykerProjectInclude(dir, config));
     tsconfigChainRewrites(dir);
     copyInstall.copy = copy;
+    copyInstall.root = staged.root;
+    copyInstall.workFolder = workFolder;
     if (staged.reach.aboveTarget !== undefined) copyInstall.aboveTarget = staged.reach.aboveTarget;
     installCopyNote = checkoutRootCopyNote(staged.reach);
     if (installCopyNote) console.error(`GitLab #2449: ${installCopyNote}`);
     return staged.appDir;
   }
+  // GitLab #2521 (item 5), decided: a link out of `dir` among the files Stryker reads (in a build-output folder too) stops
+  // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
+  // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
   copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config));
   // The same disclosure every disposable copy makes (mirrorSourceDependencies): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
@@ -589,13 +616,73 @@ function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { 
   const command = `${request.bin} ${request.args.join(" ")}`;
   console.error(`GitLab #2449: installing ${request.packages.join(" + ")} into the copy of the ${of} Harvey made for Stryker, inside the client-code sandbox (${command})...`);
   try {
-    const result = installInRunCopy(clientSandbox(), request.copy ?? appCopy, appCopy, request.bin, request.args);
+    const result = installInRunCopy(clientSandbox(), request.copy ?? appCopy, appCopy, request.bin, request.args, {}, namedFolderInCopy());
     if (result.ok) return undefined;
     return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}).${request.managerNote ? ` ${request.managerNote}.` : ""} ${INSTALL_SANDBOX_NOTE}`;
   } catch (error) {
     if (!(error instanceof ClientSandboxRefusal)) throw error;
     return `Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`;
   }
+}
+
+/**
+ * GitLab #2525 (operator ruling 2026-12-04, option A): the packages a step that runs the client's suite from the checkout
+ * folder `dir` reads from M8's install copy (installCopyModules), when --install put them there and `dir` has no
+ * node_modules of its own; undefined otherwise, and the step reads the checkout as before. A checkout that has its own
+ * packages is read as it always was.
+ */
+function copyPackagesFor(dir: string): { folder: string; modules: string[] } | { refused: string } | undefined {
+  if (!copyInstall?.installed || copyInstall.copy === undefined || copyInstall.root === undefined || copyInstall.workFolder === undefined) return undefined;
+  const real = realOrSelf(dir);
+  if (existsSync(join(dir, "node_modules")) || !pathInside(copyInstall.root, real)) return undefined;
+  const from = relative(copyInstall.root, real);
+  return installCopyModules(copyInstall.copy, from === "" ? copyInstall.copy : join(copyInstall.copy, from), copyInstall.workFolder);
+}
+
+/**
+ * GitLab #2525: the install copy's packages mirrored into a step's work folder `workDir`, whose `runDir` holds the copy of
+ * the checkout folder: the folder's own node_modules into `runDir`, the copy's top one into `workDir`, where Node looks
+ * next. A workspace link in the top one that leads to the copy's own source stays as it is, outside what the step may read.
+ */
+function mirrorCopyPackages(packages: { folder: string; modules: string[] }, runDir: string, workDir: string): void {
+  for (const modules of packages.modules) {
+    if (dirname(modules) === packages.folder) mirrorSourceDependencies(packages.folder, runDir);
+    else mirrorNodeModules(dirname(modules), workDir);
+  }
+}
+
+/**
+ * GitLab #2525: a step's read access with the install copy's node_modules folders added, read-only, with the contents of
+ * every `.git` folder in them closed (withoutLocalState, which also closes the dot entries of a node_modules folder nested
+ * in them, but not their own top-level ones such as `.modules.yaml`) and their `.env` files closed (withoutEnvFiles).
+ */
+function withCopyPackages(access: { readTrees: string[]; treeBounds: string[] }, packages: { modules: string[] } | undefined): { readTrees: string[]; treeBounds: string[]; withoutLocalState?: string[]; withoutEnvFiles?: string[] } {
+  if (!packages) return access;
+  return { readTrees: [...access.readTrees, ...packages.modules], treeBounds: [...access.treeBounds, ...packages.modules], withoutLocalState: packages.modules, withoutEnvFiles: packages.modules };
+}
+
+/** GitLab #2525: the version of `name` installed in one of `modules` (a copy the client's code wrote), read only as a regular file there. */
+function copyPackageVersion(modules: readonly string[], name: string): string {
+  for (const root of modules) {
+    try {
+      const value = JSON.parse(readBytesInside(root, join(root, ...name.split("/"), "package.json"), 1024 * 1024).toString("utf8")) as { version?: unknown };
+      if (typeof value.version === "string") return value.version;
+    } catch {
+      // Not installed here, or not a regular file inside this folder.
+    }
+  }
+  return "unknown";
+}
+
+/**
+ * GitLab #2532: the folder of the install copy that holds what the operator named (`--checkout-root`, else the target), or
+ * undefined when the copy is of a folder inside it; a refusal of the install names a file outside it only by `..` segments.
+ */
+function namedFolderInCopy(): string | undefined {
+  if (copyInstall?.copy === undefined || copyInstall.root === undefined) return undefined;
+  const target = realOrSelf(targetDir);
+  const named = checkoutRoot !== undefined && pathInside(realOrSelf(checkoutRoot), target) ? realOrSelf(checkoutRoot) : target;
+  return pathInside(named, copyInstall.root) || !pathInside(copyInstall.root, target) ? undefined : join(copyInstall.copy, relative(copyInstall.root, target));
 }
 
 /**
@@ -886,7 +973,22 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });
     assertTreePristine(pristine, "#1285");
     output.targetTreeUntouched = { pristine: true, scratchDir: storage, note: `${args.includes("--plan") ? "Plan-only; no workspace commands executed." : "Invoked workspace commands used disposable source copies."} Original source, configurations and existing reports passed the complete target snapshot assertion.` };
-    const json = JSON.stringify(output, null, 2) + "\n";
+    // GitLab #2522, 455-R2-1: the run's sandbox state as a whole. The workspace runner's own vitest (discovery, baseline)
+    // ran under this process's sandbox with suiteNetwork(); each workspace's nested mutation command (--single-workspace)
+    // recorded what its own children were granted (Stryker's one logging port by default). A nested record that is missing
+    // although its command ran is counted, never guessed.
+    const states: ClientSandboxState[] = [];
+    let missingRecords = 0;
+    for (const workspace of output.workspaces as { receipts: { command: { argv: string[] } }[]; artifact?: { clientSandbox?: ClientSandboxState } }[]) {
+      const nested = (receipt: { command: { argv: string[] } }): boolean => receipt.command.argv.includes("--single-workspace");
+      const own = workspace.receipts.some((receipt) => !nested(receipt)) ? clientSandboxState(clientSandbox(), suiteNetwork()) : undefined;
+      if (own) states.push(own);
+      if (!workspace.receipts.some(nested)) continue;
+      const recorded = workspace.artifact?.clientSandbox;
+      if (recorded && typeof recorded.note === "string" && ["seatbelt", "none", "mixed", "unknown"].includes(recorded.state)) states.push(recorded);
+      else if (workspace.artifact === undefined) missingRecords++;
+    }
+    const json = JSON.stringify(withClientSandboxState(output, combineClientSandboxStates(states, missingRecords)), null, 2) + "\n";
     if (outPath) writeResultFile(outPath, json); else console.log(json);
     if (scopeOutPath) writeResultFile(scopeOutPath, JSON.stringify(output.workspaceCoverage, null, 2) + "\n");
     console.error(`M8 workspace plan and original command receipts retained at ${storage}`);
@@ -902,6 +1004,30 @@ const suiteGrants = Object.fromEntries(detectedEnv.map((e) => [e.key, e.value]))
 const strykerLoggingSocket = !stubCheck && !detectOnly && clientSandbox().kind === "seatbelt" && strykerNetwork() === "logging-port" ? await openStrykerLoggingSocket() : undefined;
 if (detectedEnv.length) {
   console.error(`replicating target-declared test env (#503): ${detectedEnv.map((e) => `${e.key}=${e.value} (from ${e.source})`).join(", ")}`);
+}
+
+/**
+ * GitLab #2532: a root-scoped run (#655) stages, installs into and runs the suite of a folder above the named target, so it
+ * takes that folder only when the target is inside the folder's own checkout and the folder's workspaces list the target
+ * (workspaceListsFolder: package.json, pnpm-workspace.yaml and, 455-R1-1, a vitest workspace or projects list). The
+ * checkout is the folder the operator named with --checkout-root when it holds the root (455-R1-1: a checkout delivered
+ * with no `.git`, audited one member at a time); with none named, it is the `.git` the ancestor walk ended at, at or above
+ * the root, with no `.git` in the target itself. A root above a named --checkout-root is refused. Otherwise M8 records why
+ * the run was not attempted; a target unpacked inside an unrelated repository no longer has that repository copied and its
+ * suite run. The folder is named by its `..` segments from the target (GitLab #2535), never by name.
+ */
+function rootScopeRefusal(root: string, ancestors: readonly AncestorTestSignals[]): string | undefined {
+  const where = `the workspace root with a test suite ${relative(targetDir, root).split(sep).join("/")} from the target`;
+  const refuse = (why: string): string => `the root-scoped run was not attempted, so mutation testing was not assessed: ${where} ${why}, and Harvey runs a folder above the named target only when the target is inside that folder's own checkout and its workspaces list the target. Provenance: MEASURED, the folders above the target. Falsifier: rerun M8 naming that workspace root as the target, with --checkout-root naming the client checkout that holds it, or with the target moved into a checkout of its own`;
+  if (checkoutRoot !== undefined) {
+    if (!pathInside(realOrSelf(checkoutRoot), realOrSelf(root))) return refuse("lies above the folder named with --checkout-root");
+  } else {
+    if (existsSync(join(targetDir, ".git"))) return refuse("is outside the target's own checkout (the target holds a .git of its own)");
+    if (ancestors.at(-1)?.hasGit !== true) return refuse("is in no checkout Harvey found above the target (no .git at or above it, and no --checkout-root naming one)");
+  }
+  const listed = workspaceListsFolder(root, targetDir);
+  if (listed === true) return undefined;
+  return refuse(listed === false ? "does not list the target among its workspaces (package.json workspaces, pnpm-workspace.yaml packages, a vitest workspace or projects list)" : `may not list the target: ${listed}`);
 }
 
 // #655: given a detected workspace-root suite, try to actually MEASURE this app by invoking the
@@ -968,10 +1094,11 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
   // GitLab #2448 (431-R1-1): Stryker runs from a disposable copy of the root inside its work folder; see stageStrykerSource.
   let runCwd: string;
   try {
-    // GitLab #2532: the root-scoped run's `dir` lies above the target by design (#655), so the target bounds nothing here
-    // and the copy's walk stops only at `.git`; the checkout root is left out so this run keeps that behaviour until #2532
-    // settles which roots above the named target it may use.
-    runCwd = stageStrykerSource(rootSuite.root, redirect.scratchRoot, rootCfgPath, { target: targetDir, checkoutRoot: undefined });
+    // GitLab #2532: the root-scoped run's `dir` lies above the target by design (#655). rootScopeRefusal has already held
+    // `dir` to a workspace root that lists the target, in the target's own checkout; 455-R1-1: an operator-named checkout
+    // root bounds the copy too, so it never reaches above it. An install refusal names its files only from the folder the
+    // operator named (namedFolderInCopy).
+    runCwd = stageStrykerSource(rootSuite.root, redirect.scratchRoot, rootCfgPath, { target: targetDir, checkoutRoot });
   } catch (error) {
     if (error instanceof InstallCopyError) return { degradeReason: `Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`, sandboxed: true };
     if (error instanceof SourceCopyError) return { degradeReason: error.message };
@@ -982,6 +1109,7 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
     const installed = installIntoStrykerCopy(runCwd, redirect.scratchRoot, copyInstall, "workspace root");
     assertTreePristine(pristineRoot, "#1285");
     if (installed) return { degradeReason: installed, sandboxed: true };
+    copyInstall.installed = true;
     // 438-R1-3: the TypeScript Stryker loads is the one the install put in the copy, so #773's check reads it there.
     const installedTs = readStrykerTypeScriptVersion(runCwd);
     if (!ts7 && isIncompatibleTypeScript7(installedTs)) {
@@ -1101,14 +1229,16 @@ if (!reportPath) {
       ancestorWorkspaceSuite = rootSuite.reason;
       // #655: attempt a real root-scoped measurement — but never under --detect-only (must never
       // invoke Stryker) or --stub-check (a distinct, non-Stryker measurement tier).
-      const attempt = !detectOnly && !stubCheck ? attemptRootScopedRun(rootSuite, ancestors) : undefined;
+      // GitLab #2532: and never on a root that does not govern the target.
+      const refused = !detectOnly && !stubCheck ? rootScopeRefusal(rootSuite.root, ancestors) : undefined;
+      const attempt = !detectOnly && !stubCheck && !refused ? attemptRootScopedRun(rootSuite, ancestors) : undefined;
       if (attempt && "reportPath" in attempt) {
         console.error(`✓ ${targetDir}: measured via a root-scoped mutation run at ${rootSuite.root} (#655) — an app-scoped measurement, not the #623 gap disclosure.`);
         reportPath = attempt.reportPath;
         configPath = attempt.refConfigPath;
         coverageCwd = rootSuite.root; // #819: the runnable suite lives at the root, not this app
       } else {
-        const why = attempt ? ` — attempted a root-scoped run but could not complete it (${attempt.degradeReason})` : "";
+        const why = attempt ? ` — attempted a root-scoped run but could not complete it (${attempt.degradeReason})` : refused ? ` — ${refused}` : "";
         console.error(`✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${rootSuite.root} (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.`);
         console.error(`M8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
         // #655: an attempted-and-failed root-scoped run gets its reason folded into the
@@ -1117,8 +1247,8 @@ if (!reportPath) {
         const baseRecord = rootWorkspaceTestModuleRecord(rootSuite);
         const moduleRecord = attempt
           ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.`, ...("sandboxed" in attempt && attempt.sandboxed ? { sandboxed: true } : {}) }
-          : baseRecord;
-        const output = { finding: rootWorkspaceTestFinding(rootSuite), moduleRecord, ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) };
+          : refused ? { ...baseRecord, note: `${baseRecord.note} Root-scoped run (#655): ${refused}.` } : baseRecord;
+        const output = withClientSandboxState({ finding: rootWorkspaceTestFinding(rootSuite), moduleRecord, ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
         const json = JSON.stringify(output, null, 2);
         if (outPath) {
           writeResultFile(outPath, json + "\n");
@@ -1212,7 +1342,7 @@ if (stubCheck) {
   const pristineBefore = snapshotPristine(targetDir, sources);
   // process.exit() does NOT run pending finally blocks (it terminates before the stack unwinds),
   // so the copyDir cleanup is a real try/finally and the exit happens AFTER it, not inside it.
-  let stubJson: string;
+  let stubOutput: Record<string, unknown>;
   try {
     copySource(targetDir, copyDir);
     if (existsSync(join(targetDir, "node_modules"))) {
@@ -1244,6 +1374,7 @@ if (stubCheck) {
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
     const runSuite = (args: string[]): StubRunReceipt => {
       const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(copyDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
+      startedSuiteChild(sandbox, suiteNetwork());
       try {
         return stubRunReceipt(spawnSync(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", "ignore", "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), maxBuffer: STUB_CHILD_OUTPUT_LIMIT, encoding: "utf8" }));
       } finally {
@@ -1279,12 +1410,12 @@ if (stubCheck) {
     if (baselineVerdict === "interrupted") {
       const moduleRecord = stubCheckInterruptedModuleRecord({ phase: "baseline", receipt: baseline, testCmd });
       console.error(`✗ M8 stub-check: the target suite's UNMUTATED run under \`${testCmd}\` was INTERRUPTED (state ${baseline.state}, signal ${baseline.signal ?? "null"}) — it neither passed nor failed, so nothing was measured.`);
-      stubJson = JSON.stringify({ runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord }, null, 2);
+      stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord };
     } else if (baselineVerdict === "caught") {
       const failure = baseline.stderrTail ?? `exit ${baseline.exitCode}, no output`;
       const detail = sandbox.kind === "seatbelt" ? `${failure}. ${SANDBOXED_SUITE_NOTE}` : failure;
       console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${testCmd}\` — nothing was measured. ${detail}`);
-      stubJson = JSON.stringify({ runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) }, null, 2);
+      stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) };
     } else {
       const runs = runStubCheck(sources, runner);
       const findings = stubSurvivalFindings(runs);
@@ -1301,7 +1432,7 @@ if (stubCheck) {
       // #1357: only COMPLETED failures count — an interrupted child is not a caught deletion.
       const allRunsFailed = runs.length > 0 && runs.every((r) => r.verdict === "caught");
       if (allRunsFailed) console.error(`M8 stub-check: every one of the ${runs.length} stubbed run(s) completed and failed its covering tests — the suite is green unmutated, so this reads as full deletion coverage.`);
-      stubJson = JSON.stringify({ runs, findings, baselineFailed: false, baselineReceipt: baseline, allRunsFailed, interruptedRuns, ...(moduleRecord ? { moduleRecord } : {}) }, null, 2);
+      stubOutput = { runs, findings, baselineFailed: false, baselineReceipt: baseline, allRunsFailed, interruptedRuns, ...(moduleRecord ? { moduleRecord } : {}) };
     }
 
     // #600 acceptance: prove the live checkout is still exactly what it was — fail loud (not a
@@ -1312,13 +1443,15 @@ if (stubCheck) {
   } catch (error) {
     if (!(error instanceof SourceCopyError || error instanceof ClientSandboxRefusal || error instanceof RefusedTargetFileError)) throw error;
     assertTreePristine(pristineBefore, "#600");
-    stubJson = JSON.stringify({ runs: [], findings: [], moduleRecord: error instanceof ClientSandboxRefusal ? sandboxNotAssessedModuleRecord(error.message) : mutationNotRunModuleRecord(error.message) }, null, 2);
+    stubOutput = { runs: [], findings: [], moduleRecord: error instanceof ClientSandboxRefusal ? sandboxNotAssessedModuleRecord(error.message) : mutationNotRunModuleRecord(error.message) };
     console.error(`M8 stub-check did not run: ${error.message}`);
   } finally {
     // Best-effort: a killed process can't run this either, but that only leaks a scratch temp
     // dir — never the client's checkout, which this branch never wrote to. 431-S2-1: only the folder recorded for it.
     if (runFolderIntact(copyDir)) rmSync(copyDir, { recursive: true, force: true });
   }
+  // GitLab #2522: the sandbox state of the stub check's test command, when it ran.
+  const stubJson = JSON.stringify(withClientSandboxState(stubOutput, suiteSandbox()), null, 2);
   if (outPath) {
     writeResultFile(outPath, stubJson + "\n");
     console.error(`wrote stub-check results to ${outPath}`);
@@ -1328,8 +1461,14 @@ if (stubCheck) {
   process.exit(0);
 }
 
-function installCopyRecord(): { installCopy?: { note: string } } {
-  return installCopyNote ? { installCopy: { note: installCopyNote } } : {};
+// GitLab #2525 (operator ruling 2026-12-04): the record says where the runner was installed, and which steps read it there.
+function installCopyRecord(): { installCopy?: { note?: string; packages?: string } } {
+  const steps = ["Stryker", ...copyPackagesReadBy];
+  const packages = copyInstall?.installed
+    ? `--install put the Stryker packages, with the client's dependencies, into a copy of the install root that Harvey made for Stryker, not into the checkout; ${steps.length > 1 ? `${steps.slice(0, -1).join(", ")} and ${steps.at(-1)}` : "Stryker"} read the client's test runner from that copy${steps.length > 1 ? ", the steps after Stryker without writing there" : ""} (GitLab #2525)`
+    : undefined;
+  if (!installCopyNote && !packages) return {};
+  return { installCopy: { ...(installCopyNote ? { note: installCopyNote } : {}), ...(packages ? { packages } : {}) } };
 }
 
 // Machine-readable partial verdicts (dry-run failure, degraded ladder rungs) exit 0 with the
@@ -1337,7 +1476,7 @@ function installCopyRecord(): { installCopy?: { note: string } } {
 // instead of a bare non-zero exit it could only record as a generic requires-live-run.
 function emitAndExit(output: Record<string, unknown>, stderrNote: string): never {
   console.error(stderrNote);
-  const json = JSON.stringify({ ...output, ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, null, 2);
+  const json = JSON.stringify(withClientSandboxState({ ...output, ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox()), null, 2);
   if (outPath) {
     writeResultFile(outPath, json + "\n");
     console.error(`wrote M8 artifact to ${outPath}`);
@@ -1387,7 +1526,10 @@ function finalizeStrykerReceipt(report?: StrykerReport, measurements?: CommandEx
   // readable report when possible; otherwise the receipt records an explicit artifactFailure
   // (directory/EISDIR, missing file, etc.) alongside the exited outcome.
   // 431-S1-1, GitLab #2520: the report sits in the run's work folder, so the receipt never opens it (retainedChildReport).
-  const artifact = retainedChildReport(strykerWorkFolder ?? dirname(source), source, () => receiptArtifactBesideOutput(`raw-stryker-${execution.invocationId}.json`) ?? join(mkdtempSync(temporaryPrefix("harvey-m8-raw-report-")), "mutation.json"));
+  // GitLab #2521 (item 7): a --dryRunOnly run (431-R2-1's confirming run in the checkout) writes no report, so its receipt
+  // binds none and records none missing.
+  const dryRunOnly = execution.argv.includes("--dryRunOnly");
+  const artifacts = dryRunOnly ? [] : [retainedChildReport(strykerWorkFolder ?? dirname(source), source, () => receiptArtifactBesideOutput(`raw-stryker-${execution.invocationId}.json`) ?? join(mkdtempSync(temporaryPrefix("harvey-m8-raw-report-")), "mutation.json"))];
   return createCommandExecutionReceipt({
     invocationId: execution.invocationId,
     command: { executable: execution.executable, argv: execution.argv, cwd: execution.cwd },
@@ -1403,7 +1545,7 @@ function finalizeStrykerReceipt(report?: StrykerReport, measurements?: CommandEx
     stdout: execution.stdout,
     stderr: execution.stderr,
     ...(execution.outputCompleteness ? { outputCompleteness: execution.outputCompleteness } : {}),
-    artifacts: [artifact],
+    artifacts,
     comparisonIdentity: execution.comparisonIdentity,
     ...(measurements ? { measurements } : {}),
   });
@@ -1513,7 +1655,9 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const preloadToken = randomUUID();
   checkRunFolder(workFolder);
   if (sandbox.kind === "seatbelt") {
-    const unreachable = packagesOutsideAccess(protectedRoot, access);
+    // GitLab #2525 (438-R1-3): a run from the install copy reads its packages there, not from the checkout's node_modules.
+    const fromCopy = copyInstall?.copy !== undefined && pathInside(copyInstall.copy, cwd);
+    const unreachable = packagesOutsideAccess(fromCopy ? cwd : protectedRoot, access);
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
     if (strykerNetwork() === "loopback") network = "loopback";
     else {
@@ -1529,6 +1673,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   }
   const launchBin = sandbox.kind === "seatbelt" ? findOnPath(strykerBin, process.env.PATH) : strykerBin;
   const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workFolder), checkoutIsRunCopy: true, network, ...access }, launchBin ?? strykerBin, strykerArgs);
+  if (launchBin !== undefined) startedSuiteChild(sandbox, network);
   const notFound = Object.assign(new Error(`spawnSync ${strykerBin} ENOENT`), { code: "ENOENT" });
   // Stryker exits non-zero when the mutation score is under its configured break threshold —
   // that's not a wrapper failure, the report is still written. spawnSync retains both streams on
@@ -1673,18 +1818,24 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
   const runDir = join(workDir, "run");
   mkdirSync(runDir);
   mkdirSync(outDir);
-  const localBin = join(cwd, "node_modules", ".bin", runner.runner);
-  const bin = existsSync(localBin) ? localBin : runner.runner;
+  const cleanUp = () => removeRunFolder(workDir);
+  // GitLab #2525: the runner --install put in the install copy, for a checkout folder with no packages of its own.
+  const fromCopy = copyPackagesFor(cwd);
+  if (fromCopy && "refused" in fromCopy) {
+    cleanUp();
+    return { status: "partial", reason: `${runner.runner} --coverage was not run: ${fromCopy.refused}` };
+  }
+  const localBin = (fromCopy ? fromCopy.modules : [join(cwd, "node_modules")]).map((modules) => join(modules, ".bin", runner.runner)).find(existsSync);
+  const bin = localBin ?? runner.runner;
   const runArgs =
     runner.runner === "vitest"
       ? ["run", "--coverage", "--coverage.reporter=json-summary", `--coverage.reportsDirectory=${outDir}`]
       : ["--coverage", "--coverageReporters=json-summary", `--coverageDirectory=${outDir}`];
 
-  const cleanUp = () => removeRunFolder(workDir);
-
   try {
     copySource(cwd, runDir);
-    if (existsSync(join(cwd, "node_modules"))) mirrorSourceDependencies(cwd, runDir);
+    if (fromCopy) mirrorCopyPackages(fromCopy, runDir, workDir);
+    else if (existsSync(join(cwd, "node_modules"))) mirrorSourceDependencies(cwd, runDir);
   } catch (err) {
     cleanUp();
     return { status: "partial", reason: `could not stage a disposable copy of the suite folder to run the coverage tool in (#1285 forbids running it in the target's own tree): ${(err as Error).message.slice(0, 200)}` };
@@ -1692,14 +1843,16 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
 
   const sandbox = clientSandbox();
   noteUnsandboxed(sandbox, "M8's line-coverage run");
-  const access = suiteReadAccess([cwd]);
+  const access = withCopyPackages(suiteReadAccess([cwd]), fromCopy);
   const sandboxed = sandbox.kind === "seatbelt";
   const launchBin = sandboxed ? findOnPath(bin, process.env.PATH) : bin;
-  const unreachable = !sandboxed ? undefined : launchBin === undefined ? `${runner.runner} is installed neither in the target's node_modules/.bin nor on PATH` : packagesOutsideAccess(cwd, access);
+  const unreachable = !sandboxed ? undefined : launchBin === undefined ? `${runner.runner} is installed neither in the target's node_modules/.bin${copyInstall?.installed ? ", nor in the copy --install put the client's packages in," : ""} nor on PATH` : packagesOutsideAccess(cwd, access);
   let launch: ReturnType<typeof sandboxedClientRun>;
   try {
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
     launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, launchBin ?? bin, runArgs);
+    startedSuiteChild(sandbox, suiteNetwork());
+    if (fromCopy) copyPackagesReadBy.add("the line-coverage run");
   } catch (error) {
     cleanUp();
     if (!(error instanceof ClientSandboxRefusal)) throw error;
@@ -1793,17 +1946,22 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     return undefined;
   }
   const args = ["run", ...(configOperand ? ["--config", configOperand] : []), ...(testOperands as string[]), "--reporter=json", `--outputFile=${resultPath}`];
-  const localBin = join(comparisonRoot, "node_modules", ".bin", "vitest");
-  const bin = existsSync(localBin) ? localBin : "vitest";
+  // GitLab #2525: the vitest --install put in the install copy, for a checkout folder with no packages of its own.
+  const copied = copyPackagesFor(comparisonRoot);
+  const fromCopy = copied && !("refused" in copied) ? copied : undefined;
+  const localBin = (fromCopy ? fromCopy.modules : [join(comparisonRoot, "node_modules")]).map((modules) => join(modules, ".bin", "vitest")).find(existsSync);
+  const bin = localBin ?? "vitest";
   const sandbox = clientSandbox();
   noteUnsandboxed(sandbox, "M8's native vitest comparison");
-  const access = suiteReadAccess([comparisonRoot]);
+  const access = withCopyPackages(suiteReadAccess([comparisonRoot]), fromCopy);
   const launchBin = sandbox.kind === "seatbelt" ? findOnPath(bin, process.env.PATH) : bin;
   let launch: ReturnType<typeof sandboxedClientRun>;
   try {
-    const unreachable = sandbox.kind !== "seatbelt" ? undefined : launchBin === undefined ? "vitest is installed neither in node_modules/.bin nor on PATH" : packagesOutsideAccess(comparisonRoot, access);
+    const unreachable = copied && "refused" in copied ? copied.refused : sandbox.kind !== "seatbelt" ? undefined : launchBin === undefined ? "vitest is installed neither in node_modules/.bin nor on PATH" : packagesOutsideAccess(comparisonRoot, access);
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
     launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, launchBin ?? bin, args);
+    startedSuiteChild(sandbox, suiteNetwork());
+    if (fromCopy) copyPackagesReadBy.add("the native vitest comparison");
   } catch (error) {
     removeRunFolder(workDir);
     // The comparison is an oracle beside Stryker's own result; without it the survivor keeps Stryker's report.
@@ -1818,7 +1976,8 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   const startedAt = new Date().toISOString();
   try {
     copySource(comparisonRoot, runDir);
-    if (existsSync(join(comparisonRoot, "node_modules"))) mirrorSourceDependencies(comparisonRoot, runDir);
+    if (fromCopy) mirrorCopyPackages(fromCopy, runDir, workDir);
+    else if (existsSync(join(comparisonRoot, "node_modules"))) mirrorSourceDependencies(comparisonRoot, runDir);
     const staged = join(runDir, rel);
     writeFileSync(staged, applyReportedMutation(readFileSync(staged, "utf8"), mutant));
     const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
@@ -1895,7 +2054,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     invocationId: randomUUID(),
     command: { executable: bin, argv: args, cwd: runDir },
     target: { identity: `${file}:${mutant.id}`, value: { file, mutantId: mutant.id, replacement: mutant.replacement } },
-    toolchain: [{ name: "vitest", version: installedPackageVersion(comparisonRoot, "vitest") }],
+    toolchain: [{ name: "vitest", version: fromCopy ? copyPackageVersion(fromCopy.modules, "vitest") : installedPackageVersion(comparisonRoot, "vitest") }],
     configuration: { identity: "stryker-effective-vitest-config", value: { stryker: report.config ?? {}, selectedTests } },
     startedAt,
     finishedAt,
@@ -1938,6 +2097,49 @@ function stagedDryRunReason(staged: string, unconfirmed: string | undefined): st
     ? "did not fail when Harvey ran it again in the checkout itself"
     : `the rerun in the checkout itself did not complete (${unconfirmed})`;
   return `Mutation testing was not assessed: Stryker's initial dry run failed in the copy of the checkout Harvey staged for it (first failure: ${staged}), and ${there}. Harvey does not tell a failure its copy caused from one a suite that fails intermittently has, so no finding is reported against the suite. Provenance: MEASURED, both dry runs' own output. Falsifier: rerun M8; a dry run that passes in the staged copy is assessed, and one that fails in both is reported as a finding against the suite`;
+}
+
+/**
+ * GitLab #2521 (item 2): what the cache folders Vite and Vitest keep beside the nearest node_modules (`.vite`, `.vite-temp`)
+ * hold in `dir`'s own node_modules: each entry's path there and size, links not followed. The #1285 check of the checkout
+ * leaves node_modules out, and the confirming dry run in the checkout itself (431-R2-1) runs Vite there, with no sandbox on a
+ * host that has none.
+ */
+function viteCaches(dir: string): Set<string> {
+  const modules = join(dir, "node_modules");
+  const found = new Set<string>();
+  const walk = (folder: string, depth: number): void => {
+    let entries: ReturnType<typeof readEntriesLstatSafe> = [];
+    try {
+      entries = readEntriesLstatSafe(folder);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (folder === modules && !entry.name.startsWith(".vite")) continue;
+      found.add(`${relative(modules, entry.path).split(sep).join("/")}:${entry.isDirectory ? "folder" : entry.size}`);
+      if (entry.isDirectory && !entry.isSymbolicLink && depth < 8) walk(entry.path, depth + 1);
+    }
+  };
+  walk(modules, 0);
+  return found;
+}
+
+/** GitLab #2521 (item 2): the record's sentence when the confirming dry run wrote into the checkout's node_modules caches. */
+function viteCacheWrites(before: Set<string>, dir: string): string {
+  const written = [...viteCaches(dir)].filter((entry) => !before.has(entry)).map((entry) => entry.slice(0, entry.lastIndexOf(":")));
+  if (written.length === 0) return "";
+  return ` The rerun in the checkout itself also wrote into the checkout's node_modules (${written.slice(0, 5).join(", ")}${written.length > 5 ? `, and ${written.length - 5} more` : ""}), where Vite and Vitest keep their caches; Harvey's check that the checkout is unchanged leaves node_modules out, so those writes stay in the checkout.`;
+}
+
+/**
+ * GitLab #2521 (item 4): Stryker ran from a copy Harvey staged with the file rules of its own Stryker; when the client's
+ * installed Stryker is another version, whose rules may select other files, the record says which two.
+ */
+function stagedRulesNote(): string {
+  const rules = strykerRulesVersion();
+  const client = strykerExecution?.toolchainVersions.stryker ?? "unknown";
+  return client === rules ? "" : ` Harvey staged the copy Stryker ran from with the file-selection rules of Stryker ${rules}, the version Harvey ships; the client's installed Stryker is ${client}, and a version whose rules differ could have read a file the copy left out, or left out one it holds.`;
 }
 
 // 431-R2-3: M8 not assessed for a reason the client-code sandbox caused, flagged (sandboxNotAssessedModuleRecord) so the
@@ -2085,6 +2287,7 @@ if (reportPath) {
     const installed = installIntoStrykerCopy(runCwd, redirect.scratchRoot, copyInstall, copyInstall.aboveTarget === undefined ? "target" : `workspace root ${copyInstall.aboveTarget} from the target`);
     assertTreePristine(pristine, "#1285");
     if (installed) sandboxExit(installed);
+    copyInstall.installed = true;
     // 438-R1-3: the TypeScript Stryker loads is the one the install put in the copy, so #773's check reads it there; the
     // check before the install read the checkout, which may hold none. The config here is always the scaffolded JSON.
     const installedTs = readStrykerTypeScriptVersion(runCwd);
@@ -2121,6 +2324,7 @@ if (reportPath) {
     const staged = dryRunDetail(run.dryRunFailure);
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
     let confirmation: StrykerRunResult;
+    const cachesBefore = viteCaches(targetDir);
     try {
       confirmation = runStryker(redirect.cfgPath, targetDir, redirect.scratchRoot, targetDir, ["--dryRunOnly"]);
     } catch (error) {
@@ -2130,16 +2334,22 @@ if (reportPath) {
     }
     strykerExecution = confirmation.execution;
     assertTreePristine(pristine, "#1285");
+    const cacheWrites = viteCacheWrites(cachesBefore, targetDir);
     if (confirmation.dryRunFailure) {
       const confirmed = dryRunDetail(confirmation.dryRunFailure);
+      const record = dryRunFailureModuleRecord(confirmed, detectedEnv);
+      // GitLab #2521 (item 3): a suite whose dry run fails pays for it twice, each run bounded by Stryker's own dry-run
+      // timeout. Accepted: only the second run tells a failure Harvey's copy caused from the suite's own, and M8-03 is
+      // reported against the suite only on that evidence. The record says so.
+      const twice = " Harvey ran that dry run twice, in its staged copy and then in the checkout itself, to tell a failure its copy caused from one the suite has; each run is bounded by Stryker's own dry-run timeout, so a suite that fails this way costs up to two of them.";
       emitAndExit(
-        { finding: dryRunFailureFinding(confirmed, detectedEnv), moduleRecord: dryRunFailureModuleRecord(confirmed, detectedEnv) },
+        { finding: dryRunFailureFinding(confirmed, detectedEnv), moduleRecord: { ...record, note: `${record.note}${twice}${cacheWrites}` } },
         `✗ Stryker's initial dry run failed in Harvey's staged copy and again in the target itself — the target suite does not pass under the invoked env: ${confirmation.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
       );
     }
     const passed = confirmation.execution.outcome.state === "exited" && confirmation.execution.outcome.exitCode === 0 && !confirmation.executionFailure && !confirmation.ts7Crash;
     const reason = stagedDryRunReason(staged, passed ? undefined : dryRunDetail(confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`));
-    emitAndExit({ moduleRecord: stagedDryRunModuleRecord(reason) }, `✗ M8: ${reason}`);
+    emitAndExit({ moduleRecord: stagedDryRunModuleRecord(`${reason}.${cacheWrites}`.replace(/\.$/, "")) }, `✗ M8: ${reason}`);
   }
   if (run.ts7Crash) {
     degradeExit(
@@ -2334,7 +2544,7 @@ const output = {
   // belief: assertTreePristine throws before this artifact is written if the tree gained a path or
   // a source file's bytes moved, so `pristine: true` here can only mean the check ran and passed.
   ...(strykerScratchUsed
-    ? { targetTreeUntouched: { pristine: true, scratchDir: strykerScratchUsed, note: `Stryker ran with its working directory set to ${mutationInvocationRoot ?? targetDir}; its mutant sandboxes, HTML/JSON reports and incremental file were redirected out of the target tree to ${strykerScratchUsed}; the target's own checkout was verified unchanged (no new paths, no changed source bytes) after the run (#1285), extending --stub-check's #600 guarantee to this rung.` } }
+    ? { targetTreeUntouched: { pristine: true, scratchDir: strykerScratchUsed, note: `Stryker ran with its working directory set to ${mutationInvocationRoot ?? targetDir}; its mutant sandboxes, HTML/JSON reports and incremental file were redirected out of the target tree to ${strykerScratchUsed}; the target's own checkout was verified unchanged (no new paths, no changed source bytes) after the run (#1285), extending --stub-check's #600 guarantee to this rung.${stagedRulesNote()}` } }
     : {}),
   // #819: always present (never a silent blank column) — "ran" alongside the module rows above
   // when the coverage pull succeeded, "partial" + reason when it could not.
@@ -2370,7 +2580,8 @@ else if (!scope.verified) console.error(`⚠ M8 coverage: partial (mutate scope 
 // because the degrade rungs exit before reaching here); this one also covers #819's line-coverage
 // pass, which runs the target's OWN test runner in the target's own tree.
 if (pristine) assertTreePristine(pristine, "#1285");
-const json = JSON.stringify(output, null, 2);
+// GitLab #2522: whether the client's tests ran sandboxed, in the record and (through testQualityFromArtifact) the report.
+const json = JSON.stringify(withClientSandboxState(output, suiteSandbox()), null, 2);
 if (outPath) {
   writeResultFile(outPath, json + "\n");
   console.error(`wrote summary to ${outPath}`);

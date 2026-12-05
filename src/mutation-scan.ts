@@ -589,8 +589,13 @@ export function testQualityFromArtifact(artifact: unknown): TestQuality | undefi
     scope?: MutationScope;
     lineCoverage?: TestQuality["lineCoverage"];
     mutationStability?: MutationStability;
+    clientSandbox?: { note?: unknown };
+    installCopy?: { packages?: unknown };
   };
   if (!a.summary?.overall || !Array.isArray(a.reportRows)) return undefined;
+  // GitLab #2522, #2525: whether the client's tests ran sandboxed, and where --install put their runner, said in the scope
+  // statement the report renders.
+  const told = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
   const runnerReason = mutationRunnerValidityReason(artifact);
   const survivors = a.summary.survivingMutants ?? [];
   return {
@@ -603,7 +608,7 @@ export function testQualityFromArtifact(artifact: unknown): TestQuality | undefi
     coveredScope: a.summary.coveredScope ?? [],
     // An UNVERIFIABLE scope is not a whole-repo claim: only a verified, unscoped run earns `true`.
     wholeRepo: Boolean(a.scope?.verified && !a.scope.scoped && !runnerReason && a.mutationStability?.status !== "unstable"),
-    scopeNote: [a.scope?.note ?? "the scan reported no mutate-scope verdict — treat the score as covering only the listed files", runnerReason, a.mutationStability?.reason].filter(Boolean).join(". "),
+    scopeNote: [a.scope?.note ?? "the scan reported no mutate-scope verdict — treat the score as covering only the listed files", runnerReason, a.mutationStability?.reason, told(a.installCopy?.packages), told(a.clientSandbox?.note)].filter(Boolean).join(". "),
     rows: a.reportRows,
     lineCoverage: a.lineCoverage ?? { status: "partial", reason: "the scan reported no line-coverage verdict (#819)" },
     survivors: survivors.slice(0, SURVIVOR_LIST_MAX).map((s) => ({ file: s.file, line: s.line, mutator: s.mutatorName, hotspot: s.hotspot })),
@@ -1171,6 +1176,76 @@ export function sandboxedDryRunModuleRecord(detail: string, network: "logging-po
  */
 export function sandboxNotAssessedModuleRecord(note: string): { status: "partial"; note: string; sandboxed: true } {
   return { status: "partial", sandboxed: true, note };
+}
+
+/**
+ * GitLab #2522: the client-code sandbox the M8 children that ran the client's suite (Stryker, the line-coverage run, the
+ * native vitest comparison, the stub check) ran under: macOS Seatbelt, or none with the reason the host gave (which names
+ * no path). Client-facing `note`. 455-R1-2: under Seatbelt the note says the network those children were granted, which
+ * `network` records: `none`, `logging-port` (Stryker's run held to one local port for its own logging server,
+ * src/mutation-sandbox.ts strykerNetwork) or `loopback` (HARVEY_CLIENT_SANDBOX_LOOPBACK=1, the whole loopback interface).
+ */
+export type SuiteNetwork = "none" | "logging-port" | "loopback";
+
+export interface ClientSandboxState {
+  /**
+   * 455-R2-1, a multi-workspace run only (combineClientSandboxStates): `mixed` when its workspaces did not all run the same
+   * way, `unknown` when no record of how they ran is left.
+   */
+  state: "seatbelt" | "none" | "mixed" | "unknown";
+  reason?: string;
+  network?: SuiteNetwork;
+  note: string;
+}
+
+const NETWORK_WIDTH: Record<SuiteNetwork, number> = { none: 0, "logging-port": 1, loopback: 2 };
+
+/**
+ * 455-R2-1: the sandbox state of a multi-workspace run as a whole, from the state of each child that ran the client's suite
+ * (the workspace runner's own vitest, and each workspace's nested mutation command, which records its own) and the count of
+ * workspaces whose nested record is missing although their mutation command ran. Seatbelt with the widest network any
+ * sandboxed child was granted; none with each distinct reason; `mixed` when some ran sandboxed and some did not, saying
+ * both; and, for missing records, that what those runs were given is not known. Undefined when nothing ran and nothing is
+ * missing.
+ */
+export function combineClientSandboxStates(states: readonly ClientSandboxState[], missing = 0): ClientSandboxState | undefined {
+  const sandboxed = states.filter((state) => state.state === "seatbelt" || (state.state === "mixed" && state.network !== undefined));
+  const open = states.filter((state) => state.state === "none" || (state.state === "mixed" && state.reason !== undefined));
+  const widest = sandboxed.map((state) => state.network ?? "none").reduce<SuiteNetwork>((wide, network) => (NETWORK_WIDTH[network] > NETWORK_WIDTH[wide] ? network : wide), "none");
+  const reasons = [...new Set(open.flatMap((state) => (state.reason ?? "").split("; ").filter(Boolean)))].join("; ");
+  const unknown = missing === 0 ? "" : `. The record of ${missing} workspace run${missing === 1 ? "" : "s"} is missing, so whether ${missing === 1 ? "its" : "their"} tests ran sandboxed, and with what network, is not known`;
+  let combined: ClientSandboxState | undefined;
+  if (sandboxed.length > 0 && open.length > 0) {
+    combined = { state: "mixed", network: widest, reason: reasons, note: `Client-code sandbox: mixed. Some of the client's tests ran inside Harvey's client-code sandbox (macOS Seatbelt), which limits what they read and write ${SANDBOX_NETWORK[widest]}; others ran with no sandbox (${reasons}), so those could read and write the auditing machine's files and use the network` };
+  } else if (sandboxed.length > 0) combined = clientSandboxState({ kind: "seatbelt" }, widest);
+  else if (open.length > 0) combined = clientSandboxState({ kind: "none", reason: reasons });
+  else if (missing > 0) return { state: "unknown", note: `Client-code sandbox: not known${unknown.replace(/^\. The/, ": the")}` };
+  return combined === undefined ? undefined : { ...combined, note: `${combined.note}${unknown}` };
+}
+
+const SANDBOX_NETWORK: Record<SuiteNetwork, string> = {
+  none: "and allows them no network",
+  "logging-port": "and allows them no network except one local port, which Harvey held for Stryker's own logging server, so they reached no other service on the auditing machine and no other host",
+  loopback: "and, because the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, opens the auditing machine's whole loopback interface to them, so they could reach every service listening on it, though no other host",
+};
+
+export function clientSandboxState(sandbox: { kind: "seatbelt" } | { kind: "none" | "failed"; reason: string }, network: SuiteNetwork = "none"): ClientSandboxState | undefined {
+  if (sandbox.kind === "seatbelt") return { state: "seatbelt", network, note: `Client-code sandbox: the client's tests ran inside Harvey's client-code sandbox (macOS Seatbelt), which limits what they read and write ${SANDBOX_NETWORK[network]}` };
+  // A sandbox that did not start runs no child at all (src/client-sandbox.ts sandboxedClientRun refuses it).
+  if (sandbox.kind === "failed") return undefined;
+  return { state: "none", reason: sandbox.reason, note: `Client-code sandbox: none. The client's tests ran with no sandbox (${sandbox.reason}), so they could read and write the auditing machine's files and use the network` };
+}
+
+/**
+ * GitLab #2522: `output` with the sandbox state recorded at its top level and, when it holds a moduleRecord with a note,
+ * in that record too, its note ending with the state's sentence (the M8 row reads the note). Unchanged when no child that
+ * runs the client's suite ran (`state` undefined).
+ */
+export function withClientSandboxState<T extends Record<string, unknown>>(output: T, state: ClientSandboxState | undefined): T {
+  if (state === undefined) return output;
+  const record = output.moduleRecord as { note?: unknown } | undefined;
+  const moduleRecord = record !== undefined && typeof record.note === "string" ? { moduleRecord: { ...record, clientSandbox: state, note: `${record.note.replace(/\.?\s*$/, "")}. ${state.note}.` } } : {};
+  return { ...output, ...moduleRecord, clientSandbox: state };
 }
 
 /**

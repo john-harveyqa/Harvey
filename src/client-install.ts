@@ -26,6 +26,7 @@ import { findOnPath, makeRunFolder, runFolderIntact } from "./mutation-sandbox.j
 import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "./secret-redact.js";
 import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
 import { relativizeRunPaths } from "./terminal-text.js";
+import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 
 /**
@@ -77,6 +78,103 @@ function workspaceIncludes(patterns: readonly string[], path: string, where: str
     return new RegExp(`^${source.replace(/\/\.\*$/, "(/.*)?").replace(/^\.\*\//, "(.*/)?")}$`).test(path);
   };
   return patterns.some((pattern) => !pattern.startsWith("!") && matches(pattern)) && !patterns.some((pattern) => pattern.startsWith("!") && matches(pattern.slice(1)));
+}
+
+// The vitest files that make a folder a workspace root for M8 (src/cli/mutation-scan.ts hasVitestWorkspaceConfig).
+const VITEST_WORKSPACE_FILES = ["vitest.workspace.ts", "vitest.workspace.js", "vitest.workspace.mjs", "vitest.workspace.cjs", "vitest.workspace.json"];
+const VITEST_CONFIG_FILES = ["vitest.config.ts", "vitest.config.js", "vitest.config.mjs", "vitest.config.cjs", "vite.config.ts", "vite.config.js", "vite.config.mjs"];
+const PROJECT_CONFIG = /(^|\/)(vitest|vite)\.(config|workspace)\.[cm]?[jt]s$|(^|\/)vitest\.workspace\.json$/;
+
+/**
+ * 455-R1-1: the folders a vitest workspace or projects list in `dir` names, read from the file's syntax, never run: the
+ * array a vitest.workspace file exports by default, and `test.projects` or `test.workspace` of the object a vitest or vite
+ * config exports by default, each through a `defineWorkspace`, `defineConfig` or `defineProject` call. An entry naming a
+ * project's config file stands for that file's folder. `unknown` when such a list, or the export holding one, is in any
+ * other shape (an inline project object, a spread, a variable, a function): whether it names a folder is then unknown.
+ */
+function vitestWorkspacePatterns(dir: string): { patterns: string[]; unknown: boolean } {
+  const patterns: string[] = [];
+  let unknown = false;
+  const take = (list: ts.Expression | undefined): void => {
+    if (list === undefined || !ts.isArrayLiteralExpression(list)) {
+      unknown = true;
+      return;
+    }
+    for (const element of list.elements) {
+      if (!ts.isStringLiteral(element) && !ts.isNoSubstitutionTemplateLiteral(element)) unknown = true;
+      else patterns.push(PROJECT_CONFIG.test(element.text) ? posix(dirname(element.text)) : element.text);
+    }
+  };
+  const unwrap = (node: ts.Expression): ts.Expression => {
+    let at = node;
+    for (;;) {
+      if (ts.isParenthesizedExpression(at) || ts.isAsExpression(at) || ts.isSatisfiesExpression(at)) at = at.expression;
+      else if (ts.isCallExpression(at) && ts.isIdentifier(at.expression) && /^define(Workspace|Config|Project)$/.test(at.expression.text) && at.arguments.length === 1) at = at.arguments[0]!;
+      else return at;
+    }
+  };
+  const defaultExport = (path: string): ts.Expression | undefined => {
+    const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+    for (const statement of source.statements) {
+      if (ts.isExportAssignment(statement)) return unwrap(statement.expression);
+      if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) && statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && statement.expression.left.getText(source) === "module.exports") return unwrap(statement.expression.right);
+    }
+    return undefined;
+  };
+  for (const name of VITEST_WORKSPACE_FILES) {
+    const path = join(dir, name);
+    if (!existsSync(path)) continue;
+    try {
+      if (name.endsWith(".json")) {
+        const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
+        if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) patterns.push(...value.map((entry: string) => (PROJECT_CONFIG.test(entry) ? posix(dirname(entry)) : entry)));
+        else unknown = true;
+      } else take(defaultExport(path));
+    } catch {
+      unknown = true;
+    }
+  }
+  for (const name of VITEST_CONFIG_FILES) {
+    const path = join(dir, name);
+    if (!existsSync(path)) continue;
+    try {
+      if (!/\b(?:projects|workspace)\s*:/.test(readFileSync(path, "utf8"))) continue;
+      const config = defaultExport(path);
+      const test = config !== undefined && ts.isObjectLiteralExpression(config) ? config.properties.find((property) => ts.isPropertyAssignment(property) && property.name.getText() === "test") : undefined;
+      const options = test !== undefined && ts.isPropertyAssignment(test) ? unwrap(test.initializer) : undefined;
+      if (options === undefined || !ts.isObjectLiteralExpression(options)) {
+        unknown = true;
+        continue;
+      }
+      for (const property of options.properties) {
+        if (ts.isPropertyAssignment(property) && ["projects", "workspace"].includes(property.name.getText())) take(unwrap(property.initializer));
+      }
+    } catch {
+      unknown = true;
+    }
+  }
+  return { patterns, unknown };
+}
+
+/**
+ * GitLab #2532: whether the workspace patterns of `root` include `dir`, a folder under it: its package.json `workspaces`,
+ * pnpm-workspace.yaml `packages` and (455-R1-1) the folders a vitest workspace or projects list names, which is what made
+ * the folder a workspace root for M8. When a pattern is in a form Harvey does not read, or a vitest list holds an entry it
+ * does not read without running the config, the reason that is unknown. The reason quotes no pattern: `root` lies above
+ * the folder the operator named. Only M8's root-scoped run reads the vitest lists; installRoot does not, since a package
+ * manager does not take a vitest workspace as its own.
+ */
+export function workspaceListsFolder(root: string, dir: string): boolean | string {
+  const path = posix(relative(realOrSelf(root), realOrSelf(dir)));
+  try {
+    if (workspaceIncludes(workspacePatterns(root), path, "the workspace root", false)) return true;
+    const vitest = vitestWorkspacePatterns(root);
+    if (workspaceIncludes(vitest.patterns, path, "the workspace root", false)) return true;
+    return vitest.unknown ? "one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config, so whether it lists the target is unknown" : false;
+  } catch (error) {
+    if (error instanceof InstallCopyError) return "one of its workspace patterns is in a form Harvey does not read, so whether it lists the target is unknown";
+    throw error;
+  }
 }
 
 /**
@@ -356,13 +454,14 @@ export function sweepDeadOwnerCopies(parent: string, prefix: string, inside: rea
  * the folder Harvey made, and an engagement credential file that is refused throw ClientSandboxRefusal
  * (sandboxedClientRun); the caller records the step as not assessed with that reason. The install's output goes to the
  * operator's log with every held credential value hidden in it (the engagement's registry credential among them,
- * 438-S1-2), and its last lines come back for the reason with the pattern rules applied as well.
+ * 438-S1-2), and its last lines come back for the reason with the pattern rules applied as well. `namedFolder`: the folder of
+ * `copy` that holds what the operator named, when the copy is of a folder above it (GitLab #2532, ClientRunRequest).
  */
-export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: string, bin: string, args: readonly string[], grants: Record<string, string> = {}): { ok: boolean; output: string } {
+export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: string, bin: string, args: readonly string[], grants: Record<string, string> = {}, namedFolder?: string): { ok: boolean; output: string } {
   // Under the sandbox a program that is not found is sandbox-exec's own failure, not ENOENT, so it is looked up first.
   const program = findOnPath(bin, process.env.PATH);
   if (program === undefined) return { ok: false, output: `${bin} was not found on PATH` };
-  const launch = sandboxedClientRun(sandbox, { checkout: copy, checkoutIsRunCopy: true, network: "registry" }, program, args);
+  const launch = sandboxedClientRun(sandbox, { checkout: copy, checkoutIsRunCopy: true, network: "registry", ...(namedFolder === undefined ? {} : { namedFolder }) }, program, args);
   let child: ReturnType<typeof spawnSync>;
   try {
     child = spawnSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 });

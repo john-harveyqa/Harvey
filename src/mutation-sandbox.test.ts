@@ -12,7 +12,7 @@ import { seatbeltProfile } from "./client-sandbox.js";
 import { readBytesInside, readNamesSafe, readRecursiveSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { constants as bufferLimits } from "node:buffer";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, installCopyModules, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -27,6 +27,40 @@ function fresh(): { base: string; run: string; outside: string } {
   writeFileSync(outside, "OUTSIDE-2448\n");
   return { base, run, outside };
 }
+
+// GitLab #2525: the install copy's node_modules folders a later M8 step may read, taken only as real folders at their own
+// real paths inside the copy, never through a link the client's code could have left there.
+describe("installCopyModules (GitLab #2525)", () => {
+  function copyIn(run: string): string {
+    const copy = join(run, "source");
+    mkdirSync(join(copy, "apps", "web", "node_modules", "vitest"), { recursive: true });
+    mkdirSync(join(copy, "node_modules", "vitest"), { recursive: true });
+    return copy;
+  }
+
+  it("names the folder's own node_modules, then the copy's top one, and nothing when the copy holds none", () => {
+    const { run } = fresh();
+    const copy = copyIn(run);
+    const web = join(copy, "apps", "web");
+    expect(installCopyModules(copy, web, run)).toEqual({ folder: web, modules: [join(web, "node_modules"), join(copy, "node_modules")] });
+    expect(installCopyModules(copy, copy, run)).toEqual({ folder: copy, modules: [join(copy, "node_modules")] });
+    rmSync(join(copy, "node_modules"), { recursive: true });
+    rmSync(join(web, "node_modules"), { recursive: true });
+    expect(installCopyModules(copy, web, run)).toBeUndefined();
+  });
+
+  it.each([
+    ["the copy's node_modules is a link out of it", (base: string, copy: string) => { rmSync(join(copy, "node_modules"), { recursive: true }); symlinkSync(join(base, "elsewhere"), join(copy, "node_modules"), "dir"); }],
+    ["a folder on the way to a node_modules is a link", (base: string, copy: string) => { renameSync(join(copy, "apps"), join(base, "elsewhere", "apps")); symlinkSync(join(base, "elsewhere", "apps"), join(copy, "apps"), "dir"); }],
+    ["the copy itself is a link", (base: string, copy: string) => { renameSync(copy, join(base, "elsewhere", "source")); symlinkSync(join(base, "elsewhere", "source"), copy, "dir"); }],
+  ])("refuses the copy's packages when %s", (_shape, plant) => {
+    const { base, run } = fresh();
+    const copy = copyIn(run);
+    mkdirSync(join(base, "elsewhere"));
+    plant(base, copy);
+    expect(installCopyModules(copy, join(copy, "apps", "web"), run)).toEqual({ refused: expect.stringContaining("a link stands somewhere on the way to its node_modules") });
+  });
+});
 
 // 431-S1-2 (operator ruling 2026-12-02): one Harvey-chosen port by default, all of loopback only on the operator's lever.
 describe("Stryker's network (431-S1-2)", () => {
@@ -128,7 +162,9 @@ describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
     expect(readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024)).toHaveLength(3 * 1024 * 1024);
     expect(() => readBytesInside(run, join(run, "edge.json"), 3 * 1024 * 1024 - 1)).toThrow(expect.objectContaining({ limit: 3 * 1024 * 1024 - 1 }));
     const planted = "is a link, a FIFO or a folder";
-    expect(childFileRefusal(Object.assign(new RefusedTargetFileError("x"), { limit: 4096 }), "Stryker's mutation report", planted)).toBe("Stryker's mutation report is larger than 4096 bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it");
+    // GitLab #2521 (item 6): a lowered bound names the setting that lowered it; the default does not.
+    expect(childFileRefusal(Object.assign(new RefusedTargetFileError("x"), { limit: 4096 }), "Stryker's mutation report", planted)).toBe("Stryker's mutation report is larger than 4096 bytes, the most Harvey reads of one file a run produced as the operator set it with HARVEY_M8_CHILD_FILE_BYTE_LIMIT (by default the longest text Node.js can decode), so Harvey did not read it");
+    expect(childFileRefusal(Object.assign(new RefusedTargetFileError("x"), { limit: CHILD_FILE_BYTE_LIMIT }), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report is larger than ${CHILD_FILE_BYTE_LIMIT} bytes, the most Harvey reads of one file a run produced (by default the longest text Node.js can decode), so Harvey did not read it`);
     expect(childFileRefusal(new RefusedTargetFileError("x"), "Stryker's mutation report", planted)).toBe(`Stryker's mutation report ${planted}`);
   });
 

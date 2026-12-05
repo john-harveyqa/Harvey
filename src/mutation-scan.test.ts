@@ -5,6 +5,8 @@ import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./p
 import { redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
 import {
   applyReportedMutation,
+  clientSandboxState,
+  combineClientSandboxStates,
   coveredScopeLine,
   compareMutationRuns,
   detectDryRunFailure,
@@ -49,6 +51,7 @@ import {
   vacuousTestFindings,
   verifyMutationScope,
   validateMutationRunnerReport,
+  withClientSandboxState,
   withOffTreeScratch,
   withTs7TsconfigBypass,
   workspaceTestSuiteFinding,
@@ -58,6 +61,71 @@ import {
   type StrykerMutant,
   type StrykerReport,
 } from "./mutation-scan.js";
+
+// GitLab #2522, #2525: the record says whether the client's tests ran sandboxed and where --install put their runner, and
+// the report's scope statement says both.
+describe("the M8 record's sandbox state and install copy (GitLab #2522, #2525)", () => {
+  const report: StrykerReport = { files: { "a.ts": { mutants: [{ id: "1", mutatorName: "BooleanLiteral", status: "Killed", testsCompleted: 1, location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } } }] } } };
+  const run = { summary: summarizeMutationReport(report), reportRows: toReportRows(summarizeMutationReport(report)), scope: { verified: true, scoped: false, note: "Complete fixture population" } };
+
+  it("states seatbelt, or none with the host's reason, and nothing for a sandbox that never started a child", () => {
+    expect(clientSandboxState({ kind: "seatbelt" })).toMatchObject({ state: "seatbelt", network: "none", note: expect.stringContaining("(macOS Seatbelt)") });
+    expect(clientSandboxState({ kind: "none", reason: "this host (linux) has no sandbox Harvey can apply" })).toEqual({ state: "none", reason: "this host (linux) has no sandbox Harvey can apply", note: "Client-code sandbox: none. The client's tests ran with no sandbox (this host (linux) has no sandbox Harvey can apply), so they could read and write the auditing machine's files and use the network" });
+    expect(clientSandboxState({ kind: "failed", reason: "sandbox-exec did not start" })).toBeUndefined();
+  });
+
+  // 455-R1-2: the sentence says the network the suite children were granted, never that it was closed when it was not.
+  it.each([
+    ["none", "which limits what they read and write and allows them no network"],
+    ["logging-port", "and allows them no network except one local port, which Harvey held for Stryker's own logging server, so they reached no other service on the auditing machine and no other host"],
+    ["loopback", "and, because the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, opens the auditing machine's whole loopback interface to them, so they could reach every service listening on it, though no other host"],
+  ] as const)("says the %s network under Seatbelt", (network, says) => {
+    const state = clientSandboxState({ kind: "seatbelt" }, network)!;
+    expect(state).toMatchObject({ state: "seatbelt", network });
+    expect(state.note).toContain(says);
+    expect(state.note).not.toContain("closes the network");
+    expect(testQualityFromArtifact({ ...run, clientSandbox: state })?.scopeNote).toContain(says);
+  });
+
+  it("says no sandbox and the host's reason off macOS and when the operator turned it off, with no network claim to qualify", () => {
+    for (const reason of ["this host (linux) has no sandbox Harvey can apply", "the operator turned the sandbox off for this run"]) {
+      expect(clientSandboxState({ kind: "none", reason }, "loopback")?.note).toBe(`Client-code sandbox: none. The client's tests ran with no sandbox (${reason}), so they could read and write the auditing machine's files and use the network`);
+    }
+  });
+
+  // 455-R2-1: a multi-workspace run's state is the run as a whole: the widest network any sandboxed child got, each
+  // reason a child ran without one, both when they differ, and what is not known when a workspace's record is missing.
+  it("combines the states of a multi-workspace run's children into one true sentence", () => {
+    const seatbelt = (network: "none" | "logging-port" | "loopback") => clientSandboxState({ kind: "seatbelt" }, network)!;
+    const off = clientSandboxState({ kind: "none", reason: "the operator turned the sandbox off for this run" })!;
+    const runner = seatbelt("none");
+    expect(combineClientSandboxStates([runner, seatbelt("logging-port")])).toEqual(seatbelt("logging-port"));
+    expect(combineClientSandboxStates([runner, seatbelt("logging-port"), seatbelt("loopback")])).toEqual(seatbelt("loopback"));
+    expect(combineClientSandboxStates([off, off])).toEqual(off);
+    const mixed = combineClientSandboxStates([runner, seatbelt("logging-port"), off])!;
+    expect(mixed).toMatchObject({ state: "mixed", network: "logging-port", reason: "the operator turned the sandbox off for this run" });
+    expect(mixed.note).toBe("Client-code sandbox: mixed. Some of the client's tests ran inside Harvey's client-code sandbox (macOS Seatbelt), which limits what they read and write and allows them no network except one local port, which Harvey held for Stryker's own logging server, so they reached no other service on the auditing machine and no other host; others ran with no sandbox (the operator turned the sandbox off for this run), so those could read and write the auditing machine's files and use the network");
+    expect(combineClientSandboxStates([runner], 1)?.note).toBe(`${runner.note}. The record of 1 workspace run is missing, so whether its tests ran sandboxed, and with what network, is not known`);
+    expect(combineClientSandboxStates([], 2)).toEqual({ state: "unknown", note: "Client-code sandbox: not known: the record of 2 workspace runs is missing, so whether their tests ran sandboxed, and with what network, is not known" });
+    expect(combineClientSandboxStates([])).toBeUndefined();
+    // The combined sentence is what the scope statement renders.
+    expect(testQualityFromArtifact({ ...run, clientSandbox: mixed })?.scopeNote).toContain("Client-code sandbox: mixed.");
+  });
+
+  it("puts the state in the artifact and in a moduleRecord, whose note ends with it, and leaves an artifact alone with none", () => {
+    const state = clientSandboxState({ kind: "none", reason: "the operator turned the sandbox off for this run" })!;
+    expect(withClientSandboxState({ moduleRecord: { status: "partial", note: "Mutation scoring did not run: x." } }, state)).toEqual({ clientSandbox: state, moduleRecord: { status: "partial", note: `Mutation scoring did not run: x. ${state.note}.`, clientSandbox: state } });
+    expect(withClientSandboxState({ summary: 1 }, state)).toEqual({ summary: 1, clientSandbox: state });
+    expect(withClientSandboxState({ summary: 1 }, undefined)).toEqual({ summary: 1 });
+  });
+
+  it("says both in the scope statement the report renders", () => {
+    const scopeNote = testQualityFromArtifact({ ...run, clientSandbox: clientSandboxState({ kind: "seatbelt" }), installCopy: { packages: "--install put the Stryker packages into a copy (zq-2525)" } })?.scopeNote;
+    expect(scopeNote).toContain("--install put the Stryker packages into a copy (zq-2525)");
+    expect(scopeNote).toContain("(macOS Seatbelt)");
+    expect(testQualityFromArtifact(run)?.scopeNote).toBe("Complete fixture population");
+  });
+});
 
 describe("mutation result receipt policy (#2215)", () => {
   const report: StrykerReport = {

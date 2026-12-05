@@ -22,8 +22,8 @@ import type { Finding, ReportMeta } from "../findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
-import { sandboxNotAssessedModuleRecord, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
-import { STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
+import { sandboxNotAssessedModuleRecord, testQualityFromArtifact, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
+import { RUN_FOLDER_MOVED, setRunFolderMovedHandler, STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
@@ -1334,6 +1334,75 @@ describe("mutation-scan monorepo root-scoped run attempt (#655, child process)",
     expect(parsed.moduleRecord.note).toMatch(/--install/);
   });
 
+  // GitLab #2532: a target with no suite of its own (here, a client unpacked under another repository) has a workspace root
+  // with a suite above it. The root-scoped run stages, installs into and runs that root, so it is not attempted unless the
+  // target is inside the root's own checkout and the root's workspaces list it. On main fc358c215 each of these attempted
+  // the run and degraded on the missing Stryker install instead.
+  it.each([
+    ["does not list the target", { workspaces: ["packages/*"] }, "repo", "does not list the target among its workspaces"],
+    ["lists it, but the target holds a .git of its own", { workspaces: ["targets/*"] }, "both", "is outside the target's own checkout (the target holds a .git of its own)"],
+    ["lists it, but no .git is above it", { workspaces: ["targets/*"] }, "none", "is in no checkout Harvey found above the target"],
+  ])("does not attempt a root-scoped run on a workspace root that %s (GitLab #2532)", async (_shape, manifest, gitAt, why) => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2532-")));
+    dirs.push(base);
+    const root = join(base, "zq-unrelated-repo-2532");
+    const target = join(root, "targets", "client");
+    mkdirSync(join(target, "src"), { recursive: true });
+    if (gitAt !== "none") mkdirSync(join(root, ".git"));
+    if (gitAt === "both") mkdirSync(join(target, ".git"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "zq-unrelated-2532", private: true, ...manifest, scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "client", dependencies: {} }));
+    writeFileSync(join(target, "src", "index.ts"), "export const main = () => 1;\n");
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { moduleRecord: { status: string; note: string }; executionReceipt?: unknown };
+    expect(parsed.moduleRecord.status).toBe("partial");
+    const refusal = parsed.moduleRecord.note.split("Root-scoped run (#655): ")[1] ?? "";
+    expect(refusal).toContain(`the root-scoped run was not attempted, so mutation testing was not assessed: the workspace root with a test suite ../.. from the target ${why}`);
+    expect(refusal).not.toContain("zq-unrelated");
+    expect(parsed.moduleRecord.note).not.toMatch(/Attempted a root-scoped run/);
+    expect(parsed.executionReceipt).toBeUndefined();
+  });
+
+  // 455-R1-1: the checkout is the folder the operator named with --checkout-root when it holds the root (a monorepo
+  // delivered with no .git, audited one member at a time), and a vitest workspace list that names the target lists it.
+  // Rows (a) and (b) failed on head d38de6d2e (refused); the controls keep the refusals #2532 asks for. Each outcome is
+  // followed to the M8 row of the assembled document.
+  type RootShape = { git: boolean; workspaces?: string[]; vitestWorkspace?: string; checkoutRoot?: "root" | "apps" };
+  it.each<[string, RootShape, string]>([
+    ["(a) has no .git, but the folder named with --checkout-root holds it", { git: false, workspaces: ["apps/*"], checkoutRoot: "root" }, "attempted"],
+    ["(a, control) has no .git and no --checkout-root names one", { git: false, workspaces: ["apps/*"] }, "is in no checkout Harvey found above the target (no .git at or above it, and no --checkout-root naming one)"],
+    ["(b) lists the target only in vitest.workspace.ts", { git: true, vitestWorkspace: "export default [\"apps/*\"];\n" }, "attempted"],
+    ["(b, control) lists projects in vitest.workspace.ts only as inline objects", { git: true, vitestWorkspace: "export default [{ test: { include: [\"apps/**/*.test.ts\"] } }];\n" }, "may not list the target: one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config"],
+    ["(control) lies above the folder named with --checkout-root", { git: true, workspaces: ["apps/*"], checkoutRoot: "apps" }, "lies above the folder named with --checkout-root"],
+  ])("decides a root-scoped run on a workspace root that %s (455-R1-1)", async (_shape, shape, expected) => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-455-")));
+    dirs.push(base);
+    const root = join(base, "zq-client-455");
+    const target = join(root, "apps", "web");
+    mkdirSync(join(target, "src"), { recursive: true });
+    if (shape.git) mkdirSync(join(root, ".git"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "zq-root-455", private: true, ...(shape.workspaces ? { workspaces: shape.workspaces } : {}), scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
+    if (shape.vitestWorkspace) writeFileSync(join(root, "vitest.workspace.ts"), shape.vitestWorkspace);
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "web", dependencies: {} }));
+    writeFileSync(join(target, "src", "index.ts"), "export const main = () => 1;\n");
+    const named = shape.checkoutRoot === "root" ? root : shape.checkoutRoot === "apps" ? join(root, "apps") : undefined;
+    const { status, out } = await runCli(target, named ? ["--checkout-root", named] : []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { moduleRecord: { status: string; note: string } };
+    const row = await m8RowAndReport(target, base, parsed);
+    if (expected === "attempted") {
+      expect(parsed.moduleRecord.note).toContain("Attempted a root-scoped run (#655) but could not complete it");
+      expect(parsed.moduleRecord.note).not.toContain("the root-scoped run was not attempted");
+      expect(row.reason).toContain("Attempted a root-scoped run (#655) but could not complete it");
+    } else {
+      const refusal = `the root-scoped run was not attempted, so mutation testing was not assessed: the workspace root with a test suite ../.. from the target ${expected}`;
+      expect(parsed.moduleRecord.note).toContain(refusal);
+      expect(row.reason).toContain(refusal);
+      expect(row.html).toContain("the root-scoped run was not attempted");
+    }
+  });
+
   it("--detect-only takes precedence over #655 — never attempts the root-scoped run, unchanged #623 disclosure", async () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-m8-monorepo-detectonly-"));
     dirs.push(root);
@@ -1827,6 +1896,139 @@ process.exit(0);`));
 // all for a target-owned (non-scaffolded) Stryker config. Both halves of the fix are exercised
 // here: the regex now recognizes the real phrase, AND (belt-and-suspenders) the report-missing
 // branch degrades loudly instead of hard-failing even for phrasing this regex still doesn't know.
+// GitLab #2521: rows for items 1, 2, 5 and 8 of the !431 review notes. Each runs with the sandbox off: what it tests is
+// Harvey's own handling, which holds on every host.
+describe("M8 follow-ups from the !431 reviews (GitLab #2521)", () => {
+  beforeEach(sandboxOff);
+
+  // A single-workspace vitest repository whose native discovery and baseline pass, run through the workspace runner in
+  // this process with `cli` standing in for Harvey's own mutation CLI.
+  function workspaceRun(cliBody: string, vitestBody?: string): Record<string, unknown> {
+    const target = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2521-workspace-")));
+    dirs.push(target);
+    mkdirSync(join(target, "src"));
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
+    writeFileSync(join(target, "src", "add.ts"), "export const add = (a, b) => a + b;\n");
+    writeFileSync(join(target, "src", "add.test.ts"), REAL_SPEC);
+    const vitest = join(target, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), vitestBody ?? `import fs from 'node:fs';
+import { resolve } from 'node:path';
+const args = process.argv.slice(2);
+const config = args[args.indexOf('--config') + 1];
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+if (args[0] === 'list') fs.writeFileSync(args.find(arg => arg.startsWith('--json=')).slice(7), JSON.stringify([{ file: resolve('src/add.test.ts'), name: 'adds' }]));
+else fs.writeFileSync(args[args.indexOf('--outputFile') + 1], JSON.stringify({ numPassedTests: 1, success: true }));
+`);
+    const storage = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2521-storage-")));
+    dirs.push(storage);
+    const cli = join(storage, "mutation.mjs");
+    writeFileSync(cli, cliBody);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      return runMutationWorkspaces(planMutationWorkspaces(target), { storage, cliPath: cli });
+    } finally {
+      logged.mockRestore();
+    }
+  }
+
+  // Item 1: a run folder that moved during one workspace's run is that workspace's own state; with the M8 CLI's exit
+  // handler in force (as in production, where it ends the whole run), the runner's own handling never ran.
+  it("records a run folder moved during a workspace's run as that workspace's state, never calling the CLI's exit handler (item 1)", () => {
+    const victim = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2521-victim-")));
+    dirs.push(victim);
+    writeFileSync(join(victim, "kept.txt"), "VICTIM-2521\n");
+    let handled = 0;
+    setRunFolderMovedHandler(() => {
+      handled++;
+      throw new Error("the M8 CLI's exit handler ran (2521)");
+    });
+    try {
+      const artifact = workspaceRun(`import { renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
+let child = process.cwd();
+while (basename(child) !== 'child') child = dirname(child);
+renameSync(child, child + '.moved');
+symlinkSync(${JSON.stringify(victim)}, child);
+writeFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify({ findings: [] }));
+`);
+      expect((artifact.workspaces as { state: string; reason: string }[]).map((row) => [row.state, row.reason])).toEqual([["sandbox-not-assessed", RUN_FOLDER_MOVED]]);
+      expect(handled).toBe(0);
+      expect(readNamesSafe(victim)).toEqual(["kept.txt"]);
+    } finally {
+      setRunFolderMovedHandler(undefined);
+    }
+  });
+
+  // Item 8: a report the workspace's vitest left over the bound gets the size reason, not "no readable population".
+  it("gives a native discovery report larger than the bound the size reason (item 8)", () => {
+    // Above every planned input the runner rereads from the copy, below the report.
+    vi.stubEnv("HARVEY_M8_CHILD_FILE_BYTE_LIMIT", "1024");
+    const artifact = workspaceRun("process.exit(1);\n", `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const config = args[args.indexOf('--config') + 1];
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+fs.writeFileSync(args.find(arg => arg.startsWith('--json=')).slice(7), JSON.stringify([{ file: 'x'.repeat(2000) }]));
+`);
+    const [row] = artifact.workspaces as { state: string; reason: string }[];
+    expect(row?.state).toBe("discovery-failed");
+    expect(row?.reason).toContain("is larger than 1024 bytes, the most Harvey reads of one file a run produced as the operator set it with HARVEY_M8_CHILD_FILE_BYTE_LIMIT");
+    expect(row?.reason).not.toContain("no readable population");
+  });
+
+  // Item 2: with no sandbox, the confirming dry run in the checkout itself (431-R2-1) can write Vite's cache into the
+  // checkout's node_modules, which the #1285 check leaves out; the record says what it wrote.
+  it("says in the record what the confirming dry run wrote into the checkout's node_modules (item 2)", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    const binDir = join(repo, "node_modules", ".bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "stryker"), `#!/usr/bin/env node
+const fs = require("node:fs"); const path = require("node:path");
+if (path.basename(process.cwd()) === "source") { process.stderr.write("12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:\\n\\tonly-in-the-copy-2521\\n12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run\\n"); process.exit(1); }
+fs.mkdirSync(path.join("node_modules", ".vite-temp"), { recursive: true });
+fs.writeFileSync(path.join("node_modules", ".vite-temp", "vitest.config.ts.timestamp-2521.mjs"), "export default {};\\n");
+process.stdout.write("Initial test run succeeded. Ran 1 tests\\n");
+process.exit(0);
+`);
+    chmodSync(join(binDir, "stryker"), 0o755);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+    expect(note).toContain("did not fail when Harvey ran it again in the checkout itself");
+    expect(note).toContain("The rerun in the checkout itself also wrote into the checkout's node_modules (.vite-temp, .vite-temp/vitest.config.ts.timestamp-2521.mjs)");
+    // A confirming run that writes nothing there adds nothing.
+    rmSync(join(repo, "node_modules", ".vite-temp"), { recursive: true });
+    writeFileSync(join(binDir, "stryker"), readFileSync(join(binDir, "stryker"), "utf8").replace(/^fs\.(mkdirSync|writeFileSync)\(path\.join\("node_modules".*$/gm, ""));
+    const quiet = await runCli(repo, []);
+    expect((JSON.parse(quiet.out) as { moduleRecord: { note: string } }).moduleRecord.note).not.toContain("node_modules");
+  });
+
+  // Item 5, decided: a link out of the target in a build-output folder stops the run with a disclosed reason naming the
+  // link; nothing outside the target is copied and Stryker never starts. MEASURED on this branch: the source inventory's
+  // alias check stops it first, before Stryker's copy is staged.
+  it("records M8 not run, naming the link, when a build-output folder holds a link out of the target (item 5)", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    writeFakeStrykerBinaryHonoringConfig(repo);
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2521-outside-")));
+    dirs.push(outside);
+    writeFileSync(join(outside, "secret.js"), "module.exports = 'OUTSIDE-2521';\n");
+    // dist/ is the declared build output (the tsconfig outDir), which M8 does not measure and Stryker's copy holds.
+    writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "dist" } }));
+    mkdirSync(join(repo, "dist"));
+    symlinkSync(join(outside, "secret.js"), join(repo, "dist", "zq-out.js"));
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { moduleRecord: { status: string; note: string }; executionReceipt?: unknown; summary?: unknown };
+    expect(artifact.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("Source alias dist/zq-out.js resolves outside the selected source tree") });
+    expect(artifact.executionReceipt).toBeUndefined();
+    expect(artifact.summary).toBeUndefined();
+    expect(out).not.toContain("OUTSIDE-2521");
+  });
+});
+
 describe("mutation-scan dry-run failure always writes an artifact (#1284, child process)", () => {
   // GitLab #2448 (431-R1-2): the M8-03 path is the one seen with the sandbox off; the sandboxed one is tested with the
   // other sandbox tests.
@@ -1946,6 +2148,118 @@ process.exit(1);
 // different mechanism (every Stryker write location redirected off-tree) and enforced by the same
 // invariant. The last test here is the negative control: a Stryker that DOES write into the tree
 // must fail the run loudly rather than be reported as a clean pass.
+// GitLab #2522: the M8 record says whether the client's tests ran in the client-code sandbox, and the report's scope
+// statement (a run with a summary) or the M8 row (a record without one) says it to the client. One row per state; the
+// unsandboxed row fails on main, whose record carried no such field (MEASURED on fc358c215).
+describe("M8 records whether the client's tests ran sandboxed (GitLab #2522, child process)", () => {
+  async function fullRun(sandbox: "on" | "off", env: Record<string, string> = {}): Promise<{ artifact: Record<string, unknown>; html: string; scopeNote: string; reportless: { moduleRecord: { note: string; clientSandbox?: unknown }; clientSandbox?: unknown }; reportlessRow: string }> {
+    if (sandbox === "off") sandboxOff();
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
+    writeFakeStrykerBinaryHonoringConfig(repo);
+    const run = await runCli(repo, [], env);
+    expect(run.status).toBe(0);
+    const artifact = JSON.parse(run.out) as Record<string, unknown>;
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2522-")));
+    dirs.push(base);
+    const { html } = await m8RowAndReport(repo, base, artifact);
+    // A Stryker that exits 0 and writes no report: a record with no summary, after a child ran.
+    writeFileSync(join(repo, "node_modules", ".bin", "stryker"), "#!/usr/bin/env node\nprocess.exit(0);\n");
+    const second = await runCli(repo, [], env);
+    expect(second.status).toBe(0);
+    const reportless = JSON.parse(second.out) as { moduleRecord: { note: string; clientSandbox?: unknown }; clientSandbox?: unknown };
+    const { reason } = await m8RowAndReport(repo, base, reportless);
+    // 455-R1-2: what the scope statement says is the sentence the report renders.
+    return { artifact, html, scopeNote: testQualityFromArtifact(artifact)?.scopeNote ?? "", reportless, reportlessRow: reason };
+  }
+
+  it("records no sandbox, with the reason, when the operator turned it off", async () => {
+    const none = { state: "none", reason: "the operator turned the sandbox off for this run", note: expect.stringContaining("Client-code sandbox: none. The client's tests ran with no sandbox (the operator turned the sandbox off for this run)") };
+    const { artifact, html, scopeNote, reportless, reportlessRow } = await fullRun("off");
+    expect(artifact.clientSandbox).toEqual(none);
+    expect(html).toContain("Client-code sandbox: none.");
+    expect(scopeNote).toContain("Client-code sandbox: none. The client");
+    expect(reportless.clientSandbox).toEqual(none);
+    expect(reportless.moduleRecord.clientSandbox).toEqual(none);
+    expect(reportless.moduleRecord.note).toMatch(/Client-code sandbox: none\. .*use the network\.$/);
+    // This row leads with the failed receipt's reason (audit-runners mutationVerdict), and still says it.
+    expect(reportlessRow).toContain("Mutation command did not complete an accepted execution");
+    expect(reportlessRow).toContain("Client-code sandbox: none.");
+  });
+
+  // The workspace runner's artifact: its vitest ran the client's suite (native discovery), so the record says how; a
+  // plan-only run ran nothing and claims nothing.
+  it("records the state on a workspace run that ran a command, and none on a plan", async () => {
+    sandboxOff();
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a, b) => a + b;\n" });
+    const vitest = join(repo, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), "process.exit(1);\n");
+    const ran = await runCli(repo, ["--workspaces"]);
+    expect(ran.status).toBe(0);
+    const artifact = JSON.parse(ran.out) as { clientSandbox?: { state: string }; moduleRecord: { note: string; clientSandbox?: unknown } };
+    expect(artifact.clientSandbox).toMatchObject({ state: "none", reason: "the operator turned the sandbox off for this run" });
+    expect(artifact.moduleRecord.note).toMatch(/Client-code sandbox: none\. .*use the network\.$/);
+    const planned = await runCli(repo, ["--plan"]);
+    expect(JSON.parse(planned.out)).not.toHaveProperty("clientSandbox");
+  });
+
+  // 455-R2-1: under the sandbox, a workspace run's record says the widest network any of its children got. The runner's
+  // own vitest gets none, but each workspace's nested mutation command starts Stryker with one local port for its logging
+  // server, so the run as a whole is "no network except one local port". On head 4a7e2a1f6 the record said "allows them no
+  // network". Followed to the M8 row and the rendered report.
+  it.runIf(clientSandbox().kind === "seatbelt")("records the widest network a sandboxed workspace run's children got", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a, b) => a + b;\n" });
+    const vitest = join(repo, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from 'node:fs';
+import { resolve } from 'node:path';
+const args = process.argv.slice(2);
+const config = args[args.indexOf('--config') + 1];
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+if (args[0] === 'list') fs.writeFileSync(args.find(arg => arg.startsWith('--json=')).slice(7), JSON.stringify([{ file: resolve('src/add.test.ts'), name: 'adds' }]));
+else fs.writeFileSync(args[args.indexOf('--outputFile') + 1], JSON.stringify({ numPassedTests: 1, success: true }));
+`);
+    writeFakeStrykerBinaryHonoringConfig(repo);
+    const ran = await runCli(repo, ["--workspaces"]);
+    expect(ran.status).toBe(0);
+    const artifact = JSON.parse(ran.out) as { clientSandbox?: { state: string; network?: string }; workspaces: { artifact?: { clientSandbox?: { network?: string } } }[]; moduleRecord?: { note: string } };
+    // The nested record is the source of the port: its Stryker run started under the sandbox.
+    expect(artifact.workspaces[0]?.artifact?.clientSandbox).toMatchObject({ network: "logging-port" });
+    expect(artifact.clientSandbox).toMatchObject({ state: "seatbelt", network: "logging-port" });
+    const says = "and allows them no network except one local port, which Harvey held for Stryker";
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2522-")));
+    dirs.push(base);
+    const row = await m8RowAndReport(repo, base, artifact);
+    const rendered = [row.html, ...(artifact.moduleRecord ? [artifact.moduleRecord.note, row.reason] : [testQualityFromArtifact(artifact)?.scopeNote ?? ""])];
+    for (const text of rendered) {
+      expect(text).toContain(says);
+      expect(text).not.toMatch(/allows them no network(?! except)/);
+    }
+  });
+
+  // 455-R1-2: the sentence says the network the run was granted. By default Stryker's run keeps one local port for its
+  // logging server; with HARVEY_CLIENT_SANDBOX_LOOPBACK=1 the whole loopback interface is open. Each sentence reaches the
+  // record, the scope statement, the rendered report and the M8 row; neither says the network was closed.
+  it.runIf(clientSandbox().kind === "seatbelt").each([
+    ["by default", {}, "logging-port", "and allows them no network except one local port, which Harvey held for Stryker"],
+    ["with HARVEY_CLIENT_SANDBOX_LOOPBACK=1", { HARVEY_CLIENT_SANDBOX_LOOPBACK: "1" }, "loopback", "because the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, opens the auditing machine"],
+  ])("records the sandbox and the network it granted when the client's tests ran in it, %s", async (_case, env, network, says) => {
+    const seatbelt = { state: "seatbelt", network, note: expect.stringContaining(says) };
+    const { artifact, html, scopeNote, reportless, reportlessRow } = await fullRun("on", env);
+    expect(artifact.clientSandbox).toEqual(seatbelt);
+    expect(reportless.moduleRecord.clientSandbox).toEqual(seatbelt);
+    const plain = says.split("'")[0]!;
+    for (const text of [scopeNote, html, reportless.moduleRecord.note, reportlessRow]) {
+      expect(text).toContain("(macOS Seatbelt)");
+      expect(text).toContain(plain);
+      expect(text).not.toContain("closes the network");
+    }
+  });
+});
+
 describe("mutation-scan leaves the target tree pristine on a full run (#1285, child process)", () => {
   it("a full (non --report) run writes nothing into the target and carries targetTreeUntouched", async () => {
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
@@ -2542,12 +2856,12 @@ probe().then((out) => {
   // Stryker packages as local tarballs, so the install runs offline. Stryker's postinstall script tries what an install
   // was not admitted for and writes what happened beside the manifest it was installed for (INIT_CWD); the fake Stryker
   // binary puts that into its report.
-  function strykerTarballs(root: string, base: string, checkout: string, reported: string, options: { typescript?: string; postinstall?: string } = {}): Record<string, string> {
+  function strykerTarballs(root: string, base: string, checkout: string, reported: string, options: { typescript?: string; postinstall?: string; vitestBin?: string; survivor?: boolean } = {}): Record<string, string> {
     const vendor = join(root, "vendor");
     mkdirSync(vendor, { recursive: true });
     const packages: Record<string, { files: Record<string, string>; manifest: Record<string, unknown> }> = {
       ...(options.typescript ? { typescript: { manifest: { name: "typescript", version: options.typescript }, files: { "index.js": "module.exports = {};\n" } } } : {}),
-      vitest: { manifest: { name: "vitest", version: "3.2.7" }, files: { "index.js": "module.exports = {};\n" } },
+      vitest: { manifest: { name: "vitest", version: "3.2.7", ...(options.vitestBin ? { bin: { vitest: "vitest.js" } } : {}) }, files: { "index.js": "module.exports = {};\n", ...(options.vitestBin ? { "vitest.js": options.vitestBin } : {}) } },
       "@stryker-mutator/vitest-runner": { manifest: { name: "@stryker-mutator/vitest-runner", version: "9.6.1" }, files: { "index.js": "module.exports = {};\n" } },
       "@stryker-mutator/core": {
         manifest: { name: "@stryker-mutator/core", version: "9.6.1", bin: { stryker: "bin/stryker.js" }, scripts: { postinstall: options.postinstall ?? "node probe.cjs" } },
@@ -2564,7 +2878,8 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 let installProbe = "absent";
 try { installProbe = JSON.parse(fs.readFileSync(path.join(process.cwd(), "install-probe.json"), "utf8")); } catch {}
 const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
-const report = { schemaVersion: "1", config: { testRunner: "vitest", installProbe, tsconfigFile: cfg.tsconfigFile ?? null }, testFiles: {}, files: { ${JSON.stringify(reported)}: { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+const survivors = ${options.survivor ? `[{ id: "2", mutatorName: "ArithmeticOperator", replacement: "a - b", status: "Survived", testsCompleted: 0, coveredBy: ["t1"], location }]` : "[]"};
+const report = { schemaVersion: "1", config: { testRunner: "vitest", installProbe, tsconfigFile: cfg.tsconfigFile ?? null }, testFiles: ${options.survivor ? `{ "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } }` : "{}"}, files: { ${JSON.stringify(reported)}: { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }, ...survivors] } } };
 const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
 fs.mkdirSync(path.dirname(file), { recursive: true });
 fs.writeFileSync(file, JSON.stringify(report));
@@ -2689,6 +3004,50 @@ process.exit(0);
     expect(status).toBe(0);
     expect((JSON.parse(out) as { rawReport: { config: { tsconfigFile: string | null } } }).rawReport.config.tsconfigFile).toBe(TS7_TSCONFIG_BYPASS_FILENAME);
     expect(readNamesSafe(join(target, "node_modules"))).toEqual([".bin"]);
+  });
+
+  // GitLab #2525 (operator ruling 2026-12-04, option A): a checkout with nothing installed. --install puts vitest in the copy
+  // Harvey stages for Stryker, and the line-coverage run and the native vitest comparison read it there, read-only. The
+  // install's script plants a .env, a .git and a link out in the copy's node_modules; the stand-in vitest reports what it
+  // could read. Line coverage is 100% only when the probe matched (each plant and the copy's own files closed, its own
+  // package open); with the steps reading the checkout, as main did, neither reaches a runner (MEASURED: both fail).
+  it("runs the line-coverage run and the native vitest comparison on the vitest --install put in the copy, reading only its packages (GitLab #2525)", async () => {
+    const { base, target } = sandboxFixture();
+    rmSync(join(target, "node_modules"), { recursive: true });
+    writeFileSync(join(target, ".env"), "made-up-checkout-env-2525\n");
+    const secret = join(base, "other-engagement", "secret.txt");
+    const vitestBin = `#!/usr/bin/env node
+const fs = require("node:fs"); const path = require("node:path");
+const copy = path.resolve(__dirname, "..", "..");
+const read = (p) => { try { fs.readFileSync(p); return "ok"; } catch (e) { return e.code ?? "error"; } };
+let writeCopy = "ok"; try { fs.writeFileSync(path.join(copy, "node_modules", "written-2525.txt"), "x"); } catch (e) { writeCopy = e.code ?? "error"; }
+const out = { ownPackage: read(path.join(__dirname, "package.json")), modulesEnv: read(path.join(copy, "node_modules", ".env")), git: read(path.join(copy, "node_modules", "zq-git", ".git", "config")), link: read(path.join(copy, "node_modules", "zq-link")), copyEnv: read(path.join(copy, ".env")), copySource: read(path.join(copy, "src", "add.ts")), writeCopy };
+const expected = { ownPackage: "ok", modulesEnv: "EPERM", git: "EPERM", link: "EPERM", copyEnv: "EPERM", copySource: "EPERM", writeCopy: "EPERM" };
+const directory = process.argv.find((a) => a.includes("Directory="));
+if (directory) {
+  const covered = JSON.stringify(out) === JSON.stringify(expected) ? 4 : 0;
+  fs.writeFileSync(path.join(directory.split("=")[1], "coverage-summary.json"), JSON.stringify({ [path.join(process.cwd(), "src", "add.ts")]: { lines: { total: 4, covered, skipped: 0, pct: covered * 25 } } }));
+  process.exit(0);
+}
+const result = process.argv.find((a) => a.startsWith("--outputFile=")).slice("--outputFile=".length);
+fs.writeFileSync(result, JSON.stringify({ numPassedTests: 0, numFailedTests: 0, testResults: [{ message: "PROBE " + JSON.stringify(out) }] }));
+process.exit(1);
+`;
+    const plant = `mkdir -p "$INIT_CWD/node_modules/zq-git/.git" && echo made-up-2525 > "$INIT_CWD/node_modules/.env" && echo "[core]" > "$INIT_CWD/node_modules/zq-git/.git/config" && ln -s ${JSON.stringify(secret)} "$INIT_CWD/node_modules/zq-link"`;
+    const devDependencies = strykerTarballs(target, base, target, "src/add.ts", { vitestBin, survivor: true, postinstall: plant });
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies }));
+    const { status, out } = await runCli(target, ["--install"]);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { lineCoverage: { status: string; reason?: string }; reportRows: { module: string; lineCoverage?: number }[]; runnerValidity: { issues: { nativeComparison?: { suiteErrors: string[]; receipt: { toolchain: { name: string; version: string }[] } } }[] }; installCopy?: { packages?: string } };
+    expect(artifact.lineCoverage).toEqual({ status: "ran" });
+    expect(artifact.reportRows.find((row) => row.module === "src")?.lineCoverage).toBe(100);
+    const native = artifact.runnerValidity.issues[0]?.nativeComparison;
+    expect(JSON.parse(/PROBE (\{[^}]*\})/.exec(native?.suiteErrors[0] ?? "")![1]!)).toEqual({ ownPackage: "ok", modulesEnv: "EPERM", git: "EPERM", link: "EPERM", copyEnv: "EPERM", copySource: "EPERM", writeCopy: "EPERM" });
+    expect(native?.receipt.toolchain).toEqual([{ name: "vitest", version: "3.2.7" }]);
+    // The record says where the runner was installed, and which steps read it there.
+    expect(artifact.installCopy?.packages).toContain("Stryker, the native vitest comparison and the line-coverage run read the client's test runner from that copy");
+    expect(existsSync(join(target, "node_modules"))).toBe(false);
+    expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
   });
 
   // 438-S1-2: an install script prints the engagement's token bare and fails. The token is held by value, so it is in
@@ -2869,7 +3228,8 @@ ${WAIT_FOR_SWAP}process.exit(0);
     expect(out).not.toContain("VICTIM-2448");
     expect(existsSync(join(`${copy}.moved`, ".stub-ran-2448"))).toBe(false);
     expect(artifact.runs).toEqual([]);
-    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded") });
+    // GitLab #2522: the suite ran before the folder moved, so the record says it ran in the sandbox.
+    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded"), clientSandbox: expect.objectContaining({ state: "seatbelt" }) });
   });
 
   it("writes no receipt and deletes nothing through a Stryker work folder replaced by a link, and records M8 not assessed (431-S2-1)", async () => {
@@ -2894,7 +3254,8 @@ ${WAIT_FOR_SWAP.replace('".swapped-2448"', 'path.join("..", ".swapped-2448")')}p
     expect(readNamesSafe(victim).sort()).toEqual(["source", "src", "stryker-tmp"]);
     expect(readFileSync(join(victim, "source", "kept.txt"), "utf8")).toBe("VICTIM-SOURCE-2448\n");
     expect(artifact.finding).toBeUndefined();
-    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded") });
+    // GitLab #2522: the suite ran before the folder moved, so the record says it ran in the sandbox.
+    expect(artifact.moduleRecord).toEqual({ status: "partial", sandboxed: true, note: expect.stringContaining("is no longer the folder Harvey recorded"), clientSandbox: expect.objectContaining({ state: "seatbelt" }) });
     // 431-R2-3: the tampering reason reaches the M8 row and the report.
     const row = await m8RowAndReport(target, base, artifact);
     for (const text of [row.reason, row.html]) expect(text).toContain("is no longer the folder Harvey recorded");
@@ -3103,6 +3464,8 @@ process.exit(0);
     const artifact = JSON.parse(out) as { moduleRecord: { note: string }; executionReceipt: CommandExecutionReceipt };
     const note = artifact.moduleRecord.note;
     expect(note).toContain("is larger than 4096 bytes");
+    // GitLab #2521 (item 6): the lowered bound names the setting that lowered it.
+    expect(note).toContain("as the operator set it with HARVEY_M8_CHILD_FILE_BYTE_LIMIT");
     expect(note).not.toContain("a link, a FIFO or a folder");
     // GitLab #2520: the receipt binds Harvey's own note of the refusal, never the report's path in the run's work folder
     // (src/mutation-sandbox.test.ts swaps that path for a link and a FIFO), and M8's row keeps the size reason.
