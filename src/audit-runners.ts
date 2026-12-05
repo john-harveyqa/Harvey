@@ -39,7 +39,7 @@ import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { childOutputExcerpt, relativizeBeforeHiding, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
 import { environmentCredentialValues, heldCredentials, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames } from "./secret-redact.js";
 
@@ -644,23 +644,13 @@ export function redactHeldKeepingNamesMarked(text: string, targetDir: string): s
 // because a file cited before the cut holds it is hidden once the citation is cut away, so the coverage table, the
 // Scope limitation lines and the Module observations Reason column read the same. This pass only hides.
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => {
-  const excerpt = childOutputExcerpt(hiddenWithRunPaths(ctx, stripTerminalControls(output)), limit, ctx.targetDir);
+  const excerpt = childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
   return redactHeldKeepingNamesMarked(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials());
 };
 
-// GitLab #2502 (449-R1-1): a text's run paths written relativizeRunPaths's way, then its held values hidden by the
-// keep-names rule, so the `<target>` rewrite still finds a checkout path that holds a held value (relativizeBeforeHiding).
-// The rule then reads the marked text with the root put back, and a root a held value breaks takes the plain redactor.
-function hiddenWithRunPaths(ctx: ExcerptContext, text: string): string {
-  const held = heldCredentials();
-  const marked = relativizeBeforeHiding(text, ctx.targetDir, held);
-  if (marked === undefined) return relativizeRunPaths(redactHeldKeepingNames(text, ctx.targetDir), ctx.targetDir);
-  return redactHeldKeepingNamesMarked(marked, ctx.targetDir) ?? redactSecrets(marked, held);
-}
-
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
-const recordedReason = (ctx: ExcerptContext, reason: string): string => hiddenWithRunPaths(ctx, stripTerminalControls(reason));
+const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(redactHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was

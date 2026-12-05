@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,9 +33,7 @@ const CAPTURE_ARTIFACT_PATH = /\S*\/harvey-audit-[A-Za-z0-9]{6}\/\S*/g;
 // the target, which says what failed, stays. The temp directory is os.tmpdir(), its /private form on macOS, /tmp, and
 // the short one probe children get under a long one (`/tmp/hv-<uid>`, socket-safe-tmpdir.ts).
 const PATH_BEFORE = String.raw`(?<![\w.~/\\-])`;
-// A sentence's full stop after the path ends it too (`... receipt under <root>.`, 449 round 1), but not a dot that
-// continues a name (`<root>.bak`).
-const PATH_AFTER = String.raw`(?=[/\\\s'"\`:,;)\]}>]|\.(?:\s|$)|$)`;
+const PATH_AFTER = String.raw`(?=[/\\\s'"\`:,;)\]}>]|$)`;
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const withoutTrailingSlash = (path: string): string => (path.length > 1 ? path.replace(/\/+$/, "") : path);
 // macOS's /var and /tmp are links into /private, and a child that resolved a path prints the long form.
@@ -50,21 +47,10 @@ const SCRATCH_PATH = new RegExp(`${PATH_BEFORE}(?:${TEMP_ROOTS.map(escapeRegExp)
 // A child's stack frames name Harvey's own checkout (`at resolveScanScope (/Users/<operator>/.../src/scan/scan-scope.ts)`),
 // which is the operator's path too: it is written `<harvey>`.
 const HARVEY_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-// GitLab #2502 (449 round 1): a root given through a link is also written as the path the link resolves to, which is
-// what a child that resolved it prints.
-const rootForms = (path: string): string[] => {
-  let real: string | undefined;
-  try {
-    real = withoutTrailingSlash(realpathSync(path));
-  } catch {
-    real = undefined;
-  }
-  return [...new Set([path, ...(real !== undefined && real.length > 1 ? [real] : [])].flatMap(privateForms))];
-};
 const rootPattern = (root: string): RegExp | undefined => {
   const path = withoutTrailingSlash(root);
   if (path.length <= 1) return undefined;
-  return new RegExp(`${PATH_BEFORE}(?:${rootForms(path).sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
+  return new RegExp(`${PATH_BEFORE}(?:${privateForms(path).sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
 };
 const HARVEY_PATH = rootPattern(HARVEY_ROOT);
 
@@ -75,30 +61,6 @@ export function relativizeRunPaths(text: string, targetRoot?: string): string {
   if (target) out = out.replace(target, "<target>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
   return out.replace(SCRATCH_PATH, (_match, name: string) => `<tmp>/${name.replace(/-[A-Za-z0-9]{6}$/, "-*")}`);
-}
-
-/**
- * GitLab #2502 (449-R1-1, 449-S1-1): a client reason's run paths are written before its held values are hidden. Hidden
- * first, a held value inside the operator's checkout path (the folder `acme-postgres-svc` while the local Supabase
- * password `postgres` is held) broke the root, the rewrite no longer matched it, and the folders above the target
- * printed. Rewritten first, a held value inside the root goes with it. Undefined when a held value the text holds meets
- * a path the rewrite replaces and is not part of the target root (it runs across a rewritten path's edge, or holds
- * one): rewriting first would split it and leave a part, so the caller hides first, as before.
- */
-export function relativizeBeforeHiding(text: string, targetRoot: string, held: readonly string[]): string | undefined {
-  const marked = relativizeRunPaths(text, targetRoot);
-  const root = withoutTrailingSlash(targetRoot);
-  const forms = root.length > 1 ? rootForms(root) : [];
-  for (const value of held) {
-    if (value === "" || !text.includes(value)) continue;
-    // Each word character changed, every other kept, so a path's edges read the same: when the value touches no
-    // rewritten path, rewriting the masked text gives the masked rewrite.
-    const mask = value.replace(/\w/g, (character) => (character === "x" ? "y" : "x"));
-    if (relativizeRunPaths(text.replaceAll(value, mask), targetRoot) === marked.replaceAll(value, mask)) continue;
-    if (forms.some((form) => form.includes(value))) continue;
-    return undefined;
-  }
-  return marked;
 }
 
 /** Remove terminal escape sequences and control characters; keep the words. */
