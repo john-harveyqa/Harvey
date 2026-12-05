@@ -100,8 +100,8 @@ export class PortHolder {
 
   /**
    * Holds `port` on every address but `skip`; the addresses something else already listens on (EADDRINUSE), or undefined
-   * when none does. An address this host cannot bind at all (no IPv6, say) is one nothing else can listen on either,
-   * so it refuses nothing. When the worker does not answer, every address is returned.
+   * when none does. A bind that fails for another reason (an address family this host lacks, such as IPv6) means no
+   * other process listens there either, so it refuses nothing. When the worker does not answer, every address is returned.
    */
   hold(port: number, skip: readonly string[] = []): string[] | undefined {
     const mask = this.addresses.reduce((bits, address, i) => (skip.includes(address) ? bits | (1 << i) : bits), 0);

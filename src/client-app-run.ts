@@ -227,8 +227,8 @@ export function stageBuildCopy(target: string, bound: InstallBound, prefix: stri
  * 448-R2-1: the workspace package folders of `root` that its installed links lead to, read as they are in place. A
  * package manager links a workspace package from places the copy's mirror does not re-point: pnpm's hoisting folder
  * (`node_modules/.pnpm/node_modules`), which the NODE_PATH of its .bin scripts names by absolute path. MEASURED
- * 2026-12-04 (pnpm 11.18.0): a member's own `prisma` CLI from a `workspace:*` package was "Cannot find module" in the
- * sandbox until the package's folder was readable. These are folders of `root` outside every node_modules, the client's
+ * 2026-12-04 (pnpm 11.18.0): a member's own `prisma` CLI from a `workspace:*` package failed in the sandbox with
+ * MODULE_NOT_FOUND for the original package's file, and ran once the package's folder was readable. These are folders of `root` outside every node_modules, the client's
  * source that the copy already holds; the root itself, so its .git and other files, stays closed.
  */
 function workspacePackageTargets(root: string, mirrored: readonly string[]): string[] {
