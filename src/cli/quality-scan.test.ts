@@ -19,6 +19,7 @@ import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { readRecursiveSafe } from "../fs-walk.js";
 import { toSarif } from "../sarif.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
+import { writeFakeJscpdPreload } from "../__tests__/fake-jscpd.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import { detectKnipSandbox } from "../scan/knip-sandbox.js";
 
@@ -91,8 +92,7 @@ describe("quality-scan CLI — native duplication failures remain visible (#2102
     if (mode !== "tiny") writeFileSync(join(repo, "b.ts"), "export const b = 2;\n");
     const capture = join(fixture, "output-path.txt");
     const executable = join(fixture, "jscpd.cjs");
-    writeFileSync(executable, `#!/usr/bin/env node
-const fs=require('node:fs');const path=require('node:path');const args=process.argv.slice(2);
+    writeFileSync(executable, `const fs=require('node:fs');const path=require('node:path');const args=process.argv.slice(2);
 const out=args[args.indexOf('--output')+1];fs.writeFileSync(${JSON.stringify(capture)},out);
 const mode=${JSON.stringify(mode)};
 if(mode==='valid')fs.writeFileSync(path.join(out,'jscpd-report.json'),JSON.stringify({statistics:{total:{percentage:0,duplicatedLines:0,lines:2}},duplicates:[]}));
@@ -100,12 +100,8 @@ if(mode==='malformed')fs.writeFileSync(path.join(out,'jscpd-report.json'),'{brok
 if(mode==='nonzero'){process.stderr.write('jscpd native failure canary');process.exitCode=7;}
 if(mode==='timeout')setInterval(()=>{},1000);
 `);
-    chmodSync(executable, 0o755);
     const preload = join(fixture, "native-jscpd.cjs");
-    // Substitute only the external executable; the shipping adapter, catch, receipt and findings
-    // assembly all execute unchanged. The fake child still receives the adapter's real argv/cwd.
-    writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
-const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
+    writeFakeJscpdPreload(preload, executable);
     const output = join(fixture, "findings.json");
     const receipt = join(fixture, "scope.json");
     const stderr = await spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, repo,
@@ -157,13 +153,10 @@ describe("quality-scan CLI — the M4 gap reason a client reads (#2253, #2265)",
   it("keeps jscpd's own output in the operator's log and out of the client's M4 row", async () => {
     const { fixture, repo } = duplicationFixture();
     const executable = join(fixture, "jscpd.cjs");
-    writeFileSync(executable, `#!/usr/bin/env node
-process.stderr.write("jscpd crash at " + process.cwd() + "\\n");process.exitCode = 9;
+    writeFileSync(executable, `process.stderr.write("jscpd crash at " + process.cwd() + "\\n");process.exitCode = 9;
 `);
-    chmodSync(executable, 0o755);
     const preload = join(fixture, "native-jscpd.cjs");
-    writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
-const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
+    writeFakeJscpdPreload(preload, executable);
     const { gap, stderr } = await m4Run(repo, fixture, preload);
     expect(stderr).toContain("jscpd crash at ");
     expect(stderr).toContain(realpathSync(repo));
@@ -183,13 +176,10 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   it("names no path of the operator's machine when jscpd exits non-zero and prints its own command line", async () => {
     const { fixture, repo } = duplicationFixture();
     const executable = join(fixture, "jscpd.cjs");
-    writeFileSync(executable, `#!/usr/bin/env node
-process.stderr.write("jscpd failed: " + process.argv.slice(1).join(" ") + " in " + process.cwd() + "\\n");process.exitCode = 7;
+    writeFileSync(executable, `process.stderr.write("jscpd failed: " + process.argv.slice(1).join(" ") + " in " + process.cwd() + "\\n");process.exitCode = 7;
 `);
-    chmodSync(executable, 0o755);
     const preload = join(fixture, "native-jscpd.cjs");
-    writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
-const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
+    writeFakeJscpdPreload(preload, executable);
     const gap = await m4Gap(repo, fixture, preload);
     expect(gap?.evidence).toContain("the jscpd duplication engine exited with status 7");
     for (const operatorPath of [fixture, realpathSync(fixture), REPO_ROOT, tmpdir()]) expect(JSON.stringify(gap)).not.toContain(operatorPath);

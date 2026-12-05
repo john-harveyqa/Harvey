@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { type Finding } from "../findings.js";
 import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
+import { writeFakeJscpdPreload } from "../__tests__/fake-jscpd.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
 afterEach(cleanup);
@@ -301,13 +302,10 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       "src/other.ts": distinct("other", 5),
     });
     const executable = join(fixture, "jscpd.cjs");
-    writeFileSync(executable, `#!/usr/bin/env node
-process.stderr.write("jscpd failed in " + process.cwd() + ": " + process.argv.slice(1).join(" ") + "\\n");process.exitCode = 7;
+    writeFileSync(executable, `process.stderr.write("jscpd failed in " + process.cwd() + ": " + process.argv.slice(1).join(" ") + "\\n");process.exitCode = 7;
 `);
-    chmodSync(executable, 0o755);
     const preload = join(fixture, "native-jscpd.cjs");
-    writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
-const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
+    writeFakeJscpdPreload(preload, executable);
     const out = join(fixture, "quick.json");
     const { stderr } = await run(["--require", preload, CLI, "--dir", repo, "--json", "--out", out]);
     // 361-R1-4: the operator's log keeps jscpd's own output, the client's scorecard does not.
