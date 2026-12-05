@@ -20,6 +20,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
+import { requireSandboxReports } from "../sandbox-reports-test-support.js";
 import { capturePatch, disposeCorpus, materialize, readCalibration, type MaterializedCorpus } from "../fix/materialize-calibration.js";
 
 const execFileAsync = promisify(execFile);
@@ -245,6 +246,7 @@ describe("fix-execute CLI — the scheduler is the execution driver, and it repo
   // finding that discovers that command has to keep its `pre-existing-failure-on-baseline` row, or
   // sharing the cache would silently re-attribute a pre-existing break to the second fix.
   it("records the pre-existing baseline failure for EVERY fix that shares the command (needs sandbox reports)", async () => {
+    await requireSandboxReports();
     const c = materialize(clientRepo({ "app/a.ts": "const a = 0;\n", "app/b.ts": "const b = 0;\n" }, "process.exit(1);\n"));
     try {
       const cfg = engagement(c, [finding("F-A", "app/a.ts", patch("a", 1)), finding("F-B", "app/b.ts", patch("b", 1))]);

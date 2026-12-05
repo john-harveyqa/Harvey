@@ -420,7 +420,8 @@
         "src/cli/fix-",
         "src/client-child-env.ts",
         "src/client-install.ts",
-        "src/client-sandbox.ts"
+        "src/client-sandbox.ts",
+        "src/sandbox-reports-test-support.ts"
       ]
     },
     {
