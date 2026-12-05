@@ -769,3 +769,73 @@ process.stdout.write(JSON.stringify({ a, b }));
     expect(() => copyInstallRoot(root, fresh("harvey-client-install-copy-"), alone(root), (path) => path !== "package-lock.json")).toThrow(new InstallCopyError("the checkout's lockfile (package-lock.json) did not reach the copy the sandboxed install needs, so the install would have resolved an unlocked tree and was not run"));
   });
 });
+
+// GitLab #2531: npm prepares a git dependency by running a nested `npm install` in a clone of it (pacote), which the
+// security review of !438 read as not carrying --ignore-scripts. MEASURED 2026-12-05 (npm 11.17.0): with the stand-ups'
+// arguments none of the dependency's lifecycle scripts runs, with no sandbox and under it; with --ignore-scripts dropped
+// every one does, which is the arm that shows the marks below would be seen.
+describe.runIf(SEATBELT)("a git dependency's lifecycle scripts do not run in the stand-ups' npm install (GitLab #2531)", () => {
+  const SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
+  // A git repository whose every lifecycle script writes `<marks>/<script>` (an absolute folder, which an unsandboxed run
+  // can write) and `ran-<script>` in its own package folder (which travels into the installed package).
+  function gitDependency(dir: string, marks: string): void {
+    const mark = (name: string): string => `node -e "const f=require('fs');f.writeFileSync('ran-${name}','');try{f.writeFileSync('${marks}/${name}','')}catch{}"`;
+    write(join(dir, "package.json"), JSON.stringify({ name: "zq-2531-dep", version: "1.0.0", main: "index.js", scripts: Object.fromEntries(SCRIPTS.map((name) => [name, mark(name)])) }));
+    write(join(dir, "index.js"), "module.exports = 1;\n");
+    const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    for (const args of [["init", "-q"], ["add", "-A"], ["commit", "-qm", "dep"]]) expect(spawnSync("git", args, { cwd: dir, env, stdio: "ignore" }).status).toBe(0);
+  }
+  const app = (dir: string, dependency: string): void => write(join(dir, "package.json"), JSON.stringify({ name: "zq-2531-app", version: "1.0.0", private: true, dependencies: { "zq-2531-dep": `git+file://${dependency}` } }));
+  const ran = (marks: string, installed: string): { marks: string[]; inPackage: string[] } => ({
+    marks: readNamesSafe(marks).sort(),
+    inPackage: existsSync(installed) ? readNamesSafe(installed).filter((name) => name.startsWith("ran-")).sort() : ["(not installed)"],
+  });
+
+  it("with no sandbox, in the checkout", () => {
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const base = fresh("harvey-client-install-2531-");
+    const marks = join(base, "marks");
+    mkdirSync(marks);
+    gitDependency(join(base, "dep"), marks);
+    const dir = join(base, "client");
+    app(dir, join(base, "dep"));
+    const sh = createStandUpCommands("live-standup").sh;
+    const args: string[][] = [];
+    const install = installAppDependencies((cmd, list, cwd, env) => { args.push(list); return sh(cmd, list, cwd, env); }, dir, undefined, ["--no-package-lock"], alone(dir));
+    expect(install).toMatchObject({ ok: true, sandboxed: false });
+    expect(ran(marks, join(dir, "node_modules", "zq-2531-dep"))).toEqual({ marks: [], inPackage: [] });
+    // The same install without --ignore-scripts runs every script: the marks are seen when a script runs.
+    rmSync(join(dir, "node_modules"), { recursive: true, force: true });
+    expect(sh("npm", args[0]!.filter((arg) => arg !== "--ignore-scripts"), dir, { ...process.env, CI: "1" }).ok).toBe(true);
+    expect(ran(marks, join(dir, "node_modules", "zq-2531-dep"))).toEqual({ marks: [...SCRIPTS].sort(), inPackage: SCRIPTS.map((name) => `ran-${name}`).sort() });
+  });
+
+  // The sandbox reads only the copy, so the dependency's repository is placed inside it and the copy's manifest names it
+  // there, as installAppDependencies writes a manifest into the copy. The arguments are the ones the stand-up passed.
+  it("under the sandbox, in the throwaway copy", () => {
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const probe = fresh("harvey-client-install-2531-args-");
+    write(join(probe, "package.json"), "{}\n");
+    const args: string[][] = [];
+    installAppDependencies((_cmd, list) => { args.push(list); return { ok: true, output: "" }; }, probe, undefined, ["--no-package-lock"], alone(probe));
+    vi.unstubAllEnvs();
+    expect(args[0]).toContain("--ignore-scripts");
+    const dir = fresh("harvey-client-install-2531-client-");
+    write(join(dir, "package.json"), "{}\n");
+    const run = (list: readonly string[]): { ok: boolean; ran: { marks: string[]; inPackage: string[] } } => {
+      const { copy, appDir } = stageInstallCopy(dir, "harvey-client-install-copy-", alone(dir));
+      dirs.push(copy);
+      const marks = join(appDir, "marks");
+      mkdirSync(marks);
+      gitDependency(join(appDir, "dep"), marks);
+      app(appDir, join(appDir, "dep"));
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const result = installInRunCopy(clientSandbox(), copy, appDir, "npm", list, { CI: "1" });
+      return { ok: result.ok, ran: ran(marks, join(appDir, "node_modules", "zq-2531-dep")) };
+    };
+    expect(run(args[0]!)).toEqual({ ok: true, ran: { marks: [], inPackage: [] } });
+    expect(run(args[0]!.filter((arg) => arg !== "--ignore-scripts"))).toEqual({ ok: true, ran: { marks: [...SCRIPTS].sort(), inPackage: SCRIPTS.map((name) => `ran-${name}`).sort() } });
+  });
+});
