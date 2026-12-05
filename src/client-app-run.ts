@@ -340,9 +340,11 @@ export function assignServicePorts(services: Readonly<Record<string, string>>, s
  * (judgeServiceBinds). 448-R3-1: a service the app has not bound yet is waited for, up to `waitMs` (SERVICE_BIND_WAIT_MS),
  * its port read again every SERVICE_BIND_POLL_MS, before Harvey holds the port; a service that binds a few seconds after
  * the app answers (one `concurrently` starts beside the front, or one the front starts once it listens) is then the app's,
- * not refused by Harvey's own listener. 448-R2-2: a port still not bound, when the server's log (`readLog`, read again
- * on each pass) shows the sandbox refused an operation, fails the boot with that line and the variable named (`failed`);
- * with no such line the service is `unbound`, for the caller to leave out of the probes and name in its note.
+ * not refused by Harvey's own listener. 448-R4-1: the log does not end the wait: an app's log may hold a denial that has
+ * nothing to do with its services (a name lookup the sandboxed server was not given, `getaddrinfo ENOTFOUND <host>`).
+ * 448-R2-2: a port still not bound when the wait ends, when the server's log (`readLog`) holds a refused listen or bind
+ * (sandboxBindRefusal), fails the boot with that line and the variable named (`failed`); with no such line the service
+ * is `unbound`, for the caller to leave out of the probes and name in its note.
  * 448-S2-1: every address of the port the app does not itself listen on is then held again by Harvey until the stand-up
  * stops, so nothing else can listen where the sandboxed app may connect; an address already taken (a listener lsof, run
  * as the operator, does not list) refuses the run.
@@ -356,12 +358,14 @@ export function settleServicePorts(input: { services: readonly { key: string; po
     if (judged !== undefined) return { refused: judged };
     const waiting = reads.filter(({ read }) => own(read).length === 0);
     if (waiting.length === 0) break;
-    const denied = sandboxDenialLine(input.readLog(), input.target);
-    if (denied !== undefined) {
-      const { key, port } = waiting[0]!;
-      return { failed: `the service the app names in ${key} did not listen on port ${port}, which Harvey gave it, and the sandbox refused an operation: ${input.quote(denied)}` };
+    if (Date.now() >= deadline) {
+      const refused = sandboxBindRefusal(input.readLog(), input.target);
+      if (refused !== undefined) {
+        const { key, port } = waiting[0]!;
+        return { failed: `the service the app names in ${key} did not listen on port ${port}, which Harvey gave it, and the sandbox refused an operation: ${input.quote(refused)}` };
+      }
+      break;
     }
-    if (Date.now() >= deadline) break;
     pause(Math.min(SERVICE_BIND_POLL_MS, Math.max(0, deadline - Date.now())));
     reads = reads.map((entry) => (own(entry.read).length === 0 ? { ...entry, read: input.read(entry.port) } : entry));
   }
@@ -387,6 +391,18 @@ export const SERVICE_BIND_WAIT_S = SERVICE_BIND_WAIT_MS / 1000;
 /** The probes' environment entry naming the services that did not listen (parseServicesNotListening in src/cli/pentest.ts). */
 export function servicesNotListeningEnv(services: readonly { key: string; port: number }[]): Record<string, string> {
   return services.length === 0 ? {} : { HARVEY_SERVICES_NOT_LISTENING: JSON.stringify(services.map(({ key, port }) => ({ key, port }))) };
+}
+
+/**
+ * 448-R4-1: the first line of a server's log where a listen or bind was refused (EPERM, "operation not permitted"), as
+ * sandboxDenialLine writes it: a line naming `listen` or `bind` with EPERM or "operation not permitted", as Node's
+ * `listen EPERM: operation not permitted 127.0.0.1:3001`. Any other denial, and a name lookup that failed, is not one.
+ * The refused port is the one the service chose, never the one Harvey gave it (that one the sandbox lets it listen on),
+ * so the line is not matched to the service's port.
+ */
+function sandboxBindRefusal(output: string, target: string): string | undefined {
+  const line = output.split(/\r?\n/).find((candidate) => /\b(?:listen|bind)\b/i.test(candidate) && /\bEPERM\b|operation not permitted/i.test(candidate));
+  return line === undefined ? undefined : sandboxDenialLine(line, target);
 }
 
 // A synchronous wait: the stand-ups' runner seam is synchronous (see src/port-hold.ts).

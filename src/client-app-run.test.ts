@@ -619,11 +619,16 @@ describe("the build copy of Harvey's own fixtures (GitLab #2450, 448-R2-3)", () 
 // a real sandboxed start script, Harvey's real PortHolder and the real listener read. 448-R2-2 (round 3): the caller is
 // synchronous, as the stand-ups' runApp is: between the server's start and the settling nothing here yields to the event
 // loop, so a log the server piped would not have reached this process; the log is the file startClientApp writes.
-describe.runIf(SEATBELT)("the services' ports after the app answered (GitLab #2450, 448-R2-2, 448-S2-1, 448-R3-1)", () => {
-  /** A front on `appPort` and a second service whose listen (`listen`, a statement on `rag`) survives the service's error. */
-  const twoServers = (appPort: number, listen: string): string => `
+describe.runIf(SEATBELT)("the services' ports after the app answered (GitLab #2450, 448-R2-2, 448-S2-1, 448-R3-1, 448-R4-1)", () => {
+  /**
+   * A front on `appPort` and a second service whose listen (`listen`, a statement on `rag`) survives the service's error.
+   * With `lookup`, the front first looks up a host name, which the sandboxed server has no resolver for, and logs the
+   * failure (`getaddrinfo ENOTFOUND example.com`) before it listens: a denial that has nothing to do with the service.
+   */
+  const twoServers = (appPort: number, listen: string, lookup = false): string => `
 const net = require("node:net");
-net.createServer((c) => c.end("front")).listen(${appPort}, "127.0.0.1", () => console.log("front ready"));
+const front = () => net.createServer((c) => c.end("front")).listen(${appPort}, "127.0.0.1", () => console.log("front ready"));
+${lookup ? `require("node:dns").lookup("example.com", (e) => { console.error("front config fetch failed: " + (e ? e.message : "resolved")); front(); });` : "front();"}
 const rag = net.createServer((c) => c.end("rag"));
 rag.on("error", (e) => console.error("rag error " + e.message));
 rag.on("listening", () => console.log("rag listening"));
@@ -635,7 +640,7 @@ setTimeout(() => {}, 60000);`;
    * Starts the two servers with the service's port Harvey picked, waits synchronously until the front printed that it
    * is ready (read from the log file), then settles the services' ports at once, as runApp does after its health check.
    */
-  function settle(listen: (assigned: number) => string, waitMs?: number): { settled: ReturnType<typeof settleServicePorts>; assigned: number; readLog: () => string; stop: () => void } {
+  function settle(listen: (assigned: number) => string, waitMs?: number, lookup = false): { settled: ReturnType<typeof settleServicePorts>; assigned: number; readLog: () => string; stop: () => void } {
     const holder = new PortHolder();
     holders.push(holder);
     let appPort = 0;
@@ -646,7 +651,7 @@ setTimeout(() => {}, 60000);`;
     for (let port = ragPort + 1; appPort === 0; port++) if (holder.hold(port) === undefined) { holder.release(port); appPort = port; }
     holder.release(ragPort);
     const copy = runCopy();
-    const started = startClientApp(clientSandbox(), { copy, ports: { listen: [appPort, ragPort], connect: [] } }, process.execPath, ["-e", twoServers(appPort, listen(ragPort))], copy, {}, { detached: true, log: "file" });
+    const started = startClientApp(clientSandbox(), { copy, ports: { listen: [appPort, ragPort], connect: [] } }, process.execPath, ["-e", twoServers(appPort, listen(ragPort), lookup)], copy, {}, { detached: true, log: "file" });
     if ("refused" in started) throw new Error(started.refused);
     const stop = (): void => {
       try { process.kill(-started.child.pid!, "SIGKILL"); } catch { /* already gone */ }
@@ -664,11 +669,36 @@ setTimeout(() => {}, 60000);`;
     }
   }
 
-  // 448-R2-2: the refusal is read from the file the sandboxed server writes, by a caller that never yields.
+  // 448-R2-2: the refusal is read from the file the sandboxed server writes, by a caller that never yields. 448-R4-1: it is
+  // a refused listen, so it fails the boot once the wait ends, with the unrelated lookup failure in the same log.
   it("fails the boot, naming the variable and quoting the sandbox's refusal, when the service bound a port of its own", () => {
-    const { settled, assigned, stop } = settle(() => `rag.listen(3001, "127.0.0.1");`);
+    const { settled, assigned, readLog, stop } = settle(() => `rag.listen(3001, "127.0.0.1");`, 1_000, true);
+    const log = readLog();
     stop();
+    expect(log).toContain("getaddrinfo ENOTFOUND example.com");
     expect(settled).toEqual({ failed: `the service the app names in RAG_SERVICE_URL did not listen on port ${assigned}, which Harvey gave it, and the sandbox refused an operation: rag error listen EPERM: operation not permitted 127.0.0.1:3001` });
+  });
+
+  // 448-R4-1, the defect review's reproduction (probe-settle.mts): a log that already holds an unrelated denial (a failed
+  // name lookup) neither ends the wait for a service that binds 2.5 s after the front answers nor fails the boot for a
+  // service that never binds; that one is dropped, for the caller to name.
+  it("waits past an unrelated denial in the log for a late service, and keeps it", async () => {
+    const { settled, assigned, readLog, stop } = settle((port) => `setTimeout(() => rag.listen(${port}, "127.0.0.1"), 2500);`, undefined, true);
+    try {
+      expect(readLog()).toContain("getaddrinfo ENOTFOUND example.com");
+      expect(settled).toEqual({ unbound: [] });
+      expect(await ask(assigned)).toBe("rag");
+    } finally {
+      stop();
+    }
+  });
+
+  it("drops a service that never listened, naming it, when the log holds only an unrelated denial", () => {
+    const { settled, assigned, readLog, stop } = settle(() => "", 1_000, true);
+    const log = readLog();
+    stop();
+    expect(log).toContain("getaddrinfo ENOTFOUND example.com");
+    expect(settled).toEqual({ unbound: [{ key: "RAG_SERVICE_URL", port: assigned }] });
   });
 
   it("holds the assigned port of a service that did not listen, so no other process can listen there for the rest of the run", () => {
