@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { readNamesSafe } from "../fs-walk.js";
 import { spawnSync } from "node:child_process";
+import { startCpuBoundedChild } from "../cli/cpu-bound-child-test-support.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { runAudit, type RunContext } from "../audit-runner.js";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -45,6 +46,25 @@ function copyFixture(): string {
   return dir;
 }
 
+// GitLab #2553 (the class of #1668): a fixed wall limit on the real-Stryker CLI measured the host. The two 431-R2-1 rows ran
+// 18 s and 22 s at a load average of 7-8 against a fixed 25 s kill and the second was killed (exit 143) once the host was
+// busier. A spawnSync cannot be given a limit that scales with load, because a synchronous child blocking the vitest worker
+// past 60 s trips its RPC ack (flaky-test-policy.md, "Timing"), so the CLI is the CPU-bound runner's child: it is ended only when its
+// process group gains no CPU for the stall window, and a wall ceiling is only the backstop for one that spins forever.
+const MUTATION_CLI_STALL_MS = 60_000;
+const MUTATION_CLI_WALL_CEILING_MS = 300_000;
+// The row's own timeout must outlast the backstop so the runner's bound fires first.
+const MUTATION_CLI_TEST_MS = MUTATION_CLI_WALL_CEILING_MS + 60_000;
+
+async function runMutationCli(dir: string, artifactPath: string) {
+  const owned = startCpuBoundedChild({
+    command: join(ROOT, "node_modules", ".bin", "tsx"), args: [join(ROOT, "src", "cli", "mutation-scan.ts"), dir, "--out", artifactPath],
+    cwd: ROOT, stallMs: MUTATION_CLI_STALL_MS, wallCeilingMs: MUTATION_CLI_WALL_CEILING_MS,
+  });
+  const result = await owned.result;
+  return { status: result.code, stdout: result.stdout, stderr: result.stderr, killed: result.killed, cause: result.cause };
+}
+
 function runVitest(dir: string, suffix: string) {
   const resultPath = join(dir, `vitest-${suffix}.json`);
   const args = ["run", "--config", "vitest.config.ts", "src/subject.test.ts", "--reporter=json", `--outputFile=${resultPath}`];
@@ -66,10 +86,8 @@ describe("installed Vitest/Stryker completed-test validity (#2089)", () => {
 
     const artifactPath = join(mkdtempSync(join(tmpdir(), "harvey-runner-artifact-")), "m8.json");
     dirs.push(dirname(artifactPath));
-    const cli = spawnSync(join(ROOT, "node_modules", ".bin", "tsx"), [join(ROOT, "src", "cli", "mutation-scan.ts"), dir, "--out", artifactPath], {
-      cwd: ROOT, encoding: "utf8", timeout: 25_000,
-    });
-    expect(cli.error).toBeUndefined();
+    const cli = await runMutationCli(dir, artifactPath);
+    expect(cli.killed, `mutation-scan stopped for ${cli.killed}: ${cli.cause}`).toBeNull();
     expect(cli.status).toBe(0);
     const artifact = JSON.parse(readFileSync(artifactPath, "utf8")) as {
       moduleRecord: {status: string; note?: string};
@@ -145,7 +163,7 @@ describe("installed Vitest/Stryker completed-test validity (#2089)", () => {
     // Negative control: if the old raw `Survived` classification were restored to scoring, this
     // exact count would be 2 and the integration assertion above would fail.
     expect(report.files["src/subject.ts"]!.mutants.filter((mutant) => mutant.status === "Survived")).toHaveLength(2);
-  });
+  }, MUTATION_CLI_TEST_MS);
 
   // 431-R2-1: Stryker runs from a copy Harvey stages, which must hold what Stryker reads in place: a declared build output
   // the source inventory leaves out of the scan's population (Vite's dist/, a package's TypeScript outDir) is still a file
@@ -177,19 +195,18 @@ describe("installed Vitest/Stryker completed-test validity (#2089)", () => {
     },
   ];
 
-  it.each(BUILT_ROWS)("runs Stryker from a copy that holds $name (431-R2-1)", ({ plant, test }) => {
+  it.each(BUILT_ROWS)("runs Stryker from a copy that holds $name (431-R2-1)", async ({ plant, test }) => {
     const dir = copyFixture();
     plant(dir);
     writeFileSync(join(dir, "src", "built.test.ts"), test);
     const artifactPath = join(mkdtempSync(join(tmpdir(), "harvey-runner-artifact-")), "m8.json");
     dirs.push(dirname(artifactPath));
-    const cli = spawnSync(join(ROOT, "node_modules", ".bin", "tsx"), [join(ROOT, "src", "cli", "mutation-scan.ts"), dir, "--out", artifactPath], {
-      cwd: ROOT, encoding: "utf8", timeout: 25_000,
-    });
+    const cli = await runMutationCli(dir, artifactPath);
+    expect(cli.killed, `mutation-scan stopped for ${cli.killed}: ${cli.cause}`).toBeNull();
     expect(cli.status).toBe(0);
     const artifact = JSON.parse(readFileSync(artifactPath, "utf8")) as { rawReport?: StrykerReport; moduleRecord?: { note?: string }; executionReceipt?: CommandExecutionReceipt };
     expect(artifact.rawReport, `CLI stderr:\n${cli.stderr.slice(-4000)}\nmoduleRecord: ${artifact.moduleRecord?.note}`).toBeTruthy();
     expect(Object.keys(artifact.rawReport!.testFiles ?? {})).toContain("src/built.test.ts");
     expect(artifact.executionReceipt?.outcome).toMatchObject({ state: "exited", exitCode: 0 });
-  });
+  }, MUTATION_CLI_TEST_MS);
 });
