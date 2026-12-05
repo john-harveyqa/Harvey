@@ -99,7 +99,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /122 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /134 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
   // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);

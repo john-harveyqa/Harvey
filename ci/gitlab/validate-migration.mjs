@@ -14,13 +14,40 @@ const macosInstallLine = `env -i PATH="$PATH" HOME="$HOME" TMPDIR="\${TMPDIR:-/t
 // The script half: every pnpm call goes through clean() (allowlisted environment at background priority), the file list
 // is discovered from the source, each file is checked on its own, and git's configuration is never written.
 const cleanDefinition = 'clean() {\n  /usr/sbin/taskpolicy -b /usr/bin/env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-en_US.UTF-8}" "$@"\n}';
+const macosCleanLines = [
+  "clean() {",
+  'sandbox_kind=$(clean ./node_modules/.bin/tsx -e "$kind_probe")',
+  'reports=$(clean ./node_modules/.bin/tsx -e "$reports_probe")',
+  'clean pnpm exec vitest run $light_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/light.json"',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $heavy_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/heavy.json"',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan" -t "$pattern" --reporter=verbose --reporter=json --outputFile.json="$out/quality-scan.json"',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?',
+  'clean pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?',
+  String.raw`|| { printf 'no clean run of %s in %s: it was dropped, skipped, todo or failed\n' "$2" "$1" >&2; exit 1; }`,
+  String.raw`|| { printf 'the marked tests did not run clean in %s: one was skipped, missing or failed for another reason, or a file or suite failed\n' "$1" >&2; exit 1; }`,
+  String.raw`printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, %s marked test(s) ran, quality-scan describes all ran\n' "$sandbox_kind" "$light_count" "$heavy_count" "$marked_total"`,
+];
+const macosFunctionLines = ["clean() {", "check_file() {", "marked_names() {", "marked_paths() {", "check_marked() {"];
 function checkMacosSandboxScript(text) {
   const code = text.split("\n").filter((line) => !/^\s*#/.test(line));
   const body = code.join("\n");
   if (!body.includes(cleanDefinition)) fail("macos sandbox script: clean() must run its command at background priority from an allowlisted environment");
-  // GitLab #2505: one definition only (a later one would replace the checked one), and a line that calls clean carries no
-  // `;`, `&&` or single `|`, so a second command cannot ride on it outside the allowlisted environment.
+  // GitLab #2505. What this guarantees: every line of the script that holds the word `clean` is one of the exact lines
+  // pinned in macosCleanLines (the definition, the seven calls, three messages), each present exactly once. A call cannot
+  // carry a second command in any shell syntax (escaped quotes, `||`, `&`, `$(...)`, backticks, process substitution),
+  // and no further call to clean exists, because any other line with the word is refused. `eval`, `alias`, `source`,
+  // the `function` keyword and a function definition other than the five the script has are refused too, so clean() cannot
+  // be redefined under another spelling. What it does not guarantee: a command on a line that does not mention clean is
+  // held only by the Node-runner rule below, and the script's text is read by line, not run.
   if ((body.match(/(^|[\s;&|])(function\s+clean\b|clean\s*\(\s*\))/gm) ?? []).length !== 1) fail("macos sandbox script: clean() must be defined exactly once");
+  for (const pinned of macosCleanLines) {
+    if (code.filter((line) => line.trim() === pinned).length !== 1) fail(`macos sandbox script: the pinned line must appear exactly once: ${pinned}`);
+  }
+  for (const line of code) {
+    if (/\bclean\b/.test(line) && !macosCleanLines.includes(line.trim())) fail(`macos sandbox script: a line that mentions clean is not one of the pinned lines: ${line.trim()}`);
+    if (/\b(eval|alias|source|function)\b/.test(line)) fail(`macos sandbox script: eval, alias, source or function could redefine clean(): ${line.trim()}`);
+    if (/\(\s*\)\s*\{/.test(line) && !macosFunctionLines.includes(line.trim())) fail(`macos sandbox script: a function definition the script does not have: ${line.trim()}`);
+  }
   for (const line of code) {
     if (/\b(pnpm|npx|node|tsx|vitest|bun|bunx)\b|node_modules\/\.bin/.test(line) && !/(^|[\s(])clean (HARVEY_HEAVY_CLI_TESTS=1 )?(pnpm |\.\/node_modules\/\.bin\/tsx )/.test(line)) fail(`macos sandbox script: a Node step outside clean(): ${line.trim()}`);
     const unquoted = line.replace(/'[^']*'|"[^"]*"/g, '""');
@@ -658,7 +685,22 @@ const scriptMutations = [
   ["a bare npx step", (t) => `${t}\nnpx vitest run\n`],
   ["a bare node step", (t) => `${t}\nnode scripts/x.js\n`],
   ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`],
-  // GitLab #2505
+  // GitLab #2505, fix round 1 (456-S1-1, 456-R1-1): each form puts a second command, or a second clean call, on a line
+  // that the earlier `;`/`&&`/`|` rule let through. Each is accepted by the validator of head ff8355ceb and refused now.
+  ...[
+    ["an escaped double quote hiding a real ;", ' \\"; node x.js; \\"'],
+    ["an escaped single quote hiding a real ;", " \\'; node x.js; \\'"],
+    ["|| and a second command", " || node x.js"],
+    ["& and a second command", " & node x.js"],
+    ["a bare $(...) substitution", " $(node x.js)"],
+    ["a $(...) substitution inside double quotes", ' "$(node x.js)"'],
+    ["a backtick substitution", " `node x.js`"],
+    ["a ${var:-$(...)} default", ' "${u:-$(node x.js)}"'],
+    ["a process substitution", " > >(node x.js)"],
+  ].map(([label, tail]) => [`${label} on a clean line`, (t) => t.replace('--outputFile.json="$out/quality-scan.json"\n', `--outputFile.json="$out/quality-scan.json"${tail}\n`)]),
+  ["a redefinition of clean() through eval", (t) => `${t}\neval 'clean() { "$@"; }'\n`],
+  ["a redefinition of clean() under a split name", (t) => `${t}\nc''lean() { "$@"; }\n`],
+  ["an extra clean call on a new line", (t) => `${t}\nclean cat /etc/hosts\n`],
   ["a bare bun step", (t) => `${t}\nbun test\n`],
   ["a bare bunx step", (t) => `${t}\nbunx vitest run\n`],
   ["a second command after a clean call (;)", (t) => t.replace('--outputFile.json="$out/quality-scan.json"\n', '--outputFile.json="$out/quality-scan.json"; node x.js\n')],
