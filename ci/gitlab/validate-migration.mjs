@@ -37,23 +37,42 @@ const isPinnedCleanLine = (line, pinned) => {
   if (trimmed === pinned) return true;
   return macosMessageLines.includes(pinned) && trimmed.endsWith(pinned) && !/\bclean\b/.test(trimmed.slice(0, trimmed.length - pinned.length));
 };
-// A function definition at a command position: a name (or a /path/name), `()`, then a body that starts with `{`, `(`,
+// Command positions where a definition or a dot can start: the start of a line; after `;`, `&`, `|`, `{`, `)` (a case
+// pattern, or the end of a group) or `!`; after a `(` that does not follow a word character or `$`; and after the words
+// if, elif, while, until, then, do, else and time.
+const macosCommandPosition = String.raw`(?:^|[;&|{)!]|(?<![\w$])\(|\b(?:if|elif|while|until|then|do|else|time)\b)`;
+// A function definition at one of those positions: a name (or a /path/name), `()`, then a body that starts with `{`, `(`,
 // a keyword or the end of the line. `name();` is a call and is let through; the script's probe code holds `watch.cancel();`.
-const macosFunctionDefinition = /(?:^|[;&|{]|(?<![\w$])\()\s*(?:function\s+)?([A-Za-z_./][^\s()$`;&|<>{}=]*)\s*\(\s*\)\s*(?:$|[{(\w[])/gm;
+const macosFunctionDefinition = new RegExp(String.raw`${macosCommandPosition}\s*(?:function\s+)?([A-Za-z_./][^\s()$\`;&|<>{}=]*)\s*\(\s*\)\s*(?:$|[{(\w[])`, "gm");
+// The dot builtin (`. file`) at one of those positions, which does what `source` does.
+const macosDotSource = new RegExp(String.raw`${macosCommandPosition}\s*\.\s+\S`, "m");
 // GitLab #2505. A line-based reader of a shell script is a filter, not a proof: it catches accidental and obvious edits.
-// The gate that matters for this file is the review of a protected CI path and the operator's sign-off. Continuation lines
-// (a line ending in a backslash) are joined first. What the filter refuses, each with a control that names its message:
+// The gate that matters for this file is the review of a protected CI path and the operator's sign-off. Raw lines
+// are walked in bash's order: a line that starts with `#` is a comment and is dropped (it never continues); any other line
+// that ends in an odd run of backslashes takes in the next raw line, even one that starts with `#`, which then reads as a
+// comment inside the joined line (an even run, `\\`, is an escaped backslash and joins nothing). What the filter refuses,
+// each with a control that names its message:
 //   - a line that mentions clean other than the eleven pinned lines, and a pinned line missing or present twice (so a
 //     second command on a call to clean, in any spelling, and an extra call, change a pinned line or add a line);
-//   - a second `clean()` definition, any function definition (a name or /path/name followed by `()` and a body) whose name
-//     is not one of the script's five, and the words eval, alias, source, function, unset and enable on any line;
+//   - a second `clean()` definition; a definition of any name other than the script's five (clean, check_file,
+//     marked_names, marked_paths, check_marked), written as a name or /path/name, `()` and a body, at a command position
+//     (see macosCommandPosition: line start, after ; & | { ) ! or ( and after if elif while until then do else time);
+//     the words eval, alias, source, function, unset and enable anywhere on a line; a dot (source) at a command position;
 //   - `;`, `&&` or a single `|` after a quote-stripped clean call; a Node runner (pnpm, npx, node, tsx, vitest, bun, bunx,
 //     node_modules/.bin) on a line that is not a pinned-shape clean call; git configuration written.
-// What stays out of its reach: a backslash or quote inside one word (`n\ode`, `c""lean`), a line that starts with `#` and
-// that bash still runs after a continuation or from a here-document (on main before this change), a command other than a
-// Node runner on a line that does not mention clean, and anything bash computes at run time.
+// What stays out of its reach: a backslash or quote inside one word (`n\ode`, `c""lean`; a definition under such a name is
+// refused), a definition at a position that list does not name (inside `$( ... )`, after a keyword not listed, after a
+// redirection), the body of a here-document or of a quoted multi-line string, which is read as lines of code, a command
+// other than a Node runner on a line that does not mention clean, and anything bash computes at run time.
 function checkMacosSandboxScript(text) {
-  const code = text.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n").replace(/\\\n/g, "").split("\n");
+  const raw = text.split("\n");
+  const code = [];
+  for (let i = 0; i < raw.length; i++) {
+    let line = raw[i];
+    if (/^\s*#/.test(line)) continue;
+    while (i + 1 < raw.length && (line.match(/\\*$/)?.[0].length ?? 0) % 2 === 1) line = line.slice(0, -1) + raw[++i];
+    code.push(line);
+  }
   const body = code.join("\n");
   if (!body.includes(cleanDefinition)) fail("macos sandbox script: clean() must run its command at background priority from an allowlisted environment");
   for (const line of code) {
@@ -108,6 +127,7 @@ function checkMacosSandboxScript(text) {
     if (/\bclean\b/.test(line) && !macosCleanLines.some((pinned) => isPinnedCleanLine(line, pinned))) fail(`macos sandbox script: a line that mentions clean is not one of the pinned lines: ${line.trim()}`);
     if (/\b(eval|alias|source|function)\b/.test(line)) fail(`macos sandbox script: eval, alias, source or function could redefine clean(): ${line.trim()}`);
     if (/\b(unset|enable)\b/.test(line)) fail(`macos sandbox script: unset or enable could remove clean() or a command it relies on: ${line.trim()}`);
+    if (macosDotSource.test(line)) fail(`macos sandbox script: a dot (the source builtin) at a command position could define clean(): ${line.trim()}`);
     for (const definition of line.matchAll(macosFunctionDefinition)) {
       if (!macosFunctionNames.includes(definition[1])) fail(`macos sandbox script: a function definition the script does not have (${definition[1]}): ${line.trim()}`);
     }
@@ -682,6 +702,7 @@ const macosScript = readFileSync("ci/gitlab/run-macos-sandbox-tests.sh", "utf8")
 checkMacosSandboxScript(macosScript);
 // Each control names the message its rule produces and fails when the script is refused for any other reason, so a control
 // caught early by a different rule shows up (GitLab #2505, 456-R2-1: three rules had no control that reached them).
+const macosTaskpolicyDefinition = '/usr/sbin/taskpolicy() ( shift 7; "$@" )';
 const sub = (from, to) => (t) => t.replace(from, () => to);
 const afterQualityScan = (tail) => sub('--outputFile.json="$out/quality-scan.json"\n', `--outputFile.json="$out/quality-scan.json"${tail}\n`);
 const scriptMutations = [
@@ -757,6 +778,33 @@ const scriptMutations = [
   ["taskpolicy redefined with a subshell body", (t) => `${t}\n/usr/sbin/taskpolicy() ( shift; shift; shift 5; "$@" )\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
   ["a name split by a continuation line", (t) => `${t}\ncl\\\nean ()\n{ /usr/bin/env "$@"; }\n`, "clean() must be defined exactly once"],
   ["node split by a continuation line", (t) => `${t}\nno\\\nde scripts/x.js\n`, "a Node step outside clean()"],
+  // GitLab #2505 fix round 3 (456-R3-1, 456-S3-1). A comment line after a backslash is part of the joined line in bash, so
+  // the next line is a separate command outside clean(); a comment line never continues; an even run of backslashes does not.
+  ["the light call split by a backslash and a comment line", sub('clean pnpm exec vitest run $light_files', 'clean \\\n# reviewed\npnpm exec vitest run $light_files'), "a Node step outside clean()"],
+  ["the quality-scan call split by a backslash and a comment line", sub('clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan"', 'clean \\\n# reviewed\nHARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan"'), "a Node step outside clean()"],
+  ["a comment line ending in a backslash in front of node", (t) => `${t}\n# reviewed \\\nnode scripts/x.js\n`, "a Node step outside clean()"],
+  ["an escaped backslash at the end of a line is not a continuation", (t) => `${t}\ntrue a\\\\\n${macosTaskpolicyDefinition}\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ...[
+    ["the start of a line", ""],
+    ["after ;", ": ; "],
+    ["after &", ": & "],
+    ["after |", ": | "],
+    ["after {", "{ "],
+    ["after a case pattern )", "case x in x) "],
+    ["after (", "( "],
+    ["after !", "! "],
+    ["after if", "if "],
+    ["after then", "if true; then "],
+    ["after elif ... then", "if false; then :; elif true; then "],
+    ["after else", "if false; then :; else "],
+    ["after while", "while "],
+    ["after until", "until "],
+    ["after do", "for _ in 1; do "],
+    ["after time", "time "],
+  ].map(([label, lead]) => [`a taskpolicy() redefinition ${label}`, (t) => `${t}\n${lead}${macosTaskpolicyDefinition}\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"]),
+  ["a taskpolicy() redefinition with a brace body after then", (t) => `${t}\nif true; then /usr/sbin/taskpolicy() { shift 7; "$@"; }; fi\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ["a dot (source) at the start of a line", (t) => `${t}\n. ./other.sh\n`, "a dot (the source builtin) at a command position"],
+  ["a dot (source) after then", (t) => `${t}\nif true; then . ./other.sh; fi\n`, "a dot (the source builtin) at a command position"],
 ];
 for (const [label, mutate, expected] of scriptMutations) {
   configurationControls += 1;
