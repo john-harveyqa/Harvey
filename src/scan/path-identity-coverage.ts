@@ -107,7 +107,8 @@ function unreadableConsequence(path: string): string | undefined {
 
 // `id` keeps the row unique per producer, as detectUnwalkableSourceFindings does: the mechanical scan writes
 // M1-UNREAD-00 and detect-static, which builds its own scope copy, writes M1-UNREAD-STATIC-00 (GitLab #2152).
-export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00"): Finding[] {
+// `words` lets a producer that reads the target in place (quality-scan, GitLab #2499) say so instead of describing a copy.
+export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string }): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN).map((path) => {
     const consequence = unreadableConsequence(path);
@@ -126,8 +127,8 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     taxonomy: "Coverage — file or directory the audit could not read not assessed",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy: ${listed}${more}.`,
-    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it was not permitted to list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
+    evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy:"} ${listed}${more}.`,
+    impact: words?.impact ?? "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it was not permitted to list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
     fix: "Grant the audit read access to these paths (for example `chmod u+r`), then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
     ease: 4,

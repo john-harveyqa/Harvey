@@ -35,8 +35,8 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
-import { basename, dirname, extname, join, posix, relative, resolve } from "node:path";
-import { readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
+import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
@@ -879,9 +880,25 @@ function excludedProductPath(relPath: string): boolean {
   return sourceInventory.excludedDirectoryFor(relPath) !== undefined;
 }
 
+// GitLab #2499: a folder the process may not list is recorded and read as empty, so one of them does not end every
+// in-process walk below (and with it the findings file); M4-UNREAD-00 names each, relative to the target. The target
+// itself, or a folder outside it, is not a folder inside the project, so its error still ends the run.
+const unreadableFolders = new Set<string>();
+function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe>["entries"] {
+  const path = join(dir, rel);
+  try {
+    return readEntriesSafe(path).entries;
+  } catch (error) {
+    const named = relative(targetDir, path).split(sep).join("/");
+    if (named === "" || named === ".." || named.startsWith("../") || isAbsolute(named) || !isPermissionError(error)) throw error;
+    unreadableFolders.add(`${named}/`);
+    return [];
+  }
+}
+
 function securityPathFiles(dir: string, rel = "", observed?: Set<string>): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
-  for (const entry of readEntriesSafe(join(dir, rel)).entries) {
+  for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
       if (!excludedProductPath(relPath)) files.push(...securityPathFiles(dir, relPath, observed));
@@ -904,7 +921,7 @@ function securityPathFiles(dir: string, rel = "", observed?: Set<string>): Secur
 // same family once under each taxonomy.
 function allSourceFiles(dir: string, rel = ""): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
-  for (const entry of readEntriesSafe(join(dir, rel)).entries) {
+  for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
       if (!excludedProductPath(relPath)) files.push(...allSourceFiles(dir, relPath));
@@ -925,7 +942,7 @@ function countSourceFiles(dir: string, rel = "", inventory: ProductSourceInvento
 
 function sourceFilePaths(dir: string, inventory: ProductSourceInventory, rel = ""): string[] {
   const paths: string[] = [];
-  for (const entry of readEntriesSafe(join(dir, rel)).entries) {
+  for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
       if (!inventory.excludedDirectoryFor(relPath)) paths.push(...sourceFilePaths(dir, inventory, relPath));
@@ -951,7 +968,7 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
     .filter((entry, index, all) => all.findIndex((candidate) => candidate.glob === entry.glob) === index);
   const counts = new Map<string, { count: number; example?: string; reason?: string }>(entries.map((entry) => [entry.glob, { count: 0, reason: entry.reason }]));
   const walk = (curRel: string): void => {
-    for (const entry of readEntriesSafe(join(dir, curRel)).entries) {
+    for (const entry of listFolder(dir, curRel)) {
       const relPath = curRel ? `${curRel}/${entry.name}` : entry.name;
       if (entry.isDirectory) {
         // The M4 run skips configured output/store directories, but this disclosure walk must
@@ -1354,6 +1371,10 @@ const findings: Finding[] = [
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),
+  ...checkUnreadablePaths([...unreadableFolders], "M4-UNREAD-00", {
+    evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them:",
+    impact: "No product source beneath these folders was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
+  }),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),
   ...(jscpdSettingsDisclosure ? [jscpdSettingsDisclosure] : []),
   ...(knipReport

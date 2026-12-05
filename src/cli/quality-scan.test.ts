@@ -3514,3 +3514,66 @@ process.stdout.write(JSON.stringify({ files: [], issues }), () => process.exit(0
     }, 240_000);
   });
 });
+
+// GitLab #2499: a folder the audit may not list (mode 000) ended quality-scan with an uncaught EACCES from the in-process
+// source walks, so one folder cost the engagement every M4 and M5 row and no findings file was written. Root reads a
+// mode-000 folder, so these cases are skipped there, saying so; CI runs as `node`.
+const canListMode000 = ((): boolean => {
+  const probe = mkdtempSync(join(tmpdir(), "harvey-mode000-probe-"));
+  try {
+    chmodSync(probe, 0);
+    try { readRecursiveSafe(probe); return true; } catch { return false; }
+  } finally {
+    chmodSync(probe, 0o755);
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+if (canListMode000) console.warn("quality-scan unreadable-folder tests skipped: this runner can list a mode-000 folder (running as root)");
+
+describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not list is named, not fatal (#2499)", () => {
+  const locked: string[] = [];
+  afterEach(() => { for (const dir of locked.splice(0)) chmodSync(dir, 0o755); });
+
+  function lockedFixture(...folders: string[]): string {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-unreadable-"));
+    dirs.push(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src", "ok.ts"), "export const ok = 1;\n");
+    for (const folder of folders) {
+      mkdirSync(join(repo, folder, "inner"), { recursive: true });
+      writeFileSync(join(repo, folder, "inner", "hidden.ts"), "export const hidden = 1;\n");
+      chmodSync(join(repo, folder), 0);
+      locked.push(join(repo, folder));
+    }
+    return repo;
+  }
+
+  it("completes, writes the findings file and names the folder in M4-UNREAD-00, in the findings and the rendered report", async () => {
+    const repo = lockedFixture("locked");
+    const findings = await runCli(repo);
+    const rows = findings.filter((finding) => finding.id === "M4-UNREAD-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("locked/ (a directory the audit was not permitted to list or search: no file beneath it was read)");
+    expect(rows[0]!.evidence).not.toContain("src/ok.ts");
+    expect(rendered(findings)).toContain("locked/");
+    expect(rendered(findings)).toContain("the audit was not permitted to read not assessed");
+  }, 240_000);
+
+  it("names several folders once each, however many passes walk them, in sorted order and below the first level too", async () => {
+    const repo = lockedFixture("zeta", "alpha");
+    mkdirSync(join(repo, "src", "deep"));
+    chmodSync(join(repo, "src", "deep"), 0);
+    locked.push(join(repo, "src", "deep"));
+    const findings = await runCli(repo);
+    const evidence = findings.find((finding) => finding.id === "M4-UNREAD-00")!.evidence;
+    expect(evidence).toMatch(/alpha\/ \([^)]*\); src\/deep\/ \([^)]*\); zeta\/ \(/);
+    expect(evidence.match(/alpha\//g)).toHaveLength(1);
+  }, 240_000);
+
+  it("draws no row for a target whose folders are all readable", async () => {
+    const repo = lockedFixture();
+    const findings = await runCli(repo);
+    expect(findings.some((finding) => finding.id === "M4-UNREAD-00")).toBe(false);
+  }, 240_000);
+});
