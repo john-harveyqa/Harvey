@@ -379,6 +379,23 @@ describe("workspaceListsFolder (GitLab #2532)", () => {
     expect(workspaceListsFolder(root, join(root, "apps", "web"))).toBe(expected);
   });
 
+  // 455-R1-1: a vitest workspace or projects list is what made the folder a root for M8, so it lists the target too. Read
+  // from the file's syntax, never run; an entry it does not read leaves the answer unknown.
+  it.each([
+    ["a vitest.workspace.ts default export", { "vitest.workspace.ts": "export default [\"apps/*\"];\n" }, true],
+    ["a defineWorkspace call naming the project's config file", { "vitest.workspace.mjs": "import { defineWorkspace } from \"vitest/config\";\nexport default defineWorkspace([\"./apps/web/vitest.config.ts\"]);\n" }, true],
+    ["a vitest.workspace.json list", { "vitest.workspace.json": "[\"apps/**\"]" }, true],
+    ["vitest.config test.projects", { "vitest.config.ts": "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { projects: [\"apps/*\"] } });\n" }, true],
+    ["a list naming other folders only", { "vitest.workspace.ts": "export default [\"packages/*\"];\n" }, false],
+    ["an inline project object", { "vitest.workspace.ts": "export default [{ test: { name: \"zq\", include: [\"apps/**/*.test.ts\"] } }];\n" }, "one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config, so whether it lists the target is unknown"],
+    ["projects built by a function", { "vitest.config.ts": "export default defineConfig(() => ({ test: { projects: zqList() } }));\n" }, "one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config, so whether it lists the target is unknown"],
+  ])("reads %s", (_shape, files, expected) => {
+    const root = fresh("harvey-client-install-455-");
+    for (const [path, text] of Object.entries(files)) write(join(root, path), text);
+    mkdirSync(join(root, "apps", "web"), { recursive: true });
+    expect(workspaceListsFolder(root, join(root, "apps", "web"))).toBe(expected);
+  });
+
   it("says a pattern it does not read leaves the answer unknown, quoting no pattern", () => {
     const root = fresh("harvey-client-install-2532-");
     write(join(root, "package.json"), JSON.stringify({ workspaces: ["apps/[zq]*"] }));

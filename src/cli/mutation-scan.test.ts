@@ -22,7 +22,7 @@ import type { Finding, ReportMeta } from "../findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
-import { sandboxNotAssessedModuleRecord, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
+import { sandboxNotAssessedModuleRecord, testQualityFromArtifact, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
 import { RUN_FOLDER_MOVED, setRunFolderMovedHandler, STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { runMutationWorkspaces } from "../mutation-workspace-runner.js";
@@ -1364,6 +1364,45 @@ describe("mutation-scan monorepo root-scoped run attempt (#655, child process)",
     expect(parsed.executionReceipt).toBeUndefined();
   });
 
+  // 455-R1-1: the checkout is the folder the operator named with --checkout-root when it holds the root (a monorepo
+  // delivered with no .git, audited one member at a time), and a vitest workspace list that names the target lists it.
+  // Rows (a) and (b) failed on head d38de6d2e (refused); the controls keep the refusals #2532 asks for. Each outcome is
+  // followed to the M8 row of the assembled document.
+  type RootShape = { git: boolean; workspaces?: string[]; vitestWorkspace?: string; checkoutRoot?: "root" | "apps" };
+  it.each<[string, RootShape, string]>([
+    ["(a) has no .git, but the folder named with --checkout-root holds it", { git: false, workspaces: ["apps/*"], checkoutRoot: "root" }, "attempted"],
+    ["(a, control) has no .git and no --checkout-root names one", { git: false, workspaces: ["apps/*"] }, "is in no checkout Harvey found above the target (no .git at or above it, and no --checkout-root naming one)"],
+    ["(b) lists the target only in vitest.workspace.ts", { git: true, vitestWorkspace: "export default [\"apps/*\"];\n" }, "attempted"],
+    ["(b, control) lists projects in vitest.workspace.ts only as inline objects", { git: true, vitestWorkspace: "export default [{ test: { include: [\"apps/**/*.test.ts\"] } }];\n" }, "may not list the target: one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config"],
+    ["(control) lies above the folder named with --checkout-root", { git: true, workspaces: ["apps/*"], checkoutRoot: "apps" }, "lies above the folder named with --checkout-root"],
+  ])("decides a root-scoped run on a workspace root that %s (455-R1-1)", async (_shape, shape, expected) => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-455-")));
+    dirs.push(base);
+    const root = join(base, "zq-client-455");
+    const target = join(root, "apps", "web");
+    mkdirSync(join(target, "src"), { recursive: true });
+    if (shape.git) mkdirSync(join(root, ".git"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "zq-root-455", private: true, ...(shape.workspaces ? { workspaces: shape.workspaces } : {}), scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }));
+    if (shape.vitestWorkspace) writeFileSync(join(root, "vitest.workspace.ts"), shape.vitestWorkspace);
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "web", dependencies: {} }));
+    writeFileSync(join(target, "src", "index.ts"), "export const main = () => 1;\n");
+    const named = shape.checkoutRoot === "root" ? root : shape.checkoutRoot === "apps" ? join(root, "apps") : undefined;
+    const { status, out } = await runCli(target, named ? ["--checkout-root", named] : []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { moduleRecord: { status: string; note: string } };
+    const row = await m8RowAndReport(target, base, parsed);
+    if (expected === "attempted") {
+      expect(parsed.moduleRecord.note).toContain("Attempted a root-scoped run (#655) but could not complete it");
+      expect(parsed.moduleRecord.note).not.toContain("the root-scoped run was not attempted");
+      expect(row.reason).toContain("Attempted a root-scoped run (#655) but could not complete it");
+    } else {
+      const refusal = `the root-scoped run was not attempted, so mutation testing was not assessed: the workspace root with a test suite ../.. from the target ${expected}`;
+      expect(parsed.moduleRecord.note).toContain(refusal);
+      expect(row.reason).toContain(refusal);
+      expect(row.html).toContain("the root-scoped run was not attempted");
+    }
+  });
+
   it("--detect-only takes precedence over #655 — never attempts the root-scoped run, unchanged #623 disclosure", async () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-m8-monorepo-detectonly-"));
     dirs.push(root);
@@ -2113,12 +2152,12 @@ process.exit(1);
 // statement (a run with a summary) or the M8 row (a record without one) says it to the client. One row per state; the
 // unsandboxed row fails on main, whose record carried no such field (MEASURED on fc358c215).
 describe("M8 records whether the client's tests ran sandboxed (GitLab #2522, child process)", () => {
-  async function fullRun(sandbox: "on" | "off"): Promise<{ artifact: Record<string, unknown>; html: string; reportless: { moduleRecord: { note: string; clientSandbox?: unknown }; clientSandbox?: unknown }; reportlessRow: string }> {
+  async function fullRun(sandbox: "on" | "off", env: Record<string, string> = {}): Promise<{ artifact: Record<string, unknown>; html: string; scopeNote: string; reportless: { moduleRecord: { note: string; clientSandbox?: unknown }; clientSandbox?: unknown }; reportlessRow: string }> {
     if (sandbox === "off") sandboxOff();
     const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" });
     writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }));
     writeFakeStrykerBinaryHonoringConfig(repo);
-    const run = await runCli(repo, []);
+    const run = await runCli(repo, [], env);
     expect(run.status).toBe(0);
     const artifact = JSON.parse(run.out) as Record<string, unknown>;
     const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2522-")));
@@ -2126,18 +2165,20 @@ describe("M8 records whether the client's tests ran sandboxed (GitLab #2522, chi
     const { html } = await m8RowAndReport(repo, base, artifact);
     // A Stryker that exits 0 and writes no report: a record with no summary, after a child ran.
     writeFileSync(join(repo, "node_modules", ".bin", "stryker"), "#!/usr/bin/env node\nprocess.exit(0);\n");
-    const second = await runCli(repo, []);
+    const second = await runCli(repo, [], env);
     expect(second.status).toBe(0);
     const reportless = JSON.parse(second.out) as { moduleRecord: { note: string; clientSandbox?: unknown }; clientSandbox?: unknown };
     const { reason } = await m8RowAndReport(repo, base, reportless);
-    return { artifact, html, reportless, reportlessRow: reason };
+    // 455-R1-2: what the scope statement says is the sentence the report renders.
+    return { artifact, html, scopeNote: testQualityFromArtifact(artifact)?.scopeNote ?? "", reportless, reportlessRow: reason };
   }
 
   it("records no sandbox, with the reason, when the operator turned it off", async () => {
     const none = { state: "none", reason: "the operator turned the sandbox off for this run", note: expect.stringContaining("Client-code sandbox: none. The client's tests ran with no sandbox (the operator turned the sandbox off for this run)") };
-    const { artifact, html, reportless, reportlessRow } = await fullRun("off");
+    const { artifact, html, scopeNote, reportless, reportlessRow } = await fullRun("off");
     expect(artifact.clientSandbox).toEqual(none);
     expect(html).toContain("Client-code sandbox: none.");
+    expect(scopeNote).toContain("Client-code sandbox: none. The client");
     expect(reportless.clientSandbox).toEqual(none);
     expect(reportless.moduleRecord.clientSandbox).toEqual(none);
     expect(reportless.moduleRecord.note).toMatch(/Client-code sandbox: none\. .*use the network\.$/);
@@ -2164,13 +2205,23 @@ describe("M8 records whether the client's tests ran sandboxed (GitLab #2522, chi
     expect(JSON.parse(planned.out)).not.toHaveProperty("clientSandbox");
   });
 
-  it.runIf(clientSandbox().kind === "seatbelt")("records the sandbox when the client's tests ran in it", async () => {
-    const seatbelt = { state: "seatbelt", note: expect.stringContaining("ran inside Harvey's client-code sandbox (macOS Seatbelt)") };
-    const { artifact, html, reportless, reportlessRow } = await fullRun("on");
+  // 455-R1-2: the sentence says the network the run was granted. By default Stryker's run keeps one local port for its
+  // logging server; with HARVEY_CLIENT_SANDBOX_LOOPBACK=1 the whole loopback interface is open. Each sentence reaches the
+  // record, the scope statement, the rendered report and the M8 row; neither says the network was closed.
+  it.runIf(clientSandbox().kind === "seatbelt").each([
+    ["by default", {}, "logging-port", "and allows them no network except one local port, which Harvey held for Stryker"],
+    ["with HARVEY_CLIENT_SANDBOX_LOOPBACK=1", { HARVEY_CLIENT_SANDBOX_LOOPBACK: "1" }, "loopback", "because the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, opens the auditing machine"],
+  ])("records the sandbox and the network it granted when the client's tests ran in it, %s", async (_case, env, network, says) => {
+    const seatbelt = { state: "seatbelt", network, note: expect.stringContaining(says) };
+    const { artifact, html, scopeNote, reportless, reportlessRow } = await fullRun("on", env);
     expect(artifact.clientSandbox).toEqual(seatbelt);
-    expect(html).toContain("(macOS Seatbelt)");
     expect(reportless.moduleRecord.clientSandbox).toEqual(seatbelt);
-    expect(reportlessRow).toContain("(macOS Seatbelt)");
+    const plain = says.split("'")[0]!;
+    for (const text of [scopeNote, html, reportless.moduleRecord.note, reportlessRow]) {
+      expect(text).toContain("(macOS Seatbelt)");
+      expect(text).toContain(plain);
+      expect(text).not.toContain("closes the network");
+    }
   });
 });
 

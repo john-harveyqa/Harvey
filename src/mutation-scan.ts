@@ -1181,16 +1181,27 @@ export function sandboxNotAssessedModuleRecord(note: string): { status: "partial
 /**
  * GitLab #2522: the client-code sandbox the M8 children that ran the client's suite (Stryker, the line-coverage run, the
  * native vitest comparison, the stub check) ran under: macOS Seatbelt, or none with the reason the host gave (which names
- * no path). Client-facing `note`.
+ * no path). Client-facing `note`. 455-R1-2: under Seatbelt the note says the network those children were granted, which
+ * `network` records: `none`, `logging-port` (Stryker's run held to one local port for its own logging server,
+ * src/mutation-sandbox.ts strykerNetwork) or `loopback` (HARVEY_CLIENT_SANDBOX_LOOPBACK=1, the whole loopback interface).
  */
+export type SuiteNetwork = "none" | "logging-port" | "loopback";
+
 export interface ClientSandboxState {
   state: "seatbelt" | "none";
   reason?: string;
+  network?: SuiteNetwork;
   note: string;
 }
 
-export function clientSandboxState(sandbox: { kind: "seatbelt" } | { kind: "none" | "failed"; reason: string }): ClientSandboxState | undefined {
-  if (sandbox.kind === "seatbelt") return { state: "seatbelt", note: "Client-code sandbox: the client's tests ran inside Harvey's client-code sandbox (macOS Seatbelt), which limits what they read and write and closes the network" };
+const SANDBOX_NETWORK: Record<SuiteNetwork, string> = {
+  none: "and allows them no network",
+  "logging-port": "and allows them no network except one local port, which Harvey held for Stryker's own logging server, so they reached no other service on the auditing machine and no other host",
+  loopback: "and, because the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, opens the auditing machine's whole loopback interface to them, so they could reach every service listening on it, though no other host",
+};
+
+export function clientSandboxState(sandbox: { kind: "seatbelt" } | { kind: "none" | "failed"; reason: string }, network: SuiteNetwork = "none"): ClientSandboxState | undefined {
+  if (sandbox.kind === "seatbelt") return { state: "seatbelt", network, note: `Client-code sandbox: the client's tests ran inside Harvey's client-code sandbox (macOS Seatbelt), which limits what they read and write ${SANDBOX_NETWORK[network]}` };
   // A sandbox that did not start runs no child at all (src/client-sandbox.ts sandboxedClientRun refuses it).
   if (sandbox.kind === "failed") return undefined;
   return { state: "none", reason: sandbox.reason, note: `Client-code sandbox: none. The client's tests ran with no sandbox (${sandbox.reason}), so they could read and write the auditing machine's files and use the network` };

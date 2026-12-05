@@ -68,9 +68,28 @@ describe("the M8 record's sandbox state and install copy (GitLab #2522, #2525)",
   const run = { summary: summarizeMutationReport(report), reportRows: toReportRows(summarizeMutationReport(report)), scope: { verified: true, scoped: false, note: "Complete fixture population" } };
 
   it("states seatbelt, or none with the host's reason, and nothing for a sandbox that never started a child", () => {
-    expect(clientSandboxState({ kind: "seatbelt" })).toMatchObject({ state: "seatbelt", note: expect.stringContaining("(macOS Seatbelt)") });
+    expect(clientSandboxState({ kind: "seatbelt" })).toMatchObject({ state: "seatbelt", network: "none", note: expect.stringContaining("(macOS Seatbelt)") });
     expect(clientSandboxState({ kind: "none", reason: "this host (linux) has no sandbox Harvey can apply" })).toEqual({ state: "none", reason: "this host (linux) has no sandbox Harvey can apply", note: "Client-code sandbox: none. The client's tests ran with no sandbox (this host (linux) has no sandbox Harvey can apply), so they could read and write the auditing machine's files and use the network" });
     expect(clientSandboxState({ kind: "failed", reason: "sandbox-exec did not start" })).toBeUndefined();
+  });
+
+  // 455-R1-2: the sentence says the network the suite children were granted, never that it was closed when it was not.
+  it.each([
+    ["none", "which limits what they read and write and allows them no network"],
+    ["logging-port", "and allows them no network except one local port, which Harvey held for Stryker's own logging server, so they reached no other service on the auditing machine and no other host"],
+    ["loopback", "and, because the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, opens the auditing machine's whole loopback interface to them, so they could reach every service listening on it, though no other host"],
+  ] as const)("says the %s network under Seatbelt", (network, says) => {
+    const state = clientSandboxState({ kind: "seatbelt" }, network)!;
+    expect(state).toMatchObject({ state: "seatbelt", network });
+    expect(state.note).toContain(says);
+    expect(state.note).not.toContain("closes the network");
+    expect(testQualityFromArtifact({ ...run, clientSandbox: state })?.scopeNote).toContain(says);
+  });
+
+  it("says no sandbox and the host's reason off macOS and when the operator turned it off, with no network claim to qualify", () => {
+    for (const reason of ["this host (linux) has no sandbox Harvey can apply", "the operator turned the sandbox off for this run"]) {
+      expect(clientSandboxState({ kind: "none", reason }, "loopback")?.note).toBe(`Client-code sandbox: none. The client's tests ran with no sandbox (${reason}), so they could read and write the auditing machine's files and use the network`);
+    }
   });
 
   it("puts the state in the artifact and in a moduleRecord, whose note ends with it, and leaves an artifact alone with none", () => {
