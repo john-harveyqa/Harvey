@@ -80,6 +80,25 @@ function unmarkedReportTests(source: string, name: string): string[] {
 }
 
 /**
+ * 460-R2-1: a registration that depends on whether a tool is installed (`if (!available(x)) continue;` before the test, or the
+ * test inside `if (available(x)) { ... }`) lets the macOS job pass without running the row and say nothing. The row is
+ * registered always and fails by name inside its body when the tool is missing.
+ */
+function leftUnregisteredWithoutTool(test: ts.Node): boolean {
+  const gate = /\bavailable\(/;
+  for (let child: ts.Node = test, parent = test.parent; parent; child = parent, parent = parent.parent) {
+    if (ts.isIfStatement(parent) && child === parent.thenStatement && gate.test(parent.expression.getText())) return true;
+    if (ts.isBlock(parent) || ts.isSourceFile(parent)) {
+      for (const sibling of parent.statements) {
+        if (sibling === child || sibling.pos >= child.pos) break;
+        if (ts.isIfStatement(sibling) && gate.test(sibling.expression.getText()) && /\b(continue|return)\b/.test(sibling.thenStatement.getText())) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * GitLab #2579: the titles (with line) of the marked tests in `source` that do not ask the report stream first. On a host
  * refused the stream the product answers `unknown`, so such a test would fail on an assertion the script does not accept;
  * the first statement must be `await requireSandboxReports()`, or the test must read the stream's refusal itself
@@ -99,6 +118,7 @@ function markedWithoutReportsCheck(source: string, name: string): string[] {
         if (isSkipped(callee)) named.push(`${line} [skipped or todo]`);
         // A runIf on whether a tool is installed registers a row the runner may skip: register it only where it can run.
         if (ts.isCallExpression(node.expression) && /\.runIf$/.test(node.expression.expression.getText()) && node.expression.arguments.some((arg) => /\bavailable\(/.test(arg.getText()))) named.push(`${line} [skipped where a tool is missing]`);
+        if (leftUnregisteredWithoutTool(node)) named.push(`${line} [not registered where a tool is missing]`);
         const first = ts.isBlock(fn.body) ? fn.body.statements[0] : undefined;
         const asksFirst = first !== undefined && ts.isExpressionStatement(first) && /^await requireSandboxReports\(\)$/.test(first.expression.getText());
         if (!asksFirst && !fn.getText().includes('"unobserved" in')) named.push(line);
@@ -152,6 +172,15 @@ describe("tests that need the sandbox's reports are marked (GitLab #2526)", () =
     for (const form of ["it.skip(", "test.skip(", "it.todo("]) expect(markedWithoutReportsCheck(asks.replace("it(", form), "a.ts"), form).toEqual(["a.ts:1 a (needs sandbox reports) [skipped or todo]"]);
     expect(markedWithoutReportsCheck(asks.replace("it(", "it.skip(").replace(" (needs sandbox reports)", ""), "a.ts")).toEqual([]);
     expect(markedWithoutReportsCheck(asks.replace("it(", "it.runIf(seatbelt && available(tool))("), "a.ts")).toEqual(["a.ts:1 a (needs sandbox reports) [skipped where a tool is missing]"]);
+    // 460-R2-1: left unregistered by a tool check, in the forms readable from source; the same row registered always is clean.
+    const row = 'it("a (needs sandbox reports)", async () => { await requireSandboxReports(); requireTool("yarn", "x"); });';
+    expect(markedWithoutReportsCheck(`for (const r of rs) { ${row} }`, "a.ts")).toEqual([]);
+    expect(markedWithoutReportsCheck(`for (const r of rs) { if (!available(r)) continue; ${row} }`, "a.ts")).toEqual(["a.ts:1 a (needs sandbox reports) [not registered where a tool is missing]"]);
+    expect(markedWithoutReportsCheck(`for (const r of rs) { if (available(r)) { ${row} } }`, "a.ts")).toHaveLength(1);
+    expect(markedWithoutReportsCheck(`if (!available("yarn")) return;\n${row}`, "a.ts")).toHaveLength(1);
+    // A tool check after another row, or one that guards something else, does not count against this row.
+    expect(markedWithoutReportsCheck(`${row}\nfor (const r of rs) { if (!available(r)) continue; other(r); }`, "a.ts")).toEqual([]);
+    expect(markedWithoutReportsCheck(`for (const r of rs) { if (!ready(r)) continue; ${row} }`, "a.ts")).toEqual([]);
     // 460-R1-2: a template title is read too, a substitution standing as \`\${}\`.
     const templated = "for (const n of names) it(`${n}: a denied read (needs sandbox reports)`, async () => { await requireSandboxReports(); expect(x).toBe(1); });";
     expect(markedWithoutReportsCheck(templated, "a.ts")).toEqual([]);

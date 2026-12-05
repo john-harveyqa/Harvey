@@ -571,6 +571,11 @@ describe("a sandboxed baseline failure, by its cause (GitLab #2454)", () => {
 // script, a yarn script, and a pnpm script in a checkout with no installed dependencies (pnpm's first run installs).
 describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm checkout, in the real sandbox (GitLab #2487, #2489)", () => {
   const available = (bin: string): boolean => spawnSync(bin, ["--version"], { stdio: "ignore", cwd: tmpdir() }).status === 0;
+  // A marked row that needs a runner fails by name when the host lacks it: a skipped or unregistered row would let the macOS
+  // job pass without running it. Called inside the row, so the probe runs only on a sandbox host that runs the row.
+  const requireTool = (bin: string, what: string): void => {
+    if (!available(bin)) throw new Error(`${bin} is not on PATH: install it on this host; this row checks ${what} with ${bin}`);
+  };
   const cases: { name: string; command: string; source: string; runner: string }[] = [
     { name: "an npm workflow step", command: "npm run test", source: "ci-workflow (ci.yml)", runner: "npm" },
     { name: "a pnpm workflow step", command: "pnpm test", source: "ci-workflow (ci.yml)", runner: "pnpm" },
@@ -586,10 +591,10 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
   const denies = (cause: unknown) => expect(cause).toMatchObject({ cause: "sandbox-denial", denied: expect.arrayContaining(["file-read-data (a path outside the checkout)"]) });
   for (const { name, command, source, runner } of cases) {
     // The red-for-code rows are quarantined (GitLab #2540) in src/fix/verify-harness-quarantine.test.ts: the macOS job fails on a
-    // skipped test in this file. A runner this host lacks gets no row at all, for the same reason (GitLab #2579).
-    if (!available(runner)) continue;
+    // skipped test in this file. Every runner has its row on a sandbox host; a runner the host lacks fails it by name (GitLab #2579).
     it.runIf(clientSandbox().kind === "seatbelt")(`${name}: a denied read is the sandbox's (needs sandbox reports)`, async () => {
       await requireSandboxReports();
+      requireTool(runner, "the real sandbox for a denied read");
       const outside = join(realpathSync(scratch({ "outside.txt": "ok" })), "outside.txt");
       denies((await verdict(command, source, { "t.js": `require("node:fs").readFileSync(${JSON.stringify(outside)});console.log("ok")` })).cause);
     });
@@ -651,9 +656,9 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
   // 446-R1-1: the check fills a cache in the checkout from a file outside it, so only its first run is denied. Its verdict
   // is the first run's, for pnpm (which installs before the check) and npm alike.
   for (const [command, source] of [["pnpm run test", "package.json (root)"], ["pnpm test", "ci-workflow (ci.yml)"], ["npm run test", "package.json (root)"]] as const) {
-    if (!available(command.split(" ")[0]!)) continue;
     it.runIf(clientSandbox().kind === "seatbelt")(`${command}: a denied read that leaves a cache behind stays the sandbox's (needs sandbox reports)`, async () => {
       await requireSandboxReports();
+      requireTool(command.split(" ")[0]!, "the sandbox's denial of a read that leaves a cache behind");
       const outside = join(realpathSync(scratch({ "fixture.json": "{}" })), "fixture.json");
       const script = `const fs=require("fs");\nif(!fs.existsSync("fixture.cache")){fs.writeFileSync("fixture.cache","");fs.writeFileSync("fixture.cache",fs.readFileSync(${JSON.stringify(outside)}));}\nJSON.parse(fs.readFileSync("fixture.cache","utf8"));console.log("pass");\n`;
       const result = await verdict(command, source, { "t.js": script });
