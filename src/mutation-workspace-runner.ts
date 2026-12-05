@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
-import { checkRunFolder, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess } from "./mutation-sandbox.js";
-import { readEntriesSafe } from "./fs-walk.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
+import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
@@ -41,9 +41,11 @@ const excludedCopy = (path: string): boolean => path.split("/").some(part => par
 function assertCopiedInputs(plan: MutationWorkspacePlan, copy: string): void {
   for (const file of plan.files) {
     // 431-S1-1: the copy is the sandboxed command's to rewrite, so each input is read only as a regular file inside it.
+    // GitLab #2521 (inline, item 6): under the default bound, not HARVEY_M8_CHILD_FILE_BYTE_LIMIT, which lowers the bound
+    // on files a child produced; an input larger than a lowered bound read as changed.
     let digest: string | undefined;
     try {
-      digest = createHash("sha256").update(readChildBytes(copy, join(copy, file.path))).digest("hex");
+      digest = createHash("sha256").update(readChildBytes(copy, join(copy, file.path), CHILD_FILE_BYTE_LIMIT)).digest("hex");
     } catch { /* absent, or no longer a regular file inside the copy */ }
     if (digest !== file.sha256) throw new Error(`Native test execution changed a planned source/configuration input: ${file.path}`);
   }
@@ -106,7 +108,7 @@ const HARVEY_OWN_PROGRAM: ClientSandbox = { kind: "none", reason: "Harvey's own 
  * `childTree` is read once, as a regular file there, into `${output}.report.json`, which the receipt binds and the caller
  * reads.
  */
-function command(bin: string, argv: string[], cwd: string, output: string, childTree: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], report?: string, harveyProgram = false): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null; report?: string } {
+function command(bin: string, argv: string[], cwd: string, output: string, childTree: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], report?: string, harveyProgram = false): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null; report?: string; refused?: string } {
   const startedAt = new Date().toISOString();
   const declared = detectTestEnv(plan.files.filter(file => /(?:package\.json|(?:vitest|jest)\.(?:config|setup)\.[cm]?[jt]s|\.github\/workflows\/[^/]+\.ya?ml)$/.test(file.path)).map(file => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") })));
   // GitLab #2448: the workspace's vitest runs sandboxed. It writes only in `childTree`, and reads the repository and its
@@ -120,10 +122,11 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
   // GitLab #2350: every command here runs the workspace's own tests, so it gets the client-child allowlist. Harvey's own
   // mutation CLI cuts its environment again before it starts the suite, so it alone is granted the operator's passthrough
   // list (names only; review 380-R1-1); a command that runs the client's code directly is not. GitLab #2448: it is also
-  // granted the operator's two sandbox levers, which the allowlist drops, so its own sandboxed children obey them.
+  // granted the operator's two sandbox levers, which the allowlist drops, so its own sandboxed children obey them, and
+  // (GitLab #2521 item 6) the operator's bound on what it reads of a file a child left, HARVEY_M8_CHILD_FILE_BYTE_LIMIT.
   let result: SpawnSyncReturns<string>;
   try {
-    result = spawnSync(launch.file, launch.args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK } : {}) }) });
+    result = spawnSync(launch.file, launch.args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK, HARVEY_M8_CHILD_FILE_BYTE_LIMIT: process.env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT } : {}) }) });
   } finally {
     launch.cleanup();
   }
@@ -133,12 +136,19 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
   // 431-S2-1: nothing is read from `childTree` unless it is still the folder recorded for it.
   checkRunFolder(childTree);
   let bound = report;
+  let refused: string | undefined;
   if (report && inside(childTree, report)) {
     bound = `${output}.report.json`;
     try {
       writeFileSync(bound, readChildBytes(childTree, report));
-    } catch {
+    } catch (error) {
       // Absent, or left as a link, a FIFO or a folder: nothing is copied, and the receipt records the report missing.
+      // GitLab #2521 (item 8): one refused for its size is not called missing. The receipt binds Harvey's note of the
+      // refusal (as retainedChildReport does for M8's own Stryker report), and the caller gives the size reason.
+      if (error instanceof RefusedTargetFileError && error.limit !== undefined) {
+        refused = childFileRefusal(error, "the report the command left in its run folder", "");
+        writeFileSync(bound, `${JSON.stringify({ notRetained: refused })}\n`);
+      }
     }
   }
   const receipt = createCommandExecutionReceipt({
@@ -163,15 +173,21 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
     artifacts: [{ role: "stdout", path: `${output}.stdout` }, { role: "stderr", path: `${output}.stderr` }, ...(bound ? [{ role: "report" as const, path: bound }] : [])],
   });
   writeFileSync(`${output}.receipt.json`, JSON.stringify(receipt, null, 2) + "\n");
-  return { receipt, stdout, stderr, exit: result.status, ...(bound ? { report: bound } : {}) };
+  return { receipt, stdout, stderr, exit: result.status, ...(bound ? { report: bound } : {}), ...(refused ? { refused } : {}) };
 }
 
-/** `path` as a JSON object; when `childTree` is given, read only as a regular file inside it (431-S1-1). */
-function parseJson(path: string, childTree?: string): Record<string, unknown> | undefined {
+/**
+ * `path` as a JSON object; when `childTree` is given, read only as a regular file inside it (431-S1-1). GitLab #2521 (item 8):
+ * a file refused for its size calls `onRefused` with the size reason, so the caller does not word it as unreadable.
+ */
+function parseJson(path: string, childTree?: string, onRefused?: (reason: string) => void): Record<string, unknown> | undefined {
   try {
     const value: unknown = JSON.parse(childTree === undefined ? readFileSync(path, "utf8") : readChildFile(childTree, path));
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-  } catch { return undefined; }
+  } catch (error) {
+    if (error instanceof RefusedTargetFileError && error.limit !== undefined) onRefused?.(childFileRefusal(error, "the file native Vitest wrote its root and dir to", ""));
+    return undefined;
+  }
 }
 
 // Resolve the generated wrapper's roots and imports within Stryker's sandbox.
@@ -276,13 +292,17 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       result.receipts.push(discovery.receipt);
       assertCopiedInputs(plan, copy);
       const discoveryFailure = mutationCommandFailureReason(discovery.receipt);
+      // GitLab #2521 (item 8): before the receipt's failure, which reads a report refused for its size as missing.
+      if (discovery.refused) return stop("discovery-failed", `Native related-test discovery: ${discovery.refused}`);
       if (discoveryFailure) return stop("discovery-failed", noted(`Native related-test discovery: ${discoveryFailure}`));
       let rows: Array<{ file?: string; name?: string; projectName?: string }>;
       try { const parsed: unknown = JSON.parse(readFileSync(discovery.report!, "utf8")); if (!Array.isArray(parsed)) throw new Error("not an array"); rows = parsed; }
       catch { return stop("discovery-failed", noted(`Native related-test discovery produced no readable population (exit ${discovery.exit}); inspect discovery receipt`)); }
       // Native evaluation owns root/dir semantics, including portable import.meta expressions.
       const observedConfigPath = `${nativeConfig}.native.json`;
-      const observedConfig = parseJson(observedConfigPath, child);
+      let configRefused: string | undefined;
+      const observedConfig = parseJson(observedConfigPath, child, (reason) => { configRefused = reason; });
+      if (configRefused) return stop("discovery-failed", `Native Vitest root/dir: ${configRefused}`);
       if (typeof observedConfig?.root !== "string" || typeof observedConfig.dir !== "string" || !inside(copy, observedConfig.root) || !inside(copy, observedConfig.dir)) return stop("discovery-failed", "Native Vitest root/dir did not resolve inside the isolated repository");
       (config.vitest as { dir?: string }).dir = posix(relative(cwd, observedConfig.dir)) || ".";
       writeFileSync(join(storage, "native-vitest-directories.json"), JSON.stringify(observedConfig, null, 2) + "\n");
@@ -295,6 +315,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       result.receipts.push(baseline.receipt);
       assertCopiedInputs(plan, copy);
       const baselineFailure = mutationCommandFailureReason(baseline.receipt);
+      if (baseline.refused) return stop("missing-report", `Native unmutated related-test baseline: ${baseline.refused}`);
       if (baselineFailure) return stop("dry-run-failed", noted(`Native unmutated related-test baseline: ${baselineFailure}`));
       if (JSON.stringify(parseJson(observedConfigPath, child)) !== JSON.stringify(observedConfig)) return stop("discovery-failed", "Native Vitest root/dir changed between discovery and baseline; no mutation score is certified");
       const baselineReport = parseJson(baseline.report!);
@@ -361,9 +382,10 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
   const combined: StrykerReport = { files: {}, testFiles: {} };
   for (const workspace of plan.workspaces) {
     const key = createHash("sha256").update(workspace.id).digest("hex").slice(0, 12);
+    // GitLab #2521 (item 1): a moved run folder is this workspace's sandbox-not-assessed state, not the end of the run.
     const result = options.planOnly
       ? { id: workspace.id, state: "not-selected" as const, reason: "Plan-only invocation; native discovery and mutation execution have not run", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: workspace.productionSources, receipts: [] }
-      : execute(plan, workspace, join(options.storage, key), options.cliPath, options.flags ?? []);
+      : withoutRunFolderMovedHandler(() => execute(plan, workspace, join(options.storage, key), options.cliPath, options.flags ?? []));
     results.push(result);
     const raw = result.artifact?.effectiveReport as StrykerReport | undefined;
     const label = plan.workspaces.filter(row => row.directory === workspace.directory).length > 1 ? `[${workspace.id}]/` : "";
