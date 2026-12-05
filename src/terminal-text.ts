@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { redactSecrets } from "./secret-redact.js";
 
 // GitLab #1593: text a child process wrote for a TERMINAL reached the client's Module coverage table.
 // A probe that failed quoted the child's output into its coverage reason, and gitleaks prints an
@@ -24,8 +25,10 @@ const DECORATION = /[\u2500-\u25ff]/;
 // inside it that is `M3.json` in one run and `M3.invocation-2.json` in a retaining one. A child that
 // echoes its `--out` path (hotspot-scan does) or a probe that names the artifact it could not find
 // would put that run-unique path into a client-facing reason, so the same failure read differently on
-// every run and the elided-prefix count moved with the path's length (GitLab #1723).
-const CAPTURE_ARTIFACT_PATH = /\S*\/harvey-audit-[A-Za-z0-9]{6}\/\S*/g;
+// every run and the elided-prefix count moved with the path's length (GitLab #1723). The path ends at a quote, a comma
+// or a colon followed by a space (449-S3-1): run before the redactor, a match that took the `"api_key": ` after the
+// path took the label the redactor needs to hide the value after it.
+const CAPTURE_ARTIFACT_PATH = /\S*\/harvey-audit-[A-Za-z0-9]{6}\/(?:[^\s"',:]|:(?! ))*/g;
 
 // GitLab #2155: a child's stack (Node's EACCES on an unreadable file) names the operator's absolute target path and a
 // run-unique scratch directory (`/private/var/folders/.../T/harvey-scan-scope-kMWDBG/src/locked.ts`). The audit target
@@ -74,7 +77,12 @@ const HARVEY_PATH = rootPattern(HARVEY_ROOT);
  * the scratch rewrite below writes `*`, so on any later step it no longer matched (449-R2-1).
  */
 export function relativizeRunPaths(text: string, targetRoot?: string): string {
-  let out = text.replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>");
+  // 449-S3-1: a last segment the text follows with `: ` can be a label (`<capture>/password: <secret>`), so it stays
+  // for the redactor that reads this text next.
+  let out = text.replace(CAPTURE_ARTIFACT_PATH, (match: string, offset: number, whole: string) => {
+    const segment = match.lastIndexOf("/");
+    return whole.startsWith(": ", offset + match.length) && segment >= match.indexOf("/harvey-audit-") + 20 ? `<capture artifact>${match.slice(segment)}` : "<capture artifact>";
+  });
   const target = targetRoot === undefined ? undefined : rootPattern(targetRoot);
   if (target) out = out.replace(target, "<target>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
@@ -95,16 +103,39 @@ export function relativizeRunPaths(text: string, targetRoot?: string): string {
 export function relativizeBeforeHiding(text: string, targetRoot: string, held: readonly string[]): string | undefined {
   const first = splitBy(text, targetRoot, held);
   if (first.length === 0) return relativizeRunPaths(text, targetRoot);
-  const hidden = [...first].sort((a, b) => b.length - a.length).reduce((out, value) => out.replaceAll(value, "[REDACTED]"), text);
-  const rest = held.filter((value) => !first.includes(value));
+  // 449-S3-1: hidden by the redactor on the text as given, so its pattern rules still read the label beside such a value
+  // (`<root>/secrets/db_password: <secret>`), and together with every held value that overlaps one of them, so a
+  // value that shares characters with it is hidden whole as well (GitLab #2411), unless it is part of the target root,
+  // which the rewrite takes away with the root.
+  const forms = rootFormsOf(targetRoot);
+  const overlapping = held.filter((value) => !first.includes(value) && !forms.some((form) => form.includes(value)) && first.some((other) => overlapIn(text, other, value)));
+  const hiddenFirst = [...first, ...overlapping];
+  const hidden = redactSecrets(text, hiddenFirst);
+  const rest = held.filter((value) => !hiddenFirst.includes(value));
   return splitBy(hidden, targetRoot, rest).length === 0 ? relativizeRunPaths(hidden, targetRoot) : undefined;
 }
+
+// Whether an occurrence of `b` in the text shares a character with an occurrence of `a`: the first `b` that starts
+// late enough to reach an `a` must start before that `a` ends.
+function overlapIn(text: string, a: string, b: string): boolean {
+  if (b === "") return false;
+  for (let i = text.indexOf(a); i >= 0; i = text.indexOf(a, i + 1)) {
+    const j = text.indexOf(b, Math.max(0, i - b.length + 1));
+    if (j < 0) return false;
+    if (j < i + a.length) return true;
+  }
+  return false;
+}
+
+const rootFormsOf = (targetRoot: string): string[] => {
+  const root = withoutTrailingSlash(targetRoot);
+  return root.length > 1 ? rootForms(root) : [];
+};
 
 // The held values the text holds that rewriting its paths first would split.
 function splitBy(text: string, targetRoot: string, held: readonly string[]): string[] {
   const marked = relativizeRunPaths(text, targetRoot);
-  const root = withoutTrailingSlash(targetRoot);
-  const forms = root.length > 1 ? rootForms(root) : [];
+  const forms = rootFormsOf(targetRoot);
   return held.filter((value) => {
     if (value === "" || !text.includes(value)) return false;
     // Each word character changed, every other kept, so a path's edges read the same: when the value touches no

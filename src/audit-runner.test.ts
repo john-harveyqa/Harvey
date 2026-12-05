@@ -3106,6 +3106,34 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
           expect(shown).not.toContain("service-account");
         }
       });
+
+      // 449-S3-1: two steps of round 2 edited the text before the redactor read it: a value hidden by plain replacement took
+      // the label the pattern rules need (a) and split a held value that overlaps it (b), and the capture rule took a JSON
+      // label with the capture path (c), or a label that is the path's last segment (found by the round-3 differential).
+      // Each value must stay out of the row, the context and the documents, as on main.
+      // A second reason (a crash) shares the run, in both orders.
+      it.each([
+        ["a path-valued secret followed by its value (label lost)", false], ["a path-valued secret followed by its value (label lost)", true],
+        ["two held values that overlap", false], ["two held values that overlap", true],
+        ["a JSON label after a capture path", false], ["a JSON label after a capture path", true],
+        ["a label that is a capture path's last segment", false], ["a label that is a capture path's last segment", true],
+      ])("hides %s (reversed: %s)", async (shape, reversed) => {
+        const dir = target();
+        vi.stubEnv("DB_PASSWORD_FILE", `${dir}/secrets/db_password`);
+        vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", `${dir}/deploy/id_rsa`);
+        vi.stubEnv("DEPLOY_TOKEN", "rsa-Zq9TokenTail2502");
+        const [output, secret] = shape.startsWith("a path-valued")
+          ? [`cannot parse ${dir}/secrets/db_password: Zq9HunterHunterA`, "Zq9HunterHunterA"]
+          : shape.startsWith("two held")
+            ? [`key ${dir}/deploy/id_rsa-Zq9TokenTail2502 rejected`, "Zq9TokenTail2502"]
+            : shape.startsWith("a JSON")
+              ? [`{"out":"${tmpdir().replace(/\/$/, "")}/harvey-audit-Ab3dE9/M3.json","api_key": "Zq9LettersApiKeyC"}`, "Zq9LettersApiKeyC"]
+              : [`read ${tmpdir().replace(/\/$/, "")}/harvey-audit-Ab3dE9/password: Zq9LabelCaptureValue`, "Zq9LabelCaptureValue"];
+        const [crashOn, outputOn] = reversed ? ["M3", "M4"] as const : ["M4", "M3"] as const;
+        const { run, context, html, json, sarif } = await runWith(dir, crashOn, `connect failed at ${dir}/src/db.ts:4`, output);
+        expect(run.recorded.find((row) => row.module === outputOn)?.reason).toContain("[REDACTED]");
+        for (const surface of [JSON.stringify(run.recorded), JSON.stringify(context), html, json, sarif]) expect(surface).not.toContain(secret);
+      });
     });
 
     // 449-R2-1 (GitLab #1723): a capture artifact a child quotes is named `<capture artifact>`, so a run that retains its
