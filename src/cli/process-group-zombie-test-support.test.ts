@@ -42,14 +42,14 @@ describe("isAlive", () => {
 
 // GitLab #2496 (452-R1-1): isZombie, which isProcessRunning reads through isAlive, holds the same one rule for "gone".
 describe("isZombie", () => {
-  const stat = (line: string) => (): string => line;
+  const procLine = (line: string) => (): string => line;
   it("counts Z, X and x as dead, and a running or sleeping process as not", () => {
-    for (const state of ["Z", "X", "x"]) expect(isZombie(4242, stat(`4242 (node) ${state} 1 4242`)), state).toBe(true);
-    for (const state of ["R", "S", "D"]) expect(isZombie(4242, stat(`4242 (node) ${state} 1 4242`)), state).toBe(false);
+    for (const state of ["Z", "X", "x"]) expect(isZombie(4242, procLine(`4242 (node) ${state} 1 4242`)), state).toBe(true);
+    for (const state of ["R", "S", "D"]) expect(isZombie(4242, procLine(`4242 (node) ${state} 1 4242`)), state).toBe(false);
   });
 
   it("reads the state after the last parenthesis, whatever the command name holds", () => {
-    expect(isZombie(4242, stat("4242 (a) Z b) S 1 4242"))).toBe(false);
-    expect(isZombie(4242, stat("4242 (a) S b) X 1 4242"))).toBe(true);
+    expect(isZombie(4242, procLine("4242 (a) Z b) S 1 4242"))).toBe(false);
+    expect(isZombie(4242, procLine("4242 (a) S b) X 1 4242"))).toBe(true);
   });
 });
