@@ -2908,6 +2908,61 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
     // GitLab #2465: only a cited file that can vouch counts toward the limit of 16, so the output a failing tool prints
     // before its citation (stack frames, timings) no longer blanks the name it cites.
+    // !449 review rounds 3 and 4 (449-S3-1, 449-R4-1, 449-S4-1): rewriting the run's paths before the redactor read the
+    // text took away the label a pattern needs, split a held value, or printed a folder outside the target. The redactor
+    // reads the child's output as given and the paths are written after, as on main, so each value stays out of the
+    // coverage rows, the audit context and the findings JSON, HTML and SARIF. Made-up values; a crash shares the run.
+    describe("a child output's paths are written only after its values are hidden (!449 rounds 3-4)", () => {
+      const scratch = tmpdir().replace(/\/$/, "");
+      const cap = `${scratch}/harvey-audit-Ab3dE9`;
+      const checkout = (): { dir: string; real: string; outer: string } => {
+        const outer = realpathSync(mkdtempSync(join(tmpdir(), "own-names-order-")));
+        made.push(outer);
+        const real = join(outer, "acme-api-token");
+        mkdirSync(join(real, "src"), { recursive: true });
+        writeFileSync(join(real, "src", "db.ts"), "export const db = 1;\n");
+        symlinkSync(real, join(outer, "lnk"));
+        return { dir: join(outer, "lnk"), real, outer };
+      };
+      it.each([
+        ["a path-valued secret followed by its value", (c: { dir: string }) => `cannot parse ${c.dir}/secrets/db_password: Zq9OrderValueA1`, "Zq9OrderValueA1"],
+        ["two held values that overlap", (c: { dir: string }) => `key ${c.dir}/deploy/id_rsa-Zq9TokenTail2502 rejected`, "Zq9TokenTail2502"],
+        ["a JSON label after a capture path", () => `{"out":"${cap}/M3.json","api_key": "Zq9OrderValueA3"}`, "Zq9OrderValueA3"],
+        ["a label that is a capture path's last segment, then `: `", () => `read ${cap}/password: Zq9OrderValueA4`, "Zq9OrderValueA4"],
+        ["a label that is a capture path's last segment, then `= `", () => `read ${cap}/token= Zq9OrderValueB1`, "Zq9OrderValueB1"],
+        ["a label that is a capture path's last segment, then ` = `", () => `read ${cap}/password = Zq9OrderValueB2`, "Zq9OrderValueB2"],
+        ["a label that is a capture path's last segment, then ` :`", () => `read ${cap}/password :Zq9OrderValueB3`, "Zq9OrderValueB3"],
+        ["a label that is a capture path's last segment, then `:` and a tab", () => `read ${cap}/password:\tZq9OrderValueB4`, "Zq9OrderValueB4"],
+        ["a label that is a capture path's last segment, then `=` and a tab", () => `read ${cap}/api_key=\tZq9OrderValueB5`, "Zq9OrderValueB5"],
+        ["a capture path ending in a label as a JSON key", () => `{"${cap}/password": "Zq9OrderValueB6"}`, "Zq9OrderValueB6"],
+        ["a folder outside the target after a capture path", (c: { outer: string }) => `--files=${cap}/M3.json,${c.outer}/operator-notes/x.txt`, "operator-notes"],
+        ["a folder outside the target in JSON after a capture path", (c: { outer: string }) => `{"out":"${cap}/M3.json","home":"${c.outer}/operator-home"}`, "operator-home"],
+        ["a value after the real folder of a linked target named with a label", (c: { real: string }) => `cannot open ${c.real} Zq9OrderValueC1`, "Zq9OrderValueC1"],
+        ["a value after `: ` and that real folder", (c: { real: string }) => `${c.real}: Zq9OrderValueC2`, "Zq9OrderValueC2"],
+        ["a value after a temp folder named with a label", () => `${scratch}/harvey-scan-apikey Zq9OrderValueD1`, "Zq9OrderValueD1"],
+        ["a value after /tmp/harvey-scan-secret", () => "/tmp/harvey-scan-secret Zq9OrderValueD2", "Zq9OrderValueD2"],
+        ["a value after /private/tmp/harvey-scan-apikey: ", () => "/private/tmp/harvey-scan-apikey: Zq9OrderValueD3", "Zq9OrderValueD3"],
+      ])("hides %s", async (_shape, text, secret) => {
+        const c = checkout();
+        vi.stubEnv("DB_PASSWORD_FILE", `${c.dir}/secrets/db_password`);
+        vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", `${c.dir}/deploy/id_rsa`);
+        vi.stubEnv("DEPLOY_TOKEN", "rsa-Zq9TokenTail2502");
+        const engineRoot = join(c.outer, "engine");
+        mkdirSync(engineRoot);
+        const capture = beginFreshAuditContext({ target: c.dir, configuration: {}, engineRoot });
+        const runners = AUDIT_RUNNERS.map((runner) => runner.module === "M4" ? { ...runner, run: () => { throw new Error(`connect failed at ${c.dir}/src/db.ts:4`); } } : runner);
+        const run = await runAudit(runners, ctx({
+          targetDir: c.dir,
+          retainModuleResult: (module, reports) => capture.observeModule(module, reports),
+          exec: async (_command, argv) => argv.join(" ").includes("hotspot-scan.ts") ? { ok: false, output: text(c as never) } : cleanRun(argv),
+        }));
+        const context = capture.finish([]);
+        const document = assembleEngagementDocument(run.recorded, { connected: false, dynamic: false, llm: false }, run.findings, m5137Meta, undefined, undefined, undefined, context);
+        const surfaces = [JSON.stringify(run.recorded), JSON.stringify(context.provenance), JSON.stringify(context.limitations), buildHtml(document), JSON.stringify(document), JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }))];
+        for (const surface of surfaces) expect(surface).not.toContain(secret);
+      });
+    });
+
     describe("a long output before the citation keeps the cited name (GitLab #2465)", () => {
       const frames = Array.from({ length: 20 }, (_, i) => `    at step${i} (node_modules/vitest/dist/chunk-${i}.js:${i + 1}:5)`).join("\n");
       const timings = `timings ${Array.from({ length: 16 }, (_, i) => `${i + 1}.5ms`).join(" ")}`;
