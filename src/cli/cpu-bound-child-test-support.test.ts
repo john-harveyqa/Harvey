@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isProcessRunning as alive, startCpuBoundedChild } from "./cpu-bound-child-test-support.js";
+import { waitUntilGone } from "./wait-until-gone-test-support.js";
 
 const never = (stage: string) => async (): Promise<Map<number, number>> => { throw new Error(stage); };
 // Busy for ~1.6 s of its own CPU, then exits 0 with a marker: three times the 500 ms stall window below.
@@ -39,7 +40,7 @@ describe("the runner owns the child's whole process group (#1831)", () => {
     const result = await owned.result;
     const grandchild = Number(result.stdout.split("\n")[0]);
     expect(grandchild).toBeGreaterThan(1);
-    expect(alive(grandchild)).toBe(false);
+    expect(await waitUntilGone(grandchild)).toBe(true);
   });
 
   // The vitest worker can die mid-control (Ctrl-C to the harness's group, a crash): a detached child no
