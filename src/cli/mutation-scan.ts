@@ -137,6 +137,7 @@ import {
   compareMutationRuns,
   applyReportedMutation,
   clientSandboxState,
+  combineClientSandboxStates,
   detectDryRunFailure,
   detectNoTestSuite,
   detectRootWorkspaceTestSuite,
@@ -972,9 +973,22 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });
     assertTreePristine(pristine, "#1285");
     output.targetTreeUntouched = { pristine: true, scratchDir: storage, note: `${args.includes("--plan") ? "Plan-only; no workspace commands executed." : "Invoked workspace commands used disposable source copies."} Original source, configurations and existing reports passed the complete target snapshot assertion.` };
-    // GitLab #2522: the workspace runner's vitest ran the client's suite under this process's sandbox once any workspace ran a command.
-    const ran = (output.workspaces as { receipts: unknown[] }[]).some((workspace) => workspace.receipts.length > 0);
-    const json = JSON.stringify(withClientSandboxState(output, ran ? clientSandboxState(clientSandbox(), suiteNetwork()) : undefined), null, 2) + "\n";
+    // GitLab #2522, 455-R2-1: the run's sandbox state as a whole. The workspace runner's own vitest (discovery, baseline)
+    // ran under this process's sandbox with suiteNetwork(); each workspace's nested mutation command (--single-workspace)
+    // recorded what its own children were granted (Stryker's one logging port by default). A nested record that is missing
+    // although its command ran is counted, never guessed.
+    const states: ClientSandboxState[] = [];
+    let missingRecords = 0;
+    for (const workspace of output.workspaces as { receipts: { command: { argv: string[] } }[]; artifact?: { clientSandbox?: ClientSandboxState } }[]) {
+      const nested = (receipt: { command: { argv: string[] } }): boolean => receipt.command.argv.includes("--single-workspace");
+      const own = workspace.receipts.some((receipt) => !nested(receipt)) ? clientSandboxState(clientSandbox(), suiteNetwork()) : undefined;
+      if (own) states.push(own);
+      if (!workspace.receipts.some(nested)) continue;
+      const recorded = workspace.artifact?.clientSandbox;
+      if (recorded && typeof recorded.note === "string" && ["seatbelt", "none", "mixed", "unknown"].includes(recorded.state)) states.push(recorded);
+      else if (workspace.artifact === undefined) missingRecords++;
+    }
+    const json = JSON.stringify(withClientSandboxState(output, combineClientSandboxStates(states, missingRecords)), null, 2) + "\n";
     if (outPath) writeResultFile(outPath, json); else console.log(json);
     if (scopeOutPath) writeResultFile(scopeOutPath, JSON.stringify(output.workspaceCoverage, null, 2) + "\n");
     console.error(`M8 workspace plan and original command receipts retained at ${storage}`);

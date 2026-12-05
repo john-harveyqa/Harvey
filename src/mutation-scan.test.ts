@@ -6,6 +6,7 @@ import { redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
 import {
   applyReportedMutation,
   clientSandboxState,
+  combineClientSandboxStates,
   coveredScopeLine,
   compareMutationRuns,
   detectDryRunFailure,
@@ -90,6 +91,25 @@ describe("the M8 record's sandbox state and install copy (GitLab #2522, #2525)",
     for (const reason of ["this host (linux) has no sandbox Harvey can apply", "the operator turned the sandbox off for this run"]) {
       expect(clientSandboxState({ kind: "none", reason }, "loopback")?.note).toBe(`Client-code sandbox: none. The client's tests ran with no sandbox (${reason}), so they could read and write the auditing machine's files and use the network`);
     }
+  });
+
+  // 455-R2-1: a multi-workspace run's state is the run as a whole: the widest network any sandboxed child got, each
+  // reason a child ran without one, both when they differ, and what is not known when a workspace's record is missing.
+  it("combines the states of a multi-workspace run's children into one true sentence", () => {
+    const seatbelt = (network: "none" | "logging-port" | "loopback") => clientSandboxState({ kind: "seatbelt" }, network)!;
+    const off = clientSandboxState({ kind: "none", reason: "the operator turned the sandbox off for this run" })!;
+    const runner = seatbelt("none");
+    expect(combineClientSandboxStates([runner, seatbelt("logging-port")])).toEqual(seatbelt("logging-port"));
+    expect(combineClientSandboxStates([runner, seatbelt("logging-port"), seatbelt("loopback")])).toEqual(seatbelt("loopback"));
+    expect(combineClientSandboxStates([off, off])).toEqual(off);
+    const mixed = combineClientSandboxStates([runner, seatbelt("logging-port"), off])!;
+    expect(mixed).toMatchObject({ state: "mixed", network: "logging-port", reason: "the operator turned the sandbox off for this run" });
+    expect(mixed.note).toBe("Client-code sandbox: mixed. Some of the client's tests ran inside Harvey's client-code sandbox (macOS Seatbelt), which limits what they read and write and allows them no network except one local port, which Harvey held for Stryker's own logging server, so they reached no other service on the auditing machine and no other host; others ran with no sandbox (the operator turned the sandbox off for this run), so those could read and write the auditing machine's files and use the network");
+    expect(combineClientSandboxStates([runner], 1)?.note).toBe(`${runner.note}. The record of 1 workspace run is missing, so whether its tests ran sandboxed, and with what network, is not known`);
+    expect(combineClientSandboxStates([], 2)).toEqual({ state: "unknown", note: "Client-code sandbox: not known: the record of 2 workspace runs is missing, so whether their tests ran sandboxed, and with what network, is not known" });
+    expect(combineClientSandboxStates([])).toBeUndefined();
+    // The combined sentence is what the scope statement renders.
+    expect(testQualityFromArtifact({ ...run, clientSandbox: mixed })?.scopeNote).toContain("Client-code sandbox: mixed.");
   });
 
   it("puts the state in the artifact and in a moduleRecord, whose note ends with it, and leaves an artifact alone with none", () => {

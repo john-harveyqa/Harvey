@@ -1188,10 +1188,39 @@ export function sandboxNotAssessedModuleRecord(note: string): { status: "partial
 export type SuiteNetwork = "none" | "logging-port" | "loopback";
 
 export interface ClientSandboxState {
-  state: "seatbelt" | "none";
+  /**
+   * 455-R2-1, a multi-workspace run only (combineClientSandboxStates): `mixed` when its workspaces did not all run the same
+   * way, `unknown` when no record of how they ran is left.
+   */
+  state: "seatbelt" | "none" | "mixed" | "unknown";
   reason?: string;
   network?: SuiteNetwork;
   note: string;
+}
+
+const NETWORK_WIDTH: Record<SuiteNetwork, number> = { none: 0, "logging-port": 1, loopback: 2 };
+
+/**
+ * 455-R2-1: the sandbox state of a multi-workspace run as a whole, from the state of each child that ran the client's suite
+ * (the workspace runner's own vitest, and each workspace's nested mutation command, which records its own) and the count of
+ * workspaces whose nested record is missing although their mutation command ran. Seatbelt with the widest network any
+ * sandboxed child was granted; none with each distinct reason; `mixed` when some ran sandboxed and some did not, saying
+ * both; and, for missing records, that what those runs were given is not known. Undefined when nothing ran and nothing is
+ * missing.
+ */
+export function combineClientSandboxStates(states: readonly ClientSandboxState[], missing = 0): ClientSandboxState | undefined {
+  const sandboxed = states.filter((state) => state.state === "seatbelt" || (state.state === "mixed" && state.network !== undefined));
+  const open = states.filter((state) => state.state === "none" || (state.state === "mixed" && state.reason !== undefined));
+  const widest = sandboxed.map((state) => state.network ?? "none").reduce<SuiteNetwork>((wide, network) => (NETWORK_WIDTH[network] > NETWORK_WIDTH[wide] ? network : wide), "none");
+  const reasons = [...new Set(open.flatMap((state) => (state.reason ?? "").split("; ").filter(Boolean)))].join("; ");
+  const unknown = missing === 0 ? "" : `. The record of ${missing} workspace run${missing === 1 ? "" : "s"} is missing, so whether ${missing === 1 ? "its" : "their"} tests ran sandboxed, and with what network, is not known`;
+  let combined: ClientSandboxState | undefined;
+  if (sandboxed.length > 0 && open.length > 0) {
+    combined = { state: "mixed", network: widest, reason: reasons, note: `Client-code sandbox: mixed. Some of the client's tests ran inside Harvey's client-code sandbox (macOS Seatbelt), which limits what they read and write ${SANDBOX_NETWORK[widest]}; others ran with no sandbox (${reasons}), so those could read and write the auditing machine's files and use the network` };
+  } else if (sandboxed.length > 0) combined = clientSandboxState({ kind: "seatbelt" }, widest);
+  else if (open.length > 0) combined = clientSandboxState({ kind: "none", reason: reasons });
+  else if (missing > 0) return { state: "unknown", note: `Client-code sandbox: not known${unknown.replace(/^\. The/, ": the")}` };
+  return combined === undefined ? undefined : { ...combined, note: `${combined.note}${unknown}` };
 }
 
 const SANDBOX_NETWORK: Record<SuiteNetwork, string> = {

@@ -2205,6 +2205,41 @@ describe("M8 records whether the client's tests ran sandboxed (GitLab #2522, chi
     expect(JSON.parse(planned.out)).not.toHaveProperty("clientSandbox");
   });
 
+  // 455-R2-1: under the sandbox, a workspace run's record says the widest network any of its children got. The runner's
+  // own vitest gets none, but each workspace's nested mutation command starts Stryker with one local port for its logging
+  // server, so the run as a whole is "no network except one local port". On head 4a7e2a1f6 the record said "allows them no
+  // network". Followed to the M8 row and the rendered report.
+  it.runIf(clientSandbox().kind === "seatbelt")("records the widest network a sandboxed workspace run's children got", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC, "src/add.ts": "export const add = (a, b) => a + b;\n" });
+    const vitest = join(repo, "node_modules", "vitest");
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.6" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from 'node:fs';
+import { resolve } from 'node:path';
+const args = process.argv.slice(2);
+const config = args[args.indexOf('--config') + 1];
+fs.writeFileSync(config + '.native.json', JSON.stringify({ root: process.cwd(), dir: process.cwd() }));
+if (args[0] === 'list') fs.writeFileSync(args.find(arg => arg.startsWith('--json=')).slice(7), JSON.stringify([{ file: resolve('src/add.test.ts'), name: 'adds' }]));
+else fs.writeFileSync(args[args.indexOf('--outputFile') + 1], JSON.stringify({ numPassedTests: 1, success: true }));
+`);
+    writeFakeStrykerBinaryHonoringConfig(repo);
+    const ran = await runCli(repo, ["--workspaces"]);
+    expect(ran.status).toBe(0);
+    const artifact = JSON.parse(ran.out) as { clientSandbox?: { state: string; network?: string }; workspaces: { artifact?: { clientSandbox?: { network?: string } } }[]; moduleRecord?: { note: string } };
+    // The nested record is the source of the port: its Stryker run started under the sandbox.
+    expect(artifact.workspaces[0]?.artifact?.clientSandbox).toMatchObject({ network: "logging-port" });
+    expect(artifact.clientSandbox).toMatchObject({ state: "seatbelt", network: "logging-port" });
+    const says = "and allows them no network except one local port, which Harvey held for Stryker";
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-2522-")));
+    dirs.push(base);
+    const row = await m8RowAndReport(repo, base, artifact);
+    const rendered = [row.html, ...(artifact.moduleRecord ? [artifact.moduleRecord.note, row.reason] : [testQualityFromArtifact(artifact)?.scopeNote ?? ""])];
+    for (const text of rendered) {
+      expect(text).toContain(says);
+      expect(text).not.toMatch(/allows them no network(?! except)/);
+    }
+  });
+
   // 455-R1-2: the sentence says the network the run was granted. By default Stryker's run keeps one local port for its
   // logging server; with HARVEY_CLIENT_SANDBOX_LOOPBACK=1 the whole loopback interface is open. Each sentence reaches the
   // record, the scope statement, the rendered report and the M8 row; neither says the network was closed.
