@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { statSafe } from "../fs-walk.js";
-import { redactSecrets } from "../secret-redact.js";
+import { redactSecrets, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
 
 // The first line of git's refusal, safe to quote in a client-facing reason: the target path is
 // named "(repo-wide)" (a real path would differ per machine and run) and credentials are redacted.
@@ -112,11 +112,15 @@ export function gitRefusalSummary(text: string, dir: string): string {
   // value, after which the rest of the path is no longer seen as one (413-R3-1). And a quoted path can end at its closing
   // quote or at the last quote on the line. Every combination is run: when they all agree, that is the line; when they
   // differ, a credential, a quote or a local path overlap, and the line is withheld, keeping git's own severity word.
-  const readings = new Set([false, true].flatMap((toLastQuote) => [
-    redactSecrets(rewriteLocalPaths(redactSecrets(named), toLastQuote)),
-    redactSecrets(rewriteLocalPaths(named, toLastQuote)),
+  // GitLab #2495: the readings agree under the redaction as it stood before its quoted-value pass too, else the line is
+  // withheld as it was then: a quoted value that pass hides can take a path whole, so the readings agree and the line
+  // printed text that the withheld line hid.
+  const readings = (redact: (text: string) => string): Set<string> => new Set([false, true].flatMap((toLastQuote) => [
+    redact(rewriteLocalPaths(redact(named), toLastQuote)),
+    redact(rewriteLocalPaths(named, toLastQuote)),
   ]));
-  if (readings.size === 1) return [...readings][0]!;
+  const agreed = readings((line) => redactSecrets(line));
+  if (agreed.size === 1 && readings((line) => redactSecretsWithoutQuotedValues(line)).size === 1) return [...agreed][0]!;
   return withheld;
 }
 
