@@ -580,6 +580,42 @@ function local() {
     expect(outcome(NONE)).toEqual(["npm=0", "beside=0", "elsewhere=0", "listing=0"]);
   });
 
+  // GitLab #2570: the macOS runner's job PATH (a login shell's, from /etc/paths.d) holds /pkg/env/global/bin, a link to a
+  // folder with no `bin`, ahead of npm's folder. Node ends its PATH search at the first name the sandbox will not let it
+  // look up, so npm started by name from a Node child got EPERM; a shell searches on, which is why the row above passed.
+  // Built here on any Mac: that link, then the running Node's own folder named directly (its bin/npm a link into
+  // lib/node_modules/npm). With the link not opened (main 20038381c) it fails on `npm: "EPERM"`.
+  it("finds npm from a Node child past a PATH link to a folder holding no bin, and opens nothing behind or beside that link", () => {
+    const base = fresh("harvey-client-sandbox-2570-");
+    const target = join(base, "pkg", "inv", "envs", "zq-2570");
+    write(join(target, "secret.txt"), "made-up-behind-the-link-2570\n");
+    write(join(base, "pkg", "env", "control.txt"), "made-up-beside-the-link-2570\n");
+    symlinkSync(target, join(base, "pkg", "env", "global"), "dir");
+    const PATH = `${join(base, "pkg", "env", "global", "bin")}:${dirname(realpathSync(process.execPath))}:/usr/bin:/bin`;
+    const checkout = fresh("harvey-client-sandbox-2570-checkout-");
+    const probe = `const { execFileSync } = require("node:child_process"); const fs = require("node:fs");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+process.stdout.write(JSON.stringify({
+  npm: attempt(() => execFileSync("npm", ["--version"], { stdio: "ignore" })),
+  behind: attempt(() => fs.readFileSync(${JSON.stringify(join(target, "secret.txt"))})),
+  beside: attempt(() => fs.readFileSync(${JSON.stringify(join(base, "pkg", "env", "control.txt"))})),
+  listing: attempt(() => fs.readdirSync(${JSON.stringify(join(base, "pkg", "env"))})),
+}));`;
+    const outcome = (sandbox: ClientSandbox): Record<string, string> => {
+      const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: false, network: "none", parent: { ...process.env, PATH } }, process.execPath, ["-e", probe]);
+      try {
+        const child = spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, PATH }, run.env), encoding: "utf8" });
+        if (child.status !== 0 || !child.stdout) throw new Error(`the probe failed (${child.status}): ${child.stderr}`);
+        return JSON.parse(child.stdout) as Record<string, string>;
+      } finally {
+        run.cleanup();
+      }
+    };
+    expect(outcome(clientSandbox())).toEqual({ npm: "ok", behind: "EPERM", beside: "EPERM", listing: "EPERM" });
+    // The same probe with no sandbox reaches all four: each refusal above is the profile's.
+    expect(outcome(NONE)).toEqual({ npm: "ok", behind: "ok", beside: "ok", listing: "ok" });
+  });
+
   // The next-auth mint's seam: the target's own next-auth module is the client's code. This stand-in reports what it
   // could reach in the token it returns.
   it("mints through the target's next-auth with no read outside the target, no write and no network", async () => {

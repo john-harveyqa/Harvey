@@ -313,13 +313,20 @@ function linksOnTheWay(path: string, budget = { left: 32 }): string[] {
  * MEASURED 2026-12-04 (macOS 27): with PATH through a link to the running Node's prefix, `npm --version` under the
  * profile exited 71 (sandbox-exec's execvp found nothing); through the real prefix, and through /opt/homebrew/bin
  * (whose program folders the profile opens), it exited 0. A PATH folder that leads anywhere else opens nothing.
+ *
+ * GitLab #2570: so are the links on the way to a PATH folder that does not exist, which a lookup through them only
+ * confirms. Node stops its PATH search at the first name it may not look up, not only at the first it finds, so a
+ * closed link ahead of npm's folder ended `npm --version` with EPERM. MEASURED 2026-12-05 (macOS 27): with the login
+ * shell's PATH of the host the macOS runner is on (path_helper's order), whose /pkg/env/global/bin (from /etc/paths.d)
+ * is a link to a folder holding no `bin`, the sandbox reported `deny file-read-metadata /pkg/env/global` and npm got
+ * EPERM; with that link opened as a link, npm was found in a later PATH folder and nothing behind the link was read.
  */
 function toolchainPathLinks(pathVariable: string | undefined, toolchain: readonly string[]): string[] {
   const links = new Set<string>();
   for (const entry of (pathVariable ?? "").split(":")) {
     if (!isAbsolute(entry)) continue;
     const real = realOrSelf(entry);
-    if (real === entry || !toolchain.some((tree) => contains(tree, real))) continue;
+    if (existsSync(entry) && (real === entry || !toolchain.some((tree) => contains(tree, real)))) continue;
     for (const link of linksOnTheWay(entry)) links.add(link);
   }
   return [...links];
