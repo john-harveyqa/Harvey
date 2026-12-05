@@ -2,7 +2,6 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { redactSecrets } from "./secret-redact.js";
 
 // GitLab #1593: text a child process wrote for a TERMINAL reached the client's Module coverage table.
 // A probe that failed quoted the child's output into its coverage reason, and gitleaks prints an
@@ -25,10 +24,8 @@ const DECORATION = /[\u2500-\u25ff]/;
 // inside it that is `M3.json` in one run and `M3.invocation-2.json` in a retaining one. A child that
 // echoes its `--out` path (hotspot-scan does) or a probe that names the artifact it could not find
 // would put that run-unique path into a client-facing reason, so the same failure read differently on
-// every run and the elided-prefix count moved with the path's length (GitLab #1723). The path ends at a quote, a comma
-// or a colon followed by a space (449-S3-1): run before the redactor, a match that took the `"api_key": ` after the
-// path took the label the redactor needs to hide the value after it.
-const CAPTURE_ARTIFACT_PATH = /\S*\/harvey-audit-[A-Za-z0-9]{6}\/(?:[^\s"',:]|:(?! ))*/g;
+// every run and the elided-prefix count moved with the path's length (GitLab #1723).
+const CAPTURE_ARTIFACT_PATH = /\S*\/harvey-audit-[A-Za-z0-9]{6}\/\S*/g;
 
 // GitLab #2155: a child's stack (Node's EACCES on an unreadable file) names the operator's absolute target path and a
 // run-unique scratch directory (`/private/var/folders/.../T/harvey-scan-scope-kMWDBG/src/locked.ts`). The audit target
@@ -71,18 +68,9 @@ const rootPattern = (root: string): RegExp | undefined => {
 };
 const HARVEY_PATH = rootPattern(HARVEY_ROOT);
 
-/**
- * Absolute target, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155). A
- * run-unique capture path is named `<capture artifact>` first (GitLab #1723): its rule needs the six random characters
- * the scratch rewrite below writes `*`, so on any later step it no longer matched (449-R2-1).
- */
+/** Absolute target, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155). */
 export function relativizeRunPaths(text: string, targetRoot?: string): string {
-  // 449-S3-1: a last segment the text follows with `: ` can be a label (`<capture>/password: <secret>`), so it stays
-  // for the redactor that reads this text next.
-  let out = text.replace(CAPTURE_ARTIFACT_PATH, (match: string, offset: number, whole: string) => {
-    const segment = match.lastIndexOf("/");
-    return whole.startsWith(": ", offset + match.length) && segment >= match.indexOf("/harvey-audit-") + 20 ? `<capture artifact>${match.slice(segment)}` : "<capture artifact>";
-  });
+  let out = text;
   const target = targetRoot === undefined ? undefined : rootPattern(targetRoot);
   if (target) out = out.replace(target, "<target>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
@@ -93,57 +81,24 @@ export function relativizeRunPaths(text: string, targetRoot?: string): string {
  * GitLab #2502 (449-R1-1, 449-S1-1): a client reason's run paths are written before its held values are hidden. Hidden
  * first, a held value inside the operator's checkout path (the folder `acme-postgres-svc` while the local Supabase
  * password `postgres` is held) broke the root, the rewrite no longer matched it, and the folders above the target
- * printed. Rewritten first, a held value inside the root goes with it. A held value the text holds that meets a path
- * the rewrite replaces and is not part of the target root (it holds the root, or runs across a rewritten path's edge)
- * would be split by rewriting first, so it is hidden whole first, and the rest is then written and left for the
- * caller to hide (449-R2-2: hiding every value first broke a root that holds a held word). Undefined when that still
- * leaves such a value: the caller hides first, as before. A value that runs across the root's edge is hidden whole
- * with the part of the root it covers, so the rest of that root occurrence is no longer the root and is not written.
+ * printed. Rewritten first, a held value inside the root goes with it. Undefined when a held value the text holds meets
+ * a path the rewrite replaces and is not part of the target root (it runs across a rewritten path's edge, or holds
+ * one): rewriting first would split it and leave a part, so the caller hides first, as before.
  */
 export function relativizeBeforeHiding(text: string, targetRoot: string, held: readonly string[]): string | undefined {
-  const first = splitBy(text, targetRoot, held);
-  if (first.length === 0) return relativizeRunPaths(text, targetRoot);
-  // 449-S3-1: hidden by the redactor on the text as given, so its pattern rules still read the label beside such a value
-  // (`<root>/secrets/db_password: <secret>`), and together with every held value that overlaps one of them, so a
-  // value that shares characters with it is hidden whole as well (GitLab #2411), unless it is part of the target root,
-  // which the rewrite takes away with the root.
-  const forms = rootFormsOf(targetRoot);
-  const overlapping = held.filter((value) => !first.includes(value) && !forms.some((form) => form.includes(value)) && first.some((other) => overlapIn(text, other, value)));
-  const hiddenFirst = [...first, ...overlapping];
-  const hidden = redactSecrets(text, hiddenFirst);
-  const rest = held.filter((value) => !hiddenFirst.includes(value));
-  return splitBy(hidden, targetRoot, rest).length === 0 ? relativizeRunPaths(hidden, targetRoot) : undefined;
-}
-
-// Whether an occurrence of `b` in the text shares a character with an occurrence of `a`: the first `b` that starts
-// late enough to reach an `a` must start before that `a` ends.
-function overlapIn(text: string, a: string, b: string): boolean {
-  if (b === "") return false;
-  for (let i = text.indexOf(a); i >= 0; i = text.indexOf(a, i + 1)) {
-    const j = text.indexOf(b, Math.max(0, i - b.length + 1));
-    if (j < 0) return false;
-    if (j < i + a.length) return true;
-  }
-  return false;
-}
-
-const rootFormsOf = (targetRoot: string): string[] => {
-  const root = withoutTrailingSlash(targetRoot);
-  return root.length > 1 ? rootForms(root) : [];
-};
-
-// The held values the text holds that rewriting its paths first would split.
-function splitBy(text: string, targetRoot: string, held: readonly string[]): string[] {
   const marked = relativizeRunPaths(text, targetRoot);
-  const forms = rootFormsOf(targetRoot);
-  return held.filter((value) => {
-    if (value === "" || !text.includes(value)) return false;
+  const root = withoutTrailingSlash(targetRoot);
+  const forms = root.length > 1 ? rootForms(root) : [];
+  for (const value of held) {
+    if (value === "" || !text.includes(value)) continue;
     // Each word character changed, every other kept, so a path's edges read the same: when the value touches no
     // rewritten path, rewriting the masked text gives the masked rewrite.
     const mask = value.replace(/\w/g, (character) => (character === "x" ? "y" : "x"));
-    if (relativizeRunPaths(text.replaceAll(value, mask), targetRoot) === marked.replaceAll(value, mask)) return false;
-    return !forms.some((form) => form.includes(value));
-  });
+    if (relativizeRunPaths(text.replaceAll(value, mask), targetRoot) === marked.replaceAll(value, mask)) continue;
+    if (forms.some((form) => form.includes(value))) continue;
+    return undefined;
+  }
+  return marked;
 }
 
 /** Remove terminal escape sequences and control characters; keep the words. */
@@ -159,7 +114,7 @@ export function stripTerminalControls(text: string): string {
  * why it stopped. The cut is stated, never silent.
  */
 export function childOutputExcerpt(output: string, limit = 200, targetRoot?: string): string {
-  const text = relativizeRunPaths(stripTerminalControls(output), targetRoot)
+  const text = relativizeRunPaths(stripTerminalControls(output).replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>"), targetRoot)
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line && !DECORATION.test(line))
