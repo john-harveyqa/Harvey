@@ -1,7 +1,7 @@
 // GitLab #2348: the client git launcher, the call sites that run git in a client's checkout, and the discovery ratchet
 // that keeps every other git child out of one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, extname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -875,9 +875,9 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
   const sshUrl = (remote: string): string => `ssh://harvey.invalid${remote}`;
   const FIX_DIFF = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n";
   /** The fix commit of FIX_DIFF on the client's baseline, made as the fix tier makes it, in a clone of the client's repository. */
-  const fixOf = (client: PushClient): { commit: string; baseline: string; diff: string; message: string; date: string } => {
+  const fixOf = (client: PushClient, date = "1764633600 +0000"): { commit: string; baseline: string; diff: string; message: string; date: string } => {
     const clone = join(scratch(), "fix");
-    const recipe = { baseline: client.base, diff: FIX_DIFF, message: "Fix Harvey finding F-2413\n", date: "1764633600 +0000" };
+    const recipe = { baseline: client.base, diff: FIX_DIFF, message: "Fix Harvey finding F-2413\n", date };
     return withEnv(client.operator, () => {
       cloneClientRepository(client.repo, clone, { shared: true, checkout: false });
       return { ...recipe, commit: buildFixCommit(clone, recipe) };
@@ -970,6 +970,32 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     }
     expect(failure.message).toMatch(/^git push failed \(exit 128\): fatal: /);
     expect(client.ran().filter((line) => line !== "operator-credential")).toEqual([]);
+  });
+
+  // 461-R1-1: a push the remote refuses prints `To <url>` first and the reason on the next line (MEASURED, git 2.54.0), and
+  // the summary kept the first line, so the operator read the remote and not why. The branch is fixed per finding, so a
+  // second re-verified fix for one finding is a non-fast-forward. The remote's path holds a query-shaped token, which git
+  // prints in its `To` line.
+  it("names why the remote refused a push, with no token or temporary clone path", () => {
+    const token = "Zq9QueryToken2504rej";
+    const client = pushClient((remote) => `${sshUrl(remote)}?private_token=${token}`);
+    symlinkSync(client.remote, `${client.remote}?private_token=${token}`);
+    const push = (fix: ReturnType<typeof fixOf>): unknown => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix));
+    expect(push(fixOf(client))).toEqual({ pushed: true });
+    let thrown: unknown;
+    try {
+      push(fixOf(client, "1764720000 +0000"));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const failure = thrown as Error & Record<string, unknown>;
+    expect(String(failure.stderr)).toMatch(/^To ssh:/);
+    for (const printed of [failure.message, String(thrown), failure.stack ?? "", inspect(thrown, { depth: 6 }), JSON.stringify(Object.entries(failure))]) {
+      expect(printed).not.toContain(token);
+      expect(printed).not.toContain("harvey-push-");
+    }
+    expect(failure.message).toMatch(/^git push failed \(exit 1\): ! \[rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \((?:fetch first|non-fast-forward)\)$/);
   });
 
   it("starts gh outside the checkout, naming the repository with GH_REPO, with no HARVEY_* variable", () => {

@@ -393,11 +393,19 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
 // redaction every probe uses (src/scan/git-refusal.ts); the raw `stderr` and `stdout` stay readable for the callers that
 // classify a failure by them (gitProbeRefusal) but are not enumerable, so they print nowhere by themselves.
 function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }): Error {
-  const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
+  const first = (label === "push" ? pushReason(failure.stderr) : undefined) ?? (failure.stderr.trim() || failure.note || "git failed without a diagnostic");
   const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
   const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${gitRefusalSummary(first, repo)}`), { code: failure.status ?? failure.signal });
   if (typeof failure.status === "number") Object.assign(error, { status: failure.status });
   return Object.defineProperties(error, { stderr: { value: failure.stderr, enumerable: false }, stdout: { value: failure.stdout, enumerable: false } });
+}
+
+// 461-R1-1: a push the remote refuses prints `To <url>` first and the reason after it (` ! [rejected] <src> -> <branch>
+// (fetch first)`, git 2.54.0), so the first line named the remote and not why. The reason line is taken instead: a ref's
+// ` ! ` status line, else git's own `fatal:` or `error:`, else the remote's `remote:`; the summary still redacts it.
+function pushReason(stderr: string): string | undefined {
+  const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.find((line) => line.startsWith("! ")) ?? lines.find((line) => /^(?:fatal|error):/.test(line)) ?? lines.find((line) => line.startsWith("remote:"));
 }
 
 const subcommandOf = (argv: readonly string[]): string => argv[argv.indexOf("-C") + 2] ?? "command";
