@@ -39,7 +39,7 @@ const isPinnedCleanLine = (line, pinned) => {
 };
 // A function definition at a command position: a name (or a /path/name), `()`, then a body that starts with `{`, `(`,
 // a keyword or the end of the line. `name();` is a call and is let through; the script's probe code holds `watch.cancel();`.
-const macosFunctionDefinition = /(?:^|[;&|{]|(?<![\w$])\()\s*(?:function\s+)?([A-Za-z_.\/][^\s()$`;&|<>{}=]*)\s*\(\s*\)\s*(?:$|[{(\w[])/gm;
+const macosFunctionDefinition = /(?:^|[;&|{]|(?<![\w$])\()\s*(?:function\s+)?([A-Za-z_./][^\s()$`;&|<>{}=]*)\s*\(\s*\)\s*(?:$|[{(\w[])/gm;
 // GitLab #2505. A line-based reader of a shell script is a filter, not a proof: it catches accidental and obvious edits.
 // The gate that matters for this file is the review of a protected CI path and the operator's sign-off. Continuation lines
 // (a line ending in a backslash) are joined first. What the filter refuses, each with a control that names its message:
