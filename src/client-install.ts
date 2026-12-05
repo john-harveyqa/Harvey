@@ -366,6 +366,23 @@ export function copyBuildRoot(dir: string, destination: string, bound: InstallBo
   return copyRootInto(buildRoot(dir, bound, step), dir, destination, bound, appInclude, step);
 }
 
+/**
+ * GitLab #2450 (448-S3-1): whether `dir`, a real path inside `root`, is one of `root`'s workspace packages: a folder holding
+ * a package.json, no part of whose path below `root` starts with `.` (so never .git or anything under it), that `root`'s
+ * workspace patterns include. A pattern this reading does not parse includes nothing.
+ */
+export function isWorkspacePackage(root: string, dir: string): boolean {
+  const rel = relative(root, dir);
+  if (rel === "" || rel.startsWith("..") || rel.split(sep).some((part) => part.startsWith("."))) return false;
+  if (!existsSync(join(dir, "package.json"))) return false;
+  try {
+    return workspaceIncludes(workspacePatterns(root), posix(rel), "the workspace root", false);
+  } catch (error) {
+    if (error instanceof InstallCopyError) return false;
+    throw error;
+  }
+}
+
 function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string): { root: string; appDir: string; reach: InstallCopyReach } {
   const names = operatorNames(bound);
   const quotable = names.named(root);

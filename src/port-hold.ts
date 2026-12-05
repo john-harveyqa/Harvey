@@ -8,7 +8,11 @@
 // MEASURED 2026-12-04 (macOS 27, Node v24.19.0, two processes of one account): a listener on one address does not stop
 // another process binding the same port on another address (127.0.0.1 held: 0.0.0.0, :: and ::1 all bound; :: held:
 // 127.0.0.1 and ::1 bound, 0.0.0.0 refused). So a port is held on every address the sandbox's `localhost` reaches:
-// 127.0.0.1, ::1, the wildcard `::` (which also refuses 0.0.0.0), and each address of this machine's interfaces.
+// 127.0.0.1, ::1, both wildcards and each address of this machine's interfaces, bound one after another in that order.
+// 448-S3-2: 0.0.0.0 is held itself, before `::`. MEASURED by the security review of !448 (round 3): with 0.0.0.0 left
+// out, each other bind succeeded over another process's existing 0.0.0.0 listener, so its port was picked; with 0.0.0.0
+// bound first a free port held on all four addresses and that listener returned ['0.0.0.0'], while 0.0.0.0 bound after
+// `::` conflicted with Harvey's own `::`.
 //
 // The stand-ups run synchronously (their runner seam is synchronous), and a Node listen on a host completes only on the
 // event loop, so the listeners live in a worker thread with its own loop; the stand-up asks it and waits on shared
@@ -21,7 +25,7 @@ export function holdAddresses(): string[] {
   const own = Object.values(networkInterfaces()).flatMap((list) => list ?? [])
     .filter((address) => !address.internal && !(address.family === "IPv6" && address.address.toLowerCase().startsWith("fe80")))
     .map((address) => address.address);
-  return [...new Set(["127.0.0.1", "::1", "::", ...own])];
+  return [...new Set(["127.0.0.1", "::1", "0.0.0.0", "::", ...own])];
 }
 
 const WORKER_SOURCE = `
@@ -46,7 +50,8 @@ const timer = setInterval(async () => {
   const port = Atomics.load(control, 2);
   const skip = Atomics.load(control, 3);
   if (op === 1) {
-    const results = await Promise.all(addresses.map((host, i) => ((skip >> i) & 1 ? Promise.resolve({ code: 0 }) : listen(port, host))));
+    const results = [];
+    for (const [i, host] of addresses.entries()) results.push((skip >> i) & 1 ? { code: 0 } : await listen(port, host));
     results.forEach((result, i) => Atomics.store(control, 5 + i, result.code));
     const servers = results.flatMap((result) => (result.server ? [result.server] : []));
     if (results.some((result) => result.code === 1)) await close(servers);

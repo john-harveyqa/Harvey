@@ -1,7 +1,7 @@
 // GitLab #2450 (448-S2-1): Harvey's own listeners on the ports it picks for an app's services. A second process's bind
 // on any address of a held port fails, a port something already listens on (on any one address) is reported and not
 // held, and a released port is free again.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { holdAddresses, PortHolder } from "./port-hold.js";
@@ -30,7 +30,7 @@ async function freePort(): Promise<number> {
 // The stand-ups hold ports only where the sandbox runs (macOS); a host there has IPv6 loopback.
 describe.runIf(process.platform === "darwin")("PortHolder (GitLab #2450, 448-S2-1)", () => {
   it("holds a port on loopback, the wildcards and this machine's addresses, so no other process can listen there", async () => {
-    expect(holdAddresses().slice(0, 3)).toEqual(["127.0.0.1", "::1", "::"]);
+    expect(holdAddresses().slice(0, 4)).toEqual(["127.0.0.1", "::1", "0.0.0.0", "::"]);
     const holder = new PortHolder();
     holders.push(holder);
     const port = await freePort();
@@ -51,5 +51,23 @@ describe.runIf(process.platform === "darwin")("PortHolder (GitLab #2450, 448-S2-
     expect(otherProcessBinds(port, "127.0.0.1")).toBe("bound");
     expect(holder.hold(port, ["::1"])).toBeUndefined();
     expect(otherProcessBinds(port, "127.0.0.1")).toBe("EADDRINUSE");
+  });
+
+  // 448-S3-2, the security review's reproduction (probeK.mts): another process of this account listening on 0.0.0.0. With
+  // 0.0.0.0 left out of the held addresses every other bind succeeded over it and the port was picked.
+  it("reports a port another process listens on at the IPv4 wildcard, and holds nothing of it", async () => {
+    const holder = new PortHolder();
+    holders.push(holder);
+    const port = await freePort();
+    const outside = spawn(process.execPath, ["-e", `require("net").createServer().listen({ port: ${port}, host: "0.0.0.0" }, () => console.log("up")); setTimeout(() => {}, 30000);`], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      await new Promise((done) => outside.stdout!.once("data", done));
+      expect(holder.hold(port)).toEqual(["0.0.0.0"]);
+      outside.kill("SIGKILL");
+      await new Promise((done) => outside.once("exit", done));
+      expect(holder.hold(port)).toBeUndefined();
+    } finally {
+      outside.kill("SIGKILL");
+    }
   });
 });

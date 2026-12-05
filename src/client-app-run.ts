@@ -8,12 +8,12 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { existsSync } from "node:fs";
-import { readEntriesLstatSafe } from "./fs-walk.js";
+import { closeSync, existsSync, openSync, rmSync } from "node:fs";
+import { readEntriesLstatSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { clientChildEnv } from "./client-child-env.js";
-import { copyBuildRoot, type InstallBound, InstallCopyError, type InstallCopyReach, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
+import { copyBuildRoot, type InstallBound, InstallCopyError, type InstallCopyReach, isWorkspacePackage, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
-import { findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, suiteReadAccess } from "./mutation-sandbox.js";
+import { findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
 import { judgeServiceBinds, type ListenRead } from "./pentest/app-bind.js";
 import type { PortHolder } from "./port-hold.js";
 import { relativizeRunPaths } from "./terminal-text.js";
@@ -159,29 +159,57 @@ export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin
 
 /**
  * `bin args` (the app server) started in `cwd`, inside the copy under the sandbox where the host has one, with the
- * environment runClientStep gives, its stdout and stderr piped to the caller and no stdin. Never the caller's own stdio:
+ * environment runClientStep gives, its stdout and stderr piped to the caller (or, with `log: "file"`, written to a file
+ * `readLog` reads) and no stdin. Never the caller's own stdio:
  * MEASURED 2026-12-04 (macOS 27, Node v24.19.0), a sandboxed `next start` handed Lighthouse's terminal and log file as
  * its stdio aborted in Node's start-up (InitializeOncePerProcess) before printing anything, where the same build with
  * pipes ran. `cleanup` removes the run's folder; call it once the server has been stopped.
  */
-export function startClientApp(sandbox: ClientSandbox, access: AppStepAccess, bin: string, args: readonly string[], cwd: string, grants: Record<string, string>, options: { detached: boolean }): { child: ChildProcess; cleanup: () => void } | { refused: string } {
+export function startClientApp(sandbox: ClientSandbox, access: AppStepAccess, bin: string, args: readonly string[], cwd: string, grants: Record<string, string>, options: { detached: boolean; log?: "pipe" | "file" }): { child: ChildProcess; cleanup: () => void; readLog: () => string } | { refused: string } {
   const step = stepRequest(sandbox, access, bin, cwd);
   if ("refused" in step) return step;
+  // 448-R2-2 (round 3): the stand-ups run synchronously, so a piped server's output reaches Harvey only when its event loop
+  // turns, which it does not between the health check and the services' settling (MEASURED by the defect review of !448:
+  // a piped stderr held 0 bytes after a 2 s synchronous wait, 63 bytes after one event-loop turn). With `log: "file"` the
+  // server writes into a file in a folder Harvey made for it (a write tree of the sandbox), which readLog reads at any
+  // time, as a file a child produced (readChildFile: no link followed, no FIFO opened, bounded).
+  const logDir = options.log === "file" ? makeRunFolder(join(tmpdir(), "harvey-app-log-")) : undefined;
+  const removeLog = (): void => {
+    if (logDir !== undefined && runFolderIntact(logDir)) rmSync(logDir, { recursive: true, force: true });
+  };
+  const request = logDir === undefined ? step.request : { ...step.request, writeTrees: [...(step.request.writeTrees ?? []), logDir] };
   let launch: ReturnType<typeof sandboxedClientRun>;
   try {
-    launch = sandboxedClientRun(sandbox, step.request, step.program, args);
+    launch = sandboxedClientRun(sandbox, request, step.program, args);
   } catch (error) {
+    removeLog();
     if (error instanceof ClientSandboxRefusal) return { refused: error.message };
     throw error;
   }
+  const logPath = logDir === undefined ? undefined : join(logDir, "server.log");
+  const logFd = logPath === undefined ? undefined : openSync(logPath, "a", 0o600);
   try {
-    const child = spawn(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], detached: options.detached });
-    return { child, cleanup: launch.cleanup };
+    const child = spawn(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), stdio: ["ignore", logFd ?? "pipe", logFd ?? "pipe"], detached: options.detached });
+    const readLog = (): string => {
+      if (logDir === undefined || logPath === undefined) return "";
+      try {
+        return readChildFile(logDir, logPath, SERVER_LOG_LIMIT);
+      } catch (error) {
+        return error instanceof RefusedTargetFileError && error.limit !== undefined ? `(the server's log passed ${error.limit} bytes and was not read)` : "";
+      }
+    };
+    return { child, cleanup: () => { launch.cleanup(); removeLog(); }, readLog };
   } catch (error) {
     launch.cleanup();
+    removeLog();
     throw error;
+  } finally {
+    if (logFd !== undefined) closeSync(logFd);
   }
 }
+
+// The most of a server's log Harvey reads back: its reasons quote at most a few hundred characters of it.
+const SERVER_LOG_LIMIT = 1024 * 1024;
 
 /** Harvey did not make the copy a sandboxed step needs; the message, client-facing, names the cause. */
 export class BuildCopyError extends Error {}
@@ -251,7 +279,9 @@ function workspacePackageTargets(root: string, mirrored: readonly string[]): str
       if (!entry.isSymbolicLink) continue;
       const real = realOrSelf(entry.path);
       const rel = relative(root, real);
-      if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) && !rel.split(sep).includes("node_modules")) found.add(real);
+      // 448-S3-1: only a real workspace package of `root` (isWorkspacePackage), never a folder a planted link names, such as
+      // `node_modules/x -> ../.git`, which would reopen the checkout's own git state to a networked step.
+      if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) && !rel.split(sep).includes("node_modules") && isWorkspacePackage(root, real)) found.add(real);
     }
   };
   for (const modules of mirrored) {
@@ -307,26 +337,59 @@ export function assignServicePorts(services: Readonly<Record<string, string>>, s
 /**
  * GitLab #2450: after the app answered, each port Harvey gave one of its services (`services`, held by `holder` from the
  * pick until the server started). 448-S1-1: a listener on it outside the app's process group refuses the run
- * (judgeServiceBinds). 448-R2-2: a port the app did not bind, when the server's log shows the sandbox refused an
- * operation, fails the boot with that line and the variable named (`failed`); with no such line the service is
- * `unbound`, for the caller to leave out of the probes. 448-S2-1: every address of the port the app does not itself
- * listen on is then held again by Harvey until the stand-up stops, so nothing else can listen where the sandboxed app may
- * connect; an address already taken (a listener lsof, run as the operator, does not list) refuses the run.
+ * (judgeServiceBinds). 448-R3-1: a service the app has not bound yet is waited for, up to `waitMs` (SERVICE_BIND_WAIT_MS),
+ * its port read again every SERVICE_BIND_POLL_MS, before Harvey holds the port; a service that binds a few seconds after
+ * the app answers (one `concurrently` starts beside the front, or one the front starts once it listens) is then the app's,
+ * not refused by Harvey's own listener. 448-R2-2: a port still not bound, when the server's log (`readLog`, read again
+ * on each pass) shows the sandbox refused an operation, fails the boot with that line and the variable named (`failed`);
+ * with no such line the service is `unbound`, for the caller to leave out of the probes and name in its note.
+ * 448-S2-1: every address of the port the app does not itself listen on is then held again by Harvey until the stand-up
+ * stops, so nothing else can listen where the sandboxed app may connect; an address already taken (a listener lsof, run
+ * as the operator, does not list) refuses the run.
  */
-export function settleServicePorts(input: { services: readonly { key: string; port: number }[]; holder: PortHolder; read: (port: number) => ListenRead; appPgid: number | undefined; serverLog: string; target: string; quote: (text: string) => string }): { refused: string } | { failed: string } | { unbound: { key: string; port: number }[] } {
-  const reads = input.services.map((service) => ({ ...service, read: input.read(service.port) }));
-  const judged = judgeServiceBinds(reads, input.appPgid);
-  if (judged !== undefined) return { refused: judged };
+export function settleServicePorts(input: { services: readonly { key: string; port: number }[]; holder: PortHolder; read: (port: number) => ListenRead; appPgid: number | undefined; readLog: () => string; target: string; quote: (text: string) => string; waitMs?: number }): { refused: string } | { failed: string } | { unbound: { key: string; port: number }[] } {
+  const own = (read: ListenRead): string[] => (read.ok ? read.listeners.filter((listener) => listener.owner === "app").map((listener) => listener.address) : []);
+  let reads = input.services.map((service) => ({ ...service, read: input.read(service.port) }));
+  const deadline = Date.now() + (input.waitMs ?? SERVICE_BIND_WAIT_MS);
+  for (;;) {
+    const judged = judgeServiceBinds(reads, input.appPgid);
+    if (judged !== undefined) return { refused: judged };
+    const waiting = reads.filter(({ read }) => own(read).length === 0);
+    if (waiting.length === 0) break;
+    const denied = sandboxDenialLine(input.readLog(), input.target);
+    if (denied !== undefined) {
+      const { key, port } = waiting[0]!;
+      return { failed: `the service the app names in ${key} did not listen on port ${port}, which Harvey gave it, and the sandbox refused an operation: ${input.quote(denied)}` };
+    }
+    if (Date.now() >= deadline) break;
+    pause(Math.min(SERVICE_BIND_POLL_MS, Math.max(0, deadline - Date.now())));
+    reads = reads.map((entry) => (own(entry.read).length === 0 ? { ...entry, read: input.read(entry.port) } : entry));
+  }
   const unbound: { key: string; port: number }[] = [];
   for (const { key, port, read } of reads) {
-    const own = read.ok ? read.listeners.filter((listener) => listener.owner === "app").map((listener) => listener.address) : [];
-    if (own.length === 0) {
-      const denied = sandboxDenialLine(input.serverLog, input.target);
-      if (denied !== undefined) return { failed: `the service the app names in ${key} did not listen on port ${port}, which Harvey gave it, and the sandbox refused an operation: ${input.quote(denied)}` };
-      unbound.push({ key, port });
-    }
-    const taken = input.holder.hold(port, own);
+    const addresses = own(read);
+    if (addresses.length === 0) unbound.push({ key, port });
+    const taken = input.holder.hold(port, addresses);
     if (taken !== undefined) return { refused: `REFUSED (GitLab #2450): something outside the app listens on ${taken.join(", ")} port ${port}, which Harvey gave the service the app names in ${key}, though Harvey's listener read did not show it` };
   }
   return { unbound };
+}
+
+// 448-R3-1: how long settleServicePorts waits for a service the app has not bound when the app answers, and how often it
+// reads the port again. Ten seconds is a choice, not a measurement of any framework: long enough for an interpreter that
+// imports a model library before it listens, and short against the stand-up's own health-check budget, which the wait
+// adds to only when a service is late. A service later than this is named in the run's note, not probed.
+const SERVICE_BIND_WAIT_MS = 10_000;
+const SERVICE_BIND_POLL_MS = 250;
+/** SERVICE_BIND_WAIT_MS in seconds, for the run's notes. */
+export const SERVICE_BIND_WAIT_S = SERVICE_BIND_WAIT_MS / 1000;
+
+/** The probes' environment entry naming the services that did not listen (parseServicesNotListening in src/cli/pentest.ts). */
+export function servicesNotListeningEnv(services: readonly { key: string; port: number }[]): Record<string, string> {
+  return services.length === 0 ? {} : { HARVEY_SERVICES_NOT_LISTENING: JSON.stringify(services.map(({ key, port }) => ({ key, port }))) };
+}
+
+// A synchronous wait: the stand-ups' runner seam is synchronous (see src/port-hold.ts).
+function pause(ms: number): void {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }

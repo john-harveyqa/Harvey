@@ -570,6 +570,34 @@ describe.runIf(SEATBELT)("the build copy of a really installed checkout (GitLab 
       releaseCopy(staged.copy);
     }
   });
+
+  // 448-S3-1, the security review's reproduction (probeG.ts): a checkout that commits links in its node_modules to its own
+  // .git, at the top and in pnpm's .pnpm/node_modules, and one to a folder with a package.json that no workspace pattern
+  // lists. None of them is a workspace package, so none is opened: the networked build reads neither the checkout's
+  // .git/config nor that folder's file, and still reads the linked package's code. With no sandbox both are read.
+  it.skipIf(PNPM === undefined)(`opens no link target that is not a workspace package: a planted link to the checkout's .git stays closed${PNPM === undefined ? " (skipped: pnpm is not on PATH)" : ""}`, () => {
+    const root = fresh("harvey-2450-ws-");
+    pnpmWorkspace(root, fresh("harvey-2450-home-"));
+    writeTree(root, { ".git/config": "[remote \"origin\"]\n\turl = https://oauth2:glpat-FAKE2450ROOT@gitlab.example/x.git\n", "unlisted/package.json": JSON.stringify({ name: "unlisted" }), "unlisted/token": "FAKE-2450-UNLISTED\n" });
+    symlinkSync("../.git", join(root, "node_modules", "evil2"));
+    symlinkSync("../../../.git", join(root, "node_modules", ".pnpm", "node_modules", "evil"));
+    symlinkSync("../unlisted", join(root, "node_modules", "evil3"));
+    const target = join(root, "apps", "web");
+    const staged = stageBuildCopy(target, { target, checkoutRoot: root }, "harvey-2450-ws-build-", "build");
+    try {
+      expect(staged.access.readTrees.filter((tree) => tree === join(root, ".git") || tree === join(root, "unlisted"))).toEqual([]);
+      const cat = (sandbox: ClientSandbox, path: string): { ok: boolean; output: string } => runClientStep(sandbox, { copy: staged.copy, ...staged.access, ports: { connect: [], registry: true } }, "/bin/cat", [path], staged.appDir, {});
+      expect(cat(clientSandbox(), join(root, "packages", "ui", "index.js")).ok).toBe(true);
+      for (const secret of [".git/config", "node_modules/evil2/config", "node_modules/.pnpm/node_modules/evil/config", "unlisted/token", "node_modules/evil3/token"]) {
+        const read = cat(clientSandbox(), join(root, secret));
+        expect(read.ok, secret).toBe(false);
+        expect(read.output, secret).toMatch(/Operation not permitted/);
+        expect(cat(NONE, join(root, secret)).output, secret).toMatch(/FAKE-?2450/);
+      }
+    } finally {
+      releaseCopy(staged.copy);
+    }
+  });
 });
 
 // In-repo fixtures (448-R2-3): Harvey's own targets sit under its root pnpm-lock.yaml, whose workspace does not list
@@ -587,59 +615,96 @@ describe("the build copy of Harvey's own fixtures (GitLab #2450, 448-R2-3)", () 
   });
 });
 
-// 448-R2-2, 448-S2-1: the ports of an app's services, settled after the app answered (settleServicePorts), with a real
-// sandboxed start script, Harvey's real PortHolder and the real listener read.
-describe.runIf(SEATBELT)("the services' ports after the app answered (GitLab #2450, 448-R2-2, 448-S2-1)", () => {
-  /** A front on `appPort` and a second service whose listen goes to `servicePort`, which survives the service's error. */
-  const twoServers = (appPort: number, servicePort: string): string => `
+// 448-R2-2, 448-S2-1, 448-R3-1: the ports of an app's services, settled after the app answered (settleServicePorts), with
+// a real sandboxed start script, Harvey's real PortHolder and the real listener read. 448-R2-2 (round 3): the caller is
+// synchronous, as the stand-ups' runApp is: between the server's start and the settling nothing here yields to the event
+// loop, so a log the server piped would not have reached this process; the log is the file startClientApp writes.
+describe.runIf(SEATBELT)("the services' ports after the app answered (GitLab #2450, 448-R2-2, 448-S2-1, 448-R3-1)", () => {
+  /** A front on `appPort` and a second service whose listen (`listen`, a statement on `rag`) survives the service's error. */
+  const twoServers = (appPort: number, listen: string): string => `
 const net = require("node:net");
 net.createServer((c) => c.end("front")).listen(${appPort}, "127.0.0.1", () => console.log("front ready"));
 const rag = net.createServer((c) => c.end("rag"));
 rag.on("error", (e) => console.error("rag error " + e.message));
-${servicePort === "none" ? "" : `rag.listen(${servicePort}, "127.0.0.1");`}
+rag.on("listening", () => console.log("rag listening"));
+${listen}
 setTimeout(() => {}, 60000);`;
+  const pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
-  async function settle(servicePort: (assigned: number) => string): Promise<{ settled: ReturnType<typeof settleServicePorts>; assigned: number; holder: PortHolder }> {
-    const appPort = await freePort();
+  /**
+   * Starts the two servers with the service's port Harvey picked, waits synchronously until the front printed that it
+   * is ready (read from the log file), then settles the services' ports at once, as runApp does after its health check.
+   */
+  function settle(listen: (assigned: number) => string, waitMs?: number): { settled: ReturnType<typeof settleServicePorts>; assigned: number; readLog: () => string; stop: () => void } {
     const holder = new PortHolder();
     holders.push(holder);
-    const assigned = assignServicePorts({ RAG_SERVICE_URL: "http://127.0.0.1:3001" }, `settle-${appPort}`, (port) => holder.hold(port) !== undefined, [appPort]);
+    let appPort = 0;
+    const assigned = assignServicePorts({ RAG_SERVICE_URL: "http://127.0.0.1:3001" }, `settle-${process.pid}-${Date.now()}`, (port) => holder.hold(port) !== undefined, []);
     if ("refused" in assigned) throw new Error(assigned.refused);
     const ragPort = assigned.ports[0]!.port;
+    // The front's port: one the holder reads free, released at once (the stand-ups' APP_PORT is fixed).
+    for (let port = ragPort + 1; appPort === 0; port++) if (holder.hold(port) === undefined) { holder.release(port); appPort = port; }
     holder.release(ragPort);
     const copy = runCopy();
-    const started = startClientApp(clientSandbox(), { copy, ports: { listen: [appPort, ragPort], connect: [] } }, process.execPath, ["-e", twoServers(appPort, servicePort(ragPort))], copy, {}, { detached: true });
+    const started = startClientApp(clientSandbox(), { copy, ports: { listen: [appPort, ragPort], connect: [] } }, process.execPath, ["-e", twoServers(appPort, listen(ragPort))], copy, {}, { detached: true, log: "file" });
     if ("refused" in started) throw new Error(started.refused);
-    let log = "";
-    started.child.stderr!.setEncoding("utf8");
-    started.child.stderr!.on("data", (data: string) => { log += data; });
-    try {
-      expect(await printed(started.child, "front ready")).toContain("front ready");
-      await new Promise((done) => setTimeout(done, 500));
-      const settled = settleServicePorts({ services: assigned.ports, holder, read: (port) => readListeners(lsofRun, port, started.child.pid), appPgid: started.child.pid, serverLog: log, target: copy, quote: (text) => text });
-      return { settled, assigned: ragPort, holder };
-    } finally {
-      process.kill(-started.child.pid!, "SIGKILL");
+    const stop = (): void => {
+      try { process.kill(-started.child.pid!, "SIGKILL"); } catch { /* already gone */ }
       started.cleanup();
+    };
+    try {
+      const deadline = Date.now() + 20_000;
+      while (!started.readLog().includes("front ready") && Date.now() < deadline) pause(50);
+      expect(started.readLog()).toContain("front ready");
+      const settled = settleServicePorts({ services: assigned.ports, holder, read: (port) => readListeners(lsofRun, port, started.child.pid), appPgid: started.child.pid, readLog: started.readLog, target: copy, quote: (text) => text, ...(waitMs === undefined ? {} : { waitMs }) });
+      return { settled, assigned: ragPort, readLog: started.readLog, stop };
+    } catch (error) {
+      stop();
+      throw error;
     }
   }
 
-  it("fails the boot, naming the variable and quoting the sandbox's refusal, when the service bound a port of its own", async () => {
-    const { settled, assigned } = await settle(() => "3001");
+  // 448-R2-2: the refusal is read from the file the sandboxed server writes, by a caller that never yields.
+  it("fails the boot, naming the variable and quoting the sandbox's refusal, when the service bound a port of its own", () => {
+    const { settled, assigned, stop } = settle(() => `rag.listen(3001, "127.0.0.1");`);
+    stop();
     expect(settled).toEqual({ failed: `the service the app names in RAG_SERVICE_URL did not listen on port ${assigned}, which Harvey gave it, and the sandbox refused an operation: rag error listen EPERM: operation not permitted 127.0.0.1:3001` });
   });
 
-  it("holds the assigned port of a service that did not listen, so no other process can listen there for the rest of the run", async () => {
-    const { settled, assigned } = await settle(() => "none");
-    expect(settled).toEqual({ unbound: [{ key: "RAG_SERVICE_URL", port: assigned }] });
-    const other = execFileSync(process.execPath, ["-e", `const s = require("net").createServer(); s.on("error", (e) => { console.log(e.code); process.exit(0); }); s.listen({ port: ${assigned}, host: "127.0.0.1" }, () => { console.log("bound"); s.close(); });`], { encoding: "utf8" }).trim();
-    expect(other).toBe("EADDRINUSE");
+  it("holds the assigned port of a service that did not listen, so no other process can listen there for the rest of the run", () => {
+    const { settled, assigned, stop } = settle(() => "", 1_000);
+    try {
+      expect(settled).toEqual({ unbound: [{ key: "RAG_SERVICE_URL", port: assigned }] });
+      const other = execFileSync(process.execPath, ["-e", `const s = require("net").createServer(); s.on("error", (e) => { console.log(e.code); process.exit(0); }); s.listen({ port: ${assigned}, host: "127.0.0.1" }, () => { console.log("bound"); s.close(); });`], { encoding: "utf8" }).trim();
+      expect(other).toBe("EADDRINUSE");
+    } finally {
+      stop();
+    }
   });
 
-  it("holds every other address of a service port the app bound, and accepts the app's own listener", async () => {
-    const { settled, assigned } = await settle((port) => String(port));
-    expect(settled).toEqual({ unbound: [] });
-    const other = execFileSync(process.execPath, ["-e", `const s = require("net").createServer(); s.on("error", (e) => { console.log(e.code); process.exit(0); }); s.listen({ port: ${assigned}, host: "::1" }, () => { console.log("bound"); s.close(); });`], { encoding: "utf8" }).trim();
-    expect(other).toBe("EADDRINUSE");
+  it("holds every other address of a service port the app bound, and accepts the app's own listener", () => {
+    const { settled, assigned, stop } = settle((port) => `rag.listen(${port}, "127.0.0.1");`);
+    try {
+      expect(settled).toEqual({ unbound: [] });
+      const other = execFileSync(process.execPath, ["-e", `const s = require("net").createServer(); s.on("error", (e) => { console.log(e.code); process.exit(0); }); s.listen({ port: ${assigned}, host: "::1" }, () => { console.log("bound"); s.close(); });`], { encoding: "utf8" }).trim();
+      expect(other).toBe("EADDRINUSE");
+    } finally {
+      stop();
+    }
+  });
+
+  // 448-R3-1, the defect review's reproduction (probe-ports.mts): a service that binds its port 2.5 s after the front
+  // answers. Settled at once with no wait, Harvey's hold took the port and the service died on EADDRINUSE; with the
+  // bounded wait it is the app's own listener, it answers, and the log holds no EADDRINUSE.
+  it("waits for a service that binds a few seconds after the app answered, and leaves its port to it", async () => {
+    const { settled, assigned, readLog, stop } = settle((port) => `setTimeout(() => rag.listen(${port}, "127.0.0.1"), 2500);`);
+    try {
+      expect(settled).toEqual({ unbound: [] });
+      expect(await ask(assigned)).toBe("rag");
+      expect(readLog()).toContain("rag listening");
+      expect(readLog()).not.toContain("EADDRINUSE");
+    } finally {
+      stop();
+    }
   });
 });
