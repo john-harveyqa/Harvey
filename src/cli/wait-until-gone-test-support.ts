@@ -5,7 +5,7 @@ import { isProcessRunning } from "./cpu-bound-child-test-support.js";
  * delivered asynchronously, and a process the kill has doomed but nobody has reaped yet is still running by any
  * reading of its state, so a test that probes once, the instant the leader is gone, measures the host (GitLab #2050).
  * The default bound is generous because a late answer costs only the wait, while a process that really survives is
- * still reported at the bound. Whatever is still running at the bound is killed here, so a failed assertion cannot
+ * still reported at the bound. Whatever is still running at the bound is killed here, so a failed assertion does not
  * leave it behind.
  */
 export async function waitUntilGone(pid: number, options: { timeoutMs?: number; pollMs?: number; running?: (pid: number) => boolean; kill?: (pid: number) => void } = {}): Promise<boolean> {

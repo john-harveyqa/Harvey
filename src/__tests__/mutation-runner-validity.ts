@@ -48,9 +48,9 @@ function copyFixture(): string {
 
 // GitLab #2553 (the class of #1668): a fixed wall limit on the real-Stryker CLI measured the host. The two 431-R2-1 rows ran
 // 18 s and 22 s at a load average of 7-8 against a fixed 25 s kill and the second was killed (exit 143) once the host was
-// busier. A spawnSync cannot be given a limit that scales with load, because a synchronous child blocking the vitest worker
-// past 60 s trips its RPC ack (flaky-test-policy.md, "Timing"), so the CLI is the CPU-bound runner's child: it is ended only when its
-// process group gains no CPU for the stall window, and a wall ceiling is only the backstop for one that spins forever.
+// busier. A load-scaled spawnSync limit would block the vitest worker past its 60 s RPC ack (flaky-test-policy.md,
+// "Timing"), so the CLI is the CPU-bound runner's child: it is ended only when its process group gains no CPU for the
+// stall window, and a wall ceiling is only the backstop for one that spins forever.
 const MUTATION_CLI_STALL_MS = 60_000;
 const MUTATION_CLI_WALL_CEILING_MS = 300_000;
 // The row's own timeout must outlast the backstop so the runner's bound fires first.

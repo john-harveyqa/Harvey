@@ -19,7 +19,7 @@ describe("waitUntilGone (#2050)", () => {
   });
 
   it("reports a real survivor of the group kill, and removes it", async () => {
-    // The grandchild leads its own group, so the runner's group kill cannot reach it: a stand-in for a kill that did not work.
+    // The grandchild leads its own group, so the runner's group kill does not reach it: a stand-in for a kill that did not work.
     const body = "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true }); c.unref(); process.stdout.write(String(c.pid) + '\\n'); setInterval(() => {}, 1000)";
     const owned = startCpuBoundedChild({ command: process.execPath, args: ["-e", body], stallMs: 60_000, wallCeilingMs: 120_000 });
     await new Promise((done) => setTimeout(done, 1_000));
