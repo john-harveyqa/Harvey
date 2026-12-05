@@ -68,6 +68,32 @@ function unmarkedReportTests(source: string, name: string): string[] {
   return named;
 }
 
+/**
+ * GitLab #2579: the titles (with line) of the marked tests in `source` that do not ask the report stream first. On a host
+ * refused the stream the product answers `unknown`, so such a test would fail on an assertion the script does not accept;
+ * the first statement must be `await requireSandboxReports()`, or the test must read the stream's refusal itself
+ * (`"unobserved" in watch`, as src/sandbox-denials.test.ts does).
+ */
+function markedWithoutReportsCheck(source: string, name: string): string[] {
+  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
+  const named: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      let callee: ts.Expression = node.expression;
+      while (ts.isCallExpression(callee)) callee = callee.expression;
+      const [title, fn] = node.arguments;
+      if (["it", "test"].includes(callee.getText().split(".")[0]!) && title && fn && ts.isStringLiteralLike(title) && title.text.includes(MARKER) && isFunction(fn)) {
+        const first = ts.isBlock(fn.body) ? fn.body.statements[0] : undefined;
+        const asksFirst = first !== undefined && ts.isExpressionStatement(first) && /^await requireSandboxReports\(\)$/.test(first.expression.getText());
+        if (!asksFirst && !fn.getText().includes('"unobserved" in')) named.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${title.text}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return named;
+}
+
 const testFiles = readRecursiveSafe(join(ROOT, "src")).filter((p) => p.endsWith(".test.ts"));
 
 describe("tests that need the sandbox's reports are marked (GitLab #2526)", () => {
@@ -95,6 +121,30 @@ describe("tests that need the sandbox's reports are marked (GitLab #2526)", () =
     expect(testFiles.length).toBeGreaterThan(100);
     const unmarked = testFiles.filter((path) => path !== "sandbox-reports-marker.test.ts").flatMap((path) => unmarkedReportTests(readFileSync(join(ROOT, "src", path), "utf8"), `src/${path}`));
     expect(unmarked).toEqual([]);
+  });
+
+  it("names a marked test that does not ask the report stream first, and only that (GitLab #2579)", () => {
+    const asks = `it("a (needs sandbox reports)", async () => { await requireSandboxReports(); expect(x).toBe(1); });`;
+    expect(markedWithoutReportsCheck(asks, "a.ts")).toEqual([]);
+    expect(markedWithoutReportsCheck(asks.replace("await requireSandboxReports(); ", ""), "a.ts")).toEqual(["a.ts:1 a (needs sandbox reports)"]);
+    // Asked, but not first: work before it can fail on the refused host with another message.
+    expect(markedWithoutReportsCheck(asks.replace("await requireSandboxReports(); expect(x).toBe(1);", "expect(x).toBe(1); await requireSandboxReports();"), "a.ts")).toHaveLength(1);
+    // A skipped or conditional marked test is held to it too, so lifting the skip reopens nothing.
+    expect(markedWithoutReportsCheck(asks.replace("it(", "it.skip(").replace("await requireSandboxReports(); ", ""), "a.ts")).toHaveLength(1);
+    expect(markedWithoutReportsCheck(asks.replace("it(", "it.runIf(ok)(").replace("await requireSandboxReports(); ", ""), "a.ts")).toHaveLength(1);
+    // The precedent: the test reads the stream's refusal itself.
+    expect(markedWithoutReportsCheck('it("w (needs sandbox reports)", async () => { const w = await watchSandboxDenials(t, 1); if ("unobserved" in w) throw new Error(w.unobserved); });', "a.ts")).toEqual([]);
+    // An unmarked test is not asked to.
+    expect(markedWithoutReportsCheck('it("plain", async () => { expect(1).toBe(1); });', "a.ts")).toEqual([]);
+    // Two tests in one file, in either order: only the one that does not ask is named.
+    const bare = asks.replace("await requireSandboxReports(); ", "").replace("a (needs", "b (needs");
+    expect(markedWithoutReportsCheck(`${asks}\n${bare}`, "a.ts")).toEqual(["a.ts:2 b (needs sandbox reports)"]);
+    expect(markedWithoutReportsCheck(`${bare}\n${asks}`, "a.ts")).toEqual(["a.ts:1 b (needs sandbox reports)"]);
+  });
+
+  it("leaves no marked test of the tree that does not ask the report stream first (GitLab #2579)", () => {
+    const missing = testFiles.filter((path) => path !== "sandbox-reports-marker.test.ts").flatMap((path) => markedWithoutReportsCheck(readFileSync(join(ROOT, "src", path), "utf8"), `src/${path}`));
+    expect(missing).toEqual([]);
   });
 
   it("marks only tests of files the macOS job runs, and the job selects them by this marker", () => {

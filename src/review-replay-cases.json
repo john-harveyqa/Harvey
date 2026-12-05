@@ -162,6 +162,11 @@
       "issue": 2578,
       "reason": "MEASURED 2026-12-05: GitLab #2578 (Introduced-by: !449, Should-have-caught: none) is a trade-off !449 stated in its own description before merge, not an escape: the GitLab #2500 fix redacts crash reasons with the plain redactor because src/audit-runner.ts cannot import the keep-names redactor from src/audit-runners.ts without a load-order cycle, so a held word inside a project file name is hidden there (`<target>/src/lib/[REDACTED].ts` where main, which did not redact crash rows at all, printed `postgres.ts`). A replay case would score a reviewer on a choice the MR disclosed. Not tried: a positive case naming the crash-reason line of src/audit-runner.ts.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2578 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 2579,
+      "reason": "MEASURED 2026-12-05: GitLab #2579 (Introduced-by: !441, Should-have-caught: acceptance-verifier) showed only in the hosted macOS sandbox job 18680877857 (raw log ~/.cache/claude-raw-logs/Harvey/2026-12-05-macos-sandbox-18680877857.log), the first run to reach the marked second run on the standard-account runner, after !459 cleared the npm failure in front of it. The failing rows come from more than one change: git log -S'needs sandbox reports' dates the marker to 256e905ed (!441, 2026-12-03) and the six verify-harness rows to 756280441 and c9f933ddd (2026-12-04, #2487 and #2489), so no single diff holds the allowance and every row it fails to cover. A positive case would expect a reviewer to know that the runner account is a standard one and that the product answers unknown there; the issue and the diffs state neither for the later rows. The class is held by src/sandbox-reports-marker.test.ts, which now fails a marked test that does not ask the report stream first.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2579 && c.kind === \"positive\") ? 0 : 1)'"
     }
   ],
   "notReplayable": [

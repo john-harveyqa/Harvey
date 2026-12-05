@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientSandbox } from "../client-sandbox.js";
+import { requireSandboxReports } from "../sandbox-reports-test-support.js";
 import { readNamesSafe } from "../fs-walk.js";
 import type { CommandRun, DetectorRun } from "./verify.js";
 import { disposeCorpus, materialize } from "./materialize-calibration.js";
@@ -587,11 +588,13 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
     // quarantined: 2026-12-04 (GitLab #2540): a red-for-code check reads as sandbox-denial in about 1 run in 10, one extra
     // mach-lookup process; the mock rows in "a sandboxed baseline failure, by its cause" hold the client-code direction.
     it.skip(`${name}: red for a code reason is the client's (needs sandbox reports)`, async () => {
+      await requireSandboxReports();
       const red = await verdict(command, source, { "t.js": "process.exit(1)" });
       expect(red.exitCode).toBe(1);
       expect(red.cause, JSON.stringify(red.cause)).toMatchObject({ cause: "client-code" });
     });
     it.runIf(clientSandbox().kind === "seatbelt" && available(runner))(`${name}: a denied read is the sandbox's (needs sandbox reports)`, async () => {
+      await requireSandboxReports();
       const outside = join(realpathSync(scratch({ "outside.txt": "ok" })), "outside.txt");
       denies((await verdict(command, source, { "t.js": `require("node:fs").readFileSync(${JSON.stringify(outside)});console.log("ok")` })).cause);
     });
@@ -654,6 +657,7 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
   // is the first run's, for pnpm (which installs before the check) and npm alike.
   for (const [command, source] of [["pnpm run test", "package.json (root)"], ["pnpm test", "ci-workflow (ci.yml)"], ["npm run test", "package.json (root)"]] as const) {
     it.runIf(clientSandbox().kind === "seatbelt" && available(command.split(" ")[0]!))(`${command}: a denied read that leaves a cache behind stays the sandbox's (needs sandbox reports)`, async () => {
+      await requireSandboxReports();
       const outside = join(realpathSync(scratch({ "fixture.json": "{}" })), "fixture.json");
       const script = `const fs=require("fs");\nif(!fs.existsSync("fixture.cache")){fs.writeFileSync("fixture.cache","");fs.writeFileSync("fixture.cache",fs.readFileSync(${JSON.stringify(outside)}));}\nJSON.parse(fs.readFileSync("fixture.cache","utf8"));console.log("pass");\n`;
       const result = await verdict(command, source, { "t.js": script });
