@@ -6,12 +6,16 @@
 // it talks to, and, for a build and the Prisma CLI, the registry network (LocalPorts). Where the host has no sandbox each
 // step runs as before, in the folder it is given, with the bounded environment of src/client-child-env.ts only.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { readEntriesLstatSafe } from "./fs-walk.js";
 import { clientChildEnv } from "./client-child-env.js";
-import { copyInstallRoot, type InstallBound, InstallCopyError, type InstallCopyReach, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
-import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, sandboxedClientRun } from "./client-sandbox.js";
+import { copyBuildRoot, type InstallBound, InstallCopyError, type InstallCopyReach, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
+import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
 import { findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, suiteReadAccess } from "./mutation-sandbox.js";
+import { judgeServiceBinds, type ListenRead } from "./pentest/app-bind.js";
+import type { PortHolder } from "./port-hold.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 
 /** What a step's copy let it read besides itself: packages installed into the copy, or the checkout's own (stageBuildCopy). */
@@ -19,7 +23,7 @@ type StepReads ="installed-in-copy" | "checkout-packages";
 
 const READS: Record<StepReads, string> = {
   "installed-in-copy": "the packages installed into it",
-  "checkout-packages": "the checkout's installed packages (its node_modules folders and those of the folders above it, never the rest of the checkout)",
+  "checkout-packages": "the checkout's installed packages (its node_modules folders, those of the folders above it and the workspace packages they link to, never the rest of the checkout)",
 };
 
 function portList(ports: readonly number[]): string {
@@ -57,13 +61,18 @@ export function sandboxStepNote(step: string, reads: StepReads, ports: LocalPort
 /**
  * The first line of a step's output that reads as the sandbox refusing it (a denied file or network operation, or a
  * name the resolver it was not given could not look up), cut to 200 characters, so a failure's reason names the
- * specific cause and not only the general note. A path in it under `target` or a temporary folder (the copy) is written
- * `<target>` or `<tmp>/...` (relativizeRunPaths), so no machine-local path reaches the client. The caller redacts it with
- * the rest of the output.
+ * specific cause and not only the general note. No machine-local path reaches the client: a path under `target` or a
+ * temporary folder (the copy) is written `<target>` or `<tmp>/...` (relativizeRunPaths); 448-S2-2: one under the
+ * operator's home folder is written from `~` (so the account name is not in it), and any other absolute path is written
+ * `<path>`. The caller redacts it with the rest of the output.
  */
-export function sandboxDenialLine(output: string, target?: string): string | undefined {
+export function sandboxDenialLine(output: string, target?: string, home: string = homedir()): string | undefined {
   const line = output.split(/\r?\n/).find((candidate) => /\bEPERM\b|operation not permitted|\bENOTFOUND\b/i.test(candidate));
-  return line === undefined ? undefined : relativizeRunPaths(line.trim(), target).slice(0, 200);
+  if (line === undefined) return undefined;
+  let text = relativizeRunPaths(line.trim(), target);
+  const homes = [...new Set([home, realOrSelf(home), `/private${home}`])].sort((a, b) => b.length - a.length);
+  for (const form of homes) text = text.replace(new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=/|\\b|$)`, "g"), "~");
+  return text.replace(/(^|[\s'"`(=,:;[{<])\/[^\s'"`),:;\]}>]*/g, "$1<path>").slice(0, 200);
 }
 
 /** What a sandboxed app step may reach besides its copy: its network, and further folders it reads (Lighthouse's checkout). */
@@ -174,21 +183,16 @@ export class BuildCopyError extends Error {}
 
 const BUILD_OUTPUT = ".next";
 
-/** copyInstallRoot's refusal, said of `step` (a build, the Prisma CLI), which installs nothing. */
-function stepRefusal(message: string, step: string): string {
-  return message
-    .replaceAll("sandboxed install", `sandboxed ${step}`)
-    .replaceAll("the install was not run", `the ${step} was not run`)
-    .replaceAll("an install in that folder alone", `the ${step} in that folder alone`);
-}
-
 /**
  * GitLab #2450: the copy a step that installs nothing runs in: Lighthouse's build and server, and the Prisma stand-up's
- * Prisma CLI. 448-R1-2: it is a copy of the target's install root (copyInstallRoot, the workspace root that lists the
- * target, never above what `bound` names), as the stand-ups' install copy is, so a workspace member keeps its root's
- * hoisted packages and sibling packages; the step runs in the target's folder inside it (`appDir`). The copy leaves out
- * node_modules folders, .git and the target's `.next`, and holds a mirror of every node_modules folder of the root
- * whose entries link to the packages the checkout installed (mirrorEveryNodeModules, as M8's copies do).
+ * Prisma CLI. 448-R2-3: the folder copied is chosen by the build copy's own rule (copyBuildRoot in
+ * src/client-install.ts: the workspace root that lists the target, else the nearest folder whose node_modules holds the
+ * target's packages, never above what `bound` names), not the install's, since no lockfile governs a step that installs
+ * nothing. The step runs in the target's folder inside it (`appDir`). The copy leaves out node_modules folders, .git and
+ * the target's `.next`, and holds a mirror of every node_modules folder of the copied root whose entries link to the
+ * packages the checkout installed (mirrorEveryNodeModules); 448-R2-1: each link is judged against the copied root, so a
+ * member's link to a sibling workspace package leads to the sibling's copy, and nothing is mirrored into the client's
+ * own folders.
  *
  * 448-S1-2: the step may read those node_modules folders and, above the root, the node_modules folders and package.json
  * and browserslist files suiteReadAccess names, and nothing else of the checkout: not its root, so not its .git, its
@@ -199,24 +203,54 @@ export function stageBuildCopy(target: string, bound: InstallBound, prefix: stri
   sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
   const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {
-    let staged: ReturnType<typeof copyInstallRoot>;
+    let staged: ReturnType<typeof copyBuildRoot>;
     try {
-      staged = copyInstallRoot(target, copy, bound, (path) => path !== BUILD_OUTPUT && !path.startsWith(`${BUILD_OUTPUT}/`));
+      staged = copyBuildRoot(target, copy, bound, step, (path) => path !== BUILD_OUTPUT && !path.startsWith(`${BUILD_OUTPUT}/`));
     } catch (error) {
-      if (error instanceof InstallCopyError) throw new BuildCopyError(stepRefusal(error.message, step));
+      if (error instanceof InstallCopyError) throw new BuildCopyError(error.message);
       throw error;
     }
     const mirrored: string[] = [];
     const above = suiteReadAccess([staged.root]).readTrees.filter((tree) => tree !== staged.root);
     const outside = packagesOutsideAccess(staged.root, { readTrees: [join(staged.root, "node_modules"), ...above] });
     if (outside !== undefined) throw new BuildCopyError(outside.replace("so the client's tests were not run", `so the ${step} was not run`));
-    mirrorEveryNodeModules(staged.root, copy, mirrored);
-    const trees = [...new Set([...mirrored, ...above])];
+    mirrorEveryNodeModules(staged.root, copy, mirrored, true);
+    const trees = [...new Set([...mirrored, ...workspacePackageTargets(staged.root, mirrored), ...above])];
     return { copy, appDir: staged.appDir, reach: staged.reach, access: { readTrees: trees, treeBounds: trees } };
   } catch (error) {
     releaseCopy(copy);
     throw error;
   }
+}
+
+/**
+ * 448-R2-1: the workspace package folders of `root` that its installed links lead to, read as they are in place. A
+ * package manager links a workspace package from places the copy's mirror does not re-point: pnpm's hoisting folder
+ * (`node_modules/.pnpm/node_modules`), which the NODE_PATH of its .bin scripts names by absolute path. MEASURED
+ * 2026-12-04 (pnpm 11.18.0): a member's own `prisma` CLI from a `workspace:*` package was "Cannot find module" in the
+ * sandbox until the package's folder was readable. These are folders of `root` outside every node_modules, the client's
+ * source that the copy already holds; the root itself, so its .git and other files, stays closed.
+ */
+function workspacePackageTargets(root: string, mirrored: readonly string[]): string[] {
+  const found = new Set<string>();
+  const visit = (folder: string): void => {
+    if (!existsSync(folder)) return;
+    for (const entry of readEntriesLstatSafe(folder)) {
+      if (entry.isDirectory && !entry.isSymbolicLink && entry.name.startsWith("@")) {
+        visit(entry.path);
+        continue;
+      }
+      if (!entry.isSymbolicLink) continue;
+      const real = realOrSelf(entry.path);
+      const rel = relative(root, real);
+      if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) && !rel.split(sep).includes("node_modules")) found.add(real);
+    }
+  };
+  for (const modules of mirrored) {
+    visit(modules);
+    visit(join(modules, ".pnpm", "node_modules"));
+  }
+  return [...found].sort();
 }
 
 const SERVICE_PORT_LOW = 47_000;
@@ -260,4 +294,31 @@ export function assignServicePorts(services: Readonly<Record<string, string>>, s
     moved.push(`${key}: the app's start script was given local port ${port} for this service, not the port its files name (${url.port || "the scheme's default"}), which the sandbox does not open (GitLab #2450)`);
   }
   return { env, ports, moved };
+}
+
+/**
+ * GitLab #2450: after the app answered, each port Harvey gave one of its services (`services`, held by `holder` from the
+ * pick until the server started). 448-S1-1: a listener on it outside the app's process group refuses the run
+ * (judgeServiceBinds). 448-R2-2: a port the app did not bind, when the server's log shows the sandbox refused an
+ * operation, fails the boot with that line and the variable named (`failed`); with no such line the service is
+ * `unbound`, for the caller to leave out of the probes. 448-S2-1: every address of the port the app does not itself
+ * listen on is then held again by Harvey until the stand-up stops, so nothing else can listen where the sandboxed app may
+ * connect; an address already taken (a listener lsof, run as the operator, does not list) refuses the run.
+ */
+export function settleServicePorts(input: { services: readonly { key: string; port: number }[]; holder: PortHolder; read: (port: number) => ListenRead; appPgid: number | undefined; serverLog: string; target: string; quote: (text: string) => string }): { refused: string } | { failed: string } | { unbound: { key: string; port: number }[] } {
+  const reads = input.services.map((service) => ({ ...service, read: input.read(service.port) }));
+  const judged = judgeServiceBinds(reads, input.appPgid);
+  if (judged !== undefined) return { refused: judged };
+  const unbound: { key: string; port: number }[] = [];
+  for (const { key, port, read } of reads) {
+    const own = read.ok ? read.listeners.filter((listener) => listener.owner === "app").map((listener) => listener.address) : [];
+    if (own.length === 0) {
+      const denied = sandboxDenialLine(input.serverLog, input.target);
+      if (denied !== undefined) return { failed: `the service the app names in ${key} did not listen on port ${port}, which Harvey gave it, and the sandbox refused an operation: ${input.quote(denied)}` };
+      unbound.push({ key, port });
+    }
+    const taken = input.holder.hold(port, own);
+    if (taken !== undefined) return { refused: `REFUSED (GitLab #2450): something outside the app listens on ${taken.join(", ")} port ${port}, which Harvey gave the service the app names in ${key}, though Harvey's listener read did not show it` };
+  }
+  return { unbound };
 }

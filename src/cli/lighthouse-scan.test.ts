@@ -9,7 +9,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -506,6 +506,19 @@ describe.runIf(process.platform === "darwin")("lighthouse-scan builds the target
     for (const local of [target, realpathSync(target), workDir]) expect(finding).not.toContain(local);
   });
 
+  // 448-S2-2: a refused write under the operator's home folder reaches M7L-00 with the home folder written `~`.
+  it("writes the operator's home folder as ~ in the refusal the finding quotes", async () => {
+    const target = join(workDir, "target");
+    mkdirSync(target);
+    const denied = join(homedir(), ".harvey-2450-denied-probe");
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "client", private: true, scripts: { build: `touch '${denied}'; exit 1` } }));
+    await run([CLI, target, "--out", join(workDir, "home.json")], env());
+    const finding = readFileSync(join(workDir, "home.json"), "utf8");
+    expect(existsSync(denied)).toBe(false);
+    expect(finding).toContain("the sandbox refused an operation: touch: ~/.harvey-2450-denied-probe: Operation not permitted");
+    expect(finding).not.toContain(homedir());
+  });
+
   it("reads the same .git/config with no sandbox", async () => {
     const target = tokenTarget();
     const open = await run([CLI, target, "--out", join(workDir, "open.json")], { ...env(), HARVEY_CLIENT_SANDBOX: "unavailable" });
@@ -537,6 +550,6 @@ describe.runIf(process.platform === "darwin")("lighthouse-scan builds the target
   it("names --checkout-root when a workspace member is named alone", async () => {
     const { member } = workspace();
     await run([CLI, member, "--out", join(workDir, "alone.json")], env());
-    expect(readFileSync(join(workDir, "alone.json"), "utf8")).toContain("rerun with --checkout-root naming it (../.. from the target)");
+    expect(readFileSync(join(workDir, "alone.json"), "utf8")).toContain("rerun with --checkout-root naming that folder (../.. from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the build with no sandbox, in the checkout itself");
   });
 });

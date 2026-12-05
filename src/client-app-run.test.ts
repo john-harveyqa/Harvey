@@ -10,12 +10,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { assignServicePorts, BuildCopyError, describeStepNetwork, loopbackUrlPorts, runClientStep, sandboxDenialLine, sandboxStepNote, stageBuildCopy, startClientApp } from "./client-app-run.js";
+import { assignServicePorts, BuildCopyError, describeStepNetwork, loopbackUrlPorts, runClientStep, sandboxDenialLine, sandboxStepNote, settleServicePorts, stageBuildCopy, startClientApp } from "./client-app-run.js";
 import { releaseCopy } from "./client-install.js";
 import { type ClientSandbox, clientSandbox } from "./client-sandbox.js";
-import { makeRunFolder } from "./mutation-sandbox.js";
+import { readEntriesLstatSafe } from "./fs-walk.js";
+import { findOnPath, makeRunFolder } from "./mutation-sandbox.js";
 import { judgeServiceBinds, readListeners } from "./pentest/app-bind.js";
 import { prismaCliSpec } from "./prisma-dynamic.js";
+import { PortHolder } from "./port-hold.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -24,7 +26,9 @@ const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
 
 const dirs: string[] = [];
 const servers: Server[] = [];
+const holders: PortHolder[] = [];
 afterEach(() => {
+  for (const holder of holders.splice(0)) holder.stop();
   for (const server of servers.splice(0)) server.close();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -286,7 +290,7 @@ describe.runIf(SEATBELT)("the stand-ups' and Lighthouse's app steps, enforced (G
     } finally {
       releaseCopy(staged.copy);
     }
-    expect(() => stageBuildCopy(member, { target: member, checkoutRoot: undefined }, "harvey-2450-build-", "build")).toThrow(/rerun with --checkout-root naming it \(\.\.\/\.\. from the target\)/);
+    expect(() => stageBuildCopy(member, { target: member, checkoutRoot: undefined }, "harvey-2450-build-", "build")).toThrow(/rerun with --checkout-root naming that folder \(\.\.\/\.\. from the target\) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable/);
   });
 });
 
@@ -384,12 +388,236 @@ describe("the sandbox notes follow the grant (GitLab #2450, 448-S1-3)", () => {
     expect(remote).toContain("connect to port 5433 on every host, on the internet, on the auditing machine and on its local network");
     expect(remote).toContain("connect to port 443 on any host and look up any name through the system resolver");
     expect(describeStepNetwork({ connect: [] })).toBe("It had no network.");
-    expect(sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true })).toMatch(/^The target's build ran inside Harvey's client-code sandbox, .*it read only that copy, the checkout's installed packages \(its node_modules folders and those of the folders above it, never the rest of the checkout\) and named toolchain folders.* port 443 on any host/);
+    expect(sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true })).toMatch(/^The target's build ran inside Harvey's client-code sandbox, .*it read only that copy, the checkout's installed packages \(its node_modules folders, those of the folders above it and the workspace packages they link to, never the rest of the checkout\) and named toolchain folders.* port 443 on any host/);
   });
 
   it("finds the line where the sandbox refused the step", () => {
     expect(sandboxDenialLine("> next start\nError: listen EPERM: operation not permitted 127.0.0.1:3001\n    at Server.setupListenHandle")).toBe("Error: listen EPERM: operation not permitted 127.0.0.1:3001");
-    expect(sandboxDenialLine("cat: /x/.git/config: Operation not permitted")).toBe("cat: /x/.git/config: Operation not permitted");
+    // 448-S2-2: no machine-local path survives: the home folder is written `~`, any other absolute path `<path>`.
+    expect(sandboxDenialLine("cat: /x/.git/config: Operation not permitted")).toBe("cat: <path>: Operation not permitted");
+    expect(sandboxDenialLine("Error: EPERM: operation not permitted, mkdir '/Users/operator-2450/.cache/node/corepack/v1/pnpm'", undefined, "/Users/operator-2450")).toBe("Error: EPERM: operation not permitted, mkdir '~/.cache/node/corepack/v1/pnpm'");
+    expect(sandboxDenialLine("open '/private/var/root-2450/x' EPERM operation not permitted", undefined, "/Users/operator-2450")).toBe("open '<path>' EPERM operation not permitted");
     expect(sandboxDenialLine("Error: Cannot find module 'dep'")).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 448-R2-1, 448-R2-3 (fix round 2): the build copy against workspaces a real package manager installed, never hand-made
+// links. Each shape is written here, installed offline by the real npm or pnpm into a scratch folder, built in the
+// sandbox from stageBuildCopy's copy (the Lighthouse build's path), and its checkout compared before and after: nothing
+// may be written into it. pnpm cases are skipped, with the reason in their title, when pnpm is not on PATH.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const PNPM = findOnPath("pnpm", process.env.PATH);
+const NPM = findOnPath("npm", process.env.PATH);
+
+function writeTree(root: string, files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+}
+
+/** Runs a real package manager offline in `cwd`, with its own HOME and store under `home`; throws its output on failure. */
+function install(bin: string, args: string[], cwd: string, home: string): void {
+  execFileSync(bin, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH ?? "", HOME: home, npm_config_cache: join(home, "npm-cache"), npm_config_store_dir: join(home, "pnpm-store"), npm_config_offline: "true", CI: "1" } });
+}
+
+/** Every path under `root` with its kind, size, link target and modification time: a write anywhere changes it. */
+function snapshot(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readEntriesLstatSafe(dir)) {
+      const stat = lstatSync(entry.path);
+      out.push(`${entry.path}|${stat.isSymbolicLink() ? `link:${readlinkSync(entry.path)}` : stat.isDirectory() ? "dir" : `file:${stat.size}`}|${stat.mtimeMs}`);
+      if (entry.isDirectory && !entry.isSymbolicLink) walk(entry.path);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
+// As a monorepo build does (Turborepo builds a member's workspace dependencies first), it writes beside the package it
+// resolves: into the copy's sibling package when the link leads there, refused in the client's own folder otherwise.
+const BUILD = "node -e \"const fs = require('fs'); fs.writeFileSync(require.resolve('@repo/ui') + '.built', 'x'); console.log(require('@repo/ui'))\"";
+
+/** pnpm's default workspace layout (as the Turborepo pnpm template): apps/web -> @repo/ui -> @repo/util, all workspace:*. */
+function pnpmWorkspace(root: string, home: string): void {
+  writeTree(root, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "package.json": JSON.stringify({ name: "zq-2450-turbo", private: true }),
+    "pnpm-workspace.yaml": "packages:\n  - \"apps/*\"\n  - \"packages/*\"\n",
+    "apps/web/package.json": JSON.stringify({ name: "web", private: true, scripts: { build: BUILD }, dependencies: { "@repo/ui": "workspace:*" }, devDependencies: { prisma: "workspace:*" } }),
+    "packages/ui/package.json": JSON.stringify({ name: "@repo/ui", version: "1.0.0", main: "index.js", dependencies: { "@repo/util": "workspace:*" } }),
+    "packages/ui/index.js": "module.exports = 'ui built with ' + require('@repo/util');\n",
+    "packages/util/package.json": JSON.stringify({ name: "@repo/util", version: "1.0.0", main: "index.js" }),
+    "packages/util/index.js": "module.exports = 'util';\n",
+    "packages/prisma/package.json": JSON.stringify({ name: "prisma", version: "6.9.9", bin: { prisma: "build/index.js" } }),
+    "packages/prisma/build/index.js": "#!/usr/bin/env node\nconsole.log('prisma : 6.9.9 (workspace local)');\n",
+  });
+  install(PNPM!, ["install", "--offline", "--config.confirmModulesPurge=false"], root, home);
+}
+
+/** npm's hoisted workspace: the root's node_modules links @repo/ui and @repo/util to their folders. */
+function npmWorkspace(root: string, home: string): void {
+  writeTree(root, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "package.json": JSON.stringify({ name: "zq-2450-npmws", private: true, workspaces: ["apps/*", "packages/*"] }),
+    "apps/web/package.json": JSON.stringify({ name: "web", version: "1.0.0", scripts: { build: BUILD }, dependencies: { "@repo/ui": "1.0.0" } }),
+    "packages/ui/package.json": JSON.stringify({ name: "@repo/ui", version: "1.0.0", main: "index.js", dependencies: { "@repo/util": "1.0.0" } }),
+    "packages/ui/index.js": "module.exports = 'ui built with ' + require('@repo/util');\n",
+    "packages/util/package.json": JSON.stringify({ name: "@repo/util", version: "1.0.0", main: "index.js" }),
+    "packages/util/index.js": "module.exports = 'util';\n",
+  });
+  install(NPM!, ["install", "--offline", "--no-audit", "--no-fund"], root, home);
+}
+
+/** A single package that installed a vendored package of its own. */
+function singlePackage(root: string, home: string): void {
+  writeTree(root, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "package.json": JSON.stringify({ name: "single", version: "1.0.0", scripts: { build: BUILD }, dependencies: { "@repo/ui": "file:./vendor/ui" } }),
+    "vendor/ui/package.json": JSON.stringify({ name: "@repo/ui", version: "1.0.0", main: "index.js" }),
+    "vendor/ui/index.js": "module.exports = 'ui built with vendor';\n",
+  });
+  install(NPM!, ["install", "--offline", "--no-audit", "--no-fund"], root, home);
+}
+
+/** A sub-app with no lockfile or dependency of its own under a root that installed for it, with no workspaces. */
+function lockAbove(root: string, home: string): void {
+  writeTree(root, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "package.json": JSON.stringify({ name: "legacy-root", version: "1.0.0", dependencies: { "@repo/ui": "file:./vendor/ui" } }),
+    "vendor/ui/package.json": JSON.stringify({ name: "@repo/ui", version: "1.0.0", main: "index.js" }),
+    "vendor/ui/index.js": "module.exports = 'ui built with the root install';\n",
+    "apps/web/package.json": JSON.stringify({ name: "web", version: "1.0.0", scripts: { build: BUILD } }),
+  });
+  install(NPM!, ["install", "--offline", "--no-audit", "--no-fund"], root, home);
+}
+
+const SHAPES: { name: string; needs: string | undefined; make: (root: string, home: string) => void; target: string; checkoutRoot: boolean; built: string }[] = [
+  { name: "a pnpm workspace member linked to its sibling packages", needs: PNPM, make: pnpmWorkspace, target: "apps/web", checkoutRoot: true, built: "ui built with util" },
+  { name: "an npm hoisted workspace member", needs: NPM, make: npmWorkspace, target: "apps/web", checkoutRoot: true, built: "ui built with util" },
+  { name: "a single package", needs: NPM, make: singlePackage, target: "", checkoutRoot: false, built: "ui built with vendor" },
+  { name: "a sub-app with no lockfile of its own under a non-workspace root", needs: NPM, make: lockAbove, target: "apps/web", checkoutRoot: true, built: "ui built with the root install" },
+];
+
+describe.runIf(SEATBELT)("the build copy of a really installed checkout (GitLab #2450, 448-R2-1, 448-R2-3)", () => {
+  for (const shape of SHAPES) {
+    it.skipIf(shape.needs === undefined)(`builds ${shape.name} in the sandbox from its copy and writes nothing into the checkout${shape.needs === undefined ? " (skipped: its package manager is not on PATH)" : ""}`, () => {
+      const root = fresh("harvey-2450-ws-");
+      const home = fresh("harvey-2450-home-");
+      shape.make(root, home);
+      const target = join(root, shape.target);
+      const before = snapshot(root);
+      const staged = stageBuildCopy(target, { target, checkoutRoot: shape.checkoutRoot ? root : undefined }, "harvey-2450-ws-build-", "build");
+      try {
+        const built = runClientStep(clientSandbox(), { copy: staged.copy, ...staged.access, ports: { connect: [], registry: true } }, "npm", ["run", "build"], staged.appDir, {});
+        expect(built.output).toContain(shape.built);
+        expect(built.ok).toBe(true);
+      } finally {
+        releaseCopy(staged.copy);
+      }
+      expect(snapshot(root)).toEqual(before);
+    });
+  }
+
+  // 448-R2-3: named alone, the sub-app's packages are installed above what the operator named; the refusal says so for a
+  // step that installs nothing, and names both remedies.
+  it.skipIf(NPM === undefined)("refuses a sub-app named alone whose packages its root installed, naming --checkout-root and HARVEY_CLIENT_SANDBOX=unavailable", () => {
+    const root = fresh("harvey-2450-ws-");
+    lockAbove(root, fresh("harvey-2450-home-"));
+    const target = join(root, "apps", "web");
+    expect(() => stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-ws-build-", "build")).toThrow("the build resolves its packages from ../.. from the folder named as the audit target, above that folder, and Harvey copies nothing above it for a sandboxed build, so the build was not run; rerun with --checkout-root naming that folder (../.. from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the build with no sandbox, in the checkout itself");
+  });
+
+  // 448-R2-1 with the Prisma CLI: a `workspace:*` spec (prismaCliSpec -> bare `prisma`) runs the workspace's own CLI
+  // through pnpm's .bin shim in the copy, as in place.
+  it.skipIf(PNPM === undefined)(`runs a pnpm workspace member's own Prisma CLI from the copy${PNPM === undefined ? " (skipped: pnpm is not on PATH)" : ""}`, () => {
+    const root = fresh("harvey-2450-ws-");
+    const home = fresh("harvey-2450-home-");
+    pnpmWorkspace(root, home);
+    const target = join(root, "apps", "web");
+    const before = snapshot(root);
+    const staged = stageBuildCopy(target, { target, checkoutRoot: root }, "harvey-2450-prisma-", "Prisma CLI");
+    try {
+      const run = runClientStep(clientSandbox(), { copy: staged.copy, ...staged.access, ports: { connect: [], registry: true } }, "npx", ["--yes", prismaCliSpec(target), "--version"], staged.appDir, { npm_config_cache: join(staged.copy, ".harvey-npm-cache"), npm_config_offline: "true" });
+      expect(run).toEqual({ ok: true, output: "prisma : 6.9.9 (workspace local)\n" });
+    } finally {
+      releaseCopy(staged.copy);
+    }
+    expect(snapshot(root)).toEqual(before);
+  });
+});
+
+// In-repo fixtures (448-R2-3): Harvey's own targets sit under its root pnpm-lock.yaml, whose workspace does not list
+// them, and install nothing there. The build copy's rule copies each fixture alone; the install's rule refused them.
+describe("the build copy of Harvey's own fixtures (GitLab #2450, 448-R2-3)", () => {
+  it.each(["targets/prisma-xtenant-app", "targets/calibration/fixtures/legacy-app"])("copies %s alone", (fixture) => {
+    const target = join(ROOT, fixture);
+    const staged = stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-fixture-", "build");
+    try {
+      expect(staged.appDir).toBe(staged.copy);
+      expect(existsSync(join(staged.copy, "package.json"))).toBe(true);
+    } finally {
+      releaseCopy(staged.copy);
+    }
+  });
+});
+
+// 448-R2-2, 448-S2-1: the ports of an app's services, settled after the app answered (settleServicePorts), with a real
+// sandboxed start script, Harvey's real PortHolder and the real listener read.
+describe.runIf(SEATBELT)("the services' ports after the app answered (GitLab #2450, 448-R2-2, 448-S2-1)", () => {
+  /** A front on `appPort` and a second service whose listen goes to `servicePort`, which survives the service's error. */
+  const twoServers = (appPort: number, servicePort: string): string => `
+const net = require("node:net");
+net.createServer((c) => c.end("front")).listen(${appPort}, "127.0.0.1", () => console.log("front ready"));
+const rag = net.createServer((c) => c.end("rag"));
+rag.on("error", (e) => console.error("rag error " + e.message));
+${servicePort === "none" ? "" : `rag.listen(${servicePort}, "127.0.0.1");`}
+setTimeout(() => {}, 60000);`;
+
+  async function settle(servicePort: (assigned: number) => string): Promise<{ settled: ReturnType<typeof settleServicePorts>; assigned: number; holder: PortHolder }> {
+    const appPort = await freePort();
+    const holder = new PortHolder();
+    holders.push(holder);
+    const assigned = assignServicePorts({ RAG_SERVICE_URL: "http://127.0.0.1:3001" }, `settle-${appPort}`, (port) => holder.hold(port) !== undefined, [appPort]);
+    if ("refused" in assigned) throw new Error(assigned.refused);
+    const ragPort = assigned.ports[0]!.port;
+    holder.release(ragPort);
+    const copy = runCopy();
+    const started = startClientApp(clientSandbox(), { copy, ports: { listen: [appPort, ragPort], connect: [] } }, process.execPath, ["-e", twoServers(appPort, servicePort(ragPort))], copy, {}, { detached: true });
+    if ("refused" in started) throw new Error(started.refused);
+    let log = "";
+    started.child.stderr!.setEncoding("utf8");
+    started.child.stderr!.on("data", (data: string) => { log += data; });
+    try {
+      expect(await printed(started.child, "front ready")).toContain("front ready");
+      await new Promise((done) => setTimeout(done, 500));
+      const settled = settleServicePorts({ services: assigned.ports, holder, read: (port) => readListeners(lsofRun, port, started.child.pid), appPgid: started.child.pid, serverLog: log, target: copy, quote: (text) => text });
+      return { settled, assigned: ragPort, holder };
+    } finally {
+      process.kill(-started.child.pid!, "SIGKILL");
+      started.cleanup();
+    }
+  }
+
+  it("fails the boot, naming the variable and quoting the sandbox's refusal, when the service bound a port of its own", async () => {
+    const { settled, assigned } = await settle(() => "3001");
+    expect(settled).toEqual({ failed: `the service the app names in RAG_SERVICE_URL did not listen on port ${assigned}, which Harvey gave it, and the sandbox refused an operation: rag error listen EPERM: operation not permitted 127.0.0.1:3001` });
+  });
+
+  it("holds the assigned port of a service that did not listen, so no other process can listen there for the rest of the run", async () => {
+    const { settled, assigned } = await settle(() => "none");
+    expect(settled).toEqual({ unbound: [{ key: "RAG_SERVICE_URL", port: assigned }] });
+    const other = execFileSync(process.execPath, ["-e", `const s = require("net").createServer(); s.on("error", (e) => { console.log(e.code); process.exit(0); }); s.listen({ port: ${assigned}, host: "127.0.0.1" }, () => { console.log("bound"); s.close(); });`], { encoding: "utf8" }).trim();
+    expect(other).toBe("EADDRINUSE");
+  });
+
+  it("holds every other address of a service port the app bound, and accepts the app's own listener", async () => {
+    const { settled, assigned } = await settle((port) => String(port));
+    expect(settled).toEqual({ unbound: [] });
+    const other = execFileSync(process.execPath, ["-e", `const s = require("net").createServer(); s.on("error", (e) => { console.log(e.code); process.exit(0); }); s.listen({ port: ${assigned}, host: "::1" }, () => { console.log("bound"); s.close(); });`], { encoding: "utf8" }).trim();
+    expect(other).toBe("EADDRINUSE");
   });
 });
