@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { createCpuBoundJudge, GroupCpuMeter, type CpuBoundKind } from "../process-group-cpu.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
-import { isZombie } from "./process-group-zombie-test-support.js";
+import { isAlive, type AliveProbe } from "./process-group-zombie-test-support.js";
 
 export interface CpuBoundedResult {
   pid: number;
@@ -93,11 +93,9 @@ export function startCpuBoundedChild(options: {
   return { pid, cancel, result };
 }
 
-/** True while `pid` is a running process: a killed child nobody has reaped yet (a zombie) is not running. */
-export function isProcessRunning(pid: number): boolean {
-  try { process.kill(pid, 0); } catch { return false; }
-  if (process.platform !== "linux") return true;
-  try { return !isZombie(pid); } catch { return false; }
+/** True while `pid` is a running process: a killed child nobody has reaped yet, or one init is reaping, is not running. */
+export function isProcessRunning(pid: number, probe: AliveProbe = {}): boolean {
+  try { return isAlive(pid, probe); } catch { return false; }
 }
 
 /** Runs a judge on a timer for a child the caller spawned itself; returns the function that stops it. */

@@ -27,9 +27,13 @@ function exited(pid: number): boolean {
   return isZombie(pid);
 }
 
-/** Linux only: true when `pid` is a zombie (dead, not yet reaped). Throws if /proc/<pid> is gone. */
-export function isZombie(pid: number): boolean {
-  return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]!.startsWith("Z");
+// The one rule for "gone" on Linux (GitLab #2496): the command name sits in parentheses and may hold ") Z ", so the
+// state is the field after the LAST ")"; Z is a zombie nobody has reaped, X (and x) a process init is reaping.
+const goneState = (stat: string): boolean => /^[ZXx]/.test(stat.slice(stat.lastIndexOf(")") + 2));
+
+/** Linux only: true when `pid` is dead but not yet gone from /proc (Z, X or x). Throws if /proc/<pid> is gone. */
+export function isZombie(pid: number, readStat: (path: string) => string = (path) => readFileSync(path, "utf8")): boolean {
+  return goneState(readStat(`/proc/${pid}/stat`));
 }
 
 export interface AliveProbe {
@@ -56,8 +60,7 @@ export function isAlive(pid: number, probe: AliveProbe = {}): boolean {
     if (code === "ENOENT" || code === "ESRCH") return false;
     throw error;
   }
-  // The command name sits in parentheses and may hold ") Z "; the state is the field after the LAST ")".
-  return !/^[ZXx]/.test(stat.slice(stat.lastIndexOf(")") + 2));
+  return !goneState(stat);
 }
 
 export function rawProbe(pid: number): string {

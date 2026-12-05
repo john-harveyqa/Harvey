@@ -29,6 +29,8 @@ import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, Tai
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
+import { redactSecrets } from "../secret-redact.js";
+import { relativizeRunPaths } from "../terminal-text.js";
 import { scannerChildEnv, scannerPathRefusal, singleFileScanRoot } from "./scanner-root.js";
 import { CODE_HANDLER_TREE, FRAMEWORK_ROUTE_PATH, isNonShippingPath, isTestPath } from "./shipping-path.js";
 import {
@@ -2670,7 +2672,7 @@ export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput, 
       ]);
       const parsed = "failure" in run ? { result: {} as SemgrepOutput, failure: run.failure } : parseEnvelope(run.out);
       if (parsed.failure !== undefined) {
-        for (const file of pool.files) unchecked.set(file, parsed.failure);
+        for (const file of pool.files) unchecked.set(file, clientFailureText(parsed.failure, dir));
         return;
       }
       const errored = new Set((parsed.result.errors ?? []).flatMap((error) => error.path ? [relativePath(error.path)] : []));
@@ -2813,6 +2815,16 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
 function describeErrorType(type: string | unknown[] | undefined): string {
   if (Array.isArray(type)) return type.map((t) => (typeof t === "string" ? t : JSON.stringify(t))).join("/") || "unknown";
   return type ?? "unknown";
+}
+
+/**
+ * A Semgrep failure's text made fit for a client row (GitLab #2483, 452-S1-1): its own error line can name the scan
+ * copy or a generated config under the temporary folder, or quote a credential after a label. The pattern redactor
+ * reads the raw text first so every label is intact; the paths are shortened after.
+ */
+function clientFailureText(text: string, dir?: string): string {
+  const redacted = redactSecrets(text);
+  return relativizeRunPaths(dir === undefined ? redacted : normalizeDiagnosticText(dir, redacted), dir);
 }
 
 function normalizeDiagnosticText(dir: string, text: string): string {
@@ -3102,7 +3114,7 @@ export function semgrepUnavailableFinding(reason: string): Finding {
     taxonomy: "Next.js/web footgun — coverage not assessed",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Semgrep failed to run: ${reason}. No file in this tree was semgrep-scanned on this pass.`,
+    evidence: `Semgrep failed to run: ${clientFailureText(reason)}. No file in this tree was semgrep-scanned on this pass.`,
     impact: "Semgrep footgun coverage for this engagement is incomplete for this pass — a disclosed coverage gap, not a finding of zero footguns.",
     fix: "Install semgrep on the scanning machine (see this file's header) — or, if the evidence names an exit code or signal, investigate the crash — and re-run the scan.",
     value: 1,

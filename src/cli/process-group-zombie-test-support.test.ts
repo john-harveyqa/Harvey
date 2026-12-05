@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAlive } from "./process-group-zombie-test-support.js";
+import { isAlive, isZombie } from "./process-group-zombie-test-support.js";
 
 // GitLab #2106 — the check is a kill probe followed by a read of /proc/<pid>/stat, and the process can be
 // reaped between the two. Nothing here waits for a real process: the probe's two system calls are injected.
@@ -37,5 +37,19 @@ describe("isAlive", () => {
   it("counts a process the kill probe cannot find as gone, and reads no /proc off Linux", () => {
     expect(isAlive(4242, { kill: missing("ESRCH"), platform: "linux", readStat: () => { throw new Error("must not be read"); } })).toBe(false);
     expect(isAlive(4242, { kill: alive, platform: "darwin", readStat: () => { throw new Error("must not be read"); } })).toBe(true);
+  });
+});
+
+// GitLab #2496 (452-R1-1): isZombie, which isProcessRunning reads through isAlive, holds the same one rule for "gone".
+describe("isZombie", () => {
+  const stat = (line: string) => (): string => line;
+  it("counts Z, X and x as dead, and a running or sleeping process as not", () => {
+    for (const state of ["Z", "X", "x"]) expect(isZombie(4242, stat(`4242 (node) ${state} 1 4242`)), state).toBe(true);
+    for (const state of ["R", "S", "D"]) expect(isZombie(4242, stat(`4242 (node) ${state} 1 4242`)), state).toBe(false);
+  });
+
+  it("reads the state after the last parenthesis, whatever the command name holds", () => {
+    expect(isZombie(4242, stat("4242 (a) Z b) S 1 4242"))).toBe(false);
+    expect(isZombie(4242, stat("4242 (a) S b) X 1 4242"))).toBe(true);
   });
 });
