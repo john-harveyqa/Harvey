@@ -3074,6 +3074,50 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
           expect(shown).not.toContain("Zq9TokenValue449abcdef");
         }
       });
+
+      // 449-R2-2: a held value that holds the checkout path (a service-account file under the checkout, named by a
+      // secret-named variable) made the rewrite decline, and the fallback hid every value first, so with a held word also in
+      // the folder's name the root broke and the folders above the target printed. That value is now hidden whole first, and
+      // the rest of the text is written before the other values are hidden. Both orders of two reasons in one run.
+      it.each([false, true])("hides a held credential path that holds the root and still writes the root (reversed: %s)", async (reversed) => {
+        vi.stubEnv("SUPABASE_DB_URL", LOCAL_URL);
+        const { dir, outer } = checkout(false);
+        vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", `${dir}/service-account.json`);
+        const crash = `could not initialise ${dir}/src/firebase.ts: ENOENT: no such file or directory, open '${dir}/service-account.json'`;
+        const output = `Error in ${dir}/src/lib/postgres.ts:12 reading ${dir}/service-account.json\n${"x".repeat(400)}\nthen failed at ${dir}/src/lib/postgres.ts:30 with ${dir}/service-account.json`;
+        const [crashOn, outputOn] = reversed ? ["M3", "M4"] as const : ["M4", "M3"] as const;
+        const { run, context, html, json, sarif } = await runWith(dir, crashOn, crash, output);
+        const esc = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+        const reasonOf = (module: AuditModule): string => (run.recorded.find((row) => row.module === module)?.reason ?? "").replace(/ \[[A-Z]+; falsifier: [^\]]*\]$/, "");
+        expect(reasonOf(crashOn)).toBe("runner failed: could not initialise <target>/src/firebase.ts: ENOENT: no such file or directory, open '[REDACTED]'");
+        expect(reasonOf(outputOn)).toContain("then failed at <target>/src/lib/[REDACTED].ts:30 with [REDACTED]");
+        for (const module of [crashOn, outputOn]) {
+          const reason = reasonOf(module);
+          expect(context.provenance!.moduleObservations.find((row) => row.module === module)?.reason).toBe(reason);
+          expect(context.limitations).toContain(`${module} (.): ${reason}`);
+          expect(html).toContain(`<b>Reason:</b> ${esc(reason)}`);
+          expect(html).toContain(`<b>Scope limitation</b> ${module} (.): ${esc(reason)}`);
+        }
+        for (const surface of [html, json, sarif]) {
+          const shown = surface.replaceAll(context.target.id, "");
+          expect(shown).not.toContain(outer);
+          expect(shown).not.toContain(basename(outer));
+          expect(shown).not.toContain("acme-");
+          expect(shown).not.toContain("service-account");
+        }
+      });
+    });
+
+    // 449-R2-1 (GitLab #1723): a capture artifact a child quotes is named `<capture artifact>`, so a run that retains its
+    // artifacts (`M3.invocation-2.json`) and one that does not (`M3.json`) give the M3 row the same reason, with the same
+    // elided count. The paths are real temp-directory paths in the shape run-audit's capture directory has.
+    it("gives the M3 row of a retaining run and of a plain run the same reason when the child names its capture artifact", async () => {
+      const dir = target();
+      const scratch = tmpdir().replace(/\/$/, "");
+      const failureAt = (path: string) => `vitals plugin unavailable: ${"x".repeat(400)}\nM3 EMPTY CAPTURE: retained any existing M3 artifact at ${path}\nno hotspot ranking\n`;
+      const reasons = await Promise.all([`${scratch}/harvey-audit-ERC4CG/M3.json`, `${realpathSync(scratch)}/harvey-audit-w3308I/M3.invocation-2.json`].map((path) => failedVitals(dir, failureAt(path))));
+      expect(reasons[0]).toContain("retained any existing M3 artifact at <capture artifact> | no hotspot ranking");
+      expect(reasons[1]).toBe(reasons[0]);
     });
 
     // The !432 round-2 note on GitLab #2502: on a case-insensitive filesystem one file cited in 16 letter cases was 16

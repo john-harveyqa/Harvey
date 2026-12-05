@@ -68,9 +68,13 @@ const rootPattern = (root: string): RegExp | undefined => {
 };
 const HARVEY_PATH = rootPattern(HARVEY_ROOT);
 
-/** Absolute target, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155). */
+/**
+ * Absolute target, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155). A
+ * run-unique capture path is named `<capture artifact>` first (GitLab #1723): its rule needs the six random characters
+ * the scratch rewrite below writes `*`, so on any later step it no longer matched (449-R2-1).
+ */
 export function relativizeRunPaths(text: string, targetRoot?: string): string {
-  let out = text;
+  let out = text.replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>");
   const target = targetRoot === undefined ? undefined : rootPattern(targetRoot);
   if (target) out = out.replace(target, "<target>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
@@ -81,24 +85,34 @@ export function relativizeRunPaths(text: string, targetRoot?: string): string {
  * GitLab #2502 (449-R1-1, 449-S1-1): a client reason's run paths are written before its held values are hidden. Hidden
  * first, a held value inside the operator's checkout path (the folder `acme-postgres-svc` while the local Supabase
  * password `postgres` is held) broke the root, the rewrite no longer matched it, and the folders above the target
- * printed. Rewritten first, a held value inside the root goes with it. Undefined when a held value the text holds meets
- * a path the rewrite replaces and is not part of the target root (it runs across a rewritten path's edge, or holds
- * one): rewriting first would split it and leave a part, so the caller hides first, as before.
+ * printed. Rewritten first, a held value inside the root goes with it. A held value the text holds that meets a path
+ * the rewrite replaces and is not part of the target root (it holds the root, or runs across a rewritten path's edge)
+ * would be split by rewriting first, so it is hidden whole first, and the rest is then written and left for the
+ * caller to hide (449-R2-2: hiding every value first broke a root that holds a held word). Undefined when that still
+ * leaves such a value: the caller hides first, as before. A value that runs across the root's edge is hidden whole
+ * with the part of the root it covers, so the rest of that root occurrence is no longer the root and is not written.
  */
 export function relativizeBeforeHiding(text: string, targetRoot: string, held: readonly string[]): string | undefined {
+  const first = splitBy(text, targetRoot, held);
+  if (first.length === 0) return relativizeRunPaths(text, targetRoot);
+  const hidden = [...first].sort((a, b) => b.length - a.length).reduce((out, value) => out.replaceAll(value, "[REDACTED]"), text);
+  const rest = held.filter((value) => !first.includes(value));
+  return splitBy(hidden, targetRoot, rest).length === 0 ? relativizeRunPaths(hidden, targetRoot) : undefined;
+}
+
+// The held values the text holds that rewriting its paths first would split.
+function splitBy(text: string, targetRoot: string, held: readonly string[]): string[] {
   const marked = relativizeRunPaths(text, targetRoot);
   const root = withoutTrailingSlash(targetRoot);
   const forms = root.length > 1 ? rootForms(root) : [];
-  for (const value of held) {
-    if (value === "" || !text.includes(value)) continue;
+  return held.filter((value) => {
+    if (value === "" || !text.includes(value)) return false;
     // Each word character changed, every other kept, so a path's edges read the same: when the value touches no
     // rewritten path, rewriting the masked text gives the masked rewrite.
     const mask = value.replace(/\w/g, (character) => (character === "x" ? "y" : "x"));
-    if (relativizeRunPaths(text.replaceAll(value, mask), targetRoot) === marked.replaceAll(value, mask)) continue;
-    if (forms.some((form) => form.includes(value))) continue;
-    return undefined;
-  }
-  return marked;
+    if (relativizeRunPaths(text.replaceAll(value, mask), targetRoot) === marked.replaceAll(value, mask)) return false;
+    return !forms.some((form) => form.includes(value));
+  });
 }
 
 /** Remove terminal escape sequences and control characters; keep the words. */
@@ -114,7 +128,7 @@ export function stripTerminalControls(text: string): string {
  * why it stopped. The cut is stated, never silent.
  */
 export function childOutputExcerpt(output: string, limit = 200, targetRoot?: string): string {
-  const text = relativizeRunPaths(stripTerminalControls(output).replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>"), targetRoot)
+  const text = relativizeRunPaths(stripTerminalControls(output), targetRoot)
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line && !DECORATION.test(line))

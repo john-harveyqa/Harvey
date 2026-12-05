@@ -108,8 +108,13 @@ describe("relativizeBeforeHiding", () => {
   it.each([
     ["a held value inside the root goes with the root", `open ${TARGET}/src/db.ts failed`, ["postgres"], `open <target>/src/db.ts failed`],
     ["a held value away from every rewritten path stays for the redactor", `open ${TARGET}/src/db.ts with Zq9Secret449xyz`, ["Zq9Secret449xyz"], `open <target>/src/db.ts with Zq9Secret449xyz`],
-    ["a held value that holds the root would be split", `using sqlite:${TARGET}/data.db?k=Zq9`, [`sqlite:${TARGET}/data.db?k=Zq9`], undefined],
-    ["a held value that runs from the root into the path below it would be split", `open ${TARGET}/src/db.ts`, ["acme-postgres-svc/src"], undefined],
+    // 449-R2-2: a value rewriting first would split is hidden whole first, and the rest of the text is still written.
+    ["a held value that holds the root is hidden whole, and the root elsewhere is written", `using sqlite:${TARGET}/data.db?k=Zq9 for ${TARGET}/src/db.ts`, [`sqlite:${TARGET}/data.db?k=Zq9`, "postgres"], "using [REDACTED] for <target>/src/db.ts"],
+    // The residual, pinned as it is: a value that runs across the root's edge is hidden whole with the part of the root it
+    // covers, and what is left of that occurrence is no longer the root, so the folders above it print.
+    ["a held value that runs from the root into the path below it takes that occurrence's root with it", `open ${TARGET}/src/db.ts`, ["acme-postgres-svc/src"], "open /Users/operator/clients/[REDACTED]/db.ts"],
+    // A value that hiding the first ones makes meet a rewritten path is not split either: the caller hides first.
+    ["a held value that only meets a rewritten path once another is hidden", `${TARGET}/a and ${TARGET}/b`, [`${TARGET}/a`, "D] and /Users/operator"], undefined],
   ])("%s", (_case, text, held, expected) => {
     expect(relativizeBeforeHiding(text, TARGET, held)).toBe(expected);
   });
