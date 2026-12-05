@@ -80,6 +80,20 @@ function workspaceIncludes(patterns: readonly string[], path: string, where: str
 }
 
 /**
+ * GitLab #2532: whether the workspace patterns of `root` (package.json `workspaces`, pnpm-workspace.yaml `packages`) include
+ * `dir`, a folder under it, or, when a pattern is in a form Harvey does not read, the reason that is unknown. The reason
+ * quotes no pattern: `root` lies above the folder the operator named.
+ */
+export function workspaceListsFolder(root: string, dir: string): boolean | string {
+  try {
+    return workspaceIncludes(workspacePatterns(root), posix(relative(realOrSelf(root), realOrSelf(dir))), "the workspace root", false);
+  } catch (error) {
+    if (error instanceof InstallCopyError) return "one of its workspace patterns is in a form Harvey does not read, so whether it lists the target is unknown";
+    throw error;
+  }
+}
+
+/**
  * The folders the operator named, which bound what an install's copy may take (438-S4-1, 438-R5-1): `target`, the audit
  * target the CLI was given, and `checkoutRoot`, the client checkout that holds it (`--checkout-root`, as quality-scan
  * takes it), or undefined when none was named. Both are required, so a caller that leaves one out fails the type check
@@ -356,13 +370,14 @@ export function sweepDeadOwnerCopies(parent: string, prefix: string, inside: rea
  * the folder Harvey made, and an engagement credential file that is refused throw ClientSandboxRefusal
  * (sandboxedClientRun); the caller records the step as not assessed with that reason. The install's output goes to the
  * operator's log with every held credential value hidden in it (the engagement's registry credential among them,
- * 438-S1-2), and its last lines come back for the reason with the pattern rules applied as well.
+ * 438-S1-2), and its last lines come back for the reason with the pattern rules applied as well. `namedFolder`: the folder of
+ * `copy` that holds what the operator named, when the copy is of a folder above it (GitLab #2532, ClientRunRequest).
  */
-export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: string, bin: string, args: readonly string[], grants: Record<string, string> = {}): { ok: boolean; output: string } {
+export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: string, bin: string, args: readonly string[], grants: Record<string, string> = {}, namedFolder?: string): { ok: boolean; output: string } {
   // Under the sandbox a program that is not found is sandbox-exec's own failure, not ENOENT, so it is looked up first.
   const program = findOnPath(bin, process.env.PATH);
   if (program === undefined) return { ok: false, output: `${bin} was not found on PATH` };
-  const launch = sandboxedClientRun(sandbox, { checkout: copy, checkoutIsRunCopy: true, network: "registry" }, program, args);
+  const launch = sandboxedClientRun(sandbox, { checkout: copy, checkoutIsRunCopy: true, network: "registry", ...(namedFolder === undefined ? {} : { namedFolder }) }, program, args);
   let child: ReturnType<typeof spawnSync>;
   try {
     child = spawnSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 });
