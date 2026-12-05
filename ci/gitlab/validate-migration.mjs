@@ -49,6 +49,120 @@ function checkMacosSandboxScript(text) {
   for (const loop of ['for path in $light_files; do check_file "$out/light.json" "$path"; done', 'for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done']) {
     if (!body.includes(loop)) fail(`macos sandbox script no longer runs ${loop}`);
   }
+  checkMacosSandboxScriptExtras(text);
+}
+// GitLab #2505. checkMacosSandboxScript above is main's checker (20038381c) with one added last line that calls the rules
+// below. Everything main refuses or requires is still refused or required, evaluated the way main evaluates it: on the
+// raw lines that do not start with `#`, joined with "\n". The rules below add refusals. Each reads raw lines one at a time
+// (or, for the two that look at a neighbour, the raw line after a pinned one); none folds a backslash continuation into
+// the line before it, so none depends on how bash would read a continuation. A construct that one raw line does not
+// settle is refused, not interpreted: a raw line that ends in a backslash is refused unless it is one of the script's
+// three jq continuation lines. This is a filter for edits that are accidental or obvious, not a proof: the gate that
+// matters for this file is the review of a protected CI path and the operator's sign-off.
+//
+// Each rule, the lines it reads, and what it refuses (the control rows in scriptMutations name each message):
+//   G1 set -f, path_shape and the whole-line required-file check, read from the raw non-comment lines joined (as main's
+//      requirements are): `set -f` after the sandbox-kind probe and before the path lists; the path_shape definition; the
+//      shape checks on the reviewed names and on the discovered paths; the whole-line `grep -qxF` required-file check.
+//   G2 each raw non-comment line: bun or bunx outside a clean call.
+//   G3 each raw non-comment line that holds a clean call: `;`, `&&` or a single `|` after quote-stripping.
+//   G4 clean() defined more than once in the raw non-comment text.
+//   G5 the eleven pinned lines that hold the word `clean` (the definition, seven calls, three messages), each exactly once as a
+//      whole raw line, and any other raw non-comment line that holds the word `clean`.
+//   G6 each raw non-comment line: the words eval, alias, source, function, unset, enable and trap; a dot (the source builtin)
+//      after whitespace or an operator whose next word does not start with `|`, `&`, `;`, `)`, `#` or `>`; a definition of a name
+//      other than the script's five (a name or /path/name, `()`, then a body that starts with `{`, `(`, `#`, a keyword or the
+//      end of the line) at a command position: the line start, after `;` `&` `|` `{` `)` `!`, after a `(` that does not follow
+//      a word character or `$`, and after if, elif, while, until, then, do, else, time and time -p.
+//   G7 the three pinned continuation lines, read from all raw lines: each exactly once, each followed immediately by its pinned
+//      next line (so a comment, a moved or a deleted line after it is refused); and any other raw non-comment line that ends in a
+//      backslash.
+// What stays out of its reach: a backslash or quote inside one word used as a command (`n\ode`, `c""lean`; a definition under
+// such a name is refused); a definition at a position G6 does not name (inside `$( ... )`, after a keyword not listed, after a
+// redirection); main's whole-text requirements are met by the text anywhere in the raw non-comment lines, so a required line that
+// sits inside a quoted multi-line string or a here-document still satisfies them; the body of a here-document or of a quoted
+// multi-line string is read as lines of code; a command other than a Node runner on a line that does not hold `clean`; anything
+// bash computes at run time; edits that change what clean() finds or how bash runs it without defining or sourcing anything
+// (an assignment to PATH, `hash -p`, BASH_ENV, `shopt -s expand_aliases`, `exec` with a redirection), which main's checker also
+// accepts.
+const macosCleanLines = [
+  "clean() {",
+  'sandbox_kind=$(clean ./node_modules/.bin/tsx -e "$kind_probe")',
+  'reports=$(clean ./node_modules/.bin/tsx -e "$reports_probe")',
+  'clean pnpm exec vitest run $light_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/light.json"',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $heavy_files -t "$unmarked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/heavy.json"',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan" -t "$pattern" --reporter=verbose --reporter=json --outputFile.json="$out/quality-scan.json"',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?',
+  'clean pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?',
+  String.raw`|| { printf 'no clean run of %s in %s: it was dropped, skipped, todo or failed\n' "$2" "$1" >&2; exit 1; }`,
+  String.raw`|| { printf 'the marked tests did not run clean in %s: one was skipped, missing or failed for another reason, or a file or suite failed\n' "$1" >&2; exit 1; }`,
+  String.raw`printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, %s marked test(s) ran, quality-scan describes all ran\n' "$sandbox_kind" "$light_count" "$heavy_count" "$marked_total"`,
+];
+// The three lines of the script that end in a backslash, each with the raw line that must follow it.
+const macosContinuationPairs = [
+  [
+    String.raw`and ([$f[0].assertionResults[] | select(.status != "passed") | select(.fullName | contains($marker) | not)] | length) == 0' "$1" >/dev/null ` + "\\",
+    macosCleanLines[8],
+  ],
+  [
+    String.raw`jq -e '[.testResults[].assertionResults[] | select(.title | startswith("gives a configuration that lists processes")) | select(.status == "passed")] | length == 1' "$out/quality-scan.json" >/dev/null ` + "\\",
+    String.raw`|| { printf 'the process-listing test (#2383) did not pass\n' >&2; exit 1; }`,
+  ],
+  [
+    String.raw`and ([.testResults[] | select(.status != "passed") | select((.message // "") != "" or ([.assertionResults[] | select(marked) | select(.status == "failed")] | length) == 0)] | length) == 0' "$1" >/dev/null ` + "\\",
+    macosCleanLines[9],
+  ],
+];
+const macosFunctionNames = ["clean", "check_file", "marked_names", "marked_paths", "check_marked"];
+const macosCommandPosition = String.raw`(?:^|[;&|{)!]|(?<![\w$])\(|\b(?:if|elif|while|until|then|do|else|time(?:\s+-p)?)\b)`;
+const macosFunctionDefinition = new RegExp(String.raw`${macosCommandPosition}\s*(?:function\s+)?([A-Za-z_./][^\s()$\`;&|<>{}=]*)\s*\(\s*\)\s*(?:$|[{(\w[#])`, "gm");
+const macosDotSource = /(?:^|[\s;&|{()!])\.\s+[^\s|&;)#>]/m;
+const macosCleanCall = /(^|[\s(])clean (HARVEY_HEAVY_CLI_TESTS=1 )?(pnpm |\.\/node_modules\/\.bin\/tsx )/;
+function checkMacosSandboxScriptExtras(text) {
+  const raw = text.split("\n");
+  const code = raw.filter((line) => !/^\s*#/.test(line));
+  const body = code.join("\n");
+  // G1
+  const probeAt = body.indexOf('test "$sandbox_kind" = "seatbelt"');
+  const noglobAt = body.indexOf("\nset -f\n");
+  if (probeAt < 0 || noglobAt < probeAt || noglobAt > body.indexOf("\ndiscover='")) fail("macos sandbox script: `set -f` must follow the sandbox-kind probe and precede the path lists");
+  if (!body.includes("path_shape='^src/[A-Za-z0-9._/-]+\\.test\\.ts$'\n")) fail("macos sandbox script: path_shape is missing or changed");
+  if (!body.includes("printf '%s\\n' \"$path\" | grep -qE \"$path_shape\"")) fail("macos sandbox script no longer holds the reviewed file names to path_shape");
+  if (!body.includes("misshapen=$(printf '%s\\n' \"$found\" | grep -vE \"$path_shape\") || shape_status=$?") || !body.includes('test "$shape_status" -eq 1')) fail("macos sandbox script no longer holds every discovered path to path_shape");
+  if (!body.includes("printf '%s\\n' \"$found\" | grep -qxF \"$required\"")) fail("macos sandbox script: the required-file check must be a whole-line match");
+  for (const line of code) {
+    // G2
+    if (/\b(bun|bunx)\b/.test(line) && !macosCleanCall.test(line)) fail(`macos sandbox script: a bun step outside clean(): ${line.trim()}`);
+    // G3
+    if (macosCleanLines.slice(8).includes(line.trimStart())) continue;
+    const unquoted = line.replace(/'[^']*'|"[^"]*"/g, '""');
+    if (/(^|[\s(])clean\s/.test(unquoted) && /;|&&|(?<!\|)\|(?!\|)/.test(unquoted)) fail(`macos sandbox script: a second command on a clean() line: ${line.trim()}`);
+  }
+  // G4
+  if ((body.match(/(^|[\s;&|])(function\s+clean\b|clean\s*\(\s*\))/gm) ?? []).length !== 1) fail("macos sandbox script: clean() must be defined exactly once");
+  // G5
+  for (const pinned of macosCleanLines) {
+    if (code.filter((line) => line.trimStart() === pinned).length !== 1) fail(`macos sandbox script: the pinned line must appear exactly once: ${pinned}`);
+  }
+  for (const line of code) {
+    if (/\bclean\b/.test(line) && !macosCleanLines.includes(line.trimStart())) fail(`macos sandbox script: a line that mentions clean is not one of the pinned lines: ${line.trim()}`);
+    // G6
+    if (/\b(eval|alias|source|function)\b/.test(line)) fail(`macos sandbox script: eval, alias, source or function could redefine clean(): ${line.trim()}`);
+    if (/\b(unset|enable|trap)\b/.test(line)) fail(`macos sandbox script: unset, enable or trap could remove clean() or a command it relies on: ${line.trim()}`);
+    if (macosDotSource.test(line)) fail(`macos sandbox script: a dot (the source builtin) could define clean(): ${line.trim()}`);
+    for (const definition of line.matchAll(macosFunctionDefinition)) {
+      if (!macosFunctionNames.includes(definition[1])) fail(`macos sandbox script: a function definition the script does not have (${definition[1]}): ${line.trim()}`);
+    }
+  }
+  // G7
+  for (const [pinned, next] of macosContinuationPairs) {
+    const at = raw.flatMap((line, i) => (line.trimStart() === pinned ? [i] : []));
+    if (at.length !== 1) fail(`macos sandbox script: a continuation line must appear exactly once: ${pinned.slice(0, 60)}`);
+    if ((raw[at[0] + 1] ?? "").trimStart() !== next) fail(`macos sandbox script: the line after a continuation line is not its pinned line: ${pinned.slice(0, 60)}`);
+  }
+  for (const line of code) {
+    if (/\\\s*$/.test(line) && !macosContinuationPairs.some(([pinned]) => pinned === line.trimStart())) fail(`macos sandbox script: a line ends in a backslash and is not one of the script's three continuation lines: ${line.trim()}`);
+  }
 }
 const exactScripts = new Map([
   // GitLab #1042: a job with two or more independent gates sources ci/gitlab/independent-gates.sh,
@@ -617,41 +731,161 @@ for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure
 // GitLab #2456: the script is checked as text, in the green direction and with each guarantee removed.
 const macosScript = readFileSync("ci/gitlab/run-macos-sandbox-tests.sh", "utf8");
 checkMacosSandboxScript(macosScript);
+// Each control names the message its rule produces and fails when the script is refused for any other reason, so a control
+// caught early by a different rule shows up (GitLab #2505, 456-R2-1: three rules had no control that reached them).
+const sub = (from, to) => (t) => t.replace(from, () => to);
+const macosTaskpolicyDefinition = '/usr/sbin/taskpolicy() ( shift 7; "$@" )';
+const afterQualityScan = (tail) => sub('--outputFile.json="$out/quality-scan.json"\n', `--outputFile.json="$out/quality-scan.json"${tail}\n`);
 const scriptMutations = [
-  ["a node call without the allowlisted environment", (t) => t.replace('sandbox_kind=$(clean ./node_modules', 'sandbox_kind=$(./node_modules')],
-  ["background priority dropped", (t) => t.replace("/usr/sbin/taskpolicy -b /usr/bin/env -i", "/usr/bin/env -i")],
-  ["environment no longer an allowlist", (t) => t.replace("/usr/bin/env -i PATH", "/usr/bin/env PATH")],
-  ["global git configuration written", (t) => `${t}\ngit config --global url.x.insteadOf y\n`],
-  ["files no longer discovered", (t) => t.replace('grep -rlE "$discover" src', 'grep -rlE "$discover" nowhere')],
-  ["per-file check removed", (t) => t.replace("check_file()", "other_check()")],
-  ["discovery pattern blanked", (t) => t.replace(/^discover='.*'$/m, "discover=''")],
-  ["required-file check removed", (t) => t.replace("for required in src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts; do", "for required in src/client-sandbox.test.ts; do")],
-  ["grep error let through", (t) => t.replace('test "$grep_status" -le 1', 'test "$grep_status" -le 2')],
-  ["empty discovery allowed", (t) => t.replace('test -n "$found"', 'test -n "$found$named"')],
-  ["light loop removed", (t) => t.replace('for path in $light_files; do check_file "$out/light.json" "$path"; done', "true")],
-  ["heavy loop removed", (t) => t.replace('for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done', "true")],
-  ["a bare vitest step", (t) => t.replace("clean pnpm exec vitest run $light_files", "pnpm exec vitest run $light_files")],
-  ["first run's exit status ignored", (t) => t.replace('--outputFile.json="$out/light.json"\n', '--outputFile.json="$out/light.json" || true\n')],
-  ["heavy run's exit status ignored", (t) => t.replace('--outputFile.json="$out/heavy.json"\n', '--outputFile.json="$out/heavy.json" || true\n')],
-  ["any probe result accepted", (t) => t.replace("*) printf 'the sandbox report stream did not attach for a reason other than the account", "*) printf 'x")],
-  ["unmarked tests no longer held to a pass", (t) => t.replace('select(.fullName | contains($marker) | not)', 'select(true)')],
-  ["marked test may be missing from the marked run", (t) => t.replace('and ($names - [$tests[].fullName] | length) == 0', 'and true')],
-  ["marked test skipped or failing otherwise passes", (t) => t.replace('select(sanctioned | not)] | length) == 0', 'select(true | not)] | length) == 0')],
-  ["failed file or suite passes", (t) => t.replace('select((.message // "") != "" or ', 'select(false and ')],
-  ["unhandled error ignored", (t) => t.replace("grep -qiE 'unhandled (error|rejection)'", "grep -qiE 'zzz-never'")],
-  ["non-zero marked run with nothing sanctioned passes", (t) => t.replace('if [ "$3" -ne 0 ] && [ "$failed" -eq 0 ]; then', 'if false; then')],
-  ["lenient on a host that reads reports", (t) => t.replace('def sanctioned: $refused and .status', 'def sanctioned: .status')],
-  ["no marked test required", (t) => t.replace('test "$marked_total" -gt 0', 'true')],
-  ["a bare npx step", (t) => `${t}\nnpx vitest run\n`],
-  ["a bare node step", (t) => `${t}\nnode scripts/x.js\n`],
-  ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`],
+  // The first rows through "a bare node_modules bin step" are main's own controls (20038381c): main's checker is the first part
+  // of checkMacosSandboxScript, so each of them is refused by the same rule as on main.
+  ["a node call without the allowlisted environment", sub('sandbox_kind=$(clean ./node_modules', 'sandbox_kind=$(./node_modules'), "a Node step outside clean()"],
+  ["background priority dropped", sub("/usr/sbin/taskpolicy -b /usr/bin/env -i", "/usr/bin/env -i"), "clean() must run its command at background priority"],
+  ["environment no longer an allowlist", sub("/usr/bin/env -i PATH", "/usr/bin/env PATH"), "clean() must run its command at background priority"],
+  ["global git configuration written", (t) => `${t}\ngit config --global url.x.insteadOf y\n`, "writes git configuration"],
+  ["files no longer discovered", sub('grep -rlE "$discover" src', 'grep -rlE "$discover" nowhere'), "no longer discovers its files from the source"],
+  ["per-file check removed", sub("check_file()", "other_check()"), "no longer checks each file on its own"],
+  ["discovery pattern blanked", (t) => t.replace(/^discover='.*'$/m, "discover=''"), "the discovery pattern is blank"],
+  ["required-file check removed", sub("for required in src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts; do", "for required in src/client-sandbox.test.ts; do"), "no longer requires the two files that define the class"],
+  ["grep error let through", sub('test "$grep_status" -le 1', 'test "$grep_status" -le 2'), "lets a grep error through"],
+  ["empty discovery allowed", sub('test -n "$found"', 'test -n "$found$named"'), "no longer fails on an empty discovery"],
+  ["light loop removed", sub('for path in $light_files; do check_file "$out/light.json" "$path"; done', "true"), "no longer runs for path in $light_files"],
+  ["heavy loop removed", sub('for path in $heavy_files; do check_file "$out/heavy.json" "$path"; done', "true"), "no longer runs for path in $heavy_files"],
+  ["a bare vitest step", sub("clean pnpm exec vitest run $light_files", "pnpm exec vitest run $light_files"), "a Node step outside clean()"],
+  ["first run's exit status ignored", sub('--outputFile.json="$out/light.json"\n', '--outputFile.json="$out/light.json" || true\n'), "with a fatal exit status"],
+  ["heavy run's exit status ignored", sub('--outputFile.json="$out/heavy.json"\n', '--outputFile.json="$out/heavy.json" || true\n'), "with a fatal exit status"],
+  ["any probe result accepted", sub("*) printf 'the sandbox report stream did not attach for a reason other than the account", "*) printf 'x"), "neither attached nor the account's refusal"],
+  ["unmarked tests no longer held to a pass", sub('select(.fullName | contains($marker) | not)', 'select(true)'), "every unmarked test of the first run"],
+  ["marked test may be missing from the marked run", sub('and ($names - [$tests[].fullName] | length) == 0', 'and true'), "every marked test to appear"],
+  ["marked test skipped or failing otherwise passes", sub('select(sanctioned | not)] | length) == 0', 'select(true | not)] | length) == 0'), "a marked test that was skipped or failed for another reason"],
+  ["failed file or suite passes", sub('select((.message // "") != "" or ', 'select(false and '), "a file or suite that failed apart"],
+  ["unhandled error ignored", sub("grep -qiE 'unhandled (error|rejection)'", "grep -qiE 'zzz-never'"), "reports an unhandled error"],
+  ["non-zero marked run with nothing sanctioned passes", sub('if [ "$3" -ne 0 ] && [ "$failed" -eq 0 ]; then', 'if false; then'), "exited non-zero with no sanctioned failure"],
+  ["lenient on a host that reads reports", sub('def sanctioned: $refused and .status', 'def sanctioned: .status'), "only on a host refused the report stream"],
+  ["no marked test required", sub('test "$marked_total" -gt 0', 'true'), "no test carries the marker"],
+  ["a bare npx step", (t) => `${t}\nnpx vitest run\n`, "a Node step outside clean()"],
+  ["a bare node step", (t) => `${t}\nnode scripts/x.js\n`, "a Node step outside clean()"],
+  ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`, "a Node step outside clean()"],
+  ["a bare bun step", (t) => `${t}\nbun test\n`, "a bun step outside clean()"],
+  ["a bare bunx step", (t) => `${t}\nbunx cowsay hi\n`, "a bun step outside clean()"],
+  ["a second command after a clean call (;)", afterQualityScan("; node x.js"), "a second command on a clean() line"],
+  ["a second command after a clean call (&&)", afterQualityScan(" && node x.js"), "a second command on a clean() line"],
+  ["a second command after a clean call (|)", afterQualityScan(" | node x.js"), "a second command on a clean() line"],
+  ["a second clean() definition", (t) => `${t}\nclean() {\n  "$@"\n}\n`, "clean() must be defined exactly once"],
+  ["a second function-style clean definition", (t) => `${t}\nfunction clean {\n  "$@"\n}\n`, "clean() must be defined exactly once"],
+  ["set -f removed", sub("\nset -f\n", "\n"), "`set -f` must follow"],
+  ["set -f moved after the path lists", (t) => t.replace("\nset -f\n", () => "\n") + "\nset -f\n", "`set -f` must follow"],
+  ["path_shape loosened", sub("path_shape='^src/[A-Za-z0-9._/-]+\\.test\\.ts$'", "path_shape='^src/.*$'"), "path_shape is missing or changed"],
+  ["reviewed file shape check removed", sub("printf '%s\\n' \"$path\" | grep -qE \"$path_shape\" || ", "true || "), "reviewed file names to path_shape"],
+  ["discovered path shape check removed", sub('test "$shape_status" -eq 1', 'test "$shape_status" -le 1'), "every discovered path to path_shape"],
+  ["required file as a substring", sub("printf '%s\\n' \"$found\" | grep -qxF \"$required\" ||", "case \"$found\" in *\"$required\"*) ;; *) false ;; esac ||"), "whole-line match"],
+  // GitLab #2505 fix round 1 (456-S1-1, 456-R1-1): a second command that the quote-stripping operator rule did not see. The
+  // pinned call line no longer matches, so each is refused as a changed pinned line.
+  ...[
+    ["an escaped double quote hiding a real ;", ' \\"; node x.js; \\"'],
+    ["an escaped single quote hiding a real ;", " \\'; node x.js; \\'"],
+    ["|| and a second command", " || node x.js"],
+    ["& and a second command", " & node x.js"],
+    ["a bare $(...) substitution", " $(node x.js)"],
+    ["a $(...) substitution inside double quotes", ' "$(node x.js)"'],
+    ["a backtick substitution", " `node x.js`"],
+    ["a ${var:-$(...)} default", ' "${u:-$(node x.js)}"'],
+    ["a process substitution", " > >(node x.js)"],
+  ].map(([label, tail]) => [`${label} on a clean line`, afterQualityScan(tail), "the pinned line must appear exactly once"]),
+  ["a redefinition of clean() through eval", (t) => `${t}\neval 'clean() { "$@"; }'\n`, "a line that mentions clean is not one of the pinned lines"],
+  ["an extra clean call on a new line", (t) => `${t}\nclean cat /etc/hosts\n`, "a line that mentions clean is not one of the pinned lines"],
+  // GitLab #2505 fix round 2 (456-R2-1, 456-S2-1): controls for the rules that had none, none of them holding the word clean.
+  ["a pinned line deleted", sub('reports=$(clean ./node_modules/.bin/tsx -e "$reports_probe")\n', ""), "the pinned line must appear exactly once"],
+  ["a pinned line present twice", (t) => `${t}\nreports=$(clean ./node_modules/.bin/tsx -e "$reports_probe")\n`, "the pinned line must appear exactly once"],
+  ["source", (t) => `${t}\nsource ./other.sh\n`, "eval, alias, source or function"],
+  ["alias", (t) => `${t}\nalias ll=ls\n`, "eval, alias, source or function"],
+  ["eval", (t) => `${t}\neval 'x=1'\n`, "eval, alias, source or function"],
+  ["the function keyword", (t) => `${t}\nfunction other { :; }\n`, "eval, alias, source or function"],
+  ["unset", (t) => `${t}\nunset -f cl\\ean\n`, "unset, enable or trap"],
+  ["enable", (t) => `${t}\nenable -n exec\n`, "unset, enable or trap"],
+  ["a function with a brace body", (t) => `${t}\nother() { :; }\n`, "a function definition the script does not have (other)"],
+  ["a function whose brace is on the next line", (t) => `${t}\nother()\n{ :; }\n`, "a function definition the script does not have (other)"],
+  ["a function with a subshell body", (t) => `${t}\nother() ( : )\n`, "a function definition the script does not have (other)"],
+  ["a function with an if body", (t) => `${t}\nother() if true; then :; fi\n`, "a function definition the script does not have (other)"],
+  ["a split name defined with quotes", (t) => `${t}\nc''lean() { "$@"; }\n`, "a function definition the script does not have (c''lean)"],
+  ["taskpolicy redefined with a subshell body", (t) => `${t}\n/usr/sbin/taskpolicy() ( shift; shift; shift 5; "$@" )\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ["a name split by a continuation line", (t) => `${t}\ncl\\\nean ()\n{ /usr/bin/env "$@"; }\n`, "a function definition the script does not have (ean)"],
+  ["node split by a continuation line", (t) => `${t}\nno\\\nde scripts/x.js\n`, "a line ends in a backslash and is not one of the script's three continuation lines"],
+  // GitLab #2505 fix round 3 (456-R3-1, 456-S3-1). A comment line after a backslash is part of the joined line in bash, so
+  // the next line is a separate command outside clean(); a comment line never continues.
+  ["the light call split by a backslash and a comment line", sub('clean pnpm exec vitest run $light_files', 'clean \\\n# reviewed\npnpm exec vitest run $light_files'), "a Node step outside clean()"],
+  ["the quality-scan call split by a backslash and a comment line", sub('clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan"', 'clean \\\n# reviewed\nHARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan"'), "a Node step outside clean()"],
+  ["a comment line ending in a backslash in front of node", (t) => `${t}\n# reviewed \\\nnode scripts/x.js\n`, "a Node step outside clean()"],
+  ["a line ending in an escaped backslash in front of a definition", (t) => `${t}\ntrue a\\\\\n${macosTaskpolicyDefinition}\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ...[
+    ["the start of a line", ""],
+    ["after ;", ": ; "],
+    ["after &", ": & "],
+    ["after |", ": | "],
+    ["after {", "{ "],
+    ["after a case pattern )", "case x in x) "],
+    ["after (", "( "],
+    ["after !", "! "],
+    ["after if", "if "],
+    ["after then", "if true; then "],
+    ["after elif ... then", "if false; then :; elif true; then "],
+    ["after else", "if false; then :; else "],
+    ["after while", "while "],
+    ["after until", "until "],
+    ["after do", "for _ in 1; do "],
+    ["after time", "time "],
+  ].map(([label, lead]) => [`a taskpolicy() redefinition ${label}`, (t) => `${t}\n${lead}${macosTaskpolicyDefinition}\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"]),
+  ["a taskpolicy() redefinition with a brace body after then", (t) => `${t}\nif true; then /usr/sbin/taskpolicy() { shift 7; "$@"; }; fi\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ["a dot (source) at the start of a line", (t) => `${t}\n. ./other.sh\n`, "a dot (the source builtin)"],
+  ["a dot (source) after then", (t) => `${t}\nif true; then . ./other.sh; fi\n`, "a dot (the source builtin)"],
+  // GitLab #2505 round 5 and the rebuild on main's checker (456-R5-1, 456-S5-1). The checker reads raw lines only: a hash line
+  // after a continuation line is not folded in, and the line after each pinned continuation line is itself pinned.
+  ["the reviewer's edit: a copy of a pinned continuation line, the light loop moved into a comment after it", sub('for path in $light_files; do check_file "$out/light.json" "$path"; done', `${macosContinuationPairs[1][0]}\n# for path in $light_files; do check_file "$out/light.json" "$path"; done`), "no longer runs for path in $light_files"],
+  ["the line after a pinned continuation line replaced by a comment", sub(macosContinuationPairs[1][1], `# ${macosContinuationPairs[1][1]}`), "the line after a continuation line is not its pinned line"],
+  ["a pinned continuation line present twice", (t) => `${t}\n${macosContinuationPairs[1][0]}\n${macosContinuationPairs[1][1]}\n`, "a continuation line must appear exactly once"],
+  ["a pinned continuation line with a carriage return after its backslash", sub(`${macosContinuationPairs[1][0]}\n`, `${macosContinuationPairs[1][0]}\r\n`), "a continuation line must appear exactly once"],
+  ["a pinned call line with a trailing blank", sub('--outputFile.json="$out/quality-scan.json"\n', '--outputFile.json="$out/quality-scan.json" \n'), "the pinned line must appear exactly once"],
+  ["a pinned continuation line deleted", sub(`${macosContinuationPairs[1][0]}\n`, ""), "a continuation line must appear exactly once"],
+  ...[
+    ["a star", ". *o.sh"],
+    ["a question mark", ". ?.sh"],
+    ["a bracket", ". [o].sh"],
+    ["a brace", ". {o,}.sh"],
+    ["a backslash", ". \\./o.sh"],
+    ["a backtick", ". `printf ./o.sh`"],
+    ["a plus", ". +o.sh"],
+    ["a process substitution", ". <(cat o.sh)"],
+  ].map(([label, line]) => [`a dot whose file word starts with ${label}`, (t) => `${t}\n${line}\n`, "a dot (the source builtin)"]),
+  // GitLab #2505 fix round 4 (456-R4-1, 456-S4-1). A trailing comment that ends in a backslash does not continue in bash, but
+  // a reader that joins it hides the next line. Each per-line rule is reached through the raw lines; the backslash rule is last.
+  ["a comment ending in a backslash in front of pnpm", (t) => `${t}\ntrue # reviewed\\\npnpm test\n`, "a Node step outside clean()"],
+  ["a comment ending in a backslash in front of node", (t) => `${t}\ntrue # reviewed\\\nnode scripts/x.js\n`, "a Node step outside clean()"],
+  ["a comment ending in a backslash in front of a definition", (t) => `${t}\ntrue # reviewed \\\n${macosTaskpolicyDefinition}\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ["a comment ending in a backslash in front of a dot", (t) => `${t}\ntrue # reviewed \\\n. ./other.sh\n`, "a dot (the source builtin)"],
+  ["a comment ending in a backslash inside bash -c", (t) => `${t}\nbash -c 'true # a\\\nnode scripts/x.js'\n`, "a Node step outside clean()"],
+  ["a comment ending in a backslash inside a quoted here-document", (t) => `${t}\nbash <<'EOS'\ntrue # a\\\nnode scripts/x.js\nEOS\n`, "a Node step outside clean()"],
+  ["a second clean() after a comment ending in a backslash", (t) => `${t}\ntrue # GitLab 2505\\\nclean() { "$@"; }\n`, "clean() must be defined exactly once"],
+  ["a comment ending in a backslash in front of a harmless line", (t) => `${t}\ntrue # reviewed\\\necho hi\n`, "a line ends in a backslash and is not one of the script's three continuation lines"],
+  ["a continuation that is not one of the script's three", (t) => `${t}\necho a \\\nb\n`, "a line ends in a backslash and is not one of the script's three continuation lines"],
+  ["a last line ending in a backslash", (t) => `${t}\necho a \\`, "a line ends in a backslash and is not one of the script's three continuation lines"],
+  ["a dot after command", (t) => `${t}\ncommand . ./other.sh\n`, "a dot (the source builtin)"],
+  ["a dot after builtin", (t) => `${t}\nbuiltin . ./other.sh\n`, "a dot (the source builtin)"],
+  ["a dot after time -p", (t) => `${t}\ntime -p . ./other.sh\n`, "a dot (the source builtin)"],
+  ["a dot after an assignment", (t) => `${t}\nX=1 . ./other.sh\n`, "a dot (the source builtin)"],
+  ["a dot after a redirection", (t) => `${t}\n>/dev/null . ./other.sh\n`, "a dot (the source builtin)"],
+  ["a taskpolicy() redefinition after elif, with no then before it", (t) => `${t}\nif false; then :; elif ${macosTaskpolicyDefinition}; then :; fi\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ["a taskpolicy() redefinition after time -p", (t) => `${t}\ntime -p ${macosTaskpolicyDefinition}\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ["a taskpolicy() redefinition with a comment before its body", (t) => `${t}\n/usr/sbin/taskpolicy() # reviewed\n( shift 7; "$@" )\n`, "a function definition the script does not have (/usr/sbin/taskpolicy)"],
+  ["trap", (t) => `${t}\ntrap : DEBUG\n`, "unset, enable or trap"],
 ];
-for (const [label, mutate] of scriptMutations) {
+for (const [label, mutate, expected] of scriptMutations) {
   configurationControls += 1;
   const mutated = mutate(macosScript);
   if (mutated === macosScript) fail(`validator negative control did not change the script: ${label}`);
-  try { checkMacosSandboxScript(mutated); } catch { continue; }
-  fail(`validator negative control did not fire: macos sandbox script, ${label}`);
+  let message = "";
+  try { checkMacosSandboxScript(mutated); } catch (error) { message = error.message; }
+  if (message === "") fail(`validator negative control did not fire: macos sandbox script, ${label}`);
+  if (!message.includes(expected)) fail(`validator negative control was refused by a different rule: macos sandbox script, ${label}: expected "${expected}", got "${message}"`);
 }
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
