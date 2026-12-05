@@ -7,10 +7,9 @@ import type { ProbeReport } from "./audit-runner.js";
 import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
-import { redactHeldKeepingNames } from "./audit-runners.js";
+import { redactHeldKeepingNamesMarked } from "./audit-runners.js";
 import { environmentCredentialValues, heldCredentials, redactSecrets } from "./secret-redact.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
-import { relativizeRunPaths } from "./terminal-text.js";
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 const canonical = (value: unknown): string => {
@@ -108,18 +107,9 @@ export function beginFreshAuditContext(options: {
   // (#2433); the plain redactor here blanked them again, so one report read the name in one place and not in another.
   // The runner's own rule applies, over the values it holds. A value only this capture holds (a secret-named variable
   // shorter than a held credential) is not covered by that rule, so a text that holds one takes the plain redactor.
-  // The runner redacted before it wrote the target root as `<target>`, and a path name is vouched for by resolving it
-  // inside the target, so the marker is put back for the rule and written again by the rewrite that wrote it. A text
-  // whose root did not come out whole (a root part a held value or a pattern hid) is not trusted: the plain redactor
-  // reads the original, as before.
-  const keepingNames = (value: string): string => {
-    if (!value.includes("<target>")) return redactHeldKeepingNames(value, target);
-    const expanded = value.replaceAll("<target>", () => target);
-    const hidden = redactHeldKeepingNames(expanded, target);
-    if (hidden.split(target).length !== expanded.split(target).length) return safe(value);
-    const marked = relativizeRunPaths(hidden, target);
-    return marked.includes(target) ? safe(value) : marked;
-  };
+  // The runner applies the same function to the excerpts it quotes (GitLab #2502), so a reason it wrote reads the same
+  // here. A text whose root did not come out whole is not trusted: the plain redactor reads the original, as before.
+  const keepingNames = (value: string): string => redactHeldKeepingNamesMarked(value, target) ?? safe(value);
   const safeKeepingNames = (value: string): string => {
     const held = new Set(heldCredentials());
     const extra = secretValues.filter((secret) => !held.has(secret));

@@ -152,6 +152,16 @@
       "issue": 2575,
       "reason": "MEASURED 2026-12-05 while fixing GitLab #2570: GitLab #2575 (Introduced-by: !410, Should-have-caught: none) is the class #2570 left: a PATH folder that exists and that the profile does not open, ahead of npm's folder, ends a Node child's lookup of npm with EPERM (a link to an existing empty folder: deny file-read-metadata of the link; a PATH whose first npm is another Node install's: deny file-read-metadata of that npm). !410's profile opens only named folders by design, and which PATH folders a child meets depends on the operator's host, which the diff does not state; the fix is an open decision recorded on #2575 (filter the child's PATH, open every PATH link as a link, or disclose), so the finding a positive case would expect is not settled yet.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2575 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 2577,
+      "reason": "MEASURED 2026-12-05: GitLab #2577 (Introduced-by: !449, Should-have-caught: none) is a cost the operator accepted on !449 before it merged, not an escape: the !449 defect review reported it in round 1 (449-R1-1), and after four rounds in which every rewrite-first order printed credentials main hides (449-S3-1, 449-R4-1, 449-S4-1), the operator chose main's order (redact, then rewrite paths) on 2026-12-05 with this crash-row case filed. A replay case would score a reviewer on a finding a reviewer already made and the operator then accepted. Not tried: a positive case naming the crash-reason line of src/audit-runner.ts.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2577 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 2578,
+      "reason": "MEASURED 2026-12-05: GitLab #2578 (Introduced-by: !449, Should-have-caught: none) is a trade-off !449 stated in its own description before merge, not an escape: the GitLab #2500 fix redacts crash reasons with the plain redactor because src/audit-runner.ts cannot import the keep-names redactor from src/audit-runners.ts without a load-order cycle, so a held word inside a project file name is hidden there (`<target>/src/lib/[REDACTED].ts` where main, which did not redact crash rows at all, printed `postgres.ts`). A replay case would score a reviewer on a choice the MR disclosed. Not tried: a positive case naming the crash-reason line of src/audit-runner.ts.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2578 && c.kind === \"positive\") ? 0 : 1)'"
     }
   ],
   "notReplayable": [

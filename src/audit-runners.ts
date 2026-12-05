@@ -394,6 +394,14 @@ function clientFileText(targetDir: string, location: string): string | undefined
     return undefined;
   }
 }
+// The part of an absolute path below the target root, as written or as its real path, or undefined for a path outside
+// the target or one whose root part holds a held value: the folders above the target are not the project's own name.
+function belowTargetRoot(name: string, targetDir: string, realRoot: string | undefined, held: readonly string[]): string | undefined {
+  const root = [targetDir, realRoot].find((candidate) => candidate !== undefined && name.startsWith(candidate.endsWith(sep) ? candidate : candidate + sep));
+  if (root === undefined) return undefined;
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  return held.some((value) => prefix.includes(value)) ? undefined : name.slice(prefix.length);
+}
 // A file's text is read while OWN_NAME_SEARCH_LIMIT characters of files remain unread; a (file, name) pair is searched once
 // and answered from memory after, and each top-level field of the artifact has its own search budget, so the mutated code
 // Stryker reports in `summary` (which the client does not see) does not spend what the findings need (405-R1-1). A search
@@ -415,15 +423,8 @@ function ownNameVouching(held: readonly string[], targetDir: string): { holds: (
   // target root, as written, is judged (405-S2-1): a `.` or `..` segment drops a word the name still prints, and a root
   // part (the folders above the target) that holds a held word is not the project's own name, so both are hidden.
   const below = (name: string): string | undefined => {
-    let rest = name.replace(/^(?:\.\/)+/, "");
-    if (isAbsolute(name)) {
-      const root = [targetDir, realRoot].find((candidate) => candidate !== undefined && name.startsWith(candidate.endsWith(sep) ? candidate : candidate + sep));
-      if (root === undefined) return undefined;
-      const prefix = root.endsWith(sep) ? root : root + sep;
-      if (held.some((value) => prefix.includes(value))) return undefined;
-      rest = name.slice(prefix.length);
-    }
-    return rest === "" || rest.split("/").some((segment) => segment === "." || segment === "..") ? undefined : rest;
+    const rest = isAbsolute(name) ? belowTargetRoot(name, targetDir, realRoot, held) : name.replace(/^(?:\.\/)+/, "");
+    return rest === undefined || rest === "" || rest.split("/").some((segment) => segment === "." || segment === "..") ? undefined : rest;
   };
   const projectPath = (name: string): boolean => {
     const rest = below(name);
@@ -523,6 +524,14 @@ function realPathOf(name: string, targetDir: string): string | undefined {
     return undefined;
   }
 }
+// Only the key a cited file is counted under: the dependency judgment keeps `real`, measured against realRoot's spelling.
+function nativeRealPath(real: string): string {
+  try {
+    return realpathSync.native(real);
+  } catch {
+    return real;
+  }
+}
 // `real` judged by its place below the real target root: a dependency folder there, or a virtual environment around it.
 function realInDependency(real: string, realRoot: string): boolean {
   const rel = relative(realRoot, real);
@@ -546,15 +555,20 @@ function inDependency(name: string, targetDir: string, realRoot: string | undefi
 // A citation is looked up only when its first segment is an entry of the target root, so the timings, versions, URLs
 // and absolute paths of a long output cost a set lookup each rather than a file-system call. It is read in its normal
 // form (`./src/f.ts`, `src//f.ts` and `src/./f.ts` are `src/f.ts`), and a file reached by several spellings or links
-// is looked up and counted once, by its real path (432-R1-2).
-function vouchingFiles(text: string, targetDir: string, realRoot: string | undefined): string[] {
+// is looked up and counted once, by its real path (432-R1-2) in the case the disk holds it, so that on a case-insensitive
+// filesystem `src/lib/Own.ts` and `src/lib/own.ts` are one file too (GitLab #2502). GitLab #2501: a citation by absolute
+// path (a stack frame's) is read as the part below the target root, under the rule that keeps an absolute name
+// (belowTargetRoot); one outside the target, or whose root part holds a held value, vouches for nothing.
+function vouchingFiles(text: string, targetDir: string, realRoot: string | undefined, held: readonly string[]): string[] {
   const files: string[] = [];
   const seen = new Set<string>();
   const seenReal = new Set<string>();
   let rootNames: ReadonlySet<string> | undefined;
   for (const match of text.matchAll(/[\w@./-]+/g)) {
-    const written = citedPath(match[0]);
-    if (!(written.includes("/") || written.includes("."))) continue;
+    const cited = citedPath(match[0]);
+    if (!(cited.includes("/") || cited.includes("."))) continue;
+    const written = isAbsolute(cited) ? belowTargetRoot(posix.normalize(cited), targetDir, realRoot, held) : cited;
+    if (written === undefined || written === "") continue;
     const path = posix.normalize(written);
     if (seen.has(path)) continue;
     seen.add(path);
@@ -571,8 +585,10 @@ function vouchingFiles(text: string, targetDir: string, realRoot: string | undef
     }
     if (size === undefined || size > CLIENT_FILE_LIMIT || realRoot === undefined || writtenInDependency(path, targetDir, realRoot)) continue;
     const real = realPathOf(path, targetDir);
-    if (real === undefined || seenReal.has(real)) continue;
-    seenReal.add(real);
+    if (real === undefined) continue;
+    const onDisk = nativeRealPath(real);
+    if (seenReal.has(onDisk)) continue;
+    seenReal.add(onDisk);
     if (realInDependency(real, realRoot) || clientFileText(targetDir, path) === undefined) continue;
     files.push(path);
     if (files.length >= CITED_FILE_LIMIT) break;
@@ -595,7 +611,7 @@ export function redactHeldKeepingNames(text: string, targetDir: string): string 
   } catch {
     realRoot = undefined;
   }
-  const vouches = ownNameVouching(held, targetDir).holds(vouchingFiles(text, targetDir, realRoot));
+  const vouches = ownNameVouching(held, targetDir).holds(vouchingFiles(text, targetDir, realRoot, held));
   // One answer per name for this call (432-R1-2): the name walk asks for every occurrence, and each answer costs file
   // lookups. Within a call a hidden answer stays hidden (the search budget only shrinks) and a kept one is remembered by
   // the vouching itself, so the first answer is the one every later occurrence would get. The map lives only for this call, so no name vouched here is
@@ -610,7 +626,27 @@ export function redactHeldKeepingNames(text: string, targetDir: string): string 
     return kept;
   });
 }
-const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
+// GitLab #2466: the keep-names rule over a text that names the target root `<target>`, as a runner's reason does. A path
+// name is vouched for by resolving it inside the target, so the marker is put back for the rule and written again by the
+// rewrite that wrote it. Undefined for a text whose root did not come out whole (a root part a held value or a pattern
+// hid), or where the marker sits where the rewrite would not write it back: the caller hides every held value instead.
+export function redactHeldKeepingNamesMarked(text: string, targetDir: string): string | undefined {
+  if (!text.includes("<target>")) return redactHeldKeepingNames(text, targetDir);
+  const expanded = text.replaceAll("<target>", () => targetDir);
+  const hidden = redactHeldKeepingNames(expanded, targetDir);
+  if (hidden.split(targetDir).length !== expanded.split(targetDir).length) return undefined;
+  const marked = relativizeRunPaths(hidden, targetDir);
+  return marked.includes(targetDir) ? undefined : marked;
+}
+
+// The whole output is redacted before the cut, so a value the cut would split is still found whole. GitLab #2502: the
+// excerpt is then judged again on its own, the way the audit context judges the reason it is quoted in: a name kept
+// because a file cited before the cut holds it is hidden once the citation is cut away, so the coverage table, the
+// Scope limitation lines and the Module observations Reason column read the same. This pass only hides.
+const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => {
+  const excerpt = childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
+  return redactHeldKeepingNamesMarked(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials());
+};
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
