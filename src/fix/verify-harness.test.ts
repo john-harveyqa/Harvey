@@ -585,15 +585,10 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
   };
   const denies = (cause: unknown) => expect(cause).toMatchObject({ cause: "sandbox-denial", denied: expect.arrayContaining(["file-read-data (a path outside the checkout)"]) });
   for (const { name, command, source, runner } of cases) {
-    // quarantined: 2026-12-04 (GitLab #2540): a red-for-code check reads as sandbox-denial in about 1 run in 10, one extra
-    // mach-lookup process; the mock rows in "a sandboxed baseline failure, by its cause" hold the client-code direction.
-    it.skip(`${name}: red for a code reason is the client's (needs sandbox reports)`, async () => {
-      await requireSandboxReports();
-      const red = await verdict(command, source, { "t.js": "process.exit(1)" });
-      expect(red.exitCode).toBe(1);
-      expect(red.cause, JSON.stringify(red.cause)).toMatchObject({ cause: "client-code" });
-    });
-    it.runIf(clientSandbox().kind === "seatbelt" && available(runner))(`${name}: a denied read is the sandbox's (needs sandbox reports)`, async () => {
+    // The red-for-code rows are quarantined (GitLab #2540) in src/fix/verify-harness-quarantine.test.ts: the macOS job fails on a
+    // skipped test in this file. A runner this host lacks gets no row at all, for the same reason (GitLab #2579).
+    if (!available(runner)) continue;
+    it.runIf(clientSandbox().kind === "seatbelt")(`${name}: a denied read is the sandbox's (needs sandbox reports)`, async () => {
       await requireSandboxReports();
       const outside = join(realpathSync(scratch({ "outside.txt": "ok" })), "outside.txt");
       denies((await verdict(command, source, { "t.js": `require("node:fs").readFileSync(${JSON.stringify(outside)});console.log("ok")` })).cause);
@@ -656,7 +651,8 @@ describe("a sandboxed baseline failure of a step, a yarn script and a bare pnpm 
   // 446-R1-1: the check fills a cache in the checkout from a file outside it, so only its first run is denied. Its verdict
   // is the first run's, for pnpm (which installs before the check) and npm alike.
   for (const [command, source] of [["pnpm run test", "package.json (root)"], ["pnpm test", "ci-workflow (ci.yml)"], ["npm run test", "package.json (root)"]] as const) {
-    it.runIf(clientSandbox().kind === "seatbelt" && available(command.split(" ")[0]!))(`${command}: a denied read that leaves a cache behind stays the sandbox's (needs sandbox reports)`, async () => {
+    if (!available(command.split(" ")[0]!)) continue;
+    it.runIf(clientSandbox().kind === "seatbelt")(`${command}: a denied read that leaves a cache behind stays the sandbox's (needs sandbox reports)`, async () => {
       await requireSandboxReports();
       const outside = join(realpathSync(scratch({ "fixture.json": "{}" })), "fixture.json");
       const script = `const fs=require("fs");\nif(!fs.existsSync("fixture.cache")){fs.writeFileSync("fixture.cache","");fs.writeFileSync("fixture.cache",fs.readFileSync(${JSON.stringify(outside)}));}\nJSON.parse(fs.readFileSync("fixture.cache","utf8"));console.log("pass");\n`;

@@ -17,6 +17,16 @@ const ROOT = join(import.meta.dirname, "..");
 const SCRIPT = readFileSync(join(ROOT, "ci/gitlab/run-macos-sandbox-tests.sh"), "utf8");
 const OUTCOME = /"client-code"|"sandbox-denial"|pre-existing-failure-on-baseline|"denied"/;
 
+/** A title written as a string or as a template (the form of a loop's rows): its fixed text, a substitution shown as `${}`. */
+const titleOf = (node: ts.Node | undefined): string | undefined => {
+  if (node === undefined) return undefined;
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => "${}" + span.literal.text).join("");
+  return undefined;
+};
+/** A test registered skipped or todo runs nothing, and the macOS job fails on one that is marked (GitLab #2579). */
+const isSkipped = (callee: ts.Expression): boolean => /\.(skip|todo)$/.test(callee.getText());
+
 const isFunction = (node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression => ts.isArrowFunction(node) || ts.isFunctionExpression(node);
 
 /** The titles (with line) of the tests in `source` that need the report stream and do not say so. */
@@ -57,9 +67,10 @@ function unmarkedReportTests(source: string, name: string): string[] {
       // it.runIf(x)("title", fn) and it.skipIf(x)(...): the outer call's callee is itself a call.
       while (ts.isCallExpression(callee)) callee = callee.expression;
       const [title, fn] = node.arguments;
-      if (["it", "test"].includes(callee.getText().split(".")[0]!) && title && fn && ts.isStringLiteralLike(title) && isFunction(fn) && !title.text.includes(MARKER)) {
+      const text = titleOf(title);
+      if (["it", "test"].includes(callee.getText().split(".")[0]!) && text !== undefined && fn && isFunction(fn) && !text.includes(MARKER) && !isSkipped(callee)) {
         const reached = reaches(fn, new Set());
-        if (reached.stream || ((reached.runner || startsCli) && OUTCOME.test(fn.getText()))) named.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${title.text}`);
+        if (reached.stream || ((reached.runner || startsCli) && OUTCOME.test(fn.getText()))) named.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${text}`);
       }
     }
     ts.forEachChild(node, visit);
@@ -82,10 +93,15 @@ function markedWithoutReportsCheck(source: string, name: string): string[] {
       let callee: ts.Expression = node.expression;
       while (ts.isCallExpression(callee)) callee = callee.expression;
       const [title, fn] = node.arguments;
-      if (["it", "test"].includes(callee.getText().split(".")[0]!) && title && fn && ts.isStringLiteralLike(title) && title.text.includes(MARKER) && isFunction(fn)) {
+      const text = titleOf(title);
+      if (["it", "test"].includes(callee.getText().split(".")[0]!) && text !== undefined && text.includes(MARKER) && fn && isFunction(fn)) {
+        const line = `${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${text}`;
+        if (isSkipped(callee)) named.push(`${line} [skipped or todo]`);
+        // A runIf on whether a tool is installed registers a row the runner may skip: register it only where it can run.
+        if (ts.isCallExpression(node.expression) && /\.runIf$/.test(node.expression.expression.getText()) && node.expression.arguments.some((arg) => /\bavailable\(/.test(arg.getText()))) named.push(`${line} [skipped where a tool is missing]`);
         const first = ts.isBlock(fn.body) ? fn.body.statements[0] : undefined;
         const asksFirst = first !== undefined && ts.isExpressionStatement(first) && /^await requireSandboxReports\(\)$/.test(first.expression.getText());
-        if (!asksFirst && !fn.getText().includes('"unobserved" in')) named.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${title.text}`);
+        if (!asksFirst && !fn.getText().includes('"unobserved" in')) named.push(line);
       }
     }
     ts.forEachChild(node, visit);
@@ -129,9 +145,24 @@ describe("tests that need the sandbox's reports are marked (GitLab #2526)", () =
     expect(markedWithoutReportsCheck(asks.replace("await requireSandboxReports(); ", ""), "a.ts")).toEqual(["a.ts:1 a (needs sandbox reports)"]);
     // Asked, but not first: work before it can fail on the refused host with another message.
     expect(markedWithoutReportsCheck(asks.replace("await requireSandboxReports(); expect(x).toBe(1);", "expect(x).toBe(1); await requireSandboxReports();"), "a.ts")).toHaveLength(1);
-    // A skipped or conditional marked test is held to it too, so lifting the skip reopens nothing.
-    expect(markedWithoutReportsCheck(asks.replace("it(", "it.skip(").replace("await requireSandboxReports(); ", ""), "a.ts")).toHaveLength(1);
+    // A conditional marked test is held to it too.
     expect(markedWithoutReportsCheck(asks.replace("it(", "it.runIf(ok)(").replace("await requireSandboxReports(); ", ""), "a.ts")).toHaveLength(1);
+    // GitLab #2579, 460-R1-1: a marked test registered skipped or todo is refused even when it asks first, because the macOS
+    // job reads a skipped marked test as a failure; an unmarked skipped one needs no marker.
+    for (const form of ["it.skip(", "test.skip(", "it.todo("]) expect(markedWithoutReportsCheck(asks.replace("it(", form), "a.ts"), form).toEqual(["a.ts:1 a (needs sandbox reports) [skipped or todo]"]);
+    expect(markedWithoutReportsCheck(asks.replace("it(", "it.skip(").replace(" (needs sandbox reports)", ""), "a.ts")).toEqual([]);
+    expect(markedWithoutReportsCheck(asks.replace("it(", "it.runIf(seatbelt && available(tool))("), "a.ts")).toEqual(["a.ts:1 a (needs sandbox reports) [skipped where a tool is missing]"]);
+    // 460-R1-2: a template title is read too, a substitution standing as \`\${}\`.
+    const templated = "for (const n of names) it(`${n}: a denied read (needs sandbox reports)`, async () => { await requireSandboxReports(); expect(x).toBe(1); });";
+    expect(markedWithoutReportsCheck(templated, "a.ts")).toEqual([]);
+    expect(markedWithoutReportsCheck(templated.replace("await requireSandboxReports(); ", ""), "a.ts")).toEqual(["a.ts:1 ${}: a denied read (needs sandbox reports)"]);
+    expect(markedWithoutReportsCheck(templated.replace("it(", "it.skip("), "a.ts")).toEqual(["a.ts:1 ${}: a denied read (needs sandbox reports) [skipped or todo]"]);
+    expect(markedWithoutReportsCheck(templated.replace("for (const n of names) it(", "for (const n of names) it.runIf(ok)(").replace("await requireSandboxReports(); ", ""), "a.ts")).toHaveLength(1);
+    // The marking rule reads template titles as well, and leaves a skipped test alone.
+    const unmarkedTemplate = "it(`${n}: a baseline failure is the client's own`, async () => { await ingestFixDiff(x); expect(r.cause).toEqual({ cause: \"client-code\" }); });";
+    expect(unmarkedReportTests(unmarkedTemplate, "a.ts")).toHaveLength(1);
+    expect(unmarkedReportTests(unmarkedTemplate.replace("it(", "it.skip("), "a.ts")).toEqual([]);
+    expect(unmarkedReportTests(unmarkedTemplate.replace("a baseline", "a baseline (needs sandbox reports)"), "a.ts")).toEqual([]);
     // The precedent: the test reads the stream's refusal itself.
     expect(markedWithoutReportsCheck('it("w (needs sandbox reports)", async () => { const w = await watchSandboxDenials(t, 1); if ("unobserved" in w) throw new Error(w.unobserved); });', "a.ts")).toEqual([]);
     // An unmarked test is not asked to.
