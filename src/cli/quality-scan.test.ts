@@ -3604,8 +3604,8 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
 
   // 457-R2-1: the file is known before knip runs, so Harvey's own walk skips it and knip assesses the readable files.
   it("reports an unused file among the readable ones when a source file cannot be read, and names that file as not assessed for M5", async () => {
+    // No knip.json: the entries are Harvey-inferred, so detectTargetFramework runs and the unreadable file must be known to it.
     const repo = lockedFixture();
-    writeFileSync(join(repo, "knip.json"), JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"] }));
     writeFileSync(join(repo, "src", "index.ts"), 'import { ok } from "./ok";\nexport const x = ok;\n');
     writeFileSync(join(repo, "src", "dead.ts"), "export const dead = 1;\n");
     writeFileSync(join(repo, "src", "c.ts"), "export const c = 1;\n");
@@ -3617,6 +3617,28 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
     expect(m5?.evidence).toContain("src/c.ts: the audit was not permitted to read this file");
     expect(m5?.evidence).not.toContain("detail withheld");
     expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("src/c.ts");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-R3-1: knip never saw the unreadable file's imports, so a file only it imports is not "Confirmed" unused, the
+  // unreadable file is not listed as unused, and the gap says so, in the findings and the rendered report.
+  it.each([
+    { shape: "with a knip configuration", config: true },
+    { shape: "without one", config: false },
+  ])("does not confirm a file that only an unreadable source file imports as unused, $shape", async ({ config }) => {
+    const repo = lockedFixture();
+    if (config) writeFileSync(join(repo, "knip.json"), JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"] }));
+    writeFileSync(join(repo, "src", "index.ts"), 'import { c } from "./c";\nexport const x = c;\n');
+    writeFileSync(join(repo, "src", "c.ts"), 'import { d } from "./d";\nexport const c = d;\n');
+    writeFileSync(join(repo, "src", "d.ts"), "export const d = 1;\n");
+    chmodSync(join(repo, "src", "c.ts"), 0);
+    locked.push(join(repo, "src", "c.ts"));
+    const findings = await runCli(repo);
+    expect(findings.filter((finding) => finding.title.includes("src/d.ts") && finding.confidence === "Confirmed")).toEqual([]);
+    expect(findings.filter((finding) => finding.title.startsWith("Unused") && finding.title.includes("src/c.ts"))).toEqual([]);
+    const sentence = "Knip did not see its imports; files and exports only it uses may be listed as unused";
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(sentence);
+    expect(rendered(findings)).toContain(sentence);
     expectNoMachinePath(findings, repo);
   }, 240_000);
 

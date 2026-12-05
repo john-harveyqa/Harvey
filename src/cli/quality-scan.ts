@@ -1300,7 +1300,7 @@ for (const path of observedProductSources) {
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
   // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
-  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit was not permitted to read this file, so Knip's results for it were not assessed` });
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit was not permitted to read this file, so Knip did not see its imports; files and exports only it uses may be listed as unused (files are shown at review tier), and its own results were not assessed` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
@@ -1347,6 +1347,21 @@ const divergedScopeDisclosure = wholeRepoDiverged || eligibleFileCount === 0
   : divergedScopeFinding(narrowFiles.length, eligibleFileCount);
 
 const knipReport = knipReports.length ? mergeKnipReports(knipReports) : undefined;
+
+// 457-R3-1: knip never saw the imports of a file this process may not read, so in a scope holding one, a file only that
+// file imports looks unused and the file itself looks unused. Every row of such a scope is shown at review tier, and a row
+// naming the unreadable file is left out: the knip gap for it says its own results were not assessed, and the dropped
+// row is accounted there (it is not a produced finding, so the conservation equation has nothing to balance for it).
+const unreadableSourceFiles = new Set([...unreadablePaths].filter((path) => observedProductSources.has(path)));
+if (knipReport && unreadableSourceFiles.size > 0) {
+  const memberPrefixes = memberScopes.map((scope) => `${relative(targetDir, scope).replaceAll("\\", "/")}/`);
+  const ownerOf = (file: string): string => memberPrefixes.find((prefix) => file.startsWith(prefix)) ?? "";
+  const affected = new Set([...unreadableSourceFiles].map(ownerOf));
+  knipReport.files = knipReport.files.filter((file) => !unreadableSourceFiles.has(file));
+  knipReport.issues = knipReport.issues.filter((issue) => !unreadableSourceFiles.has(issue.file));
+  for (const file of knipReport.files) if (affected.has(ownerOf(file))) inferredEntryFiles.add(file);
+  for (const issue of knipReport.issues) if (affected.has(ownerOf(issue.file))) unresolvedDepScopes.add(issue.file);
+}
 
 const fileLineCounts: Record<string, number> = {};
 if (knipReport) {
