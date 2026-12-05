@@ -3602,6 +3602,39 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
     expectNoMachinePath(findings, repo);
   }, 240_000);
 
+  // 457-R2-1: the file is known before knip runs, so Harvey's own walk skips it and knip assesses the readable files.
+  it("reports an unused file among the readable ones when a source file cannot be read, and names that file as not assessed for M5", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "knip.json"), JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"] }));
+    writeFileSync(join(repo, "src", "index.ts"), 'import { ok } from "./ok";\nexport const x = ok;\n');
+    writeFileSync(join(repo, "src", "dead.ts"), "export const dead = 1;\n");
+    writeFileSync(join(repo, "src", "c.ts"), "export const c = 1;\n");
+    chmodSync(join(repo, "src", "c.ts"), 0);
+    locked.push(join(repo, "src", "c.ts"));
+    const findings = await runCli(repo);
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+    const m5 = findings.find((finding) => finding.id === "M5-00");
+    expect(m5?.evidence).toContain("src/c.ts: the audit was not permitted to read this file");
+    expect(m5?.evidence).not.toContain("detail withheld");
+    expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("src/c.ts");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  it("completes on a workspace member that holds an unlistable folder and names it relative to the target", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n");
+    mkdirSync(join(repo, "apps", "web", "src"), { recursive: true });
+    writeFileSync(join(repo, "apps", "web", "package.json"), JSON.stringify({ name: "web", version: "1.0.0" }));
+    writeFileSync(join(repo, "apps", "web", "src", "a.ts"), "export const a = 1;\n");
+    mkdirSync(join(repo, "apps", "web", "locked"));
+    chmodSync(join(repo, "apps", "web", "locked"), 0);
+    locked.push(join(repo, "apps", "web", "locked"));
+    const findings = await runCli(repo);
+    expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("apps/web/locked/");
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence ?? "").not.toContain("detail withheld");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
   // 457-R1-1: Harvey's own framework-detection walk skips the folder, so it is the dead-code engine that is started and
   // stops on it (its own exit), not that walk throwing first. #2572 holds the engine's own failure.
   it("starts the dead-code engine on a target with an unlistable folder and says nothing of the file-system error", async () => {

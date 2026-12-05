@@ -1120,6 +1120,10 @@ const knipRuns: Array<{ dir: string; covered: string[]; stripPrefix?: string; gr
     }]
   : scopes.map((dir) => ({ dir, covered: [dir] }));
 const deepestScopes = [...scopes].sort((left, right) => right.length - left.length);
+// 457-R2-1: read every eligible source file before knip runs, so the files this process may not read are known to the
+// framework-detection walk below and it leaves them out instead of throwing.
+const observedProductSources = new Set<string>();
+const narrowFiles = securityPathFiles(targetDir, "", observedProductSources);
 for (const run of knipRuns) {
   const label = run.covered.map(scopeLabel).join(", ");
   // Descendants project the already-built target inventory; rediscovering their ancestor would
@@ -1268,9 +1272,7 @@ const jscpdReport = mergeJscpdReports(jscpdReports);
 
 // #360/#399: the Type-3 near-miss layer jscpd structurally cannot provide — diverged copies of
 // security checks. Scoped to securityPathFiles's admitted subset (touchesSecurityPath OR
-// touchesTenantSupabasePath).
-const observedProductSources = new Set<string>();
-const narrowFiles = securityPathFiles(targetDir, "", observedProductSources);
+// touchesTenantSupabasePath). Its walk runs before the knip loop above (457-R2-1).
 const divergedFindings = divergedCloneFindings(narrowFiles, { exactClones: jscpdReport.duplicates });
 
 // #809: opt-in whole-codebase extension. Runs over the COMPLEMENT of narrowFiles — every other
@@ -1297,6 +1299,8 @@ for (const path of observedProductSources) {
   const paths = sourcePathsByScope.get(label);
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
+  // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit was not permitted to read this file, so Knip's results for it were not assessed` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
