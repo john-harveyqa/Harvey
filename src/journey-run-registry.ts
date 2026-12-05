@@ -14,13 +14,16 @@ import type { JourneyReportExpectation, JourneyRunRepetition, JourneyRunShuffle 
 
 /** Stands in for the per-task report path in planned argv; admission substitutes the real path before spawn. */
 export const REPORT_PATH_PLACEHOLDER = "<task-report-path>";
+/** Stands in for the per-task framework output folder in planned argv; admission substitutes a folder under the task directory. */
+export const OUTPUT_DIR_PLACEHOLDER = "<task-output-dir>";
 
 export interface JourneyExecutionProfile {
   adapterId: JourneyAdapterId;
   /** Packages whose presence under node_modules proves the declared framework is installed. */
   dependencyPackages: readonly string[];
   measured: { tool: string; version: string; method: string; date: string };
-  report: (reportPath: string) => { expectation: JourneyReportExpectation; args: string[]; env: Record<string, string> };
+  /** `outputDir` is a Harvey-owned folder for what the framework writes by default beside the suite (GitLab #2497), so the run leaves the client's checkout as it found it. */
+  report: (reportPath: string, outputDir: string) => { expectation: JourneyReportExpectation; args: string[]; env: Record<string, string> };
   /** Reads the order a shuffled run executed tests from retained stdout; absent when the framework offers no such evidence. */
   executionOrder?: (stdout: string) => string[];
   repetition: (count: number) => Pick<JourneyRunRepetition, "mechanism" | "applied" | "falsifier"> & { args: string[] };
@@ -60,9 +63,10 @@ const playwright: JourneyExecutionProfile = {
   adapterId: "playwright",
   dependencyPackages: ["@playwright/test", "playwright"],
   measured: { tool: "playwright", version: "1.61.1", method: "playwright test --help; eight fixture runs with --reporter=json and PLAYWRIGHT_JSON_OUTPUT_FILE", date: "2026-10-20" },
-  report: (reportPath) => ({
+  report: (reportPath, outputDir) => ({
     expectation: { kind: "playwright-json", parser: "implemented", envName: "PLAYWRIGHT_JSON_OUTPUT_FILE" },
-    args: ["--reporter=json"],
+    // --output replaces every project's outputDir (test-results/ beside the config by default, with .last-run.json in it).
+    args: ["--reporter=json", `--output=${outputDir}`],
     env: { PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath },
   }),
   repetition: (count) => (count > 1
@@ -95,7 +99,10 @@ const vitestBrowser: JourneyExecutionProfile = {
   measured: { tool: "vitest", version: "3.2.7", method: "vitest --help --sequence; browser-mode fixture runs with --reporter=json --outputFile and --sequence.shuffle/--sequence.seed", date: "2026-11-04" },
   report: (reportPath) => ({
     expectation: { kind: "vitest-json", parser: "implemented" },
-    args: ["--reporter=default", "--reporter=json", `--outputFile.json=${reportPath}`],
+    // A failed test's screenshot goes to __screenshots__/ beside the test file by default (GitLab #2497), and Vite's
+    // server.fs refuses a screenshotDirectory outside the project ("Access denied"), so failure screenshots are turned
+    // off: Harvey retains no Vitest screenshot (the report binds no output folder), and the verdicts are unchanged.
+    args: ["--reporter=default", "--reporter=json", `--outputFile.json=${reportPath}`, "--no-browser.screenshotFailures"],
     env: {},
   }),
   repetition: (count) => unsupportedRepetition(count, VITEST_REPEAT_FALSIFIER),

@@ -1,0 +1,11 @@
+{
+  "name": "@harvey/journey-fixture-alpha",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "playwright": "1.61.1"
+  }
+}

@@ -9,13 +9,14 @@
 // every case runs under the suite's single central timeout: the child deadline handed to the CLI is
 // kept below that budget so a hung fixture is terminated by Harvey, not by vitest.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { main } from "./cli/run-journeys.js";
 import { readEntriesSafe, readNamesSafe } from "./fs-walk.js";
+import { checkoutDrift, checkoutSnapshot } from "./cli/journey-run-checkout-test-support.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyRunArtifactV1 } from "./journey-run-schema.js";
 import { serializeJourneyInventoryV1 } from "./journey-schema.js";
@@ -29,7 +30,21 @@ const PIN_CANARY = "73915824";
 const CHILD_DEADLINE_MS = 20_000;
 const temporary: string[] = [];
 
-afterEach(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+// A case below leaves a read-only folder in a task folder (450-R1-1); every folder is made writable again before removal.
+function makeWritable(directory: string): void {
+  for (const entry of readEntriesSafe(directory).entries) {
+    if (!entry.isDirectory || entry.name === "node_modules") continue;
+    chmodSync(entry.path, 0o755);
+    makeWritable(entry.path);
+  }
+}
+
+afterEach(() => {
+  for (const dir of temporary.splice(0)) {
+    makeWritable(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function materialize(fixture: string): string {
   const dir = mkdtempSync(join(tmpdir(), `harvey-journey-e2e-${fixture}-`));
@@ -48,10 +63,11 @@ function materialize(fixture: string): string {
   return dir;
 }
 
-interface RunOptions { authorize?: boolean; approvedEnvNames?: string[]; env?: Record<string, string>; repeatEach?: number; timeoutMs?: number }
+interface RunOptions { prepare?: (target: string) => void; authorize?: boolean; approvedEnvNames?: string[]; env?: Record<string, string>; repeatEach?: number; timeoutMs?: number }
 
 async function run(fixture: string, options: RunOptions = {}) {
   const target = materialize(fixture);
+  options.prepare?.(target);
   const out = mkdtempSync(join(tmpdir(), "harvey-journey-e2e-out-"));
   temporary.push(out);
   const inventory = discoverJourneyInventory(target);
@@ -70,6 +86,8 @@ async function run(fixture: string, options: RunOptions = {}) {
   }
   if (options.repeatEach) argv.push("--repeat-each", String(options.repeatEach));
   const environment: Record<string, string | undefined> = { PATH: process.env.PATH, HOME: process.env.HOME, ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}), ...options.env };
+  // GitLab #2497: every run is held to leaving the checkout unchanged.
+  const before = checkoutSnapshot(target);
   const stderr: string[] = [];
   const original = console.error;
   console.error = (...args: unknown[]) => { stderr.push(args.map(String).join(" ")); };
@@ -78,6 +96,7 @@ async function run(fixture: string, options: RunOptions = {}) {
   const artifactPath = join(out, "run", "journey-run.json");
   const artifact = JSON.parse(readFileSync(artifactPath, "utf8")) as JourneyRunArtifactV1;
   expect(validateJourneyRunArtifactV1(artifact, inventory), `artifact for ${fixture} must validate against its inventory`).toEqual([]);
+  expect(checkoutDrift(before, target), `the ${fixture} run must leave the checkout unchanged`).toEqual([]);
   return { target, out, inventory, artifact, stderr: stderr.join("\n"), task: artifact.tasks[0]! };
 }
 
@@ -91,7 +110,7 @@ function noProcessWasStarted(result: Awaited<ReturnType<typeof run>>): void {
 describe("journey run — real Playwright directions (#1159)", () => {
   it("passing: binds every discovered test, retains a verified receipt, and redacts an approved value from every retained file", async () => {
     const result = await run("passing", { approvedEnvNames: ["HARVEY_FIXTURE_PIN", "HARVEY_FIXTURE_TOKEN"], env: { HARVEY_FIXTURE_TOKEN: CANARY, HARVEY_FIXTURE_PIN: PIN_CANARY } });
-    expect(result.task).toMatchObject({ status: "planned", admission: { decision: "admitted" }, health: "passing", argv: ["npm", "run", "test:e2e", "--", "--reporter=json"] });
+    expect(result.task).toMatchObject({ status: "planned", admission: { decision: "admitted" }, health: "passing", argv: ["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>"] });
     expect(result.task.execution).toMatchObject({ state: "exited", exitCode: 0, report: { status: "parsed" }, classification: { evidence: "machine-report" } });
     expect(result.artifact.summary.tests).toMatchObject({ passing: 2 });
     expect(result.artifact.conservation).toMatchObject({ ok: true, tests: { inventory: 2, rows: 2, bound: 2 } });
@@ -117,11 +136,16 @@ describe("journey run — real Playwright directions (#1159)", () => {
     expect(failing.diagnostics[0]).toMatch(/^Error: expect\(received\)\.toBe\(expected\)/);
     expect(failing.diagnostics.join("\n")).not.toContain(String.fromCharCode(0x1b));
     expect(result.task.execution!.artifacts.files.some((file) => file.path.endsWith("error-context.md") && file.copied)).toBe(true);
+    // GitLab #2497: Playwright wrote its output to Harvey's task folder, which keeps only the redacted copies.
+    const taskDir = join(result.out, "run", "tasks", readNamesSafe(join(result.out, "run", "tasks"))[0]!);
+    expect(result.task.execution!.artifacts.outputDirs).toEqual([join(taskDir, "test-results")]);
+    expect(result.task.execution!.artifacts.files.every((file) => file.path.startsWith("artifacts/test-results/"))).toBe(true);
+    expect(existsSync(join(taskDir, "test-results")), "the raw output folder is removed once its redacted copies are made").toBe(false);
   });
 
   it("flaky: --repeat-each 2 yields a flaky verdict with a two-run denominator and the repeat-each mechanism", async () => {
     const result = await run("flaky", { repeatEach: 2 });
-    expect(result.task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--repeat-each", "2"]);
+    expect(result.task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--output=<task-output-dir>", "--repeat-each", "2"]);
     expect(result.task.repetition).toEqual({ requested: 2, mechanism: "repeat-each", applied: 2 });
     expect(result.task.health).toBe("flaky");
     expect(result.artifact.tests[0]).toMatchObject({ health: "flaky", evidence: { denominator: 2, passed: 1, failed: 1, mechanism: "repeat-each" } });
@@ -221,5 +245,41 @@ describe("journey run — real Playwright directions (#1159)", () => {
     expect(result.artifact.summary.suites).toMatchObject({ passing: 1, crashed: 1 });
     expect(result.artifact.summary.tests).toMatchObject({ passing: 1, crashed: 1 });
     expect(result.artifact.conservation).toMatchObject({ ok: true, suites: { inventory: 2, rows: 2 }, tests: { inventory: 2, rows: 2, bound: 1 } });
+  });
+
+  // 450-R1-1: Harvey removes Playwright's raw output folder after each task. A suite can leave a read-only folder there,
+  // which makes the removal fail; that is recorded on the task, and the run still writes every task's verdict. The locking
+  // spec goes into one workspace or the other, so the task whose folder stays behind runs first in one case and second in
+  // the other (task order follows a hash of the task identity: beta's task runs first, asserted below, so renaming a
+  // workspace can swap the two cases). Root removes a read-only folder's entries anyway, so the case needs a user
+  // without that privilege (as the repository's other permission cases do).
+  it.skipIf(process.getuid?.() === 0).each([["beta", 0], ["alpha", 1]] as const)("a raw output folder Harvey cannot remove is recorded on its task, and every verdict is still written: locked in %s, the task at position %i (450-R1-1)", async (app, position) => {
+    const lockingSpec = [
+      "import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      "import { test, expect } from 'playwright/test';",
+      "",
+      "test('passes and leaves a folder its owner cannot empty', () => {",
+      "  const locked = join(test.info().outputDir, 'locked');",
+      "  mkdirSync(locked, { recursive: true });",
+      "  writeFileSync(join(locked, 'kept.txt'), 'raw output');",
+      "  chmodSync(locked, 0o555);",
+      "  expect(1 + 1).toBe(2);",
+      "});",
+      "",
+    ].join("\n");
+    {
+      const result = await run("raw-output-left", { prepare: (target) => writeFileSync(join(target, "apps", app, "e2e", "passing.spec.ts"), lockingSpec) });
+      const tasks = result.artifact.tasks;
+      expect(tasks.map((task) => task.cwd).sort()).toEqual(["apps/alpha", "apps/beta"]);
+      expect(tasks.every((task) => task.health === "passing" && task.execution?.report.status === "parsed"), "both tasks keep their verdict").toBe(true);
+      const left = tasks.filter((task) => task.rawOutputLeft !== undefined);
+      expect(left.map((task) => task.cwd)).toEqual([`apps/${app}`]);
+      expect(left[0]!.rawOutputLeft!.reason).toMatch(/could not remove the framework's raw output folder \(E[A-Z]+\).*may hold unredacted test output/);
+      expect(readNamesSafe(left[0]!.rawOutputLeft!.path).length, "the folder named is the one left behind, not empty").toBeGreaterThan(0);
+      expect(result.stderr).toContain(`journey task ${left[0]!.id}: Harvey could not remove`);
+      expect(tasks.map((task) => task.cwd), "beta's task runs first").toEqual(["apps/beta", "apps/alpha"]);
+      expect(tasks.indexOf(left[0]!)).toBe(position);
+    }
   });
 });

@@ -18,7 +18,7 @@ import { join, posix } from "node:path";
 import { adapterById } from "./journey-adapter-registry.js";
 import { parseStaticConfig, type StaticValue } from "./journey-discovery.js";
 import type { JourneyCommand, JourneyInventoryV1, JourneyProjectId, JourneySuite, JourneySuiteId, JourneyTestId } from "./journey-schema.js";
-import { executionProfileFor, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
+import { executionProfileFor, OUTPUT_DIR_PLACEHOLDER, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
 import {
   journeyTaskId,
   normalizeOrigin,
@@ -327,7 +327,7 @@ export function planJourneyRun(inventory: JourneyInventoryV1, options: JourneyRu
     const sourceOrigins = testSourceOrigins(options.root, [...new Set(testIds.map((id) => testPaths.get(id)!).filter(Boolean))]);
     const origins = dedupeOrigins([...analyses.flatMap((row) => row.origins), ...sourceOrigins]);
     const requiredEnvNames = [...new Set([...analyses.flatMap((row) => row.envNames), ...envNames(group.command ? [scriptBody(options.root, group.command) ?? ""] : [])])].sort();
-    const report = profile.report(REPORT_PATH_PLACEHOLDER);
+    const report = profile.report(REPORT_PATH_PLACEHOLDER, OUTPUT_DIR_PLACEHOLDER);
     const repetition = profile.repetition(options.repeatEach);
     const shuffle = profile.shuffle(options.shuffleSeed);
     const dependencies = dependencyCheck(options.root, cwd, first.adapterId, workspaceId);

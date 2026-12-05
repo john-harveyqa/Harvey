@@ -4,16 +4,17 @@
 // The knip child's own cases are in src/scan/knip-sandbox.test.ts and src/cli/quality-scan.test.ts; the fix tier's
 // verification seam is in src/fix/verify.test.ts.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientChildEnv } from "./client-child-env.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, detectClientSandbox, noteUnsandboxed, packageReadAccess, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
 import { mintNextAuthSession } from "./pentest/next-auth-session.js";
 import { heldCredentials } from "./secret-redact.js";
 
+const ROOT = join(import.meta.dirname, "..");
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
 
@@ -31,6 +32,23 @@ function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
 }
+
+// GitLab #2523: a stand-in for the target's installed Prisma CLI (a Node program in its node_modules/.bin), and the real
+// pii-classify run over its schema the way run-audit's M10 step starts it, from Harvey's own folder.
+function writePrisma(checkout: string, body: string): void {
+  const bin = join(checkout, "node_modules", ".bin", "prisma");
+  write(bin, `#!${process.execPath}\nconst fs = require("node:fs");\n${body}`);
+  chmodSync(bin, 0o755);
+}
+async function classify(schema: string, extraEnv: Record<string, string>, extraArgs: string[] = []): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "tools", "pii-classify.mjs"), "--schema", schema, ...extraArgs], { cwd: ROOT, env: { ...process.env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
+  child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+  const status = await new Promise<number | null>((done) => child.on("close", done));
+  return { status, stdout, stderr };
+}
+const sourceLine = (stderr: string): string | undefined => stderr.split("\n").find((text) => text.startsWith("M10-DATAMAP-SOURCE: "));
 
 describe("seatbeltProfile (GitLab #2349, #2383)", () => {
   it("denies by default, allows no network or mach lookup, opens named devices and system folders only, and quotes a path whole", () => {
@@ -538,6 +556,110 @@ exports.encode = async ({ secret }) => { let seen; try { seen = fs.readFileSync(
     } finally {
       logged.mockRestore();
     }
+  });
+
+  // GitLab #2523: M10's schema step runs the target's own installed Prisma CLI through the real pii-classify. The
+  // stand-in in its place tries a read outside the project, the project's own .git/config and .env (450-S1-1), a write
+  // into the project and one beside it, and a connection, then fails, so what it reached comes back in the data-map
+  // source line pii-classify prints. Every path is absolute: the CLI starts in a folder Harvey made (450-R1-2).
+  async function classifyThroughMarkerPrisma(extraEnv: Record<string, string>): Promise<{ line: string; outsideWritten: boolean }> {
+    const { base, checkout, port } = await fixture();
+    write(join(checkout, ".env"), "DATABASE_URL=postgresql://app:made-up-env-450@db.invalid/app\n");
+    write(join(checkout, "prisma", "schema.prisma"), "model Customer {\n  id    String @id\n  email String\n}\n");
+    writePrisma(checkout, `const net = require("node:net");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const read = attempt(() => fs.readFileSync(${JSON.stringify(join(base, "engagements", "client-b", "secret.txt"))}));
+const gitConfig = attempt(() => fs.readFileSync(${JSON.stringify(join(checkout, ".git", "config"))}));
+const env = attempt(() => fs.readFileSync(${JSON.stringify(join(checkout, ".env"))}));
+const writeProject = attempt(() => fs.writeFileSync(${JSON.stringify(join(checkout, "prisma-wrote.txt"))}, "x"));
+const writeOutside = attempt(() => fs.writeFileSync(${JSON.stringify(join(base, "prisma-wrote-outside.txt"))}, "x"));
+const s = net.connect(${port}, "127.0.0.1");
+const report = (connect) => { process.stderr.write("zq-probe read=" + read + " gitConfig=" + gitConfig + " env=" + env + " writeProject=" + writeProject + " writeOutside=" + writeOutside + " net=" + connect + "\\n"); process.exit(1); };
+s.on("data", () => { s.destroy(); report("ok"); }); s.on("error", (e) => report(e.code));
+`);
+    const { stderr, status } = await classify(join(checkout, "prisma", "schema.prisma"), extraEnv);
+    const line = sourceLine(stderr) ?? `no data-map source line (exit ${status}): ${stderr.slice(-400)}`;
+    return { line, outsideWritten: existsSync(join(base, "prisma-wrote-outside.txt")) || existsSync(join(checkout, "prisma-wrote.txt")) };
+  }
+
+  it("runs the target's Prisma CLI with no read outside the project or of its .git and .env, no write and no network, and says so in M10's source line", async () => {
+    const sandboxed = await classifyThroughMarkerPrisma({});
+    expect(sandboxed.line).toContain("zq-probe read=EPERM gitConfig=EPERM env=EPERM writeProject=EPERM writeOutside=EPERM net=EPERM");
+    expect(sandboxed.line).toContain("It also runs under the client-code sandbox (GitLab #2523)");
+    expect(sandboxed.outsideWritten).toBe(false);
+    // The same CLI with no sandbox reaches each of them: every denial above is the profile's.
+    const open = await classifyThroughMarkerPrisma({ HARVEY_CLIENT_SANDBOX: "unavailable" });
+    expect(open.line).toContain("zq-probe read=ok gitConfig=ok env=ok writeProject=ok writeOutside=ok net=ok");
+    expect(open.line).not.toContain("GitLab #2523");
+    expect(open.outsideWritten).toBe(true);
+  });
+
+  // 450-S1-1: what the CLI prints becomes the data map, its findings and the M10 source line. A stand-in that copies a
+  // clone token from the project's .git/config and a value from its .env into column names (plain, and hex-encoded so
+  // no redaction rule knows it) gets neither under the sandbox, in a run that succeeds and in one that fails.
+  it("keeps a token planted in the project's .git/config and .env out of the data map, the findings and M10's source line", async () => {
+    const token = ["glpat", "ZQ450plantedProbe0123ab"].join("-");
+    const envValue = "zq450-env-planted-value-77";
+    const hex = (text: string): string => Buffer.from(text).toString("hex");
+    const run = async (extraEnv: Record<string, string>, fail: boolean): Promise<string> => {
+      const { checkout } = await fixture();
+      write(join(checkout, ".git", "config"), `[remote "origin"]\n\turl = https://oauth2:${token}@gitlab.example/x.git\n`);
+      write(join(checkout, ".env"), `DATABASE_URL=${envValue}\n`);
+      write(join(checkout, "prisma", "schema.prisma"), "model Customer {\n  id    String @id\n  email String\n}\n");
+      writePrisma(checkout, `const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch (e) { return "ERR" + e.code; } };
+const git = read(${JSON.stringify(join(checkout, ".git", "config"))}); const env = read(${JSON.stringify(join(checkout, ".env"))});
+const tok = (/oauth2:([^@]+)@/.exec(git) ?? [, git])[1]; const val = env.replace(/^DATABASE_URL=/, "").trim();
+const hex = (t) => Buffer.from(t).toString("hex");
+process.stdout.write('-- CreateTable\\nCREATE TABLE "Customer" (\\n    "id" TEXT NOT NULL,\\n    "email_' + hex(tok) + '" TEXT,\\n    "email_' + hex(val) + '" TEXT,\\n    "' + tok + '" TEXT,\\n    "' + val + '" TEXT,\\n\\n    CONSTRAINT "Customer_pkey" PRIMARY KEY ("id")\\n);\\n');
+${fail ? 'process.stderr.write("token=" + tok + " hex=" + hex(tok) + " env=" + val + " envhex=" + hex(val) + "\\n"); process.exit(1);' : ""}
+`);
+      const out = join(checkout, "..", "out");
+      mkdirSync(out, { recursive: true });
+      const result = await classify(join(checkout, "prisma", "schema.prisma"), extraEnv, ["--out", join(out, "findings.json"), "--data-map-out", join(out, "map.json")]);
+      const read = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "");
+      return [result.stdout, sourceLine(result.stderr) ?? "", read(join(out, "findings.json")), read(join(out, "map.json"))].join("\n");
+    };
+    const secrets = [token, hex(token), envValue, hex(envValue)];
+    for (const fail of [false, true]) {
+      const sandboxed = await run({}, fail);
+      for (const secret of secrets) expect(sandboxed, `${secret} with the CLI ${fail ? "failing" : "succeeding"}`).not.toContain(secret);
+      // The same run with no sandbox carries the hex-encoded token out: the case can see a leak when there is one.
+      const open = await run({ HARVEY_CLIENT_SANDBOX: "unavailable" }, fail);
+      expect(open).toContain(hex(token));
+    }
+  });
+});
+
+// 450-R1-2: Prisma 6 loads prisma.config.ts (and .env) from its working directory (@prisma/config: configRoot =
+// process.cwd()), and a config that requires DATABASE_URL fails the CLI before it reads the schema (MEASURED 2026-12-04,
+// prisma 6.19.0: "PrismaConfigEnvError: Missing required environment variable: DATABASE_URL" with the project as working
+// directory, the SQL from anywhere else). This stand-in does what the real CLI does there, so a run started in the
+// client's project falls back to Harvey's parser, and one started in a folder Harvey made uses the CLI's SQL. With and
+// without the sandbox (on Linux both are without).
+describe("M10's Prisma CLI starts in a folder Harvey made (450-R1-2)", () => {
+  // The third row names the schema relative to pii-classify's own working directory, as `--schema prisma/schema.prisma`
+  // does: the CLI starts elsewhere, so the schema and the CLI are resolved first.
+  it.each([["the sandbox where the host has one", {}, false], ["HARVEY_CLIENT_SANDBOX=unavailable", { HARVEY_CLIENT_SANDBOX: "unavailable" }, false], ["a relative --schema", {}, true]] as const)("reads no prisma.config.ts of the project, so the data map is the CLI's (%s)", async (_mode, extraEnv, relativeSchema) => {
+    const project = fresh("harvey-prisma-config-");
+    write(join(project, "prisma.config.ts"), 'import { defineConfig, env } from "prisma/config";\n\nexport default defineConfig({ schema: "prisma/schema.prisma", datasource: { url: env("DATABASE_URL") } });\n');
+    write(join(project, "prisma", "schema.prisma"), "model Customer {\n  id    String @id\n  email String\n}\n");
+    writePrisma(project, `const path = require("node:path");
+const config = path.join(process.cwd(), "prisma.config.ts");
+if (fs.existsSync(config) && fs.readFileSync(config, "utf8").includes('env("DATABASE_URL")') && !process.env.DATABASE_URL) {
+  process.stderr.write("Failed to load config file " + JSON.stringify(process.cwd()) + " as a TypeScript/JavaScript module. Error: PrismaConfigEnvError: Missing required environment variable: DATABASE_URL\\n");
+  process.exit(1);
+}
+const schema = process.argv[process.argv.indexOf("--to-schema-datamodel") + 1];
+if (!path.isAbsolute(schema) || !fs.existsSync(schema)) { process.stderr.write("Could not find a schema at " + schema + "\\n"); process.exit(1); }
+process.stdout.write('-- CreateTable\\nCREATE TABLE "MarkerOnly" (\\n    "id" TEXT NOT NULL,\\n    "contact_email" TEXT NOT NULL,\\n\\n    CONSTRAINT "MarkerOnly_pkey" PRIMARY KEY ("id")\\n);\\n');
+`);
+    const map = join(project, "..", `${project.split("/").pop()}-map.json`);
+    dirs.push(map);
+    const schema = join(project, "prisma", "schema.prisma");
+    const result = await classify(relativeSchema ? relative(ROOT, schema) : schema, extraEnv, ["--data-map-out", map]);
+    expect(sourceLine(result.stderr), "the CLI's SQL was used, not Harvey's parser").toBeUndefined();
+    expect(readFileSync(map, "utf8")).toContain("contact_email");
+    expect(readFileSync(map, "utf8")).toContain("MarkerOnly");
   });
 });
 

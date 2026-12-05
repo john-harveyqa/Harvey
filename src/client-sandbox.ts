@@ -114,6 +114,12 @@ interface SeatbeltAccess {
    */
   withoutLocalState?: string[];
   /**
+   * Folders whose `.env` files (any file whose name starts `.env`, at any depth: `.env`, `.env.local`, `prisma/.env`)
+   * stay unread although the folder is in `readTrees`: they hold the project's machine-local credentials, and a
+   * child whose output becomes client-visible text must not carry them out (GitLab #2523, 450-S1-1).
+   */
+  withoutEnvFiles?: string[];
+  /**
    * `loopback`: bind, accept and connect on the loopback interface. `{ loopbackPort }`: accept and connect on that one
    * localhost port only, no bind (the listening socket is Harvey's, inherited; GitLab #2448). `registry`: connect to any
    * host on TCP port 443 and ask the system resolver, no bind (GitLab #2449). Default: no network at all.
@@ -235,6 +241,7 @@ export function seatbeltProfile(access: SeatbeltAccess): string {
     `(allow file-read-metadata (literal "/") ${list("subpath", [...trees, ...LINKED_PROGRAM_TREES, ...(access.metadataTrees ?? [])])} ${list("literal", [...files, ...onTheWay])})`,
     `(allow file-read* (literal "/") ${list("subpath", trees)} ${list("literal", files)})`,
     ...localState,
+    ...(access.withoutEnvFiles ?? []).map((root) => `(deny file-read-data (regex #"^${sbRegexLiteral(root)}/(.*/)?\\.env[^/]*$")${reported})`),
     `(allow file-write* (literal "/dev/null") ${list("subpath", access.writeTrees)} ${list("literal", access.writeFiles)})`,
     ...(pinned.length > 0 ? [`(deny file-write-unlink file-write-create ${list("literal", pinned)}${reported})`] : []),
     "(allow file-ioctl (literal \"/dev/null\"))",
@@ -372,6 +379,10 @@ interface ClientRunRequest {
   treeBounds?: string[];
   /** The operator's environment, for the toolchain folders it names. */
   parent?: Readonly<Record<string, string | undefined>>;
+  /** SeatbeltAccess.withoutLocalState: folders whose `.git` contents and package-manager state stay unread. */
+  withoutLocalState?: string[];
+  /** SeatbeltAccess.withoutEnvFiles: folders whose `.env` files stay unread. */
+  withoutEnvFiles?: string[];
   /** SeatbeltAccess.denialMessage (GitLab #2454). */
   denialMessage?: string;
   /**
@@ -622,6 +633,8 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       writeTrees: [runHome, tmp, ...(request.checkoutIsRunCopy ? [checkout] : []), ...extraWrites],
       writeFiles: [],
       metadataTrees: extraMetadata,
+      ...(request.withoutLocalState === undefined ? {} : { withoutLocalState: request.withoutLocalState }),
+      ...(request.withoutEnvFiles === undefined ? {} : { withoutEnvFiles: request.withoutEnvFiles }),
       network: request.network,
       ...(request.denialMessage === undefined ? {} : { denialMessage: request.denialMessage }),
     }));

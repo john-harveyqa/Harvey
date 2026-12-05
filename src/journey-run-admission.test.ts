@@ -74,7 +74,7 @@ describe("journey task admission", () => {
     const result = admit(bound(grant()), { HOME: "/Users/example", SECRET_FROM_CONTROLLER: "leak", PLAYWRIGHT_BROWSERS_PATH: "/browsers" });
     const task = result.tasks[0]!;
     expect(task.admission).toMatchObject({ decision: "admitted", reasonCode: "local-browser-run-authorized", authority: { source: "reviewed" } });
-    expect(task.request).toMatchObject({ bin: "npm", args: ["run", "test:e2e", "--", "--reporter=json"], reportPath: join(root, "harvey-out", "task", "report.json") });
+    expect(task.request).toMatchObject({ bin: "npm", args: ["run", "test:e2e", "--", "--reporter=json", `--output=${join(root, "harvey-out", "task", "test-results")}`], reportPath: join(root, "harvey-out", "task", "report.json"), outputDir: join(root, "harvey-out", "task", "test-results") });
     const env = task.request!.env;
     expect(env.CI).toBe("1");
     expect(env.HOME).toBe("/Users/example");
@@ -181,10 +181,10 @@ describe("journey task admission", () => {
     it("plans a placeholder and admits the real per-task path, so the argv Harvey records names no machine-specific directory", () => {
       const root = vitestTarget();
       const { admit, grant, bound, plan } = setup(root);
-      expect(plan.tasks[0]!.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=default", "--reporter=json", "--outputFile.json=<task-report-path>"]);
+      expect(plan.tasks[0]!.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=default", "--reporter=json", "--outputFile.json=<task-report-path>", "--no-browser.screenshotFailures"]);
       const task = admit(bound(grant())).tasks[0]!;
       expect(task.admission.decision).toBe("admitted");
-      expect(task.request!.args).toEqual(["run", "test:e2e", "--", "--reporter=default", "--reporter=json", `--outputFile.json=${join(root, "harvey-out", "task", "report.json")}`]);
+      expect(task.request!.args).toEqual(["run", "test:e2e", "--", "--reporter=default", "--reporter=json", `--outputFile.json=${join(root, "harvey-out", "task", "report.json")}`, "--no-browser.screenshotFailures"]);
       expect(task.request!.reportPath).toBe(join(root, "harvey-out", "task", "report.json"));
     });
 

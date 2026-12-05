@@ -1,10 +1,13 @@
 import { existsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect } from 'playwright/test';
 
 // Fails on the first repetition, passes on every later one: a deterministic flake for --repeat-each.
+// The marker lives in the run's own temporary folder (Harvey points TMPDIR at the task folder), not the
+// checkout, so the e2e harness can hold every run to leaving the checkout unchanged (GitLab #2497).
 test('flaky by marker', () => {
-  const marker = join(process.cwd(), 'flaky.marker');
+  const marker = join(tmpdir(), 'flaky.marker');
   if (!existsSync(marker)) { writeFileSync(marker, '1'); expect(1).toBe(2); }
   expect(1).toBe(1);
 });

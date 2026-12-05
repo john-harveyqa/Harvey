@@ -9,7 +9,7 @@ import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 import type { JourneyRunAuthorizationStateV1, JourneyRunAuthorizationV1, JourneyRunOrigin, JourneyRunPlanV1, JourneyRunTaskPlanV1, JourneyTaskAdmission } from "./journey-run-schema.js";
 import { normalizeOrigin } from "./journey-run-schema.js";
-import { executionProfileFor, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
+import { executionProfileFor, OUTPUT_DIR_PLACEHOLDER, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
 import { isWatchableSecret, SecretRegistry } from "./secret-argv.js";
 
 export type JourneyAuthorizationInput =
@@ -36,6 +36,8 @@ export interface JourneySpawnRequest {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly reportPath: string | null;
+  /** The Harvey-owned folder the framework writes its default output to instead of the checkout (GitLab #2497); read for artifacts, then removed. */
+  readonly outputDir: string;
 }
 
 export interface JourneyAdmittedTask {
@@ -203,7 +205,8 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
     const taskDir = options.taskDirFor(task);
     const profile = executionProfileFor(task.adapterId);
     const reportPath = task.report.parser === "implemented" ? join(taskDir, "report.json") : null;
-    const reportEnv = reportPath ? profile.report(reportPath).env : {};
+    const outputDir = join(taskDir, "test-results");
+    const reportEnv = reportPath ? profile.report(reportPath, outputDir).env : {};
     for (const name of Object.keys(reportEnv)) harveyNames.add(name);
     const env: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
       PATH: toolchainPath,
@@ -220,7 +223,7 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
     for (const name of passthroughNames) env[name] = options.environment[name]!;
     Object.assign(env, values, reportEnv);
     const [bin, ...argvRest] = task.argv;
-    const args = reportPath ? argvRest.map((token) => token.split(REPORT_PATH_PLACEHOLDER).join(reportPath)) : argvRest;
+    const args = argvRest.map((token) => (reportPath ? token.split(REPORT_PATH_PLACEHOLDER).join(reportPath) : token).split(OUTPUT_DIR_PLACEHOLDER).join(outputDir));
     // Beside the declared tokens (already clean at every length), args holds Harvey's flags and the substituted report path.
     // REASON: The tokens Harvey composes (its safety, observation, repetition and shuffle flags and the substituted report path) are screened only for approved values Harvey watches as secrets everywhere else (isWatchableSecret: eight or more characters, not a placeholder), because they hold only Harvey's constants, the operator's repeat count and seed, the operator's out-dir and a hash-named task directory, so a shorter value found there is a coincidental collision that exposes nothing; the declared command above stays screened at every length.
     // KIND: decisional
@@ -228,9 +231,9 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
     // OWNER: Harvey supervisor
     // DECISION: GitLab #1732 — its acceptance admits a minimum value length, recorded, in place of comparing only task-controlled path components.
     if (Object.values(values).filter(isWatchableSecret).some((value) => args.some((arg) => arg.includes(value)))) {
-      return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "An argument Harvey composed (one of its flags or the substituted report path) contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
+      return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "An argument Harvey composed (one of its flags, the substituted report path or the output folder) contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
     }
-    const request: JourneySpawnRequest = { bin: bin!, args: Object.freeze(args), cwd, env: Object.freeze(env), reportPath };
+    const request: JourneySpawnRequest = { bin: bin!, args: Object.freeze(args), cwd, env: Object.freeze(env), reportPath, outputDir };
     return { task, origins: originDecision.origins, admission: { decision: "admitted", reasonCode: "local-browser-run-authorized", reason: grant.reason, falsifier: grant.falsifier, authority }, request };
   });
 

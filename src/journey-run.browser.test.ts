@@ -14,6 +14,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { readEntriesSafe, readNamesSafe } from "./fs-walk.js";
+import { checkoutDrift, checkoutSnapshot } from "./cli/journey-run-checkout-test-support.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { parseJourneyRunAuthorizationV1, sha256Text, validateJourneyRunArtifactV1 } from "./journey-run-schema.js";
@@ -56,6 +57,8 @@ async function runFixture(fixture: string, options: BrowserRunOptions = {}) {
   });
   if (!authorization.ok) throw new Error(`fixture authorization is invalid: ${authorization.problems.join("; ")}`);
   const environment = { PATH: process.env.PATH, HOME: process.env.HOME, ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}), ...options.env };
+  // GitLab #2497: every run is held to leaving the checkout unchanged (Vitest's failure screenshots, Playwright's output folder).
+  const before = checkoutSnapshot(target);
   const result = await executeJourneyRun({
     inventory, inventoryText, root: target, outDir: join(out, "run"),
     authorization: { status: "bound", value: authorization.authorization, sha256: sha256Text(inventoryText) },
@@ -64,6 +67,7 @@ async function runFixture(fixture: string, options: BrowserRunOptions = {}) {
     ...(options.artifactBudgets ? { artifactBudgets: options.artifactBudgets } : {}),
   });
   expect(validateJourneyRunArtifactV1(result.artifact, inventory), `artifact for ${fixture} must validate against its inventory`).toEqual([]);
+  expect(checkoutDrift(before, target), `the ${fixture} run must leave the checkout unchanged`).toEqual([]);
   return { target, out: join(out, "run"), inventory, artifact: result.artifact, task: result.artifact.tasks[0]! };
 }
 
