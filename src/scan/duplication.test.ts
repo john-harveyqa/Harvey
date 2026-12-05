@@ -1604,5 +1604,33 @@ runJscpd(${JSON.stringify(target)}, { timeoutMs: 20_000, sourceFileCount: () => 
     expect(seen.argv.slice(0, 2)).toEqual([".", "--config"]);
     expect(seen.argv).toContain("--output");
   });
+
+  // The test-deps tracer that main's full light run installs puts `--import=<tracer>` ahead of every Node child's
+  // arguments, so the wrapper is not always the first one. Merge-request pipelines run untraced, so only a direct row
+  // can hold this before main does.
+  const WRAPPER = "/x/src/scan/jscpd-primed.mjs";
+  it.each([
+    { name: "a Node option ahead of the wrapper", args: ["--import=data:text/javascript,", WRAPPER, "one", "two"], swapped: true },
+    { name: "two Node options ahead of the wrapper", args: ["--no-warnings", "--import=data:text/javascript,", WRAPPER, "one"], swapped: true },
+    { name: "the wrapper first", args: [WRAPPER, "one"], swapped: true },
+    { name: "the wrapper's path after an argument that is not a Node option", args: ["--require", "NOOP", WRAPPER], swapped: false },
+  ])("with $name the preload swaps the wrapper only when nothing but Node options precede it", ({ args, swapped }) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-fake-jscpd-")));
+    dirs.push(root);
+    const marker = join(root, "fake-ran.json");
+    const fake = join(root, "fake-jscpd.cjs");
+    writeFileSync(fake, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));\n`);
+    const preload = join(root, "native-jscpd.cjs");
+    writeFakeJscpdPreload(preload, fake);
+    const noop = join(root, "noop.cjs");
+    writeFileSync(noop, "");
+    const called = args.map((a) => (a === "NOOP" ? noop : a));
+    // An unswapped call runs the made-up path /x/... and fails, which is the point: only a swap makes it run the fake.
+    const script = `try { require("node:child_process").execFileSync(process.execPath, ${JSON.stringify(called)}, { stdio: "ignore" }); } catch {}`;
+    const child = spawnSync(process.execPath, ["--require", preload, "-e", script], { encoding: "utf8", timeout: 25_000 });
+    expect(child.status, child.stderr).toBe(0);
+    expect(existsSync(marker)).toBe(swapped);
+    if (swapped) expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual(args.slice(args.indexOf(WRAPPER) + 1));
+  });
 });
 
