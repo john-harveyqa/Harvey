@@ -30,6 +30,11 @@ console.log(detectKnipSandbox().kind)'
 sandbox_kind=$(clean ./node_modules/.bin/tsx -e "$kind_probe")
 test "$sandbox_kind" = "seatbelt" || { printf 'detectKnipSandbox() is "%s", not seatbelt: the sandbox arms would not run\n' "$sandbox_kind" >&2; exit 1; }
 
+# GitLab #2505: the path lists below are split by the shell on purpose (no arrays), so nothing may expand a glob character
+# in them, and a path must have a shape that splitting cannot change (path_shape, checked on every list before use).
+set -f
+path_shape='^src/[A-Za-z0-9._/-]+\.test\.ts$'
+
 # GitLab #2526: a test whose title ends "(needs sandbox reports)" reads the sandbox's denial reports, which need
 # `log stream`, which macOS lets only an administrator account run; the runner account is a standard one (README step
 # 2a). Those tests are marked in the source, found by the marker below, and run apart from every other test:
@@ -83,6 +88,7 @@ describes='(#2324)
 pattern='\(#2324\)|\(#2349\)|\(#2383\)|\(!373 round 3\)|\(!396 round 1\)'
 
 for path in $excluded $named $quality_scan; do
+  printf '%s\n' "$path" | grep -qE "$path_shape" || { printf 'the reviewed file name %s is not a plain src/ test path (%s)\n' "$path" "$path_shape" >&2; exit 1; }
   test -f "$path" || { printf 'the reviewed file %s does not exist: update %s\n' "$path" "$0" >&2; exit 1; }
 done
 
@@ -93,8 +99,13 @@ found=$(grep -rlE "$discover" src --include='*.test.ts') || grep_status=$?
 test "$grep_status" -le 1 || { printf 'grep failed (exit %s) while discovering the sandbox test files\n' "$grep_status" >&2; exit 1; }
 test -n "$found" || { printf 'discovery found no sandbox test file: the pattern or the tree changed\n' >&2; exit 1; }
 for required in src/client-sandbox.test.ts src/scan/knip-sandbox.test.ts; do
-  case "$found" in *"$required"*) ;; *) printf 'discovery did not find %s: the pattern or the tree changed\n' "$required" >&2; exit 1 ;; esac
+  printf '%s\n' "$found" | grep -qxF "$required" || { printf 'discovery did not find %s: the pattern or the tree changed\n' "$required" >&2; exit 1; }
 done
+# GitLab #2505: every discovered line must be a path the word splitting below cannot change (a space, a glob character or a
+# leading "--" would split, expand or reach vitest as an option). Only grep's exit 1 (no misshapen line) is let through.
+shape_status=0
+misshapen=$(printf '%s\n' "$found" | grep -vE "$path_shape") || shape_status=$?
+test "$shape_status" -eq 1 || { printf 'discovery found a path outside %s, or grep failed (grep exit %s; only 1 passes): %s\n' "$path_shape" "$shape_status" "$misshapen" >&2; exit 1; }
 
 heavy=$(jq -r '.workloads[].testFile' src/heavy-test-workloads.json)
 test -n "$heavy"

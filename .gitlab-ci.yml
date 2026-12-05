@@ -852,8 +852,9 @@ macos:arm64-capability-preflight:
 # last run at its start (docs/runbooks/sweep-supervisor-checks.md). 430-S1-1 and 430-S1-2: the probe, the vitest runs and
 # the tests run from an allowlisted environment, and only the install gets a process-local credential helper that reads
 # CI_JOB_TOKEN from its environment: no `git config --global`, no token in a file or in the argument list of any git
-# process. The token is briefly an argument of /usr/bin/env (`CI_JOB_TOKEN="$CI_JOB_TOKEN"`, as the shell expands it)
-# until env execs pnpm, and the install's own lifecycle scripts inherit it.
+# process. The token is briefly an argument of `env` (`CI_JOB_TOKEN="$CI_JOB_TOKEN"`, as the shell expands it; the shell
+# finds env by PATH) until env execs /usr/sbin/taskpolicy, which starts pnpm, and the install's own lifecycle scripts
+# inherit it.
 macos:sandbox-tests:
   stage: campaign
   interruptible: false

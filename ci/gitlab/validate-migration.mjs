@@ -18,9 +18,22 @@ function checkMacosSandboxScript(text) {
   const code = text.split("\n").filter((line) => !/^\s*#/.test(line));
   const body = code.join("\n");
   if (!body.includes(cleanDefinition)) fail("macos sandbox script: clean() must run its command at background priority from an allowlisted environment");
+  // GitLab #2505: one definition only (a later one would replace the checked one), and a line that calls clean carries no
+  // `;`, `&&` or single `|`, so a second command cannot ride on it outside the allowlisted environment.
+  if ((body.match(/(^|[\s;&|])(function\s+clean\b|clean\s*\(\s*\))/gm) ?? []).length !== 1) fail("macos sandbox script: clean() must be defined exactly once");
   for (const line of code) {
-    if (/\b(pnpm|npx|node|tsx|vitest)\b|node_modules\/\.bin/.test(line) && !/(^|[\s(])clean (HARVEY_HEAVY_CLI_TESTS=1 )?(pnpm |\.\/node_modules\/\.bin\/tsx )/.test(line)) fail(`macos sandbox script: a Node step outside clean(): ${line.trim()}`);
+    if (/\b(pnpm|npx|node|tsx|vitest|bun|bunx)\b|node_modules\/\.bin/.test(line) && !/(^|[\s(])clean (HARVEY_HEAVY_CLI_TESTS=1 )?(pnpm |\.\/node_modules\/\.bin\/tsx )/.test(line)) fail(`macos sandbox script: a Node step outside clean(): ${line.trim()}`);
+    const unquoted = line.replace(/'[^']*'|"[^"]*"/g, '""');
+    if (/(^|[\s(])clean\s/.test(unquoted) && /;|&&|(?<!\|)\|(?!\|)/.test(unquoted)) fail(`macos sandbox script: a second command on a clean() line: ${line.trim()}`);
   }
+  // GitLab #2505: nothing expands a glob in the path lists, and every list is held to one plain shape before it is split.
+  const probeAt = body.indexOf('test "$sandbox_kind" = "seatbelt"');
+  const noglobAt = body.indexOf("\nset -f\n");
+  if (probeAt < 0 || noglobAt < probeAt || noglobAt > body.indexOf("\ndiscover='")) fail("macos sandbox script: `set -f` must follow the sandbox-kind probe and precede the path lists");
+  if (!body.includes("path_shape='^src/[A-Za-z0-9._/-]+\\.test\\.ts$'\n")) fail("macos sandbox script: path_shape is missing or changed");
+  if (!body.includes("printf '%s\\n' \"$path\" | grep -qE \"$path_shape\"")) fail("macos sandbox script no longer holds the reviewed file names to path_shape");
+  if (!body.includes("misshapen=$(printf '%s\\n' \"$found\" | grep -vE \"$path_shape\") || shape_status=$?") || !body.includes('test "$shape_status" -eq 1')) fail("macos sandbox script no longer holds every discovered path to path_shape");
+  if (!body.includes("printf '%s\\n' \"$found\" | grep -qxF \"$required\"")) fail("macos sandbox script: the required-file check must be a whole-line match");
   if (/git\s+config/.test(body)) fail("macos sandbox script writes git configuration");
   if (!body.includes("grep -rlE \"$discover\" src --include='*.test.ts'")) fail("macos sandbox script no longer discovers its files from the source");
   // 430-R2-1: the discovery guard. The pattern is not blank and names the two modules, only grep's exit 1 is let through,
@@ -645,6 +658,20 @@ const scriptMutations = [
   ["a bare npx step", (t) => `${t}\nnpx vitest run\n`],
   ["a bare node step", (t) => `${t}\nnode scripts/x.js\n`],
   ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`],
+  // GitLab #2505
+  ["a bare bun step", (t) => `${t}\nbun test\n`],
+  ["a bare bunx step", (t) => `${t}\nbunx vitest run\n`],
+  ["a second command after a clean call (;)", (t) => t.replace('--outputFile.json="$out/quality-scan.json"\n', '--outputFile.json="$out/quality-scan.json"; node x.js\n')],
+  ["a second command after a clean call (&&)", (t) => t.replace('--outputFile.json="$out/quality-scan.json"\n', '--outputFile.json="$out/quality-scan.json" && node x.js\n')],
+  ["a second command after a clean call (|)", (t) => t.replace('--outputFile.json="$out/quality-scan.json"\n', '--outputFile.json="$out/quality-scan.json" | node x.js\n')],
+  ["a second clean() definition", (t) => `${t}\nclean() {\n  "$@"\n}\n`],
+  ["a second function-style clean definition", (t) => `${t}\nfunction clean { "$@"; }\n`],
+  ["set -f removed", (t) => t.replace("\nset -f\n", "\n")],
+  ["set -f moved after the path lists", (t) => t.replace("\nset -f\n", "\n") + "\nset -f\n"],
+  ["path_shape loosened", (t) => t.replace("path_shape='^src/[A-Za-z0-9._/-]+\\.test\\.ts$'", "path_shape='^src/.*$'")],
+  ["reviewed file shape check removed", (t) => t.replace("printf '%s\\n' \"$path\" | grep -qE \"$path_shape\" || ", "true || ")],
+  ["discovered path shape check removed", (t) => t.replace('test "$shape_status" -eq 1', 'test "$shape_status" -le 1')],
+  ["required file as a substring", (t) => t.replace("printf '%s\\n' \"$found\" | grep -qxF \"$required\" ||", "case \"$found\" in *\"$required\"*) ;; *) false ;; esac ||")],
 ];
 for (const [label, mutate] of scriptMutations) {
   configurationControls += 1;
