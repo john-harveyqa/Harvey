@@ -1012,10 +1012,15 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
  * the line then printed text the withheld line hid (the !433 reviewers' fuzz corpus, 494 of 73,584 lines).
  */
 export function redactSecretsWithoutQuotedValues(text: string, configuredSecrets: readonly string[] = []): string {
+  return withoutQuotedPass(() => redactSecrets(text, configuredSecrets));
+}
+
+// `run` with quotedValueRanges off, the switch put back to the value it had.
+function withoutQuotedPass<T>(run: () => T): T {
   const was = quotedPass.read;
   quotedPass.read = false;
   try {
-    return redactSecrets(text, configuredSecrets);
+    return run();
   } finally {
     quotedPass.read = was;
   }
@@ -1360,7 +1365,11 @@ const QUOTED_LABEL = new RegExp(CREDENTIAL_WORD + String.raw`((?:["'\s:=]|\\["']
 const CREDENTIAL_NAME = /^(?:bearer|token|api[_-]?key|password|passwd|pwd|secret|secret[_-][A-Za-z_-]*(?:key|token|password))$/i;
 const quotedPass = { read: true };
 function quotedValueRanges(text: string): [number, number][] {
-  if (!quotedPass.read || !/["']/.test(text)) return [];
+  return quotedPass.read ? readQuotedValues(text) : [];
+}
+// The pass itself, whatever the switch says: the line redactor runs main's rules and adds these ranges to what it prints.
+function readQuotedValues(text: string): [number, number][] {
+  if (!/["']/.test(text)) return [];
   const ranges: [number, number][] = [];
   // The first closing point at or after a start, per quote kind, escaped or not, and the next line end: starts only
   // grow, so each is searched forward from where the last search ended and the pass stays linear.
@@ -2243,20 +2252,6 @@ export function createBoundedLineRedactor(options: {
     }
     if (!fits) withhold(LINES_WITHHELD_BUDGET);
   };
-  // GitLab #2495: a first value that opens with a quote is hidden to its closing quote or the line's end, as
-  // quotedValueRanges reads a quoted value; any other, to its first space or quote.
-  const hideFirstValue = (line: string): string => {
-    const lead = /^["'\s:=]*/.exec(line)![0];
-    const quote = lead.at(-1);
-    if (quote === '"' || quote === "'") {
-      let end = line.indexOf(quote, lead.length);
-      while (end > 0 && line[end - 1] === "\\") end = line.indexOf(quote, end + 1);
-      const lineEnd = line.indexOf("\n", lead.length);
-      end = Math.min(end < 0 ? line.length : end, lineEnd < 0 ? line.length : lineEnd);
-      if (end > lead.length) return `${lead}[REDACTED]${line.slice(end)}`;
-    }
-    return line.replace(/^(["'\s:=]*)[^\s"']+/, "$1[REDACTED]");
-  };
   const emitCompleteLine = (whole: string, hiddenTo: number): void => {
     carryBlockBody(whole, hiddenTo);
     if (hiddenTo === Infinity) return;
@@ -2284,16 +2279,30 @@ export function createBoundedLineRedactor(options: {
     // a trailing label.
     if (heldRaw) followText(heldRaw + line);
     // Redaction adds no space or quote, so the redacted line's first run holds whatever is left of the raw line's first.
-    const safe = hideNextValue ? hideFirstValue(redactLine(raw)) : redactPending(raw);
+    const firstHidden = hideNextValue;
+    let cut = 0;
+    let safe: string;
+    if (firstHidden) {
+      safe = redactLine(raw).replace(/^(["'\s:=]*)[^\s"']+/, "$1[REDACTED]");
+    } else {
+      const redacted = redactLine(raw);
+      cut = labelHidden && redacted.startsWith(pendingSecretLabel) ? pendingSecretLabel.length : 0;
+      safe = redacted.slice(cut);
+    }
+    // What prints: `safe`'s stretch of `raw` from `from` to `to`, with the quoted values hidden too (461-S1-1).
+    const extra = [...readQuotedValues(raw), ...(firstHidden ? firstQuotedValue(raw) : [])];
+    const printed = (rendered: string, from: number, to: number): string =>
+      extra.length === 0 ? rendered : withExtraHidden(rendered, raw.slice(from, to), extra.map(([a, b]) => [a - from, b - from]));
     hideNextValue = false;
     const suppressed = suppressedBlankLines;
     clearPending();
     const unfinished = unfinishedCredentialLabel(safe);
     if (unfinished >= 0) {
-      emit(safe.slice(0, unfinished));
-      pendingSecretLabel = safe.slice(unfinished);
+      const label = safe.slice(unfinished);
+      emit(raw.endsWith(label) ? printed(safe.slice(0, unfinished), cut, raw.length - label.length) : safe.slice(0, unfinished));
+      pendingSecretLabel = label;
     } else {
-      emit(safe);
+      emit(printed(safe, cut, raw.length));
       if (unfinishedCredentialLabel(raw) >= 0) {
         const before = redactSecretsWith(raw, [], false);
         const label = unfinishedCredentialLabel(before);
@@ -2309,85 +2318,126 @@ export function createBoundedLineRedactor(options: {
     if (suppressed) emit("[diagnostic blank continuation exceeded retained bounds; extra continuation lines suppressed]\n");
   };
 
-  return {
-    write(chunk: string): void {
-      let offset = 0;
-      while (offset < chunk.length && !withheld()) {
-        const newline = chunk.indexOf("\n", offset);
-        const end = newline === -1 ? chunk.length : newline;
-        const segment = chunk.slice(offset, end);
-        keyBlocks.feed(segment);
-        if (!discardingLongLine) {
-          if (buffered.length + segment.length > maxLineChars) {
-            longLine = buffered + segment;
-            longLineLabel = pendingPrefix();
-            longLineHeld = pendingSecretLabel !== "" || hideNextValue;
-            longLineHeldRaw = heldRaw;
-            buffered = "";
-            discardingLongLine = true;
-            flushPending();
-            suppressLongLine();
-          } else {
-            buffered += segment;
-          }
-        } else if (longLine !== undefined) {
-          longLine += segment;
-        } else if (!mayCarry) {
-          mayCarryKeep += segment;
+  // GitLab #2495, 461-S1-1: the redactor runs main's rules (the quoted-value pass off), so every decision it makes from a
+  // redaction (which label it holds for the next line, whether the next line's first value is hidden, what it carries)
+  // is main's; the quoted values are then hidden as well in what it prints (`printed`, below). With the pass on, a quoted
+  // value that swallowed a label ending a line (`token=\"password`) dropped the label main held, and a value two lines
+  // on printed (`token=\"password\nAuthorization\n<value>`).
+  const writeLines = (chunk: string): void => {
+    let offset = 0;
+    while (offset < chunk.length && !withheld()) {
+      const newline = chunk.indexOf("\n", offset);
+      const end = newline === -1 ? chunk.length : newline;
+      const segment = chunk.slice(offset, end);
+      keyBlocks.feed(segment);
+      if (!discardingLongLine) {
+        if (buffered.length + segment.length > maxLineChars) {
+          longLine = buffered + segment;
+          longLineLabel = pendingPrefix();
+          longLineHeld = pendingSecretLabel !== "" || hideNextValue;
+          longLineHeldRaw = heldRaw;
+          buffered = "";
+          discardingLongLine = true;
+          flushPending();
+          suppressLongLine();
+        } else {
+          buffered += segment;
         }
-        if (longLine !== undefined && longLine.length > COVER_BUDGET) {
-          mayCarryKeep = longLine;
-          longLine = undefined;
-        }
-        if (longLine === undefined && !mayCarry && mayCarryKeep) {
-          mayCarry = MAY_CARRY.test(mayCarryKeep);
-          mayCarryKeep = mayCarryKeep.slice(-("authorization".length - 1));
-        }
-        if (newline === -1) return;
-        const hiddenTo = keyBlocks.lineEnd();
-        if (!discardingLongLine) {
-          emitCompleteLine(`${buffered}\n`, hiddenTo);
-        } else if (longLine !== undefined) {
-          // Read for what it carries, with the label held before it, and not printed. A label it ends in is held for the
-          // next line as a printed line's is (it printed the next line's value on main), and cut from that output.
-          carryBlockBody(`${longLine}\n`, hiddenTo);
-          if (hiddenTo === -1 && longLineHeldRaw && !withheld()) followText(`${longLineHeldRaw}${longLine}\n`);
-          if (hiddenTo !== Infinity && !withheld()) {
-            const raw = hiddenTo === -1 ? `${longLineLabel}${longLine}\n` : `${longLine}\n`.slice(hiddenTo);
-            const safe = redactLine(raw);
-            const label = unfinishedCredentialLabel(safe);
-            if (label >= 0) {
-              pendingSecretLabel = safe.slice(label);
-              labelHidden = true;
-            } else {
-              hideNextValue = unfinishedCredentialLabel(raw) >= 0;
-            }
-            heldRaw = pendingSecretLabel || hideNextValue ? raw : "";
-          }
-        } else if ((mayCarry || longLineHeld || hiddenTo !== -1 || keyBlocks.begun() !== begunAtLineStart) && keyBlocks.open() !== TO_STREAM_END) {
-          // 353-S1-1: a label held from the line before reads this line's first value, which is not known either.
-          withhold(LINES_WITHHELD_LONG_LINE);
-        }
-        begunAtLineStart = keyBlocks.begun();
-        longLine = undefined;
-        longLineLabel = "";
-        longLineHeld = false;
-        longLineHeldRaw = "";
-        mayCarry = false;
-        mayCarryKeep = "";
-        buffered = "";
-        discardingLongLine = false;
-        offset = newline + 1;
+      } else if (longLine !== undefined) {
+        longLine += segment;
+      } else if (!mayCarry) {
+        mayCarryKeep += segment;
       }
-    },
-    end(): void {
-      if (withheld()) return;
+      if (longLine !== undefined && longLine.length > COVER_BUDGET) {
+        mayCarryKeep = longLine;
+        longLine = undefined;
+      }
+      if (longLine === undefined && !mayCarry && mayCarryKeep) {
+        mayCarry = MAY_CARRY.test(mayCarryKeep);
+        mayCarryKeep = mayCarryKeep.slice(-("authorization".length - 1));
+      }
+      if (newline === -1) return;
       const hiddenTo = keyBlocks.lineEnd();
-      if (buffered) emitCompleteLine(buffered, hiddenTo);
-      flushPending();
+      if (!discardingLongLine) {
+        emitCompleteLine(`${buffered}\n`, hiddenTo);
+      } else if (longLine !== undefined) {
+        // Read for what it carries, with the label held before it, and not printed. A label it ends in is held for the
+        // next line as a printed line's is (it printed the next line's value on main), and cut from that output.
+        carryBlockBody(`${longLine}\n`, hiddenTo);
+        if (hiddenTo === -1 && longLineHeldRaw && !withheld()) followText(`${longLineHeldRaw}${longLine}\n`);
+        if (hiddenTo !== Infinity && !withheld()) {
+          const raw = hiddenTo === -1 ? `${longLineLabel}${longLine}\n` : `${longLine}\n`.slice(hiddenTo);
+          const safe = redactLine(raw);
+          const label = unfinishedCredentialLabel(safe);
+          if (label >= 0) {
+            pendingSecretLabel = safe.slice(label);
+            labelHidden = true;
+          } else {
+            hideNextValue = unfinishedCredentialLabel(raw) >= 0;
+          }
+          heldRaw = pendingSecretLabel || hideNextValue ? raw : "";
+        }
+      } else if ((mayCarry || longLineHeld || hiddenTo !== -1 || keyBlocks.begun() !== begunAtLineStart) && keyBlocks.open() !== TO_STREAM_END) {
+        // 353-S1-1: a label held from the line before reads this line's first value, which is not known either.
+        withhold(LINES_WITHHELD_LONG_LINE);
+      }
+      begunAtLineStart = keyBlocks.begun();
+      longLine = undefined;
+      longLineLabel = "";
+      longLineHeld = false;
+      longLineHeldRaw = "";
+      mayCarry = false;
+      mayCarryKeep = "";
       buffered = "";
       discardingLongLine = false;
-      longLine = undefined;
-    },
+      offset = newline + 1;
+    }
   };
+  const endLines = (): void => {
+    if (withheld()) return;
+    const hiddenTo = keyBlocks.lineEnd();
+    if (buffered) emitCompleteLine(buffered, hiddenTo);
+    flushPending();
+    buffered = "";
+    discardingLongLine = false;
+    longLine = undefined;
+  };
+  return {
+    write: (chunk: string): void => withoutQuotedPass(() => writeLines(chunk)),
+    end: (): void => withoutQuotedPass(endLines),
+  };
+}
+
+// `rendered` (a redaction of `text`) with the characters `ranges` cover hidden as well, as withAlsoHidden joins them, and
+// a final line break kept when both end in one. Unchanged when no range covers a character.
+function withExtraHidden(rendered: string, text: string, ranges: readonly [number, number][]): string {
+  const depth = new Int32Array(text.length + 1);
+  let any = false;
+  for (const [from, to] of ranges) {
+    const [a, b] = [Math.max(0, from), Math.min(text.length, to)];
+    if (a >= b) continue;
+    depth[a] = depth[a]! + 1;
+    depth[b] = depth[b]! - 1;
+    any = true;
+  }
+  if (!any) return rendered;
+  const keep = text.endsWith("\n") && rendered.endsWith("\n") ? 1 : 0;
+  const body = text.length - keep;
+  const mask = new Uint8Array(body);
+  for (let i = 0, open = 0; i < body; i++) mask[i] = (open += depth[i]!) > 0 ? 1 : 0;
+  const shown = rendered.slice(0, rendered.length - keep);
+  return withAlsoHidden(shown, text.slice(0, body), mask, shown) + (keep ? "\n" : "");
+}
+
+// GitLab #2495: the line after a label hidden inside a value hides its first value (hideNextValue); one that opens with a
+// quote runs to its closing quote or the line's end, as quotedValueRanges reads a quoted value.
+function firstQuotedValue(line: string): [number, number][] {
+  const lead = /^["'\s:=]*/.exec(line)![0];
+  const quote = lead.at(-1);
+  if (quote !== '"' && quote !== "'") return [];
+  let end = line.indexOf(quote, lead.length);
+  while (end > 0 && line[end - 1] === "\\") end = line.indexOf(quote, end + 1);
+  const lineEnd = line.indexOf("\n", lead.length);
+  end = Math.min(end < 0 ? line.length : end, lineEnd < 0 ? line.length : lineEnd);
+  return end > lead.length ? [[lead.length, end]] : [];
 }

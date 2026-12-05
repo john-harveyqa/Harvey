@@ -2119,6 +2119,29 @@ describe("a quoted credential value is hidden to its closing quote, spaces inclu
     }
   });
 
+  // 461-S1-1: the line redactor decided which label to hold for the next line from a redaction that included the quoted
+  // pass, which can swallow a label ending a line, so it dropped a label main held and a value two lines on printed. Its
+  // decisions are main's now; each of these printed the value through the line redactor at the head the review read.
+  it.each([
+    String.raw`token=\"password` + "\nAuthorization\nREALTOKEN123456789\n",
+    "secret: 'abcdefgh password\nAuthorization\nREALTOKEN123456789\n",
+    "password=\"abcdefgh token\nAuthorization\nREALTOKEN123456789\n",
+    "password = 'ab cd password=\r\nAuthorization:\n\"REALSECRET1234567x\"\n",
+    "log: api_key = \"ab cd token:\r\nAuthorization\n\"REALSECRET7654321x\"\n",
+    String.raw`{DB_PASSWORD:\"ab cd token:` + "\r\nAuthorization\r\nREALSECRET784346812x\n",
+    String.raw`apikey=\"Authorization` + "\nBearer\nhunter2\n",
+    "api_key: 'my value Authorization\nBearer\nhunter2\n",
+  ])("the line redactor holds the label a quoted value ends in: %j", (text) => {
+    for (const chunk of [1 << 20, 5]) {
+      let out = "";
+      const redactor = createBoundedLineRedactor({ write: (redacted) => { out += redacted; } });
+      for (let at = 0; at < text.length; at += chunk) redactor.write(text.slice(at, at + chunk));
+      redactor.end();
+      expect(out).not.toMatch(/REALTOKEN|REALSECRET|hunter2/);
+      expect(out.split("\n").length).toBe(text.split("\n").length);
+    }
+  });
+
   // redactSecretsTail starts its window after a space that no credential value runs across; a quoted value does, so a
   // window that started inside one printed the words after that point.
   it("redactSecretsTail starts no window inside a quoted value", () => {

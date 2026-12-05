@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { environmentCredentialValues, redactAdjacentHexTokens, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, redactAdjacentHexTokens, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 
 interface CapturedReadinessAuthorization {
@@ -46,8 +46,8 @@ function redactCliText(text: string, values: readonly string[]): string {
 // process is redacted wherever it appears in an exception message. The readiness values are not hidden before
 // redactSecrets reads the text: it hides them with the pattern rules' matches on the same text (GitLab #2411), and
 // hidden first, one that is a credential's anchor (`password`, `Bearer `) let the secret after it print.
-function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
-  return redactAdjacentHexTokens(redactSecrets(text, [...redactionValues, ...environmentCredentialValues(environment)]));
+function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>, redactor = redactSecrets): string {
+  return redactAdjacentHexTokens(redactor(text, [...redactionValues, ...environmentCredentialValues(environment)]));
 }
 
 // A field that ends inside a connection string's userinfo (`postgres://admin:pw`) is the first half of one.
@@ -82,7 +82,10 @@ export function describeBoundaryFailure(
   // spans the join and both runs are hidden.
   const codeRun = /\S*$/.exec(rawCodeText)![0];
   const messageRun = /^\S*/.exec(raw)![0];
-  if (joined.length === 2 && codeRun && messageRun && redact(`${codeRun}${messageRun}`) !== `${redact(codeRun)}${redact(messageRun)}`) {
+  // GitLab #2495: asked of the redaction before its quoted-value pass too, so the runs are hidden wherever they were.
+  const spans = (hide: (text: string) => string): boolean => hide(`${codeRun}${messageRun}`) !== `${hide(codeRun)}${hide(messageRun)}`;
+  const asBefore = (text: string): string => boundaryRedact(text, redactionValues, environment, redactSecretsWithoutQuotedValues);
+  if (joined.length === 2 && codeRun && messageRun && (spans(redact) || spans(asBefore))) {
     codeText = codeText.replace(/\S*$/, "[REDACTED]");
     messageText = messageText.replace(/^\S*/, "[REDACTED]");
   }
