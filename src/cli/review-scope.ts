@@ -184,11 +184,32 @@ function checkoutAnswer(diff: string) {
   return { ...commitAnswer(diff, repoGit, base, head, code), ruleCode };
 }
 
+// A blob's content by its id. The rule data is read from up to three commits (GitLab #2609), which share most files;
+// an id names the same bytes in every repository, so a file the commits share is read once.
+const blobs = new Map<string, string | undefined>();
+
 /** Read files of one commit, not of a working tree that may differ from it. */
 function commitReader(gitFn: Git, sha: string): TreeReader {
+  let tree: Map<string, string> | undefined;
+  const files = (): Map<string, string> => {
+    if (tree) return tree;
+    const listing = gitFn(["ls-tree", "-r", "--full-tree", "-z", sha]);
+    if (listing === undefined) throw new Error(`review-scope: git ls-tree of ${sha} failed, so its files are unreadable`);
+    tree = new Map();
+    for (const entry of listing.split("\0").filter(Boolean)) {
+      const [meta, path] = entry.split("\t") as [string, string];
+      const [, type, id] = meta.split(" ") as [string, string, string];
+      if (type === "blob") tree.set(path, id);
+    }
+    return tree;
+  };
   return {
-    read: (path) => gitFn(["show", `${sha}:${path}`]),
-    list: (dir) => (gitFn(["ls-tree", "--name-only", `${sha}:${dir}`]) ?? "").split("\n").filter(Boolean),
+    read: (path) => {
+      const id = files().get(path);
+      if (id !== undefined && !blobs.has(id)) blobs.set(id, gitFn(["cat-file", "blob", id]));
+      return id === undefined ? undefined : blobs.get(id);
+    },
+    list: (dir) => [...new Set([...files().keys()].filter((path) => path.startsWith(`${dir}/`)).map((path) => path.slice(dir.length + 1).split("/")[0]!))],
   };
 }
 
