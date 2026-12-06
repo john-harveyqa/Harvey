@@ -377,17 +377,19 @@ describe("heavy PR impact planner", () => {
   });
 
   it("schedules independent quick-scan files below the existing runner budget (#2171)", () => {
-    const plan = buildHeavyPlan(registry, [], { forceFull: true, maxShards: 3 });
+    // The width CI runs (GitLab #2047): at three lanes the refreshed weights plan above the job limit.
+    const width = HEAVY_CLI_JOB.shardCount;
+    const plan = buildHeavyPlan(registry, [], { forceFull: true, maxShards: width });
     expect(plan.mode).toBe("full");
-    expect(plan.matrix.include).toHaveLength(3);
+    expect(plan.matrix.include).toHaveLength(width);
     assertRunnerBudget(plan.matrix);
     expect(plan.matrix.include.filter((group) => group.workloadIds.some((id) => quickScanOwners.includes(id))).length).toBeGreaterThanOrEqual(2);
     expect(plan.matrix.include.flatMap((group) => group.files).filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
     expect(plan.matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
-    expect(shardHeavyTests(3).flat().filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
+    expect(shardHeavyTests(width).flat().filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
     const monolith = { ...registry, workloads: registry.workloads.filter((workload) => !quickScanOwners.slice(1).includes(workload.id))
       .map((workload) => workload.id === "quick-scan" ? { ...workload, weightSeconds: 1758 } : workload) };
-    expect(() => assertRunnerBudget(buildHeavyPlan(monolith, [], { forceFull: true, maxShards: 3 }).matrix)).toThrow();
+    expect(() => assertRunnerBudget(buildHeavyPlan(monolith, [], { forceFull: true, maxShards: width }).matrix)).toThrow();
   });
 
   it("conserves files and every scored gate for every nonempty quick-scan subset", () => {
@@ -473,11 +475,11 @@ describe("heavy PR impact planner", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-heavy-event-plan-"));
     const output = join(dir, "github-output");
     try {
-      const result = spawnSync(process.execPath, ["src/heavy-test-plan.mjs", "--event", event, "--github-output", output], { encoding: "utf8" });
+      const result = spawnSync(process.execPath, ["src/heavy-test-plan.mjs", "--event", event, "--max-shards", String(HEAVY_CLI_JOB.shardCount), "--github-output", output], { encoding: "utf8" });
       expect(result.status, result.stderr).toBe(0);
       const matrixLine = readFileSync(output, "utf8").split("\n").find((line) => line.startsWith("matrix="))!;
       const matrix = JSON.parse(matrixLine.slice("matrix=".length)) as ReturnType<typeof shardSelectedWorkloads>;
-      expect(matrix.include).toHaveLength(3);
+      expect(matrix.include).toHaveLength(HEAVY_CLI_JOB.shardCount);
       expect(matrix.include.flatMap((group) => group.workloadIds).sort()).toEqual([...allIds].sort());
       expect(matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
       expect(matrix.include.flatMap((group) => group.files).sort()).toEqual([...HEAVY_CLI_TESTS].sort());
@@ -600,7 +602,7 @@ describe("GitLab heavy:cli shard contract", () => {
   it("records the fixed job overhead from hosted jobs of every shard", () => {
     const measured = registry.weightProvenance.jobs.filter((entry) => entry.overheadSeconds !== undefined);
     // Every shard runs the same setup, so a shard added after the last hosted run reuses the others' measurement.
-    expect([...new Set(measured.map((entry) => entry.shard))].sort()).toEqual(shards.slice(0, 3).map((_, index) => index + 1));
+    expect([...new Set(measured.map((entry) => entry.shard))].sort()).toEqual(shards.slice(0, 4).map((_, index) => index + 1));
     for (const entry of measured) {
       expect(entry.overheadSeconds, `job ${entry.id}`).toBeGreaterThan(0);
       expect(entry.overheadSeconds).toBe(entry.wallSeconds - entry.suiteSeconds);
@@ -621,6 +623,8 @@ describe("GitLab heavy:cli shard contract", () => {
   it("fails when a plan does not fit: fewer shards, a shorter limit, or a heavier file", () => {
     const limit = HEAVY_CLI_JOB.limitSeconds;
     expect(heavyShardBudgetBreaches(registry, shardHeavyTests(2), limit, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
+    // GitLab #2047: the refreshed weights do not fit one shard fewer than CI runs, which is why CI runs this many.
+    expect(heavyShardBudgetBreaches(registry, shardHeavyTests(HEAVY_CLI_JOB.shardCount - 1), limit, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
     expect(heavyShardBudgetBreaches(registry, shardHeavyTests(HEAVY_CLI_JOB.shardCount), limit / 2, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
     const heavier = structuredClone(registry);
     heavier.workloads.find((workload) => workload.id === "validate-calibration")!.weightSeconds += 400;
