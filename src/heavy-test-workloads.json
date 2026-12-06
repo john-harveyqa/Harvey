@@ -1032,7 +1032,215 @@
       "head": "cbb74e2aa0ece0f7b1a07f0cd89a37d6cba8aaac,5f89bd27f04a28f38eb6c96108ba44177ea44608,a9738fd21666a7056b61b9e3747d789a617bfed3,5f9ef44205e7c522b88ef106cdd40dd06af4a7c1,ffbde3f10d914479c6b9ae2136026195dd829438,1fd3c1e7aad8f4c65679c83a1197098f5ce7fa3c,6607aeb3638a29436a4d4d7a7ad4bf5adbebe3a8,24d8cde6d40d557346752079cd4c817cc284e551,751690178b634978c9c6883ce867a22b750680ef,9c16b2d42a6a5fee644cf1bf800238bcc5d9c547",
       "capturedAt": "2026-12-06T06:58:55Z",
       "event": "schedule,api",
-      "method": "Window rule (GitLab #2047): the population is every heavy:cli job that ended success or failed and started between 2026-11-22T00:00Z and 2026-12-06T00:00Z, the 14 scheduled nightlies and every on-demand run on main or a branch in those days, whose .vitest-heavy-shard-N.json artifact could be downloaded (69 of 73 jobs; four jobs ended at the 30-minute limit and left none). A sample is one test file's wall time in one report (endTime minus startTime of its entry), counted only when that file's status is passed: a failed file run is never a sample (the failed entries were quality-scan 372 s, corpus-scanner-cross-process 347 s, quick-scan-inventory-boundary 454 s and 447 s, mutation-scan 145 s). quick-scan-inventory counts only reports that list 19 tests, the file after its split (GitLab #2338); reports with 25 or 26 tests ran the unsplit file. A sample above 1.5 times its file's median across the counted samples is a host-load outlier and is left out; the exclusions are lighthouse-scan 87 s (job 18283672341), mutation-scan 82 s (18487308434), quality-scan 256 s (18497553381) and 293 s (18600125583), run-audit 1240 s (18448556532), corpus-cache-preflight 277 s (18448556534), corpus-scanner-cross-process 161 s (18255609712, 18497553381), effectiveness-delivery 164 s (18497553381), effectiveness-registry 288 s (18255609712), 264 s (18421576600) and 267 s (18487308434), detector-rerun 184 s (18283672341) and 106 s (18497553381). Without that cut run-audit alone plans 1241 + 160 s, above the 75% guard at every shard count from 4 to 6. Each weight is the ceiling of the largest remaining sample, and its receipt names the job that gave it. These samples are not upper bounds. Timings are per-file extracts of the job artifacts saved under ~/.cache/claude-raw-logs/Harvey/2026-12-06-heavy-2047/ on the machine that made this change."
+      "method": "Window rule (GitLab #2047): the population is every heavy:cli job that ended success or failed and started between 2026-11-22T00:00Z and 2026-12-06T00:00Z, the 14 scheduled nightlies and every on-demand run on main or a branch in those days, whose .vitest-heavy-shard-N.json artifact could be downloaded (69 of 73 jobs; four jobs ended at the 30-minute limit and left none). A sample is one test file's wall time in one report (endTime minus startTime of its entry), counted only when that file's status is passed: a failed file run is never a sample. quick-scan-inventory counts only reports that list 19 tests, the file after its split (GitLab #2338); reports with 25 or 26 tests ran the unsplit file. A sample above 1.5 times its file's median across the counted samples is a host-load outlier and is left out. Each weight is the ceiling of the largest remaining sample, and its receipt names the job that gave it. These samples are not upper bounds. Every sample left out is listed in excludedSamples (outliers: 14 across 9 files; failedRuns: 18 failed file entries; unsplitInventory: 8), generated from the same sample table as the weights, so none is trimmed by hand. What the rules decide, measured: the failed-run rule alone keeps run-audit's 1124 s sample (job 18283673920) out of its weight, a sample above the 1083 s weight and below the 1.5-times-median cut of 1129 s; counted, shard 1 would plan 1284 s (71.3% of the 1800 s limit). With no outlier cut run-audit's largest sample is 1241 s and shard 1 plans 1401 s (77.8%), over the 75% guard at any shard count from 4 to 6. The cut leaves out 14 samples across 9 files, up to 3 of 14 for effectiveness-registry. The timings are per-file extracts of the job artifacts saved under ~/.cache/claude-raw-logs/Harvey/2026-12-06-heavy-2047/ on the machine that made this change.",
+      "excludedSamples": {
+        "outliers": [
+          {
+            "file": "src/cli/lighthouse-scan.test.ts",
+            "seconds": 87.043,
+            "jobId": 18283672341
+          },
+          {
+            "file": "src/cli/mutation-scan.test.ts",
+            "seconds": 82.972,
+            "jobId": 18487308434
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 293.892,
+            "jobId": 18600125583
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 256.09,
+            "jobId": 18497553381
+          },
+          {
+            "file": "src/cli/run-audit.test.ts",
+            "seconds": 1240.92,
+            "jobId": 18448556532
+          },
+          {
+            "file": "src/corpus-cache-preflight.test.ts",
+            "seconds": 277.615,
+            "jobId": 18448556534
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 161.446,
+            "jobId": 18497553381
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 161.259,
+            "jobId": 18255609712
+          },
+          {
+            "file": "src/effectiveness-delivery.test.ts",
+            "seconds": 164.595,
+            "jobId": 18497553381
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 288.456,
+            "jobId": 18255609712
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 267.756,
+            "jobId": 18487308434
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 264.224,
+            "jobId": 18421576600
+          },
+          {
+            "file": "src/fix/detector-rerun.test.ts",
+            "seconds": 184.464,
+            "jobId": 18283672341
+          },
+          {
+            "file": "src/fix/detector-rerun.test.ts",
+            "seconds": 106.781,
+            "jobId": 18497553381
+          }
+        ],
+        "failedRuns": [
+          {
+            "file": "src/cli/mutation-scan.test.ts",
+            "seconds": 145.113,
+            "jobId": 18448556534
+          },
+          {
+            "file": "src/cli/mutation-scan.test.ts",
+            "seconds": 76.841,
+            "jobId": 18640204319
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 372.17,
+            "jobId": 18448556534
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 212.831,
+            "jobId": 18640204318
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 208.831,
+            "jobId": 18675283769
+          },
+          {
+            "file": "src/cli/quick-scan-inventory-boundary.test.ts",
+            "seconds": 454.255,
+            "jobId": 18640204318
+          },
+          {
+            "file": "src/cli/quick-scan-inventory-boundary.test.ts",
+            "seconds": 447.785,
+            "jobId": 18675283769
+          },
+          {
+            "file": "src/cli/run-audit.test.ts",
+            "seconds": 1123.767,
+            "jobId": 18283673920
+          },
+          {
+            "file": "src/cli/run-audit.test.ts",
+            "seconds": 1014.056,
+            "jobId": 18388443462
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 347.132,
+            "jobId": 18421576600
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 232.674,
+            "jobId": 18388443465
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 107.041,
+            "jobId": 18479195162
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 58.678,
+            "jobId": 18271554389
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 58.05,
+            "jobId": 18311113045
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 57.842,
+            "jobId": 18283672342
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 142.621,
+            "jobId": 18283672342
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 141.932,
+            "jobId": 18311113045
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 140.687,
+            "jobId": 18271554389
+          }
+        ],
+        "unsplitInventory": [
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 1125.349,
+            "jobId": 18283673921
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 722.526,
+            "jobId": 18349589956
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 686.762,
+            "jobId": 18388443463
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 682.189,
+            "jobId": 18340119743
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 674.841,
+            "jobId": 18283672340
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 667.662,
+            "jobId": 18311113043
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 660.947,
+            "jobId": 18255609710
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 638.813,
+            "jobId": 18271554387
+          }
+        ]
+      }
     }
   }
 }
