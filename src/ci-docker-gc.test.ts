@@ -36,6 +36,7 @@ show() { [[ -f "$d/$1" ]] && cat "$d/$1"; return 0; }
 [[ "\${STUB_FAIL:-}" == "$1" ]] && { echo "stub: $1 failed" >&2; exit 1; }
 case "$args" in
   "info") exit 0 ;;
+  "info --format"*) printf "%s\n" "\${STUB_DRIVER-[[driver-type io.containerd.snapshotter.v1]]}"; exit 0 ;;
   "system df") echo "STUB-DF"; exit 0 ;;
   "container ls -a --filter volume="*) n="\${args#*--filter volume=}"; n="\${n%% *}"; show "users.$n" ;;
   "container ls -a"*) show containers.list ;;
@@ -163,6 +164,17 @@ describe("ci/gitlab/docker-gc.sh selection", () => {
     expect(removals(dir)).toContain("container rm c-old");
   });
 
+  it.each([
+    ["the classic image store", "[[Backing Filesystem extfs] [Supports d_type true]]"],
+    ["an empty driver status", ""],
+  ])("removes no image but still handles containers and volumes under %s, and fails", (_name, driver) => {
+    const { dir, env } = plant(WORLD, "forward");
+    const run = spawnSync("bash", [GC], { env: { ...env, STUB_DRIVER: driver }, encoding: "utf8" });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("cannot confirm the containerd image store");
+    expect(removals(dir)).toEqual(EXPECTED.filter((call) => !call.startsWith("image ")));
+  });
+
   it("rejects an unknown argument", () => {
     const run = spawnSync("bash", [GC, "--prune-everything"], { encoding: "utf8" });
     expect(run.status).toBe(2);
@@ -185,11 +197,21 @@ function wrapperRun(wrapper: string, extra: NodeJS.ProcessEnv): ReturnType<typeo
 
 describe("ci/gitlab/run-unprivileged.sh disk preflight", () => {
   it("fails loud, naming the free bytes and the floor, when space is under the floor", () => {
-    const run = wrapperRun(WRAPPER, { HARVEY_DISK_FLOOR_BYTES: "1152921504606846976", HARVEY_DISK_CHECK_PATHS: tmpdir() });
+    const run = wrapperRun(WRAPPER, { HARVEY_DISK_FLOOR_BYTES: "999999999999999", HARVEY_DISK_CHECK_PATHS: tmpdir() });
     expect(run.status).toBe(1);
-    expect(run.stderr).toMatch(/Disk full: .* has \d+ bytes free, below the floor of 1152921504606846976 bytes/);
+    expect(run.stderr).toMatch(/Disk full: .* has \d+ bytes free, below the floor of 999999999999999 bytes/);
     expect(run.stdout).not.toContain("ran");
   });
+
+  it.each([["5G"], [""], ["BASH_VERSINFO[$(touch /nonexistent-planted)]"], ["-1"]])(
+    "fails loud naming HARVEY_DISK_FLOOR_BYTES for the value %j, instead of skipping the check",
+    (value) => {
+      const run = wrapperRun(WRAPPER, { HARVEY_DISK_FLOOR_BYTES: value, HARVEY_DISK_CHECK_PATHS: tmpdir() });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("HARVEY_DISK_FLOOR_BYTES must be a whole number of bytes");
+      expect(run.stdout).not.toContain("ran");
+    },
+  );
 
   it("changes nothing when space is above the floor", () => {
     const run = wrapperRun(WRAPPER, { HARVEY_DISK_FLOOR_BYTES: "1", HARVEY_DISK_CHECK_PATHS: tmpdir() });
@@ -199,7 +221,7 @@ describe("ci/gitlab/run-unprivileged.sh disk preflight", () => {
 
   it("checks the default 5 GiB floor when no variable is set", () => {
     const script = readFileSync(WRAPPER, "utf8");
-    expect(script).toContain("${HARVEY_DISK_FLOOR_BYTES:-5368709120}");
+    expect(script).toContain("${HARVEY_DISK_FLOOR_BYTES-5368709120}");
     expect(5368709120).toBe(5 * 1024 ** 3);
   });
 
@@ -210,7 +232,7 @@ describe("ci/gitlab/run-unprivileged.sh disk preflight", () => {
     const dir = temp();
     const mutated = join(dir, "run-unprivileged.sh");
     writeFileSync(mutated, without);
-    const run = wrapperRun(mutated, { HARVEY_DISK_FLOOR_BYTES: "1152921504606846976", HARVEY_DISK_CHECK_PATHS: tmpdir() });
+    const run = wrapperRun(mutated, { HARVEY_DISK_FLOOR_BYTES: "999999999999999", HARVEY_DISK_CHECK_PATHS: tmpdir() });
     expect(run.status).toBe(0);
   });
 });

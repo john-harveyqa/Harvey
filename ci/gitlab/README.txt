@@ -515,22 +515,46 @@ Policy (each threshold is a variable at the top of the script, so a run can over
     nothing. It exits 1 on any docker error (a failed removal does not stop the rest, and still ends the
     run with exit 1) and 2 on a bad argument.
 
-Install, once per VM, as root inside the VM (a supervisor action; the repository does not do it). Open the
-VM with `colima ssh --profile gitlab-ci` (then the same with gitlab-light), and in it:
-  sudo install -m 0755 ci/gitlab/docker-gc.sh /usr/local/sbin/harvey-docker-gc
-  echo '17 4 * * * root /usr/local/sbin/harvey-docker-gc >> /var/log/harvey-docker-gc.log 2>&1' \
-    | sudo tee /etc/cron.d/harvey-docker-gc
-  sudo /usr/local/sbin/harvey-docker-gc --dry-run     # read the list, then run it without --dry-run once
-The VM must run cron (check `systemctl status cron`); without it, a systemd timer calling the same path daily
-does the same. The VMs come back stopped after a reboot (colima start gitlab-ci; colima start gitlab-light),
-and the installed copy lives on the VM disk, so copy the script in again after a VM is recreated.
+Image store requirement (MEASURED by the MR 468 reviewer, not re-measured by the author): under the classic Docker
+image store a digest-pinned job image carries no tag and reads as dangling, so the daily run would remove the job
+images. The script therefore removes images only when `docker info --format '{{.DriverStatus}}'` names the
+containerd snapshotter (`io.containerd.snapshotter.v1`); otherwise it still handles containers and volumes, prints
+"cannot confirm the containerd image store", and exits 1. Before the first real run, read that line in each VM
+(`colima ssh --profile <vm> -- docker info --format '{{.DriverStatus}}'`) and confirm it. The script reads free
+bytes of /var/lib/docker, which shares the VM data disk with /var/lib/containerd.
+
+Install, once per VM, from the Mac, with no mount: the gitlab-ci VM mounts no checkout (only Colima's read-only
+cache), the gitlab-light VM mounts the home folder. Do not add a home mount to gitlab-ci for this. Run these
+from the repository root on the Mac, with <vm> = gitlab-ci and then gitlab-light:
+  colima ssh --profile <vm> -- sudo tee /usr/local/sbin/harvey-docker-gc >/dev/null < ci/gitlab/docker-gc.sh
+  colima ssh --profile <vm> -- sudo chmod 0755 /usr/local/sbin/harvey-docker-gc
+  printf '%s\n' '17 4 * * * root /usr/local/sbin/harvey-docker-gc >> /var/log/harvey-docker-gc.log 2>&1' \
+    | colima ssh --profile <vm> -- sudo tee /etc/cron.d/harvey-docker-gc >/dev/null
+  colima ssh --profile <vm> -- sudo /usr/local/sbin/harvey-docker-gc --dry-run
+The single quotes keep the `>>` and `2>&1` in the cron line as text for the file; the local `>/dev/null` only
+silences tee. Read the dry-run list, then run it without --dry-run once. Check that cron runs:
+`colima ssh --profile <vm> -- systemctl is-active cron`. When it does not, use a systemd timer instead (and
+leave /etc/cron.d/harvey-docker-gc out, so the job does not run twice):
+  printf '%s\n' '[Unit]' 'Description=Harvey Docker garbage collection' '[Service]' 'Type=oneshot' \
+    'ExecStart=/usr/local/sbin/harvey-docker-gc' \
+    | colima ssh --profile <vm> -- sudo tee /etc/systemd/system/harvey-docker-gc.service >/dev/null
+  printf '%s\n' '[Unit]' 'Description=Daily Harvey Docker garbage collection' '[Timer]' \
+    'OnCalendar=*-*-* 04:17:00' 'Persistent=true' '[Install]' 'WantedBy=timers.target' \
+    | colima ssh --profile <vm> -- sudo tee /etc/systemd/system/harvey-docker-gc.timer >/dev/null
+  colima ssh --profile <vm> -- sudo systemctl daemon-reload
+  colima ssh --profile <vm> -- sudo systemctl enable --now harvey-docker-gc.timer
+The VMs come back stopped after a reboot (colima start gitlab-ci; colima start gitlab-light). The installed copy
+lives on the VM disk, so after a VM is recreated repeat the same commands from the Mac (the script, the schedule,
+the image-store check).
 
 Disk-space preflight: ci/gitlab/run-unprivileged.sh checks free space before it runs the wrapped command, as
 the unprivileged user. It runs inside the job container, whose /tmp and checkout are on the VM's Docker
 filesystem, so the figure is the VM's free space (a job container does not see /var/lib/docker itself, so that
 path is not the one checked). It checks every path in HARVEY_DISK_CHECK_PATHS (default "/tmp" and the working
 directory) and fails with "Disk full: <path> has <N> bytes free, below the floor of <F> bytes" when
-one is under HARVEY_DISK_FLOOR_BYTES (default 5368709120, 5 GiB). Above the floor it changes nothing.
+one is under HARVEY_DISK_FLOOR_BYTES (default 5368709120, 5 GiB). The variable must be 1 to 15 digits; any
+other value (including an empty one) fails with a message naming it. Above the floor it changes nothing. The
+preflight does not see the Mac host's own disk, on which the VM disks are sparse files.
 src/ci-docker-gc.test.ts runs both scripts against a stub docker and a planted floor.
 
 Known gaps

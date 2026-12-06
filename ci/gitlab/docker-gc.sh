@@ -63,6 +63,15 @@ older_than() {
 printf 'docker-gc: policy containers>%sh images>%sh volumes>%sd dry-run=%s\n' \
   "$GC_CONTAINER_MAX_AGE_HOURS" "$GC_IMAGE_MAX_AGE_HOURS" "$GC_VOLUME_MAX_AGE_DAYS" "$dry_run"
 docker info >/dev/null || die "docker is not reachable"
+# Under the classic image store a digest-pinned job image has no tag and reads as dangling, so removing
+# "dangling" images there would delete the job images daily. Images are handled only when the engine
+# reports the containerd snapshotter store; otherwise containers and volumes are still handled and the run fails.
+driver_status="$(docker info --format '{{.DriverStatus}}')" || die "docker info failed"
+images_ok=0
+[[ "$driver_status" == *io.containerd.snapshotter* ]] && images_ok=1
+if (( ! images_ok )); then
+  fail "cannot confirm the containerd image store (docker info driver status: '$driver_status'); images are not removed"
+fi
 before_free="$(free_bytes)"
 printf 'docker-gc: BEFORE (free on %s: %s bytes)\n' "$GC_DISK_PATH" "$before_free"
 docker system df || die "docker system df failed"
@@ -87,7 +96,10 @@ for id in $ids; do
   fi
 done
 
-ids="$(docker image ls --filter dangling=true --format '{{.ID}}' | sort -u)" || die "docker image ls failed"
+ids=""
+if (( images_ok )); then
+  ids="$(docker image ls --filter dangling=true --format '{{.ID}}' | sort -u)" || die "docker image ls failed"
+fi
 for id in $ids; do
   info="$(docker image inspect --format '{{.Created}} {{len .RepoTags}}' "$id")" || { fail "inspect image $id"; continue; }
   created="${info% *}"; tags="${info##* }"
