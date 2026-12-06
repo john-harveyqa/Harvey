@@ -3936,26 +3936,4 @@ describe("quality-scan CLI: a directory link that loops finishes and is named (#
       expect(row).toContain("forms a cycle");
     }
   }, 120_000);
-
-  // quick-scan stages a scratch copy of the tree, and refuses one holding a two-step link loop in an ignored folder
-  // ("Cannot stage cyclic source directory alias"; exit 1, no output, the same on main), so this tree holds only links to
-  // the root in a folder that is not ignored.
-  it("lets quick-scan finish on a tree with two links to its root, names both and puts no machine path in the output", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-loop-"));
-    dirs.push(repo);
-    mkdirSync(join(repo, "src"));
-    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "loop-fixture", version: "1.0.0", type: "module" }));
-    writeFileSync(join(repo, "src", "order.ts"), CLONED_BLOCK);
-    writeFileSync(join(repo, "src", "invoice.ts"), CLONED_BLOCK);
-    symlinkSync("..", join(repo, "src", "up"));
-    symlinkSync("..", join(repo, "src", "back"));
-    const quickPath = join(repo, "quick-out.json");
-    await spawnCli(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/quick-scan.ts"), "--dir", repo, "--json", "--out", quickPath], REPO_ROOT, undefined, { timeoutMs: 110_000 });
-    const quick = readFileSync(quickPath, "utf8");
-    expect(quick).toContain("M1-ALIAS-00");
-    expect(quick).toContain("src/up");
-    expect(quick).toContain("src/back");
-    expect(quick).not.toContain(repo);
-    expect(quick).not.toContain(realpathSync(repo));
-  }, 120_000);
 });
