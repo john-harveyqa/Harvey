@@ -7,6 +7,9 @@
 // These tests fail if either half of the fix regresses: the loud rejection of an unknown flag, and
 // the `--target` alias that makes the natural guess work instead of silently retargeting.
 
+import { execFile } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { arg, assertKnownFlags, positionalArgs, targetDir } from "./args.js";
 
@@ -199,5 +202,34 @@ describe("every reader defaults to the real command line", () => {
     expect(captureExit(() => assertKnownFlags(FLAGS, undefined, { positionals: 1 })).code).toBeUndefined();
     // Had the default kept the node binary and the script, both would be stray positionals.
     expect(captureExit(() => assertKnownFlags(FLAGS)).stderr).toContain("Unexpected positional argument: plan\n");
+  });
+});
+
+// GitLab #2407: a refused token is printed back to the operator, and a CI job log keeps it. A made-up password.
+describe("a refused token never echoes a credential", () => {
+  const PASSWORD = "hunter2-made-up-pw";
+  const URL_WITH_PASSWORD = `postgresql://role:${PASSWORD}@db.example/app`;
+
+  it.each([
+    ["a stray positional", [URL_WITH_PASSWORD], "Unexpected positional argument: postgresql://"],
+    ["an unknown --flag=<url>", [`--rest-url=https://role:${PASSWORD}@h.example/x`], "Unrecognized flag: --rest-url="],
+    ["a stray positional carrying a token parameter", [`https://h.example/x?apikey=${PASSWORD}`], "Unexpected positional argument: https://h.example/x"],
+  ])("%s keeps the password out of stderr and still exits 2", (_name, argv, wording) => {
+    const { code, stderr } = captureExit(() => assertKnownFlags(FLAGS, argv));
+    expect({ code, leaked: stderr.includes(PASSWORD), named: stderr.includes(wording) }).toEqual({ code: 2, leaked: false, named: true });
+  });
+
+  it("keeps the password out of the --dir/--target disagreement message", () => {
+    const { code, stderr } = captureExit(() => targetDir(["--dir", URL_WITH_PASSWORD, "--target", "other"]));
+    expect({ code, leaked: stderr.includes(PASSWORD) }).toEqual({ code: 2, leaked: false });
+  });
+
+  it("holds through a real CLI entry point (validate-connected, positional connection string)", async () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const result = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      execFile(process.execPath, ["--import", "tsx", join(repoRoot, "src/cli/validate-connected.ts"), URL_WITH_PASSWORD], { cwd: repoRoot, timeout: 60_000 }, (error, _out, stderr) =>
+        resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stderr }));
+    });
+    expect({ code: result.code, leaked: result.stderr.includes(PASSWORD), refused: result.stderr.includes("Unexpected positional argument") }).toEqual({ code: 2, leaked: false, refused: true });
   });
 });
