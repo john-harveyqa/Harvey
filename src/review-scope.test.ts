@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
-import { importClosure, parseUnifiedDiff, policyPaths, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TreeReader } from "./review-scope.js";
+import { importClosure, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -317,6 +317,104 @@ describe("riskTier (GitLab #1921)", () => {
     const diff = [`diff --git a/${path} b/${path}`, "index 1111111..2222222 100644", `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", "--- a removed SQL comment", "+++ an added line", ""].join("\n");
     expect(parseUnifiedDiff(diff)).toEqual([{ path, lines: ["-- a removed SQL comment", "++ an added line"], added: ["++ an added line"], removed: ["-- a removed SQL comment"], postImage: "2222222", symlink: false }]);
     expect(tierOf(diff).tier).toBe("high");
+  });
+});
+
+// GitLab #2609 (472-S1-2, 472-R1-3): the rules read their data from a tree. Read from the head alone, an MR that dropped
+// a Sensitive-paths bullet and touched the path it protected was rated by its own weaker list. Each row passes the same
+// diff to `reviewAnswer` with the base's data and the MR's own, and to the head's data alone (what the tool did before).
+describe("rule data is read from the base and the head, the higher answer kept (GitLab #2609)", () => {
+  const CLAUDE = read("CLAUDE.md");
+  const claudeWith = (...edits: ((text: string) => string)[]): TreeReader => ({ ...fsReader, read: (path) => (path === "CLAUDE.md" ? edits.reduce((text, edit) => edit(text), CLAUDE) : fsReader.read(path)) });
+  const drop = (bullet: string) => (text: string): string => {
+    const out = text.split("\n").filter((line) => !line.startsWith(bullet)).join("\n");
+    expect(out, bullet).not.toBe(text);
+    return out;
+  };
+  const add = (glob: string) => (text: string): string => text.replace("## Sensitive paths\n", `## Sensitive paths\n\n- \`${glob}\`\n`);
+  const BASE = { label: "the base", reader: fsReader };
+  const answerOf = (diff: string, head: TreeReader, trusted: readonly TierSource[] = [BASE]) => reviewAnswer(parseUnifiedDiff(diff), [trusted[0]!, ...trusted.slice(1)], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+  /** The tool before GitLab #2609: every input from the head. */
+  const headOnly = (diff: string, head: TreeReader) => answerOf(diff, head, [{ label: "the head", reader: head }]);
+  const MIGRATION = "supabase/migrations/99999999_probe.sql";
+  const RUNBOOK = "docs/runbooks/sweep-supervisor-checks.md";
+  const DATA_CHANGE = /^changes rule data the review tier reads \(sensitive, from CLAUDE\.md, the Sensitive paths bullets\)/;
+  const claudeEdit = diffOf("CLAUDE.md", "-- `supabase/migrations/**`");
+
+  it("rates an MR that drops `supabase/migrations/**` and adds a migration by the base's list, with the sign-off, and the list edit High", () => {
+    const head = claudeWith(drop("- `supabase/migrations/**`"));
+    const diff = claudeEdit + diffOf(MIGRATION, "+create table probe ();");
+    expect(headOnly(diff, head)).toMatchObject({ tier: "medium", paths: [{ path: "CLAUDE.md", tier: "medium" }, { path: MIGRATION, tier: "medium", reason: "no Low or High rule matched (the default)" }] });
+    expect(answerOf(diff, head)).toMatchObject({
+      tier: "high",
+      reviews: ["defect", "security", "acceptance", "operator"],
+      operatorSignoffReasons: [{ path: MIGRATION, reason: "a database migration" }],
+      paths: [{ path: "CLAUDE.md", tier: "high", reason: expect.stringMatching(DATA_CHANGE) }, { path: MIGRATION, tier: "high", reason: "a sensitive path (`supabase/migrations/**`, CLAUDE.md)" }],
+    });
+  });
+
+  it("keeps a runbook edit beside a dropped docs bullet off Low: it was Low with no review", () => {
+    const head = claudeWith(drop("- `docs/**/*.md`"));
+    const diff = diffOf("CLAUDE.md", "-- `docs/**/*.md`, ...") + diffOf(RUNBOOK, "+prose");
+    expect(headOnly(diff, head)).toMatchObject({ tier: "low", reviews: [] });
+    expect(answerOf(diff, head)).toMatchObject({ tier: "high", paths: [{ path: "CLAUDE.md", tier: "high", reason: expect.stringMatching(DATA_CHANGE) }, { path: RUNBOOK, tier: "medium", reason: "Markdown on a sensitive path (`docs/**/*.md`, CLAUDE.md)" }] });
+  });
+
+  it("rates an MR that adds a protection by its own stricter list, and names the tree that set the tier", () => {
+    const head = claudeWith(add("zz-vault/**"));
+    const diff = diffOf("CLAUDE.md", "+- `zz-vault/**`") + diffOf("zz-vault/a.txt", "+x");
+    expect(answerOf(diff, head)).toMatchObject({ tier: "high", paths: [{ path: "CLAUDE.md", tier: "high" }, { path: "zz-vault/a.txt", tier: "high", reason: "a sensitive path (`zz-vault/**`, CLAUDE.md) (by the rule data of the head)" }] });
+  });
+
+  // Several paths in one run, in both orders, each set High by a different tree: one answer taken whole from either
+  // tree would leave one of them Medium.
+  it.each([
+    ["the migration first", (m: string, v: string, c: string) => m + v + c],
+    ["the vault first", (m: string, v: string, c: string) => v + c + m],
+  ])("takes each path's highest answer on its own, %s", (_label, order) => {
+    const head = claudeWith(drop("- `supabase/migrations/**`"), add("zz-vault/**"));
+    const result = answerOf(order(diffOf(MIGRATION, "+x"), diffOf("zz-vault/a.txt", "+x"), claudeEdit), head);
+    expect(result.tier).toBe("high");
+    expect(Object.fromEntries(result.paths.map((p) => [p.path, `${p.tier}: ${p.reason}`]))).toEqual({
+      [MIGRATION]: "high: a sensitive path (`supabase/migrations/**`, CLAUDE.md)",
+      "zz-vault/a.txt": "high: a sensitive path (`zz-vault/**`, CLAUDE.md) (by the rule data of the head)",
+      "CLAUDE.md": expect.stringMatching(/^high: changes rule data the review tier reads \(sensitive/),
+    });
+  });
+
+  it("leaves a CLAUDE.md edit that keeps the list at Medium, and reports every input unchanged", () => {
+    const head = claudeWith((text) => text.replace("## User preferences\n", "## User preferences\n\nA planted sentence.\n"));
+    const result = answerOf(diffOf("CLAUDE.md", "+A planted sentence."), head);
+    expect(result).toMatchObject({ tier: "medium", paths: [{ path: "CLAUDE.md", tier: "medium", reason: "Markdown on a sensitive path (`CLAUDE.md`, CLAUDE.md)" }] });
+    expect(result.ruleData.inputs.filter((input) => input.changedByMr)).toEqual([]);
+  });
+
+  // A main checkout ahead of the MR's base, which has since protected a path the stale MR touches.
+  it("rates a stale MR by main's newer list too", () => {
+    const main = { label: "main", reader: claudeWith(add("zz-vault/**")) };
+    const diff = diffOf("zz-vault/a.txt", "+x");
+    expect(answerOf(diff, fsReader).tier).toBe("medium");
+    expect(answerOf(diff, fsReader, [BASE, main])).toMatchObject({ tier: "high", paths: [{ path: "zz-vault/a.txt", tier: "high", reason: "a sensitive path (`zz-vault/**`, CLAUDE.md) (by the rule data of main)" }], ruleData: { readFrom: ["the base", "main", "the head"] } });
+  });
+
+  it("refuses rule data that changed with no changed file holding it, instead of answering", () => {
+    expect(() => answerOf(diffOf("zz-vault/a.txt", "+x"), claudeWith(add("zz-vault/**")))).toThrow(/changes the rule data sensitive but no changed file is where it is read from/);
+  });
+
+  // Discovery: every input the rules read is read from the base as well as the head. A read of the head alone (a new
+  // input outside tierInputs, or one read only for the head) fails here, whatever file it names.
+  it("reads nothing from the head that it does not read from the base, except the changed files themselves", () => {
+    const reads = { base: new Set<string>(), head: new Set<string>() };
+    const recording = (side: keyof typeof reads, inner: TreeReader): TreeReader => ({
+      read: (path) => (reads[side].add(`read ${path}`), inner.read(path)),
+      list: (dir) => (reads[side].add(`list ${dir}`), inner.list(dir)),
+    });
+    const diff = claudeEdit + headDiffOf("package.json", "+x") + diffOf(MIGRATION, "+x");
+    const result = reviewAnswer(parseUnifiedDiff(diff), [{ label: "base", reader: recording("base", fsReader) }], { label: "head", reader: recording("head", claudeWith(drop("- `supabase/migrations/**`"))) }, isFocusedLocalVerificationPath);
+    expect(reads.head.size).toBeGreaterThan(10);
+    expect([...reads.head].filter((read) => !reads.base.has(read))).toEqual(["read package.json"]);
+    expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(tierInputs(fsReader)).sort());
+    expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
   });
 });
 
@@ -1194,7 +1292,10 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         expect(change(before), `${name}: ${file}`).not.toBe(before);
         writeFileSync(join(path, file), change(before));
       }
-      for (const [file, text] of Object.entries(added)) writeFileSync(join(path, file), text);
+      for (const [file, text] of Object.entries(added)) {
+        mkdirSync(dirname(join(path, file)), { recursive: true });
+        writeFileSync(join(path, file), text);
+      }
       for (const file of executable) chmodSync(join(path, file), 0o755);
       gitIn(path, "add", ".");
       gitIn(path, "commit", "-qm", name);
@@ -1262,6 +1363,51 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const gated = gateOf(mainSide, mr, head, "--repo", mr.path);
       expect(gated.status, gated.stderr).toBe(1);
       expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", reviews_required: ["defect", "security", "acceptance"], ok: false });
+    });
+
+    // GitLab #2609, through the shipping entries: the supervisor's main checkout rates the MR's checkout (--repo). Before
+    // the fix the attack printed Medium with no defect or security review, and the docs variant Low with a passing gate.
+    describe("an MR is rated by its base's rule data too (GitLab #2609)", () => {
+      const dropLine = (bullet: string) => (text: string): string => text.split("\n").filter((line) => !line.startsWith(bullet)).join("\n");
+      const addLine = (glob: string) => (text: string): string => text.replace("## Sensitive paths\n", `## Sensitive paths\n\n- \`${glob}\`\n`);
+      const MIGRATION = "supabase/migrations/99999999_probe.sql";
+      const listChange = { path: "CLAUDE.md", tier: "high", reason: expect.stringMatching(/^changes rule data the review tier reads \(sensitive, /) };
+
+      it("gates an MR that drops `supabase/migrations/**` and adds a migration High, with the operator's sign-off", () => {
+        const mr = commitIn("mr-2609-attack", head, { "CLAUDE.md": dropLine("- `supabase/migrations/**`") }, { [MIGRATION]: "create table probe ();\n" });
+        const tierRun = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
+        expect(tierRun.status, tierRun.stderr).toBe(0);
+        expect(JSON.parse(tierRun.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance", "operator"], paths: [listChange, { path: MIGRATION, tier: "high", reason: "a sensitive path (`supabase/migrations/**`, CLAUDE.md)" }] });
+        const gated = gateOf(mainSide, mr, head, "--repo", mr.path);
+        expect(gated.status, gated.stderr).toBe(1);
+        expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", missing: ["defect", "security", "acceptance", "operator"], ok: false, ruleData: { readFrom: [`the MR's base ${head}`, `the MR's head ${mr.sha}`] } });
+      });
+
+      it("gates an MR that drops the docs bullet and edits a runbook at High, not Low with ok", () => {
+        const mr = commitIn("mr-2609-docs", head, { "CLAUDE.md": dropLine("- `docs/**/*.md`") }, { "docs/runbooks/zz-probe.md": "prose\n" });
+        const gated = gateOf(mainSide, mr, head, "--repo", mr.path);
+        expect(gated.status, gated.stderr).toBe(1);
+        expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", ok: false, paths: [listChange, { path: "docs/runbooks/zz-probe.md", tier: "medium" }] });
+      });
+
+      it("rates an MR that adds a protection by its own stricter list", () => {
+        const mr = commitIn("mr-2609-tighten", head, { "CLAUDE.md": addLine("zz-vault.txt") }, { "zz-vault.txt": "x\n" });
+        const tierRun = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
+        expect(tierRun.status, tierRun.stderr).toBe(0);
+        expect(JSON.parse(tierRun.stdout)).toMatchObject({ tier: "high", paths: [listChange, { path: "zz-vault.txt", tier: "high", reason: `a sensitive path (\`zz-vault.txt\`, CLAUDE.md) (by the rule data of the MR's head ${mr.sha})` }] });
+      });
+
+      // A stale MR: main has protected a path since the MR's base, with the rule code unchanged, so main's checkout runs.
+      it("rates a stale MR by the newer list of the main checkout it runs from", () => {
+        const later = commitIn("main-2609-protects", head, { "CLAUDE.md": addLine("zz-vault.txt") });
+        const mr = commitIn("mr-2609-stale", head, {}, { "zz-vault.txt": "x\n" });
+        const atBase = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
+        expect(atBase.status, atBase.stderr).toBe(0);
+        expect(JSON.parse(atBase.stdout)).toMatchObject({ tier: "medium" });
+        const fromLater = run(later.path, mr.diff, "--repo", mr.path, "--main", head);
+        expect(fromLater.status, fromLater.stderr).toBe(0);
+        expect(JSON.parse(fromLater.stdout)).toMatchObject({ tier: "high", paths: [{ path: "zz-vault.txt", tier: "high", reason: `a sensitive path (\`zz-vault.txt\`, CLAUDE.md) (by the rule data of ${realpathSync(later.path)} at ${later.sha}, the checkout the tool runs from)` }] });
+      });
     });
   });
 });

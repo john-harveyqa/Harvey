@@ -815,9 +815,80 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
       if (signOffFor) signOff.push({ path, reason: signOffFor });
     }
   }
+  return tierOfPaths(paths, signOff);
+}
+
+function tierOfPaths(paths: PathTier[], signOff: { path: string; reason: string }[]) {
   const tier = paths.reduce<Tier>((max, p) => (TIER_RANK[p.tier] > TIER_RANK[max] ? p.tier : max), "low");
   const reviews: Review[] = [...TIER_REVIEWS[tier], ...(signOff.length > 0 ? (["operator"] as const) : [])];
   return { tier, reviews, operatorSignoff: signOff.length > 0 ? ("required" as const) : ("not-required" as const), operatorSignoffReasons: signOff, paths };
+}
+
+// ---- rule data from the trusted trees (GitLab #2609) ------------------------------------------------
+// GitLab #1961 binds the rule CODE that rates an MR to its base. The rules also read DATA from a tree (TierInputs:
+// CLAUDE.md's Sensitive paths, the spawn policy, the renderer's loaders and the modules they reach, the guards'
+// exports). Read from the MR's head alone, an MR that dropped `supabase/migrations/**` from its CLAUDE.md and added a
+// migration was rated Medium, and one that dropped the docs bullet and edited a runbook was rated Low with no review.
+// So every input is read from each trusted tree (the MR's base, and main when the tool runs from a later one) and
+// from the head; each path takes the highest of their answers, and every sign-off and security match is kept. A head
+// that changes an input from its base's value is High itself: like a rule-code edit, it changes how later MRs are rated.
+// RULE_DATA is keyed by TierInputs, so a new input does not compile without saying which changed file holds it.
+type TierInput = keyof TierInputs;
+const RULE_DATA: { readonly [K in TierInput]: { source: string; holds: (path: string, inputs: TierInputs) => boolean } } = {
+  spawnPolicyPaths: { source: "src/secret-spawn-policy.json", holds: (path) => path === SPAWN_POLICY },
+  sensitive: { source: "CLAUDE.md, the Sensitive paths bullets", holds: (path) => path === "CLAUDE.md" },
+  namedBaselines: { source: "CLAUDE.md, the Sensitive paths baseline bullet", holds: (path) => path === "CLAUDE.md" },
+  rendererModules: { source: "report-template/*.mjs and the src/ modules they reach", holds: (path, inputs) => path.startsWith("report-template/") || inputs.rendererModules.has(path) },
+  guardExports: { source: "the TypeScript launch and redaction guards", holds: (path) => GUARD_PATHS.has(path) },
+  guardMethods: { source: "the TypeScript launch and redaction guards", holds: (path) => GUARD_PATHS.has(path) },
+};
+
+/** A tier input in a form two trees' values compare by: a list or set sorted, a map's entries sorted by key. */
+function canonical(value: unknown): string {
+  const sorted = (items: string[]): string[] => items.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (value instanceof Map) return JSON.stringify(sorted([...value.entries()].map(([key, v]) => JSON.stringify([key, canonical(v)]))));
+  if (value instanceof Set || Array.isArray(value)) return JSON.stringify(sorted([...value].map((v) => canonical(v))));
+  return JSON.stringify(value);
+}
+
+/** A tree the tier inputs are read from: `label` names it in the answer. */
+export type TierSource = { label: string; reader: TreeReader };
+
+/**
+ * The MR's answer (GitLab #2609): its tier, reviews, sign-offs and security matches, with every tier input read from
+ * each of `trusted` (the MR's base first) and from `head`. A changed file's own content is read from `head` only.
+ */
+export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [TierSource, ...TierSource[]], head: TierSource, focusedProse: (path: string) => boolean) {
+  const headSource = (file: FileDiff): string | undefined => (file.postImage && !file.symlink ? head.reader.read(file.path) : undefined);
+  const rated = [...trusted, head].map(({ label, reader }) => {
+    const inputs = tierInputs(reader);
+    return { label, inputs, answer: riskTier(files, inputs, headSource, focusedProse), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs)) };
+  });
+  const base = rated[0]!.inputs;
+  const own = rated.at(-1)!.inputs;
+  const changed = (Object.keys(RULE_DATA) as TierInput[]).filter((input) => canonical(base[input]) !== canonical(own[input]));
+  const holds = (input: TierInput, path: string): boolean => RULE_DATA[input].holds(path, base) || RULE_DATA[input].holds(path, own);
+  const paths = rated[0]!.answer.paths.map((first, i) => {
+    const highest = rated.slice(1).reduce((best, { label, answer }) => {
+      const row = answer.paths[i]!;
+      return TIER_RANK[row.tier] > TIER_RANK[best.tier] ? { ...row, reason: `${row.reason} (by the rule data of ${label})` } : best;
+    }, first);
+    const held = changed.filter((input) => holds(input, highest.path));
+    return held.length > 0 && highest.tier !== "high"
+      ? { path: highest.path, tier: "high" as const, reason: `changes rule data the review tier reads (${held.map((input) => `${input}, from ${RULE_DATA[input].source}`).join("; ")}): rated by its base's and its own, and High because it changes how later MRs are rated` }
+      : highest;
+  });
+  const unheld = changed.filter((input) => !paths.some((row) => holds(input, row.path)));
+  if (unheld.length > 0) throw new Error(`review-scope: the MR changes the rule data ${unheld.join(", ")} but no changed file is where it is read from; the rule-data table in src/review-scope.ts needs that file`);
+  const signOff = new Map<string, string>();
+  for (const { answer } of rated) for (const { path, reason } of answer.operatorSignoffReasons) if (!signOff.has(path)) signOff.set(path, reason);
+  const matches = files.flatMap((_, i) => rated.find((r) => r.matches[i]!.length > 0)?.matches[i] ?? []);
+  return {
+    ...tierOfPaths(paths, [...signOff].map(([path, reason]) => ({ path, reason }))),
+    securityPass: matches.length > 0,
+    matches,
+    ruleData: { readFrom: rated.map((r) => r.label), inputs: (Object.keys(RULE_DATA) as TierInput[]).map((input) => ({ input, source: RULE_DATA[input].source, changedByMr: changed.includes(input) })) },
+  };
 }
 
 // ---- review binding (GitLab #1921) ---------------------------------------------------------------

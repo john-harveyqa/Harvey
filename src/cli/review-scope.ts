@@ -5,19 +5,22 @@ import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { importClosure, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
+import { importClosure, parseUnifiedDiff, reviewAnswer, reviewBinding, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
 //
 //   git -C <head checkout> diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts --repo <head checkout> [--main <ref>]
 //     Run from a clean checkout of main, so the rules are main's (GitLab #1961); without --repo it answers for the
-//     checkout it runs from. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches, ruleCode }`:
+//     checkout it runs from. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches, ruleData, ruleCode }`:
 //     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
 //     Also `operatorSignoff` (required or not-required) and the paths that require it. Exit 0 whatever
-//     the tier: the answer is the JSON. Every input (the spawn policy, CLAUDE.md, the guards, the renderer
-//     and each changed file) is read from this checkout's HEAD commit, never from its working tree, and
-//     HEAD must be the diff's head (GitLab #1939). `--repo <dir>` answers for another checkout, as in gate.
+//     the tier: the answer is the JSON. Every input is read from a commit, never from a working tree (GitLab
+//     #1939): each changed file from this checkout's HEAD, which must be the diff's head. The rule data (the spawn
+//     policy, CLAUDE.md's Sensitive paths, the guards and the renderer) is read from the MR's base, from the
+//     checkout the tool runs from when its HEAD is a third commit, and from the head; each path takes the highest
+//     of their answers, and a head that changes that data from its base's is High (GitLab #2609). `ruleData`
+//     names the commits read and each input. `--repo <dir>` answers for another checkout, as in gate.
 //     The rule code the tool runs (this file and what it imports, found from the imports) must equal the HEAD
 //     of the checkout it runs from: an edited, staged or untracked copy exits 1 naming the files (254-R1-1),
 //     in tier mode and in gate. That rule code must also be the MR's base's, file for file, where the base is
@@ -43,7 +46,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //
 //   tools/harvey-tsx src/cli/review-scope.ts history [--merges <n>] [--main <ref>]
 //     The tier and security trigger of each of the last n (default 30) first-parent merges of --main,
-//     each computed from that merge's own tree, and the review agents each rule would have run. Each row's
+//     each computed from that merge's own tree (its rule data from the merge and its first parent, the
+//     merged MR's base), and the review agents each rule would have run. Each row's
 //     `securityTriggerInformational` is the security trigger the prose rule uses: when the tier rule decides
 //     (a Low Markdown merge can still print true), the tier is the answer and this field is context only.
 //
@@ -175,8 +179,9 @@ function checkoutAnswer(diff: string) {
   if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
   const main = arg("--main") ?? "origin/main";
   if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
-  const ruleCode = ruleCodeFor(head, mergeBase(repoGit, main, head, root), repoGit, root, code);
-  return { ...commitAnswer(diff, repoGit, head), ruleCode };
+  const base = mergeBase(repoGit, main, head, root);
+  const ruleCode = ruleCodeFor(head, base, repoGit, root, code);
+  return { ...commitAnswer(diff, repoGit, base, head, code), ruleCode };
 }
 
 /** Read files of one commit, not of a working tree that may differ from it. */
@@ -187,16 +192,15 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
   };
 }
 
-/** Tier and security trigger for a diff, every input read from the commit `sha`. */
-function commitAnswer(diff: string, gitFn: Git, sha: string) {
-  const reader = commitReader(gitFn, sha);
-  return answer(parseUnifiedDiff(diff), reader, (file) => (file.postImage && !file.symlink ? reader.read(file.path) : undefined));
-}
-
-function answer(files: FileDiff[], reader: TreeReader, headSource: (file: FileDiff) => string | undefined) {
-  const inputs = tierInputs(reader);
-  const matches = securityScope(files, inputs.spawnPolicyPaths, headSource, inputs);
-  return { ...riskTier(files, inputs, headSource, isFocusedLocalVerificationPath), securityPass: matches.length > 0, matches };
+/**
+ * Tier and security trigger for a diff (GitLab #2609). Each changed file is read from the commit `head`; the rule
+ * data (CLAUDE.md, the spawn policy, the renderer and the guards) from `base`, from the checkout the tool runs from
+ * when its HEAD is a third commit (main ahead of the base), and from `head`, and each path takes the highest answer.
+ */
+function commitAnswer(diff: string, gitFn: Git, base: string, head: string, running?: RuleCode) {
+  const trusted: [TierSource, ...TierSource[]] = [{ label: `the MR's base ${base}`, reader: commitReader(gitFn, base) }];
+  if (running && running.sha !== base && running.sha !== head) trusted.push({ label: `${resolve(ROOT)} at ${running.sha}, the checkout the tool runs from`, reader: commitReader(git, running.sha) });
+  return reviewAnswer(parseUnifiedDiff(diff), trusted, { label: `the MR's head ${head}`, reader: commitReader(gitFn, head) }, isFocusedLocalVerificationPath);
 }
 
 function verdictValues(): string[] {
@@ -229,9 +233,9 @@ function gate() {
     if (piped !== "" && piped !== diff) throw new Error(`review-scope: the diff on stdin is not the MR's full diff (git diff --text --no-ext-diff --no-textconv --unified=0 ${base}...${head}); the gate computes it, so pipe nothing`);
   }
   const ruleCode = ruleCodeFor(head, base, repoGit, root, code);
-  // !246 review 246-S3-1: every tier input (the spawn policy, CLAUDE.md, the renderer, the guards and
-  // each changed file) is read from the head commit, so an uncommitted edit changes nothing.
-  const result = commitAnswer(diff, repoGit, head);
+  // !246 review 246-S3-1: every tier input is read from a commit, so an uncommitted edit changes nothing. Each changed
+  // file is the head's; the rule data is read from the base, main and the head, and the highest answer kept (GitLab #2609).
+  const result = commitAnswer(diff, repoGit, base, head, code);
   const reviews = verdictValues().map((file) => {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
@@ -245,7 +249,7 @@ function gate() {
   });
   const required: Review[] = closes.length > 0 && !result.reviews.includes("acceptance") ? [...result.reviews.filter((r) => r !== "operator"), "acceptance", ...result.reviews.filter((r) => r === "operator")] : result.reviews;
   const missing = required.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
-  console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches, ruleCode }, null, 2));
+  console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches, ruleData: result.ruleData, ruleCode }, null, 2));
   if (missing.length > 0) process.exitCode = 1;
 }
 
@@ -260,7 +264,7 @@ function history() {
     const [merge, subject] = line.split("\t") as [string, string];
     const diff = git([...DIFF, `${merge}^1`, merge]);
     if (diff === undefined) throw new Error(`review-scope: git diff of ${merge} failed`);
-    const result = commitAnswer(diff, git, merge);
+    const result = commitAnswer(diff, git, `${merge}^1`, merge);
     return { merge, subject, tier: result.tier, reviews: result.reviews, operatorSignoff: result.operatorSignoff, securityTriggerInformational: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
   });
   const tiers: Record<Tier, number> = { low: 0, medium: 0, high: 0 };
