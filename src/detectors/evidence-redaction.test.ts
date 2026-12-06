@@ -12,6 +12,7 @@ import { detectHandrolledFindings } from "./handrolled.js";
 import { detectM5ExceptionFlowFindings } from "./m5-exception-flow.js";
 import { detectM5TypeEscapeFindings } from "./m5-type-escape.js";
 import { detectM8VacuousAssertionFindings } from "./m8-vacuous-assertion.js";
+import { detectPerfCodeFindings } from "./perf-code.js";
 import { detectSlopFindings } from "./slop.js";
 
 // Two shapes, each with the part of it no finding text may carry: one the shared credential patterns
@@ -113,6 +114,12 @@ describe.each(PLANTED)("detector evidence hides a planted literal $secret (GitLa
 
   it("handrolled: the JSON-equality comparison", () => {
     expectHidden(detectHandrolledFindings(files({ "src/lib/eq.ts": `export const same = (a: unknown) => JSON.stringify(a) === JSON.stringify({ k: "${secret}" });\n` })), "M6 — Indicator: JSON deep-equal", "JSON.stringify(a) === JSON.stringify(");
+  });
+
+  it("perf-code: the client fetch keeps a plain path and hides a key in a query string", () => {
+    const panel = (url: string) => files({ "components/panel.tsx": `"use client";\nimport { useEffect, useState } from "react";\nexport function Panel() {\n  const [rows, setRows] = useState([]);\n  useEffect(() => {\n    fetch("${url}").then((r) => r.json()).then(setRows);\n  }, []);\n  return <ul>{rows.length}</ul>;\n}\n` });
+    expectHidden(detectPerfCodeFindings(panel(`https://api.example.com/v1/rows?key=${secret}`)), "M7 — Client fetch in useEffect", `fetch(${EVIDENCE_PLACEHOLDER})`);
+    expect(detectPerfCodeFindings(panel("/api/orders")).map((f) => f.evidence).join("\n")).toContain(`fetch("/api/orders")`);
   });
 
   it("slop: the unreachable branch keeps a plain constant and hides a credential-shaped one", () => {
