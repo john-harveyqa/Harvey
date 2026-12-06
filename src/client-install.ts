@@ -23,7 +23,7 @@ import { clientChildEnv } from "./client-child-env.js";
 import { type ClientSandbox, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { findOnPath, makeRunFolder, runFolderIntact } from "./mutation-sandbox.js";
-import { heldCredentials, redactConfiguredSecrets, redactSecrets } from "./secret-redact.js";
+import { heldCredentials, redactConfiguredSecrets, redactSecretsThen } from "./secret-redact.js";
 import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import ts from "typescript";
@@ -558,5 +558,6 @@ export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: stri
   const echoed = redactConfiguredSecrets(`${String(child.stdout ?? "")}${String(child.stderr ?? "")}`, held);
   process.stderr.write(echoed);
   if (child.error) return { ok: false, output: `${bin} did not run to completion (${(child.error as NodeJS.ErrnoException).code ?? "error"})` };
-  return { ok: child.status === 0, output: relativizeRunPaths(redactSecrets(echoed.trim().slice(-2_000), held).slice(-400)) };
+  // GitLab #2495 (461-S2-1's rule): the cut is made on main's redaction, the quoted values hidden on top.
+  return { ok: child.status === 0, output: relativizeRunPaths(redactSecretsThen(echoed.trim().slice(-2_000), held, (redacted) => redacted.slice(-400))) };
 }

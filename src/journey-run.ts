@@ -28,7 +28,7 @@ import {
 } from "./journey-run-schema.js";
 import type { JourneyInventoryV1 } from "./journey-schema.js";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { redactSecrets } from "./secret-redact.js";
+import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 
 interface JourneyRunOptions {
   inventory: JourneyInventoryV1;
@@ -179,7 +179,9 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
     artifactFileBudget: options.artifactBudgets?.files ?? DEFAULT_LIMITS.artifactFileBudget,
     concurrency: 1,
   };
-  const redact = (text: string): string => redactSecrets(admission.secrets.redact(text));
+  // GitLab #2495 (461-S2-1's rule): main's redaction (the quoted-value pass off), since the journey report cuts what it
+  // returns (`.slice(0, 512)`, `.slice(0, 300)`) and a cut on a redaction that hides more is made at another place.
+  const redact = (text: string): string => redactSecretsWithoutQuotedValues(admission.secrets.redact(text));
   const parsedReports = new Map<string, ParsedTaskReport>();
   const tasks: JourneyRunTaskV1[] = [];
 

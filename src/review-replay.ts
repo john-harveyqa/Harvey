@@ -18,7 +18,7 @@
 // - ERROR: the run produced no verdict that parses AND matches its reviewer's schema (verdictShapeError),
 //   or a verdict that blocks with nothing blocking in it. An error is not a miss and not a clean result.
 
-import { redactSecrets } from "./secret-redact.js";
+import { redactSecretsThen } from "./secret-redact.js";
 
 export const REVIEWERS = { defect: "defect-reviewer", security: "security-reviewer", acceptance: "acceptance-verifier" } as const;
 type Reviewer = keyof typeof REVIEWERS;
@@ -538,7 +538,7 @@ export function gitlabReads(stream: string): string[] {
       const { command, url, file_path: path, content } = part.input ?? {};
       if (part.name === "Write" && typeof path === "string" && typeof content === "string") files.set(basename(path), content);
       const read = part.name === "Bash" && typeof command === "string" && reachesGitLab(command, files) ? command : part.name === "WebFetch" && typeof url === "string" && GITLAB_ADDRESS.test(url) ? `WebFetch ${url}` : undefined;
-      if (read !== undefined) reads.push(redactSecrets(read).slice(0, 200));
+      if (read !== undefined) reads.push(redactSecretsThen(read, [], (redacted) => redacted.slice(0, 200)));
     }
   }
   return reads;

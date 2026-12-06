@@ -56,7 +56,7 @@ import { mechanicalFinding } from "./scan/common.js";
 import { EVIDENCE_PLACEHOLDER } from "./scan/evidence-label.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
-import { redactSecrets } from "./secret-redact.js";
+import { redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
 // #809: the opt-in whole-repo extension's taxonomy — deliberately distinct from the taxonomy
@@ -571,7 +571,7 @@ function knownNames(a: FnTokens, b: FnTokens): Set<string> {
   for (const fn of [a, b]) for (let i = 0; i < fn.raw.length; i++) if (fn.norm[i] === "ID") for (const seg of segmentsOf(fn.raw[i]!)) known.add(seg);
   for (let i = 0; i < a.raw.length; i++) {
     const t = a.raw[i]!;
-    if (a.norm[i] !== "LIT" || t !== b.raw[i] || redactSecrets(t) !== t || credentialValue(a, i) || credentialValue(b, i)) continue;
+    if (a.norm[i] !== "LIT" || t !== b.raw[i] || redacts(t) || credentialValue(a, i) || credentialValue(b, i)) continue;
     for (const word of t.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}_$]+|[^\p{L}\p{N}_$]+$/gu, ""))) {
       if (sharedNameWord(word)) for (const seg of segmentsOf(word)) if (!/^\d/.test(seg)) known.add(seg);
     }
@@ -640,11 +640,15 @@ function regexEvidence(r: string, known: Set<string>): string {
   }) + flags;
 }
 
+// GitLab #2495 (461-S2-1's rule): a text counts as one redaction changes when main's redaction (the quoted-value pass off)
+// changes it, or this tree's does, which only adds hiding.
+const redacts = (text: string): boolean => redactSecretsWithoutQuotedValues(text) !== text || redactSecrets(text) !== text;
+
 // `regex` is set only when both tokens are regular expression literals (FnTokens.regexes), never from
 // the text: a JSX text child or a string can start with `/` too (334-S1-1).
 function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>, regex = false): string {
   if (identifier) return `${ra} ↔ ${rb}`;
-  const hidden = redactSecrets(ra) !== ra || redactSecrets(rb) !== rb;
+  const hidden = redacts(ra) || redacts(rb);
   if (!hidden && regex) return `${regexEvidence(ra, known())} ↔ ${regexEvidence(rb, known())}`;
   const word = (w: string): string => (!hidden ? evidenceWord(w, known()) : w === "" ? w : EVIDENCE_PLACEHOLDER);
   const ea = TEXT_EDGES.exec(ra)!;

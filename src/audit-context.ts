@@ -8,7 +8,7 @@ import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import { redactHeldKeepingNamesMarked } from "./audit-runners.js";
-import { environmentCredentialValues, heldCredentials, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, heldCredentials, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
@@ -113,7 +113,9 @@ export function beginFreshAuditContext(options: {
   const safeKeepingNames = (value: string): string => {
     const held = new Set(heldCredentials());
     const extra = secretValues.filter((secret) => !held.has(secret));
-    return extra.length > 0 && redactSecrets(value, extra) !== redactSecrets(value, []) ? safe(value) : keepingNames(value);
+    // GitLab #2495: asked of main's redaction (the quoted-value pass off), so a value that pass hides inside a quoted
+    // credential still takes the plain redactor, as it did; each redactor hides the quoted values on top of its output.
+    return extra.length > 0 && redactSecretsWithoutQuotedValues(value, extra) !== redactSecretsWithoutQuotedValues(value, []) ? safe(value) : keepingNames(value);
   };
   const retainedBindingSha256 = options.retainedBinding ? auditContextDigest(options.retainedBinding) : undefined;
   return {

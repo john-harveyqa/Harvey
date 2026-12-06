@@ -54,6 +54,37 @@ describe("gitRefusalSummary hides a path git glued to the text before it (GitLab
   });
 });
 
+// GitLab #2495: git echoes a client's configuration value in its refusal, and a credential written there as a quoted
+// value of several words printed whole (a short first word) or after its first word (a long one). The first line is git
+// 2.54.0's own text for `[core] bare = password=\"<value>\"` (MEASURED 2026-12-05); the rest vary the separator, the
+// quote and the key.
+describe("gitRefusalSummary hides a quoted credential of several words that git echoes (GitLab #2495)", () => {
+  it.each([
+    `fatal: bad boolean config value 'password="ab Qz7 lettersonly"' for 'core.bare'`,
+    `fatal: bad boolean config value 'password: "Zq9wX7vB3n rest7 of9it"' for 'core.bare'`,
+    `fatal: bad boolean config value 'password='ab Qz7 lettersonly'' for 'core.bare'`,
+    `fatal: bad numeric config value 'token: "ab Qz7 lettersonly"' for 'index.threads': invalid unit`,
+    `fatal: bad config line 3 in file /Users/x/Client Work/.git/config: secret_key = "ab Qz7 lettersonly"`,
+  ])("%s", (line) => {
+    const summary = gitRefusalSummary(line, target);
+    expect(summary).not.toMatch(/Qz7|lettersonly|rest7|of9it|Zq9wX7vB3n|Client|Work/);
+    expect(summary).toMatch(/^fatal: /);
+  });
+
+  // The quoted-value pass hides a quoted path after a credential word whole, so the four readings of such a line agree
+  // where they disagreed before it, and the line printed its other text, which the withheld line hid (494 lines of the
+  // !433 reviewers' fuzz corpus). A line whose readings disagree without the pass is withheld as it was.
+  it.each([
+    "password: 'x' lettersonlypassword\ffatal: Authorization: Bearer '/Users/x/token: Clientzq Workzq': x",
+    "error: password=abc lettersonlypassword Bearer '/Users/x/Clientzq Workzq/mainzq'",
+    "fatal: Authorization: Bearer '/Users/x/token: Clientzq Workzq': lettersonlypassword",
+  ])("withholds a line whose readings disagree without the quoted-value pass: %s", (line) => {
+    const summary = gitRefusalSummary(line, target);
+    expect(summary).toMatch(/\[REDACTED\] \(git's message named a local path beside a credential, so Harvey withholds it\)$/);
+    expect(summary).not.toMatch(/lettersonly|Clientzq|Workzq|mainzq/);
+  });
+});
+
 // GitLab #2468: the scrubber's work must grow with the line, not with the square of it. The measure is work counted, not
 // time (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): every regular-expression execution and every
 // indexOf/lastIndexOf search is charged the characters it scanned, and a row bounds how much the work per input character
@@ -123,11 +154,35 @@ describe("gitRefusalSummary does work proportional to the line (GitLab #2468)", 
     ["an `in file` anchor and a path at every start", "fatal: ", "in file /a "],
     ["a Windows path at every start", "fatal: ", "C:\\a "],
     ["a credential word and a path at every start", "fatal: ", "password=/a "],
+    // GitLab #2495: a quoted credential value runs to its closing quote or the line's end, searched from each label.
+    ["a credential label and an opening quote at every start, never closed", "fatal: ", 'password="'],
+    ["a credential label and an escaped opening quote at every start", "fatal: ", 'token=\\"a '],
+    ["a credential label, a quote and a path at every start", "fatal: ", "secret_key: '/a "],
     ["one long path", "fatal: /", "a"],
     ["one long quoted path", "fatal: '/", "a"],
   ])("grows linearly on a hostile line: %s", (_label, head, unit) => {
     const { value, note } = growth((n) => `${head}${fill(unit, n)}`, summarize);
     expect(value, note).toBeLessThan(1.5);
+  });
+
+  // GitLab #2504 (the !433 acceptance check): the rows above count work outside one regular-expression execution, and
+  // the old scrubber's cost was inside one, so they passed on it (growth 0.99 to 1.00 at 10a6163de). This row times the
+  // scrubber on a hostile line against the same scrubber on an ordinary line of the same length in the same run, so the
+  // machine's speed and load divide out. MEASURED 2026-12-05 under load: at 10a6163de a 40,000-character line of `'/`
+  // took 29 s; here 70 ms, the ordinary line 370 ms. A sample far past the bound is not retried.
+  it("takes no more on a hostile 40,000-character line than a small multiple of an ordinary line of that length", () => {
+    const elapsed = (line: string): number => {
+      const started = performance.now();
+      summarize(line);
+      return performance.now() - started;
+    };
+    const ordinary = Math.min(...[0, 1, 2].map(() => elapsed(`fatal: ${fill("abc def ", 40_000)}`)));
+    const bound = 10 * ordinary + 50;
+    for (const unit of ["'/", '"/', "'/a: "]) {
+      const samples: number[] = [];
+      while (samples.length < 3 && (samples.length === 0 || (samples.at(-1)! >= bound && samples.at(-1)! < 20 * bound))) samples.push(elapsed(`fatal: ${fill(unit, 40_000)}`));
+      expect(Math.min(...samples), `${unit}: ${samples.map((ms) => ms.toFixed(0)).join(", ")} ms against ${ordinary.toFixed(0)} ms for the ordinary line`).toBeLessThan(bound);
+    }
   });
 
   it("holds no expression that scans to the end of the line and then has to match more", () => {

@@ -223,6 +223,19 @@ describe("fresh audit execution context", () => {
       expect(html).not.toContain("[REDACTED]");
     });
 
+    // GitLab #2495: a reason holding a value only this capture holds (a secret-named variable shorter than a held credential)
+    // takes the plain redactor, which hides every held word. The quoted-value pass already hides such a value inside a
+    // quoted credential, so asking only the current redaction whether the value shows chose the keep-names rule there, and
+    // `postgres` printed in the file name where the plain redactor hid it.
+    it("takes the plain redactor for a value only it holds, inside a quoted credential too", () => {
+      const options = project();
+      vi.stubEnv("SHORT_TOKEN", "Zq9e");
+      const capture = beginFreshAuditContext(options);
+      capture.observeModule("M8", notAssessed(`password="ab Zq9e cd" in src/lib/postgres.ts:12 (postgresClient)`));
+      const reason = capture.finish([]).provenance!.moduleObservations[0]!.reason;
+      expect(reason).toBe(`password="[REDACTED]" in src/lib/[REDACTED].ts:12 ([REDACTED]Client)`);
+    });
+
     it.each([false, true])("keeps only the names the cited file vouches for when several reasons share one run (reversed: %s)", (reversed) => {
       const reasons: [string, string][] = [
         ["M3", "Surviving mutant in src/lib/postgres.ts:12 (postgresClient)"],

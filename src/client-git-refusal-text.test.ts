@@ -76,6 +76,20 @@ describe("the error runClientGit throws prints no part of git's stderr (GitLab #
     expect((thrown as Error).message).toMatch(/^git (?:rev-parse|ls-files|config) failed \(exit 128\): (?:fatal|error): /);
   });
 
+  // GitLab #2495: a quoted value of several words with a short first word printed whole through the summary.
+  it("runClientGit, a quoted credential of several words in a boolean git rejects", () => {
+    const dir = plantedRepo(scratch(), "core.bare", `password="ab Qz7 ${CREDENTIAL}"`);
+    let thrown: unknown;
+    try { runClientGit(dir, ["rev-parse", "--show-toplevel"]); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(String((thrown as { stderr: unknown }).stderr), "git echoes the value").toContain(CREDENTIAL);
+    for (const text of everyWayToPrint(thrown)) {
+      hidden(text, dir);
+      expect(text).not.toContain("Qz7");
+    }
+    expect((thrown as Error).message).toMatch(/^git (?:rev-parse|config) failed \(exit 128\): fatal: bad boolean config value 'password="\[REDACTED\]"'/);
+  });
+
   it("runClientGitAsync, a command after the launcher's read", async () => {
     const dir = plantedRepo(scratch(), ...INDEX_THREADS);
     const thrown: unknown = await runClientGitAsync(dir, ["ls-files", "-z"]).then(() => undefined, (error: unknown) => error);

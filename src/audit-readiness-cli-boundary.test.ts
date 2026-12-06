@@ -202,4 +202,47 @@ describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
   it("describes a non-Error rejection by type", () => {
     expect(describeBoundaryFailure("plain string reason", "modules", [])).toBe("AUDIT FAIL — string during modules: plain string reason");
   });
+
+  // GitLab #2495, 461-S2-1: a quoted value that opened in the code and closed in the message swallowed the join, so the
+  // line skipped the split-credential check and printed a value main hid. The split and the check are main's; the quoted
+  // values are hidden on top of each part. Made-up values.
+  it.each([
+    [`password="ab cd p`, `assword="REALSECRET123 x"`, "REALSECRET123"],
+    [`ERR "password": "SEC450678x\\" p`, `assword="SEC280958y SEC100776w"`, "SEC280958y"],
+  ])("keeps the split-credential check when a quoted value runs across the join: %s | %s", (code, message, value) => {
+    const line = describeBoundaryFailure(Object.assign(new Error(message), { code }), "phase", [], {});
+    expect(line).not.toContain(value);
+    expect(line).toMatch(/^AUDIT FAIL — Error \[.*\] during phase: \[REDACTED\]/);
+  });
+
+  it("hides a quoted value of several words in the message", () => {
+    expect(describeBoundaryFailure(Object.assign(new Error(`password="ab Qz7 lettersonly" failed`), { code: "E1" }), "phase", [], {})).toBe(`AUDIT FAIL — Error [E1] during phase: password="[REDACTED]" failed`);
+  });
+
+  // 461-S3-1: main's unfinished-userinfo rule ran after the quoted values were hidden; a value whose closing quote sat in
+  // the userinfo took the `scheme://` with it, and the userinfo after the quote printed where main hid it. Made-up values.
+  it.each([
+    ["E", `api_key="SEC2502abcdefgh more postgres://admin:pa"SEC304888q`, "SEC304888q"],
+    [`api_key="SEC988674ab postgre`, `s://admin:pa"SEC378997q"`, "SEC378997q"],
+    ["E", `password="lettersonly phrase postgres://adm"SEC987455s:pw`, "SEC987455s"],
+  ])("hides the unfinished userinfo of a connection string a quoted value runs into: %s | %s", (code, message, value) => {
+    expect(describeBoundaryFailure(Object.assign(new Error(message), { code }), "p", [], {})).not.toContain(value);
+  });
+
+  // 461-S3-1: the cut is main's, made where main's cleaned message reaches 600 characters; made after the hiding, a long
+  // quoted value hidden as one marker let in text past main's cut.
+  it("cuts the message where main cuts it, whatever the quoted values hidden on top make of its length", () => {
+    const words = Array.from({ length: 60 }, () => "word").join(" ");
+    const message = `password="${words}" ${"x".repeat(300)} TAILTOKEN99`;
+    const line = describeBoundaryFailure(Object.assign(new Error(message), { code: "E" }), "p", [], {});
+    expect(line).not.toContain("TAILTOKEN99");
+    expect(line).not.toContain("word word");
+    expect(line).toMatch(/…$/);
+  });
+
+  it("shows a long message without quoted values exactly as main does, its whitespace collapsed and cut at 600", () => {
+    const message = "  lead word  \n\tword ".repeat(60);
+    const main = message.replace(/\s+/g, " ").trim();
+    expect(describeBoundaryFailure(Object.assign(new Error(message), { code: "E" }), "p", [], {})).toBe(`AUDIT FAIL — Error [E] during p: ${main.slice(0, 600)}…`);
+  });
 });

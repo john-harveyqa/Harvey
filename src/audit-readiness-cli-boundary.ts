@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { environmentCredentialValues, redactAdjacentHexTokens, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, hideQuotedValues, redactAdjacentHexTokens, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 
 interface CapturedReadinessAuthorization {
@@ -47,7 +47,7 @@ function redactCliText(text: string, values: readonly string[]): string {
 // redactSecrets reads the text: it hides them with the pattern rules' matches on the same text (GitLab #2411), and
 // hidden first, one that is a credential's anchor (`password`, `Bearer `) let the secret after it print.
 function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
-  return redactAdjacentHexTokens(redactSecrets(text, [...redactionValues, ...environmentCredentialValues(environment)]));
+  return redactAdjacentHexTokens(redactSecretsWithoutQuotedValues(text, [...redactionValues, ...environmentCredentialValues(environment)]));
 }
 
 // A field that ends inside a connection string's userinfo (`postgres://admin:pw`) is the first half of one.
@@ -67,6 +67,10 @@ export function describeBoundaryFailure(
   redactionValues: readonly string[],
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
+  // GitLab #2495, 461-S2-1: the split at the join and the span check below are made on main's redaction (the quoted-value
+  // pass off). With the pass on, a quoted value that opened in the code and closed in the message swallowed the join, the
+  // check was skipped and the message printed a value main hid. The quoted values are hidden on top of each part, read
+  // across the join (`quoted`).
   const redact = (text: string): string => boundaryRedact(text, redactionValues, environment);
   const name = error instanceof Error ? error.name : typeof error;
   const rawCode = (error as { code?: unknown } | null)?.code;
@@ -86,11 +90,43 @@ export function describeBoundaryFailure(
     codeText = codeText.replace(/\S*$/, "[REDACTED]");
     messageText = messageText.replace(/^\S*/, "[REDACTED]");
   }
-  const clean = (text: string): string => text.replace(UNFINISHED_USERINFO, "$1[REDACTED]").replace(/\s+/g, " ").trim();
-  const code = typeof rawCode === "string" && clean(codeText) ? ` [${clean(codeText)}]` : "";
-  const message = clean(messageText);
-  const shown = message.length > 600 ? `${message.slice(0, 600)}…` : message;
-  return `AUDIT FAIL — ${redact(name)}${code} during ${phase}${shown ? `: ${shown}` : ""}`;
+  // 461-S3-1: main's unfinished-userinfo rule and the message's cut are applied to main's redaction too; run after the
+  // quoted values were hidden, the rule lost the `scheme://` a hidden value ran into and the userinfo after it printed,
+  // and the cut, made on a message the hiding had shortened, showed text past main's cut. The cut keeps the message up
+  // to where its collapsed form reaches 600 characters, with the dropped rest one marker, so the pieces still line up
+  // with the raw text when the quoted values are hidden on top; the marker becomes the ellipsis.
+  codeText = codeText.replace(UNFINISHED_USERINFO, "$1[REDACTED]");
+  messageText = messageText.replace(UNFINISHED_USERINFO, "$1[REDACTED]");
+  const collapse = (text: string): string => text.replace(/\s+/g, " ").trim();
+  const cut = collapse(messageText).length > 600;
+  if (cut) messageText = `${messageText.slice(0, collapsedCut(messageText, 600))}[REDACTED]`;
+  const whole = `${rawCodeText}${FIELD_JOIN}${raw}`;
+  if (joined.length === 2) {
+    codeText = hideQuotedValues(codeText, rawCodeText, whole);
+    messageText = hideQuotedValues(messageText, raw, whole, rawCodeText.length + FIELD_JOIN.length);
+  } else {
+    messageText = hideQuotedValues(messageText, whole);
+  }
+  const code = typeof rawCode === "string" && collapse(codeText) ? ` [${collapse(codeText)}]` : "";
+  const shown = cut ? `${messageText.slice(0, -"[REDACTED]".length).replace(/\s+/g, " ").trimStart()}…` : collapse(messageText);
+  return `AUDIT FAIL — ${hideQuotedValues(redact(name), name)}${code} during ${phase}${shown ? `: ${shown}` : ""}`;
+}
+
+// Where `text` ends when its collapsed form (whitespace runs one space, trimmed) is cut to `limit` characters: main's
+// `message.slice(0, limit)`, as an index into the text before collapsing. A cut inside a `[REDACTED]` marker moves to its
+// start, so the text kept is a redaction of the raw text the quoted values are read in.
+function collapsedCut(text: string, limit: number): number {
+  let count = 0;
+  let end = text.length;
+  for (let i = text.length - text.trimStart().length; i < text.length; i++) {
+    if (/\s/.test(text[i]!) && /\s/.test(text[i - 1] ?? "")) continue;
+    if (++count === limit) {
+      end = i + 1;
+      break;
+    }
+  }
+  const marker = text.lastIndexOf("[REDACTED]", end - 1);
+  return marker >= 0 && marker + "[REDACTED]".length > end ? marker : end;
 }
 
 /** The CLI is the public terminal boundary; downstream findings/artifacts remain byte-for-byte unchanged. */

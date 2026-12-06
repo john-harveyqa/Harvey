@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsTail, routeCredentialSecrets, safeNativeDiagnostic, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -2043,5 +2043,127 @@ describe("redactConfiguredSecretsKeepingNames (GitLab #2416)", () => {
     for (const text of ["x Zq9generated2416Key y", "dial https://user:Zq9pass2416@host.example/db now", "nothing held here"]) {
       expect(redactConfiguredSecretsKeepingNames(text, keys, () => true)).toBe(redactConfiguredSecrets(text, keys));
     }
+  });
+});
+
+// GitLab #2495: a credential value ended at its first space or quote and needed 8 characters there, so a quoted value of
+// several words printed whole (a short first word) or all but its first word (a long one). Every value here is made up.
+describe("a quoted credential value is hidden to its closing quote, spaces included (GitLab #2495)", () => {
+  it.each([
+    ["a short first word, double quotes, `=`", `password="ab Qz7 lettersonly"`, `password="[REDACTED]"`],
+    ["a long first word, double quotes, `=`", `password="Zq9wX7vB3n rest7 of9it"`, `password="[REDACTED]"`],
+    ["single quotes, `: `", `password: 'ab Qz7 lettersonly'`, `password: '[REDACTED]'`],
+    ["double quotes, `: `", `token: "ab Qz7 lettersonly"`, `token: "[REDACTED]"`],
+    ["single quotes, `=`, a suffixed key", `secret_key='ab Qz7 lettersonly'`, `secret_key='[REDACTED]'`],
+    ["a JSON key", `{"password": "ab Qz7 lettersonly", "user": "kept"}`, `{"password": "[REDACTED]", "user": "kept"}`],
+    ["JSON escaped once more, as a log line holds it", String.raw`{\"password\":\"ab Qz7 lettersonly\",\"user\":\"kept\"}`, String.raw`{\"password\":\"[REDACTED]\",\"user\":\"kept\"}`],
+    ["an escaped quote inside the value", String.raw`password="ab \"Qz7\" lettersonly" kept`, `password="[REDACTED]" kept`],
+    ["a value followed by a path", `password = "ab Qz7 lettersonly" /Users/x/repo`, `password = "[REDACTED]" /Users/x/repo`],
+    ["an environment name holding the word", `DB_PASSWORD='ab Qz7 lettersonly'`, `DB_PASSWORD='[REDACTED]'`],
+    // A first run the other passes hide takes the rest of the quotes with it, whatever the key.
+    ["a long first word after a compound key", `"forgotPassword": "Zq9wX7vB3n rest7"`, `"forgotPassword": "[REDACTED]"`],
+    ["a long first word after a space, no assignment", `Bearer "Zq9wX7vB3n rest7 of9it"`, `Bearer "[REDACTED]"`],
+    // No closing quote: the value runs to its line's end, so no word of it prints; the next line is read as before.
+    ["an unterminated quote", `password="ab Qz7 lettersonly\nnext: kept`, `password="[REDACTED]\nnext: kept`],
+    // Several values in one text, in more than one order: each is found from its own opening quote.
+    ["three values, both quote kinds", `password="ab Qz7 x" token: 'cd Wv5 lettersonly' api_key="Zq9wX7vB3n rest7" kept`, `password="[REDACTED]" token: '[REDACTED]' api_key="[REDACTED]" kept`],
+    ["the same three, reversed", `api_key="Zq9wX7vB3n rest7" token: 'cd Wv5 lettersonly' password="ab Qz7 x" kept`, `api_key="[REDACTED]" token: '[REDACTED]' password="[REDACTED]" kept`],
+    ["a single-quoted value before a double-quoted one", `token: 'cd Wv5 lettersonly' password="ab Qz7 x" kept`, `token: '[REDACTED]' password="[REDACTED]" kept`],
+  ])("%s", (_shape, text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // A value whose first run the other passes do not hide is hidden only after an assignment to a key that is itself a
+  // credential's name, so prose that names a credential word before a quoted phrase, and an interface label keyed by a
+  // compound name (the shapes the external corpus mirror holds), are not blanked.
+  it.each([
+    `the token "shown on screen"`,
+    `Click "Forgot password" then "Reset it now"`,
+    `the password "is wrong" message`,
+    `"password" is required and "another one"`,
+    `"newPassword": "New Password"`,
+    `"forgot-password": "Forgot your password?"`,
+    `secretInput: 'input input-bordered',`,
+    `x-api-key: "ab cd efgh"`,
+    // A quote that closes a string, read as one that opens a value, blanked code in the first version of this pass.
+    `aria-label={passwordVisible ? "Show password" : "Hide password"}`,
+    `console.log('Direct link token:', directLink.token);`,
+    `const { apiKey = '', endpoint = 'https://api.example.invalid/send' } = options;`,
+  ])("leaves prose, labels and code alone: %s", (text) => {
+    expect(redactSecrets(text)).toBe(text);
+  });
+
+  // A quote that closes a string: the line keeps what the other passes already show (they hide the first run here).
+  it.each([
+    ["getToken: () => fetch('/api/realtime-token').then((r) => r.json()),", "getToken: () => fetch('/api/realtime-token'[REDACTED] => r.json()),"],
+    ["const [token] = (header || '').split('Bearer ').filter((s) => s.length > 0);", "const [token] = (header || '').split('Bearer '[REDACTED] => s.length > 0);"],
+  ])("does not run a value on from a closing quote: %s", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  it("the line redactor hides a quoted value on the line after its label, and after a label hidden inside a value", () => {
+    const lines = (text: string, chunk: number): string => {
+      let out = "";
+      const redactor = createBoundedLineRedactor({ write: (redacted) => { out += redacted; } });
+      for (let at = 0; at < text.length; at += chunk) redactor.write(text.slice(at, at + chunk));
+      redactor.end();
+      return out;
+    };
+    for (const [text, expected] of [
+      [`password:\n"ab Qz7 lettersonly"\nkept\n`, `password:\n"[REDACTED]"\nkept\n`],
+      [`token Zq9tokenvalue,password:\n"ab Qz7 lettersonly"\nkept\n`, `token [REDACTED]\n"[REDACTED]"\nkept\n`],
+      [`x password="ab Qz7 lettersonly" y\nkept token: 'cd Wv5 lettersonly'\n`, `x password="[REDACTED]" y\nkept token: '[REDACTED]'\n`],
+    ] as const) {
+      for (const chunk of [1 << 20, 7]) expect(lines(text, chunk), JSON.stringify(text)).toBe(expected);
+      expect(redactSecrets(text)).toBe(expected);
+    }
+  });
+
+  // 461-S1-1: the line redactor decided which label to hold for the next line from a redaction that included the quoted
+  // pass, which can swallow a label ending a line, so it dropped a label main held and a value two lines on printed. Its
+  // decisions are main's now; each of these printed the value through the line redactor at the head the review read.
+  it.each([
+    String.raw`token=\"password` + "\nAuthorization\nREALTOKEN123456789\n",
+    "secret: 'abcdefgh password\nAuthorization\nREALTOKEN123456789\n",
+    "password=\"abcdefgh token\nAuthorization\nREALTOKEN123456789\n",
+    "password = 'ab cd password=\r\nAuthorization:\n\"REALSECRET1234567x\"\n",
+    "log: api_key = \"ab cd token:\r\nAuthorization\n\"REALSECRET7654321x\"\n",
+    String.raw`{DB_PASSWORD:\"ab cd token:` + "\r\nAuthorization\r\nREALSECRET784346812x\n",
+    String.raw`apikey=\"Authorization` + "\nBearer\nhunter2\n",
+    "api_key: 'my value Authorization\nBearer\nhunter2\n",
+  ])("the line redactor holds the label a quoted value ends in: %j", (text) => {
+    for (const chunk of [1 << 20, 5]) {
+      let out = "";
+      const redactor = createBoundedLineRedactor({ write: (redacted) => { out += redacted; } });
+      for (let at = 0; at < text.length; at += chunk) redactor.write(text.slice(at, at + chunk));
+      redactor.end();
+      expect(out).not.toMatch(/REALTOKEN|REALSECRET|hunter2/);
+      expect(out.split("\n").length).toBe(text.split("\n").length);
+    }
+  });
+
+  // 461-S2-1's rule: a cut is made on main's redaction. Hiding a long quoted value shortens the text, so a cut made after
+  // it kept text the same cut on main's redaction left out (MEASURED: 3,831 of 20,000 cuts, x-2495/cut-fuzz.mts).
+  it("cuts a native diagnostic where main's redaction is cut, then hides the quoted value", () => {
+    const value = Array.from({ length: 150 }, (_, i) => `w${i}x`).join(" ");
+    const text = `password="ab ${value}" ${"y ".repeat(1_750)}SHORT77z tail`;
+    const shown = safeNativeDiagnostic(text);
+    expect(shown).not.toContain("SHORT77z");
+    expect(shown).not.toMatch(/w\d+x/);
+    expect(shown.startsWith('password="[REDACTED]"')).toBe(true);
+  });
+
+  // redactSecretsTail starts its window after a space that no credential value runs across; a quoted value does, so a
+  // window that started inside one printed the words after that point.
+  it("redactSecretsTail starts no window inside a quoted value", () => {
+    const words = Array.from({ length: 40 }, (_, i) => `Qw${i}z`).join(" ");
+    const text = `${"lorem ipsum ".repeat(10)}\npassword="ab ${words}"\n${"x".repeat(1_048_576 - 200)}\nkept\n`;
+    // The window's first possible start lies inside the quoted value.
+    const from = text.length - 1_048_576;
+    expect(text.indexOf('password="')).toBeLessThan(from);
+    expect(text.indexOf('"\n', text.indexOf('password="') + 10)).toBeGreaterThan(from);
+    const out = redactSecretsTail(text, 50);
+    expect(out).not.toMatch(/Qw\d+z/);
+    expect(out.endsWith("kept\n")).toBe(true);
   });
 });
