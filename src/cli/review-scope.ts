@@ -17,10 +17,12 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     the tier: the answer is the JSON. Every input (the spawn policy, CLAUDE.md, the guards, the renderer
 //     and each changed file) is read from this checkout's HEAD commit, never from its working tree, and
 //     HEAD must be the diff's head (GitLab #1939). `--repo <dir>` answers for another checkout, as in gate.
-//     When the tool answers for the repository it runs from (no --repo, or one naming it), the rule code it
-//     is running (this file and what it imports, found from the imports) must equal HEAD's: an edited, staged
-//     or untracked copy exits 1 naming the files (254-R1-1), in tier mode and in gate. With --repo naming
-//     another checkout that comparison is not made, and the JSON's `ruleCode` says so.
+//     The rule code the tool runs (this file and what it imports, found from the imports) must equal the HEAD
+//     of the checkout it runs from: an edited, staged or untracked copy exits 1 naming the files (254-R1-1),
+//     in tier mode and in gate. When the diff changes a file of that rule code and the running copy of it is
+//     the head's, the MR would be rated by rules it wrote, so it exits 1 too (GitLab #1961): run the tool from
+//     a clean checkout of main and name the MR's checkout with --repo. The JSON's `ruleCode` names the commit
+//     whose rule code answered.
 //
 //   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--repo <dir>] [--verdict <file>]...
 //     The check before merge, and the record for the sweep ledger. It computes the MR's diff itself
@@ -82,38 +84,69 @@ const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filt
  * !246 review 246-S3-1: a directory inside a repository answers git with the outer repository, and its own
  * files would never be read; only a repository's top is accepted rather than answering for the wrong tree.
  */
-function repositoryGit(): { repoGit: Git; ruleCode: string } {
+type RuleCode = { files: string[]; sha: string };
+
+function repositoryGit(): { repoGit: Git; root: string; code: RuleCode } {
   const root = resolve(arg("--repo") ?? ROOT);
   if (!statSafe(root)?.isDirectory()) usage(`--repo is not a directory: ${root}`);
   const repoGit = gitIn(root);
   const top = repoGit(["rev-parse", "--show-toplevel"])?.trim();
   if (!top || realpathSync(top) !== realpathSync(root)) throw new Error(`review-scope: --repo ${root} is not the top of its repository (${top ?? "no repository"}); use the repository's root`);
-  return { repoGit, ruleCode: realpathSync(root) === realpathSync(ROOT) ? ownRuleCodeMatchesHead() : `not checked: this tool runs from ${resolve(ROOT)}, not from ${root}` };
+  return { repoGit, root, code: runningRuleCode() };
 }
 
 /**
- * 254-R1-1: the tool answers with the rule code that is on disk, so when it answers for the repository it runs
- * from, that code must be the commit it reports on: an edited `src/review-scope.ts` (or anything it imports) can
- * lower a tier. The files are this CLI plus its import closure, read from the working tree, so a new import is
- * covered the day it lands. Modified, staged and untracked files all count; the answer is refused, not
- * annotated. With `--repo` naming another checkout the running code is not that repository's code at all: the
- * answer is this tool's rules applied to that repository's committed data, and `ruleCode` in the output says so
- * instead of vouching for code nobody compared.
+ * 254-R1-1: the tool answers with the rule code that is on disk, so that code must be the commit it names: an
+ * edited `src/review-scope.ts` (or anything it imports) can lower a tier. The files are this CLI plus its import
+ * closure, read from the working tree, so a new import is covered the day it lands. Modified, staged and
+ * untracked files all count; the answer is refused, not annotated. GitLab #1961 applies this to a run with
+ * `--repo` naming another checkout too, since `ruleCode` names this checkout's HEAD as the code that answered.
  */
-function ownRuleCodeMatchesHead(): string {
+function runningRuleCode(): RuleCode {
   const entry = relative(ROOT, fileURLToPath(import.meta.url));
-  const files = importClosure(entry, (path) => {
+  const closure = importClosure(entry, (path) => {
     try {
       return readFileSync(resolve(ROOT, path), "utf8");
     } catch {
       return undefined;
     }
   });
+  // GitLab #1961: an edit to `importClosure` that loses files is itself an edit of src/review-scope.ts, so the two
+  // files that compute the closure and the tier are named whatever the computation returns.
+  const files = [...new Set([entry, "src/review-scope.ts", ...closure])].sort();
   const status = git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", ...files]);
   if (status === undefined) throw new Error("review-scope: git status of the tool's own rule code failed, so it is not known to match HEAD");
   const edited = status.split("\n").filter(Boolean).map((line) => line.slice(3));
   if (edited.length > 0) throw new Error(`review-scope: the rule code this tool runs is not HEAD's; differing: ${edited.join(", ")}. An edited copy can rate an MR lower than the committed rules do. Commit or restore it, or run the tool from a clean checkout of the code you mean to run and name the checkout to answer for with --repo.`);
-  return `this repository's rule code (${files.length} files) matches HEAD`;
+  const sha = git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
+  if (!sha) throw new Error("review-scope: the checkout this tool runs from has no readable HEAD commit, so the rule code it runs has no commit to name");
+  return { files, sha };
+}
+
+/**
+ * GitLab #1961: an MR is rated only by rule code it does not control. When the diff changes a file of the running
+ * rule code and the running copy of that file is the head's (always so when the tool runs from the head), the MR
+ * would be rated by rules it wrote: one committed line in `riskTier` made a High MR answer Low, with no review, and
+ * the gate pass. That answer is refused. Run from a checkout of main with --repo naming the head, the running copy
+ * is main's and rates the change, so an MR that adds a file to the closure, or edits `importClosure` itself, is
+ * rated by main's closure. The head's copy is never run beside main's: its code would run inside the process
+ * that prints the answer. Returns the `ruleCode` line naming the commit that answered.
+ */
+function ruleCodeFor(files: readonly FileDiff[], head: string, repoGit: Git, repoRoot: string, code: RuleCode): string {
+  const changed = new Set(files.flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path])));
+  const touched = code.files.filter((path) => changed.has(path));
+  const blob = (gitFn: Git, sha: string, path: string): string | undefined => gitFn(["rev-parse", "--verify", `${sha}:${path}`])?.trim();
+  const headsOwn = code.sha === head ? touched : touched.filter((path) => {
+    const running = blob(git, code.sha, path);
+    if (!running) throw new Error(`review-scope: ${path} of the rule code this tool runs is not in its HEAD ${code.sha}`);
+    return running === blob(repoGit, head, path);
+  });
+  if (headsOwn.length > 0) {
+    throw new Error(`review-scope: this diff changes the rule code that rates it (${headsOwn.join(", ")}), and the copy this tool runs is the head's, so the answer would come from rules the MR wrote. Run the tool from a clean checkout of main and name this checkout with --repo ${repoRoot}, in tier mode and in gate.`);
+  }
+  const where = code.sha === head ? "the head itself" : resolve(ROOT);
+  const verdict = touched.length === 0 ? "this diff changes none of them" : `the running copy of ${touched.join(", ")}, which this diff changes, is not the head's`;
+  return `rule code at ${code.sha} (${where}, ${code.files.length} files): ${verdict}`;
 }
 
 /**
@@ -124,11 +157,12 @@ function ownRuleCodeMatchesHead(): string {
 function checkoutAnswer(diff: string) {
   if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>` into it");
   const files = parseUnifiedDiff(diff);
-  const { repoGit, ruleCode } = repositoryGit();
+  const { repoGit, root, code } = repositoryGit();
   const head = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (!head) throw new Error("review-scope: this checkout has no readable HEAD commit to read the tier inputs from");
   const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
   if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
+  const ruleCode = ruleCodeFor(files, head, repoGit, root, code);
   return { ...commitAnswer(diff, repoGit, head), ruleCode };
 }
 
@@ -168,7 +202,7 @@ function gate() {
   const closesArg = arg("--closes") ?? usage("gate needs --closes <iid>[,<iid>...] or --closes none (does this MR close an issue?)");
   if (closesArg !== "none" && !/^[1-9]\d*(?:,[1-9]\d*)*$/.test(closesArg)) usage(`--closes must be none or comma-separated issue iids, not "${closesArg}"`);
   const closes = closesArg === "none" ? [] : closesArg.split(",").map(Number);
-  const { repoGit, ruleCode } = repositoryGit();
+  const { repoGit, root, code } = repositoryGit();
   const checkout = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
   // !246 review 246-R1-1: the gate computes the MR's full diff itself. A caller's pathspec-narrowed or
@@ -182,6 +216,7 @@ function gate() {
     const piped = readFileSync(0, "utf8");
     if (piped !== "" && piped !== diff) throw new Error(`review-scope: the diff on stdin is not the MR's full diff (git diff --text --no-ext-diff --no-textconv --unified=0 ${base}...${head}); the gate computes it, so pipe nothing`);
   }
+  const ruleCode = ruleCodeFor(parseUnifiedDiff(diff), head, repoGit, root, code);
   // !246 review 246-S3-1: every tier input (the spawn policy, CLAUDE.md, the renderer, the guards and
   // each changed file) is read from the head commit, so an uncommitted edit changes nothing.
   const result = commitAnswer(diff, repoGit, head);
