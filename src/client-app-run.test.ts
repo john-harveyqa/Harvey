@@ -580,6 +580,8 @@ describe.runIf(SEATBELT)("the build copy of a really installed checkout (GitLab 
     pnpmWorkspace(root, fresh("harvey-2450-home-"));
     writeTree(root, { ".git/config": "[remote \"origin\"]\n\turl = https://oauth2:glpat-FAKE2450ROOT@gitlab.example/x.git\n", "unlisted/package.json": JSON.stringify({ name: "unlisted" }), "unlisted/token": "FAKE-2450-UNLISTED\n" });
     symlinkSync("../.git", join(root, "node_modules", "evil2"));
+    // pnpm 11.18 creates .pnpm/node_modules on install and 11.1.3 does not (GitLab #2590): make it, so the planted link is there under either.
+    mkdirSync(join(root, "node_modules", ".pnpm", "node_modules"), { recursive: true });
     symlinkSync("../../../.git", join(root, "node_modules", ".pnpm", "node_modules", "evil"));
     symlinkSync("../unlisted", join(root, "node_modules", "evil3"));
     const target = join(root, "apps", "web");
