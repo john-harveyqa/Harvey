@@ -10,7 +10,7 @@ import type { Finding } from "../findings.js";
 import { parseFresh } from "../detectors/common.js";
 import { detectCacheTenantScopeFindings } from "./cache-tenant-scope.js";
 import { detectEmitterUnhandledErrorFindings } from "./emitter-error.js";
-import { EVIDENCE_PLACEHOLDER, redactedSourceText } from "./evidence-label.js";
+import { EVIDENCE_PLACEHOLDER, redactedSourceLine, redactedSourceText, stringLiteralsIn } from "./evidence-label.js";
 import { detectIdempotencyFindings } from "./idempotency.js";
 import { detectMiddlewareSoleAuthzFindings } from "./mw-sole-authz.js";
 import { detectRawBodyNoLimitFindings } from "./raw-body-limit.js";
@@ -37,6 +37,24 @@ describe("redactedSourceText (GitLab #2063)", () => {
     const call = (sf.statements[0] as ts.ExpressionStatement).expression;
     expect(redactedSourceText(call, sf, 500)).toBe(`emitter.emit(${EVIDENCE_PLACEHOLDER}, new Error(${EVIDENCE_PLACEHOLDER}key${EVIDENCE_PLACEHOLDER}), 42, ${EVIDENCE_PLACEHOLDER}, k[${EVIDENCE_PLACEHOLDER}])`);
     expect(redactedSourceText(call, sf, 10)).toBe("emitter.em…");
+  });
+
+  it("prints a named literal only when it is a plain name the shared credential patterns leave alone (GitLab #1959)", () => {
+    const sf = parseFresh("a.ts", `cookies().get("session", "${PLANTED}"); cookies().get("${PLANTED}"); cookies().get("a b");\n`);
+    const [plain, shaped, spaced] = sf.statements.map((s) => (s as ts.ExpressionStatement).expression as ts.CallExpression);
+    expect(redactedSourceText(plain!, sf, 200, new Set([plain!.arguments[0]!]))).toBe(`cookies().get("session", ${EVIDENCE_PLACEHOLDER})`);
+    expect(redactedSourceText(shaped!, sf, 200, new Set([shaped!.arguments[0]!]))).toBe(`cookies().get(${EVIDENCE_PLACEHOLDER})`);
+    expect(redactedSourceText(spaced!, sf, 200, new Set([spaced!.arguments[0]!]))).toBe(`cookies().get(${EVIDENCE_PLACEHOLDER})`);
+    expect(redactedSourceText(plain!, sf, 200, stringLiteralsIn(plain!))).toBe(`cookies().get("session", ${EVIDENCE_PLACEHOLDER})`);
+  });
+
+  it("redactedSourceLine prints the tokens that start on one line, by the same rule (GitLab #1959)", () => {
+    const sf = parseFresh("a.ts", `// @ts-ignore\nconst v: number = f(\`a\${k}${PLANTED}\`, "${PLANTED}"); // ${PLANTED}\nconst w = \`x\n${PLANTED}\`;\n`);
+    expect(redactedSourceLine(sf, 1, 200)).toBe(`const v: number = f(${EVIDENCE_PLACEHOLDER}k${EVIDENCE_PLACEHOLDER}, ${EVIDENCE_PLACEHOLDER});`);
+    expect(redactedSourceLine(sf, 0, 200)).toBe("");
+    expect(redactedSourceLine(sf, 3, 200)).toBe(";");
+    expect(redactedSourceLine(sf, 1, 12)).toBe("const v: num…");
+    expect(redactedSourceLine(sf, 99, 200)).toBe("");
   });
 });
 
