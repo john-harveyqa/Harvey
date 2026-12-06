@@ -959,6 +959,16 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       unreadableDirectories.push(`${posix(relative(root, dir))}/`);
       return;
     }
+    // GitLab #2470: readEntriesSafe leaves a link to a folder the walk is inside of out of `entries` so that no walker
+    // descends it; the inventory is the one that names it, as it names the cycles it finds itself below.
+    for (const name of listing.cyclic) {
+      const rel = posix(relative(root, join(dir, name)));
+      if (Object.hasOwn(alwaysExcluded, name)
+        || /dependency (?:vendor )?directory|package store|pnpm store-dir declared/.test(exclusions[rel] ?? "")
+        || (pnpm && [".pnpm-store", ".pnpm"].includes(name))) continue;
+      const [lead, rest] = ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
+      sourceAliases.push({ path: rel, directory: true, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
+    }
     for (const entry of listing.entries) {
       const rel = posix(relative(root, entry.path));
       const dependencyBoundary = exclusions[rel];

@@ -38,7 +38,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
-import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
+import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -569,12 +569,14 @@ function execKnip(
     if (executablePath) {
       verdictPath = join(configDir, "verdict.json");
       const inventoryIgnore = productInventoryKnipIgnore(inventory);
+      const linkedDirectories = linkedDirectoryGlobs(inventory);
       writeFileSync(configPath, [
         `import original from ${JSON.stringify(resolve(executablePath))};`,
         `import { writeFileSync } from "node:fs";`,
         `import { KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseUnusableKnipSettings } from ${JSON.stringify(KNIP_SETTINGS_MODULE)};`,
         `const packageConfig = ${JSON.stringify(packageConfig)};`,
         `const inventoryIgnore = ${JSON.stringify(inventoryIgnore)};`,
+        `const linkedDirectories = ${JSON.stringify(linkedDirectories)};`,
         `const verdictPath = ${JSON.stringify(verdictPath)};`,
         `const boundary = ${JSON.stringify(resolve(boundary))};`,
         "export default async function harveyKnipConfig(options: unknown) {",
@@ -589,7 +591,8 @@ function execKnip(
         "  }",
         "  writeFileSync(verdictPath, JSON.stringify({ notApplied: knipSettingsNotApplied(merged) }));",
         "  const existingIgnore = typeof merged.ignore === \"string\" ? [merged.ignore] : Array.isArray(merged.ignore) ? merged.ignore.filter((value): value is string => typeof value === \"string\") : [];",
-        "  return { ...merged, ...KNIP_HARVEY_VALUES, ignoreExportsUsedInFile: merged.ignoreExportsUsedInFile ?? { interface: true, type: true }, ignore: [...new Set([...existingIgnore, ...inventoryIgnore])] };",
+        "  const existingWorkspaces = typeof merged.ignoreWorkspaces === \"string\" ? [merged.ignoreWorkspaces] : Array.isArray(merged.ignoreWorkspaces) ? merged.ignoreWorkspaces.filter((value): value is string => typeof value === \"string\") : [];",
+        "  return { ...merged, ...KNIP_HARVEY_VALUES, ignoreExportsUsedInFile: merged.ignoreExportsUsedInFile ?? { interface: true, type: true }, ignore: [...new Set([...existingIgnore, ...inventoryIgnore])], ignoreWorkspaces: [...new Set([...existingWorkspaces, ...linkedDirectories])] };",
         "}",
         "",
       ].join("\n"));
@@ -688,13 +691,28 @@ function productInventoryKnipIgnore(inventory: ProductSourceInventory): string[]
     .map(sourceExclusionGlob);
 }
 
+// GitLab #2470: knip's `ignore` only filters the files it has listed; its listing follows directory links, so a link the
+// inventory excluded as a cycle (or as leaving the target) is still walked, through every nested copy of the tree, past
+// the 120 s limit with two such links. MEASURED 2026-12-06 on knip 5.88.1: `ignoreWorkspaces` is the setting knip hands
+// to its glob as a negated pattern for every walk (project, entry and plugin entries), and `ignore`, `ignoreFiles` and
+// negated `project` patterns each left a plugin's entry walk running. A link is a gap of kind `source-alias`; a link to a
+// directory is also an anchored exclusion at the same path (a link to a file is an exact one).
+function linkedDirectoryGlobs(inventory: ProductSourceInventory): string[] {
+  const linked = new Set(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path));
+  return inventory.excludedDirectories.filter((entry) => entry.match === "anchored" && linked.has(entry.path)).map((entry) => literalGlob(entry.path));
+}
+
+function stringList(value: unknown): string[] {
+  return typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
 function withProductInventoryIgnore(config: Record<string, unknown>, inventory: ProductSourceInventory): Record<string, unknown> {
-  const configured = config.ignore;
-  const existing = typeof configured === "string"
-    ? [configured]
-    : Array.isArray(configured) ? configured.filter((value): value is string => typeof value === "string") : [];
   const generated = productInventoryKnipIgnore(inventory);
-  return { ...config, ignore: [...new Set([...existing, ...generated])] };
+  return {
+    ...config,
+    ignore: [...new Set([...stringList(config.ignore), ...generated])],
+    ignoreWorkspaces: [...new Set([...stringList(config.ignoreWorkspaces), ...linkedDirectoryGlobs(inventory)])],
+  };
 }
 
 // GitLab #2499 (457-R1-1): the folders this run found it may not list, as detectTargetFramework's source loader is

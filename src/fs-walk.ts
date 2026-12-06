@@ -32,7 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
@@ -218,9 +218,17 @@ export function isDirectorySafe(path: string): boolean {
 // M1-EXT-00 counts them so the omission is stated instead of chosen silently. A link whose target the audit may not
 // reach (EACCES through a directory it may not search) is one too (GitLab #2218): before, that one link's error failed
 // the listing of the whole directory, and every readable sibling went unread under it.
-export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; dangling: string[] } {
+//
+// A link to a directory that is `dir` itself or one of the folders the walk came down through is not an entry either
+// (GitLab #2470): every walker built on this reads it as a directory and descends, and each descent finds the link again,
+// so one such link repeats the tree down to the operating system's link limit and two multiply it. It is named in
+// `cyclic` for the caller that can say so; a caller that does not read the field skips it, which is what ends the walk.
+// The chain is the logical path of `dir`, so a cycle of two links (`a/x` to `b`, `b/y` to `a`) is found as well as `.` and `..`.
+export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; dangling: string[]; cyclic: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
+  const cyclic: string[] = [];
+  let walkedThrough: Set<string> | undefined;
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, e.name);
     if (!e.isSymbolicLink()) {
@@ -233,10 +241,32 @@ export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; danglin
     } catch (error) {
       if (!isPermissionError(error)) throw error;
     }
-    if (st) entries.push({ name: e.name, path, isDirectory: st.isDirectory() });
-    else dangling.push(e.name);
+    if (!st) dangling.push(e.name);
+    else if (st.isDirectory() && linksToWalkedFolder(path, (walkedThrough ??= realFoldersAbove(dir)))) cyclic.push(e.name);
+    else entries.push({ name: e.name, path, isDirectory: st.isDirectory() });
   }
-  return { entries, dangling };
+  return { entries, dangling, cyclic };
+}
+
+function realFoldersAbove(dir: string): Set<string> {
+  const real = new Set<string>();
+  const absolute = resolve(dir);
+  for (let folder = absolute; ; folder = dirname(folder)) {
+    try {
+      real.add(realpathSync(folder));
+    } catch {
+      // A folder that cannot be resolved is not one a link can name.
+    }
+    if (dirname(folder) === folder) return real;
+  }
+}
+
+function linksToWalkedFolder(link: string, walkedThrough: ReadonlySet<string>): boolean {
+  try {
+    return walkedThrough.has(realpathSync(link));
+  } catch {
+    return false;
+  }
 }
 
 // The names-only form, for the call sites that filter by extension and then read. Those are just as

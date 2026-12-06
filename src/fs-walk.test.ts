@@ -98,6 +98,50 @@ describe("statSafe / readEntriesSafe (#1451)", () => {
   });
 });
 
+// GitLab #2470: a link to a folder the walk is inside of resolves, so nothing above treats it as dangling, and every
+// walker descended it again until the operating system's link limit. These trees hold ONE such link per loop, so the
+// restored defect still ends (a chain of copies, 32 deep) and the count is what differs; the exponential case is two
+// links, which the quality-scan CLI test in src/cli/quality-scan.test.ts runs under a deadline.
+describe("a link back to a folder the walk is inside of is not an entry (#2470)", () => {
+  function loopTree(): string {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-loop-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "a"));
+    mkdirSync(join(dir, "b"));
+    writeFileSync(join(dir, "a", "one.ts"), "export const one = 1;\n");
+    writeFileSync(join(dir, "b", "two.ts"), "export const two = 2;\n");
+    symlinkSync(".", join(dir, "a", "self"));
+    symlinkSync("..", join(dir, "a", "up"));
+    // A two-step loop: a/x leads to b, and b/y leads back to a. Neither link points at a folder above its own.
+    symlinkSync("../b", join(dir, "a", "x"));
+    symlinkSync("../a", join(dir, "b", "y"));
+    // An ordinary link to a sibling folder holding no loop is still followed.
+    mkdirSync(join(dir, "c"));
+    writeFileSync(join(dir, "c", "three.ts"), "export const three = 3;\n");
+    symlinkSync("../c", join(dir, "a", "to-c"));
+    return dir;
+  }
+
+  it("names the link in cyclic and leaves it out of entries, whether it points at the folder, a parent or the first step of a two-step loop", () => {
+    const dir = loopTree();
+    const top = readEntriesSafe(join(dir, "a"));
+    expect([...top.cyclic].sort()).toEqual(["self", "up"]);
+    expect(top.entries.map((e) => e.name).sort()).toEqual(["one.ts", "to-c", "x"]);
+    // Reached through a/x (which is b), the link y leads to a, a folder that walk came down through.
+    const through = readEntriesSafe(join(dir, "a", "x"));
+    expect(through.cyclic).toEqual(["y"]);
+    expect(through.entries.map((e) => e.name)).toEqual(["two.ts"]);
+  });
+
+  it("walks a tree once however many loops it holds, and still follows a link that loops nowhere", () => {
+    const dir = loopTree();
+    const found = walkSourceFiles(dir).map((file) => file.path).sort();
+    // b/y reaches a from b, a folder that walk has not been through, so it is followed once; the links inside it that
+    // lead back are not.
+    expect(found).toEqual(["a/one.ts", "a/to-c/three.ts", "a/x/two.ts", "b/two.ts", "b/y/one.ts", "b/y/to-c/three.ts", "c/three.ts"]);
+  });
+});
+
 // Each row is one fixed site. A bare `statSync(...).isDirectory()` in any of these throws ENOENT on
 // the planted tree — verified by reverting the source files and watching every row below fail.
 const WALKERS: [name: string, run: (dir: string) => unknown][] = [

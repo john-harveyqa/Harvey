@@ -54,6 +54,20 @@ function anchoredIgnore(targetDir: string, pattern: string): string {
   return `${literalGlob(targetDir)}/${pattern}`;
 }
 
+// GitLab #2470: fast-glob prunes a directory it has not entered only for an ignore entry written relative to its cwd; an
+// absolute entry (the anchored form above) filters the files it lists afterwards and still walks the directory. For a
+// link that forms a cycle that is the difference between one pass and a walk through every nested copy of the tree (two
+// links to the tree's root took jscpd past its 120 s limit, MEASURED 2026-12-06). So each context entry also goes in
+// config-relative form, which jscpd resolves back to a path relative to the scan directory. A backslash escape becomes
+// the equivalent one-character class, because that rebasing turns every backslash into a slash; an entry that still
+// holds a backslash stays absolute only.
+function pruningIgnore(configDir: string, targetDir: string, glob: string): string | undefined {
+  if (isAbsolute(glob) || glob.startsWith("**/") || glob.startsWith("!")) return undefined;
+  // `!` is left out: `[!]` is a negated class, so an entry with one stays absolute only.
+  const classes = glob.replace(/\\([()[\]{}*?+@|])/g, "[$1]");
+  return classes.includes("\\") ? undefined : ignoreRelativeToTemporaryConfig(configDir, targetDir, classes);
+}
+
 // A client's own .jscpd.json entry is a path as the client wrote it, not one of Harvey's escaped literals, so it keeps
 // main's rebasing verbatim: jscpd resolves the config-relative result back to a path relative to the scan directory,
 // and every spelling (`./`, `..`, a backslash, a trailing `/`, a bare directory such as `dist`) behaves as on main
@@ -626,9 +640,11 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       ...JSCPD_IGNORE_GLOBS.map((glob) => anchoredIgnore(scanDir, glob)),
     ];
     const contextIgnore = (opts.ignoreGlobs ?? []).map((glob) => anchoredIgnore(scanDir, glob));
+    const contextPruning = (opts.ignoreGlobs ?? []).flatMap((glob) => pruningIgnore(outDir, scanDir, glob) ?? []);
     const ignoreEntries = [...new Set([
       ...clientAndHarveyIgnore,
       ...contextIgnore,
+      ...contextPruning,
       ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
     ])];
     writeFileSync(configPath, JSON.stringify({
