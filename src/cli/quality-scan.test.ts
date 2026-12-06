@@ -3514,3 +3514,322 @@ process.stdout.write(JSON.stringify({ files: [], issues }), () => process.exit(0
     }, 240_000);
   });
 });
+
+// GitLab #2499: a folder the audit may not list (mode 000) ended quality-scan with an uncaught EACCES from the in-process
+// source walks, so one folder cost the engagement every M4 and M5 row and no findings file was written. Root reads a
+// mode-000 folder, so these cases are skipped there, saying so; CI runs as `node`.
+const canListMode000 = ((): boolean => {
+  const probe = mkdtempSync(join(tmpdir(), "harvey-mode000-probe-"));
+  try {
+    chmodSync(probe, 0);
+    try { readRecursiveSafe(probe); return true; } catch { return false; }
+  } finally {
+    chmodSync(probe, 0o755);
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+if (canListMode000) console.warn("quality-scan unreadable-folder tests skipped: this runner can list a mode-000 folder (running as root)");
+
+describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not list is named, not fatal (#2499)", () => {
+  const locked: string[] = [];
+  afterEach(() => { for (const dir of locked.splice(0)) chmodSync(dir, 0o755); });
+
+  function lockedFixture(...folders: string[]): string {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-unreadable-"));
+    dirs.push(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src", "ok.ts"), "export const ok = 1;\n");
+    for (const folder of folders) {
+      mkdirSync(join(repo, folder, "inner"), { recursive: true });
+      writeFileSync(join(repo, folder, "inner", "hidden.ts"), "export const hidden = 1;\n");
+      chmodSync(join(repo, folder), 0);
+      locked.push(join(repo, folder));
+    }
+    return repo;
+  }
+
+  it("completes, writes the findings file and names the folder in M4-UNREAD-00, in the findings and the rendered report", async () => {
+    const repo = lockedFixture("locked");
+    const findings = await runCli(repo);
+    const rows = findings.filter((finding) => finding.id === "M4-UNREAD-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("locked/ (a directory the audit was not permitted to list or search: no file beneath it was read)");
+    expect(rows[0]!.evidence).not.toContain("src/ok.ts");
+    expect(rendered(findings)).toContain("locked/");
+    expect(rendered(findings)).toContain("the audit was not permitted to read not assessed");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-R1-2: no row of the findings file and no part of the rendered report quotes the operator's folders or temp root.
+  function expectNoMachinePath(findings: Finding[], repo: string): void {
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }).replace(/&#x2F;/g, "/")];
+    for (const document of documents) {
+      for (const leaked of [repo, realpathSync(repo), tmpdir()]) expect(document, leaked).not.toContain(leaked);
+    }
+  }
+
+  it("keeps a Harvey-side error's folders out of every row and the rendered report when a tsconfig.json cannot be read", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "tsconfig.json"), "{}\n");
+    chmodSync(join(repo, "tsconfig.json"), 0);
+    locked.push(join(repo, "tsconfig.json"));
+    const findings = await runCli(repo);
+    expect(findings.some((finding) => finding.id === "M5-00" || finding.id === "M5-98")).toBe(true);
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  it("names a source file it may not read and completes, in securityPathFiles and in the whole-repo pass", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "src", "secret.ts"), "export const secret = 1;\n");
+    chmodSync(join(repo, "src", "secret.ts"), 0);
+    locked.push(join(repo, "src", "secret.ts"));
+    for (const args of [[], ["--whole-repo-diverged"]]) {
+      const findings = await runCli(repo, args);
+      const row = findings.find((finding) => finding.id === "M4-UNREAD-00");
+      expect(row?.evidence, args.join(" ")).toContain("src/secret.ts");
+      expect(row?.evidence).not.toContain("src/secret.ts/");
+      expectNoMachinePath(findings, repo);
+    }
+  }, 240_000);
+
+  it("completes with --whole-repo-diverged on a target holding an unreadable folder and names it once", async () => {
+    const repo = lockedFixture("locked");
+    const findings = await runCli(repo, ["--whole-repo-diverged"]);
+    const rows = findings.filter((finding) => finding.id === "M4-UNREAD-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("locked/");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-R2-1: the file is known before knip runs, so Harvey's own walk skips it and knip assesses the readable files.
+  it("reports an unused file among the readable ones when a source file cannot be read, and names that file as not assessed for M5", async () => {
+    // No knip.json: the entries are Harvey-inferred, so detectTargetFramework runs and the unreadable file must be known to it.
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "src", "index.ts"), 'import { ok } from "./ok";\nexport const x = ok;\n');
+    writeFileSync(join(repo, "src", "dead.ts"), "export const dead = 1;\n");
+    writeFileSync(join(repo, "src", "c.ts"), "export const c = 1;\n");
+    chmodSync(join(repo, "src", "c.ts"), 0);
+    locked.push(join(repo, "src", "c.ts"));
+    const findings = await runCli(repo);
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+    const m5 = findings.find((finding) => finding.id === "M5-00");
+    expect(m5?.evidence).toContain("src/c.ts: the audit was not permitted to read this file");
+    expect(m5?.evidence).not.toContain("detail withheld");
+    expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("src/c.ts");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-R3-1, 457-R4-1: knip never saw the unreadable file's imports, so EVERY M5 row drawn from the scopes that knip run
+  // covered is review tier and says so in its own words, in the findings file and in the rendered report; the claim is
+  // never about the target's knip config or plugin resolution, which are other conditions. Rows naming the unreadable
+  // file itself are left out.
+  const UNREADABLE_SENTENCE = "Harvey could not read src/c.ts, so a use inside it is not seen; check before acting on this row.";
+  const OTHER_REASONS = ["ships no knip config", "Harvey-inferred entry points", "Entry/plugin resolution was incomplete", "Install the target's dependencies"];
+  function expectEveryM5RowReviewWithOwnSentence(findings: Finding[], titles: RegExp[], sentence = UNREADABLE_SENTENCE): void {
+    const rows = findings.filter((finding) => /^M5-\d+$/.test(finding.id) && !["M5-00", "M5-98", "M5-99"].includes(finding.id));
+    for (const title of titles) expect(rows.some((row) => title.test(row.title)), String(title)).toBe(true);
+    for (const row of rows) {
+      expect(row.confidence, row.title).not.toBe("Confirmed");
+      expect(row.evidence, row.title).toContain(sentence);
+      for (const other of OTHER_REASONS) for (const text of [row.evidence, row.impact, row.fix]) expect(text, `${row.title}: ${other}`).not.toContain(other);
+    }
+    const html = rendered(findings);
+    expect(html).toContain(sentence);
+    for (const other of OTHER_REASONS) expect(html, other).not.toContain(other);
+  }
+  const lockC = (repo: string): void => {
+    chmodSync(join(repo, "src", "c.ts"), 0);
+    locked.push(join(repo, "src", "c.ts"));
+  };
+  const KNIP_CONFIG = JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"] });
+
+  it("shows an unused-file row at review tier with its own sentence when only an unreadable file imports it, and drops the unreadable file's own row", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "knip.json"), KNIP_CONFIG);
+    writeFileSync(join(repo, "src", "index.ts"), 'import { c } from "./c";\nexport const x = c;\n');
+    writeFileSync(join(repo, "src", "c.ts"), 'import { d } from "./d";\nexport const c = d;\n');
+    writeFileSync(join(repo, "src", "d.ts"), "export const d = 1;\n");
+    lockC(repo);
+    const findings = await runCli(repo);
+    expectEveryM5RowReviewWithOwnSentence(findings, [/^Unused file: src\/d\.ts$/]);
+    expect(findings.filter((finding) => finding.title.startsWith("Unused") && finding.title.includes("src/c.ts"))).toEqual([]);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("every dead-code row of the scopes that knip run covered is shown at review tier");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  it("shows an unused-file row for a file the unreadable file never imports as unused only for what it is, without a knip configuration", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "src", "index.ts"), 'import { c } from "./c";\nexport const x = c;\n');
+    writeFileSync(join(repo, "src", "c.ts"), 'import { d } from "./d";\nexport const c = d;\n');
+    writeFileSync(join(repo, "src", "d.ts"), "export const d = 1;\n");
+    lockC(repo);
+    const findings = await runCli(repo);
+    const row = findings.find((finding) => finding.title === "Unused file: src/d.ts")!;
+    // Both conditions are true here (inferred entries, an unreadable file): each reason reads on its own.
+    expect(row.confidence).toBe("Review");
+    expect(row.evidence).toContain("Harvey-inferred entry points (target ships no knip config)");
+    expect(row.evidence).toContain(UNREADABLE_SENTENCE);
+    expect(rendered(findings)).toContain(UNREADABLE_SENTENCE);
+  }, 240_000);
+
+  it("shows an unused-export row at review tier, not Confirmed, beside an unreadable file", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "knip.json"), KNIP_CONFIG);
+    writeFileSync(join(repo, "src", "index.ts"), 'import { c } from "./c";\nimport { x } from "./d";\nexport const y = [c, x];\n');
+    writeFileSync(join(repo, "src", "c.ts"), 'import { used } from "./d";\nexport const c = used;\n');
+    writeFileSync(join(repo, "src", "d.ts"), "export const used = 1;\nexport const x = 2;\n");
+    lockC(repo);
+    const findings = await runCli(repo);
+    expectEveryM5RowReviewWithOwnSentence(findings, [/^Unused exports in src\/d\.ts$/]);
+  }, 240_000);
+
+  it("shows an unused-dependency row at review tier with its own sentence, not the unresolved-configuration one", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0", dependencies: { "left-pad": "1.3.0" } }));
+    writeFileSync(join(repo, "knip.json"), KNIP_CONFIG);
+    writeFileSync(join(repo, "src", "index.ts"), 'import { c } from "./c";\nexport const y = c;\n');
+    writeFileSync(join(repo, "src", "c.ts"), 'import pad from "left-pad";\nexport const c = pad;\n');
+    lockC(repo);
+    const findings = await runCli(repo);
+    expectEveryM5RowReviewWithOwnSentence(findings, [/^Unused dependencies declared in package\.json$/]);
+  }, 240_000);
+
+  // MEASURED 2026-12-05: with a root knip configuration one knip run covers every workspace, and a relative import from
+  // apps/a into packages/b is a use knip sees only while apps/a/src/b.ts is readable; locked, packages/b's file looked
+  // unused at Confirmed. A run per scope (no root configuration) sees no other scope's files either way.
+  it("covers a workspace other than the one holding the unreadable file when one knip run covers both", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", version: "1.0.0", private: true, workspaces: ["apps/*", "packages/*"] }));
+    writeFileSync(join(repo, "knip.json"), JSON.stringify({ workspaces: { ".": { entry: ["src/ok.ts"] }, "apps/a": { entry: ["src/index.ts"] }, "packages/*": { entry: ["src/index.ts"] } } }));
+    for (const [name, text] of [["apps/a/package.json", '{"name":"@x/a","version":"1.0.0"}'], ["apps/a/src/index.ts", 'import "./b";\nexport const a = 1;\n'],
+      ["apps/a/src/b.ts", 'import { bfn } from "../../../packages/b/src/util";\nexport const b = bfn;\n'],
+      ["packages/b/package.json", '{"name":"@x/b","version":"1.0.0"}'], ["packages/b/src/index.ts", "export const keep = 1;\n"], ["packages/b/src/util.ts", "export const bfn = 1;\n"]] as const) {
+      mkdirSync(dirname(join(repo, name)), { recursive: true });
+      writeFileSync(join(repo, name), text);
+    }
+    chmodSync(join(repo, "apps/a/src/b.ts"), 0);
+    locked.push(join(repo, "apps/a/src/b.ts"));
+    const findings = await runCli(repo);
+    expectEveryM5RowReviewWithOwnSentence(findings, [/^Unused file: packages\/b\/src\/util\.ts$/], "Harvey could not read apps/a/src/b.ts, so a use inside it is not seen; check before acting on this row.");
+    expect(findings.filter((finding) => finding.title.includes("apps/a/src/b.ts") && finding.title.startsWith("Unused"))).toEqual([]);
+  }, 240_000);
+
+  // Operator ruling 2026-12-05 (narrows the #2455 "disclose and print" ruling for this case): a gitignored folder this scan
+  // fails to list may hold a credential-named file, so no value is printed in any clone preview and the row says why.
+  const SECRET = "sk_live_Zx81QpLmN42vTrWy";
+  function gitignoredSecretFixture(listable: boolean): string {
+    const repo = lockedFixture();
+    const block = `export function connect(options: { host: string; port: number; retries: number }) {\n  const apiKey = "${SECRET}";\n  const url = "https://" + options.host + ":" + options.port + "/v1/connect";\n  const headers = { Authorization: "Bearer " + apiKey, Accept: "application/json" };\n  let attempt = 0;\n  while (attempt < options.retries) {\n    attempt += 1;\n  }\n  return { url, headers, attempt };\n}\n`;
+    writeFileSync(join(repo, ".gitignore"), "secrets/\n");
+    for (const name of ["a", "b"]) writeFileSync(join(repo, "src", `${name}.ts`), block);
+    mkdirSync(join(repo, "secrets"));
+    writeFileSync(join(repo, "secrets", "credentials.ts"), `export const key = "${SECRET}";\n`);
+    if (!listable) {
+      chmodSync(join(repo, "secrets"), 0);
+      locked.push(join(repo, "secrets"));
+    }
+    return repo;
+  }
+
+  it("hides every value in every clone preview, and says why, when a gitignored folder cannot be listed", async () => {
+    const repo = gitignoredSecretFixture(false);
+    const findings = await runCli(repo);
+    const clone = findings.find((finding) => finding.id === "M4-01");
+    expect(clone?.title).toBe("Duplicated code: src/a.ts ↔ src/b.ts");
+    expect(clone?.evidence).toContain("[REDACTED]");
+    for (const document of [JSON.stringify(findings), buildHtml({ meta: META, findings })]) expect(document).not.toContain(SECRET);
+    const row = findings.find((finding) => finding.id === "M4-CRED-00");
+    expect(row?.evidence).toContain("could not be listed by this scan (\"secrets/\")");
+    expect(row?.evidence).toContain("Harvey cannot tell which values in the files inside it are credentials: every string, number and comment of every clone preview read from its two files is hidden");
+    expect(rendered(findings)).toContain("Harvey cannot tell which values in the files inside it are credentials");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-S5-1 (g7): a gitignored link to a folder this scan fails to list. The walk over gitignored files follows no link,
+  // so it never records the folder; the scan's own walk does (M4-UNREAD-00), and the previews must hide all for it.
+  it("hides every value in every clone preview, and names the folder, when a gitignored link leads to a folder that cannot be listed", async () => {
+    const repo = gitignoredSecretFixture(true);
+    const outside = `${repo}-outside`;
+    mkdirSync(join(outside, "inner"), { recursive: true });
+    writeFileSync(join(outside, "inner", "credentials.ts"), `export const key = "${SECRET}";\n`);
+    dirs.push(outside);
+    symlinkSync(outside, join(repo, "private"));
+    writeFileSync(join(repo, ".gitignore"), "secrets/\nprivate\n");
+    chmodSync(outside, 0);
+    locked.push(outside);
+    const findings = await runCli(repo);
+    expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("private/");
+    expect(findings.find((finding) => finding.id === "M4-01")?.evidence).toContain("[REDACTED]");
+    for (const document of [JSON.stringify(findings), buildHtml({ meta: META, findings })]) expect(document).not.toContain(SECRET);
+    const row = findings.find((finding) => finding.id === "M4-CRED-00");
+    expect(row?.evidence).toContain('could not be listed by this scan ("private/")');
+    expect(row?.evidence).toContain("Harvey cannot tell which values in the files inside it are credentials");
+  }, 240_000);
+
+  it("behaves as before for the same tree when the gitignored folder can be listed: the credential-named file is read and no folder is named", async () => {
+    const repo = gitignoredSecretFixture(true);
+    const findings = await runCli(repo);
+    for (const document of [JSON.stringify(findings), buildHtml({ meta: META, findings })]) expect(document).not.toContain(SECRET);
+    const evidence = findings.find((finding) => finding.id === "M4-CRED-00")?.evidence ?? "";
+    expect(evidence).not.toContain("could not be listed");
+    expect(evidence).not.toContain("Harvey cannot tell which values");
+  }, 240_000);
+
+  it("keeps the rows of a target with no unreadable file Confirmed, with their text unchanged", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "knip.json"), KNIP_CONFIG);
+    writeFileSync(join(repo, "src", "index.ts"), 'import { ok } from "./ok";\nexport const x = ok;\n');
+    writeFileSync(join(repo, "src", "dead.ts"), "export const dead = 1;\n");
+    const findings = await runCli(repo);
+    const row = findings.find((finding) => finding.title === "Unused file: src/dead.ts")!;
+    expect(row.confidence).toBe("Confirmed");
+    expect(row.evidence).toBe("knip: file is never imported from any entry point.");
+    expect(row.fix).toBe("Delete the file (confirm it isn't a planned/unwired entry point first).");
+    expect(JSON.stringify(findings)).not.toContain("Harvey could not read");
+  }, 240_000);
+
+  it("completes on a workspace member that holds an unlistable folder and names it relative to the target", async () => {
+    const repo = lockedFixture();
+    writeFileSync(join(repo, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n");
+    mkdirSync(join(repo, "apps", "web", "src"), { recursive: true });
+    writeFileSync(join(repo, "apps", "web", "package.json"), JSON.stringify({ name: "web", version: "1.0.0" }));
+    writeFileSync(join(repo, "apps", "web", "src", "a.ts"), "export const a = 1;\n");
+    mkdirSync(join(repo, "apps", "web", "locked"));
+    chmodSync(join(repo, "apps", "web", "locked"), 0);
+    locked.push(join(repo, "apps", "web", "locked"));
+    const findings = await runCli(repo);
+    expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("apps/web/locked/");
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence ?? "").not.toContain("detail withheld");
+    expectNoMachinePath(findings, repo);
+  }, 240_000);
+
+  // 457-R1-1: Harvey's own framework-detection walk skips the folder, so it is the dead-code engine that is started and
+  // stops on it (its own exit), not that walk throwing first. #2572 holds the engine's own failure.
+  it("starts the dead-code engine on a target with an unlistable folder and says nothing of the file-system error", async () => {
+    const repo = lockedFixture("locked");
+    const outPath = join(repo, "quality-out.json");
+    const stderr = await spawnCli("node_modules/.bin/tsx", [CLI, repo, TRUSTED, "--out", outPath], REPO_ROOT, undefined, {});
+    const findings = JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
+    expect(stderr).toContain("the dead-code engine stopped with an error");
+    const m5 = findings.filter((finding) => finding.id === "M5-00" || finding.id === "M5-98").map((finding) => finding.evidence).join("\n");
+    expect(m5).not.toContain("EACCES");
+  }, 240_000);
+
+  it("names several folders once each, however many passes walk them, in sorted order and below the first level too", async () => {
+    const repo = lockedFixture("zeta", "alpha");
+    mkdirSync(join(repo, "src", "deep"));
+    chmodSync(join(repo, "src", "deep"), 0);
+    locked.push(join(repo, "src", "deep"));
+    const findings = await runCli(repo);
+    const evidence = findings.find((finding) => finding.id === "M4-UNREAD-00")!.evidence;
+    expect(evidence).toMatch(/alpha\/ \([^)]*\); src\/deep\/ \([^)]*\); zeta\/ \(/);
+    expect(evidence.match(/alpha\//g)).toHaveLength(1);
+  }, 240_000);
+
+  it("draws no row for a target whose folders are all readable", async () => {
+    const repo = lockedFixture();
+    const findings = await runCli(repo);
+    expect(findings.some((finding) => finding.id === "M4-UNREAD-00")).toBe(false);
+  }, 240_000);
+});

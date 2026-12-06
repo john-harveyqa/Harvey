@@ -29,6 +29,7 @@ import {
   touchesSecurityPath,
   touchesTenantSupabasePath,
   unlistedImportNeedsResolvedConfig,
+  withUnlistableFolders,
   type JscpdDuplicate,
   type JscpdGlobMatch,
   type JscpdReport,
@@ -1585,7 +1586,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) {
           expect(clonesOf(findings).length).toBe(1);
           expect(clonesOf(findings).some((clone) => clone.evidence.includes(values[0]!))).toBe(prints);
-          expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out was read for its values ("local/secrets.json")`);
+          expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out is read for its values ("local/secrets.json"; a file that fails to read hides every string, number and comment of the clone previews quoted from its files, and each preview says so)`);
           for (const document of documentsOf(findings)) expect(document).toContain(SHORT_LIMIT);
         }
       });
@@ -1727,8 +1728,10 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         }
       });
 
-      // A folder this process may not list is skipped and named; the rest of the listing is still read. Root lists any folder.
-      it.skipIf(process.getuid?.() === 0)("skips and names a gitignored folder it may not read, and still reads the rest", () => {
+      // A folder this process may not list is skipped and named. Operator ruling 2026-12-05 (narrowing the #2455 "disclose and
+      // print" ruling for this case): what a folder holds is not known, so every preview fails closed and the row says why.
+      // Root lists any folder.
+      it.skipIf(process.getuid?.() === 0)("skips and names a gitignored folder it may not read, and hides every preview value", () => {
         const { report, runs } = scanWith(
           [[".gitignore", "private/\nsecrets.json"], ["private/x/note.ts", "export const n = 1;"], ["secrets.json", jsonOf("")], ...pair("")],
           (target) => chmodSync(join(target, "private"), 0o000),
@@ -1737,10 +1740,76 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         );
         expect(report.credentialFilesIgnoredByTarget).toEqual({ files: ["secrets.json"], unreadable: ["private/"] });
         for (const findings of runs) {
-          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
-          expect(credRow(findings)?.evidence).toContain('One folder of the project could not be listed by this scan ("private/")');
+          for (const clone of clonesOf(findings)) {
+            expect(clone.evidence).not.toContain(FROM_FILE);
+            expect(clone.evidence).toContain("the listing of this target's credential-named files that jscpd did not compare did not complete");
+          }
+          expect(credRow(findings)?.evidence).toContain('One folder of the project could not be listed by this scan ("private/"), so Harvey cannot tell which values in the files inside it are credentials');
         }
         expectNoValue(runs);
+      });
+
+      // 457-S5-1 (security round 5): the walk over gitignored files stops at its limit and records no folder after the stop,
+      // and follows no link, so a folder it never reached is only known to the scan's own walk (M4-UNREAD-00). That list
+      // is added (withUnlistableFolders) and the previews hide all. A stop with no folder known to be unlistable keeps the
+      // disclosure of #2455: the walk's rule is "a folder this scan failed to list", not "a listing that stopped".
+      it.skipIf(process.getuid?.() === 0)("hides every preview value when the gitignored walk stopped before a folder the scan's own walk names, and says which", () => {
+        let raw: JscpdReport | undefined;
+        const { report, runs } = scanWith(
+          [[".gitignore", "aaa/\nprivate/"], ["aaa/1.ts", "export const a = 1;"], ["aaa/2.ts", "export const b = 2;"], ["private/x/note.ts", "export const n = 1;"], ["secrets.json", jsonOf("")], ...pair("")],
+          (target) => chmodSync(join(target, "private", "x"), 0o000),
+          { ignoredListingLimits: { entries: 1, milliseconds: 5_000 } },
+          {
+            cleanup: (target) => chmodSync(join(target, "private", "x"), 0o755),
+            edit: (r) => {
+              raw = r;
+              return withUnlistableFolders(r, ["private/x/"]);
+            },
+          },
+        );
+        // The premise: the walk stopped and its own list is empty, so only the scan's list knows the folder.
+        expect(raw?.credentialFilesIgnoredByTarget).toMatchObject({ unlisted: "entries", unreadable: [] });
+        expect(report.credentialFilesIgnoredByTarget?.unreadable).toEqual(["private/x/"]);
+        for (const findings of runs) {
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain("did not complete");
+          const evidence = credRow(findings)?.evidence ?? "";
+          expect(evidence).toContain('One folder of the project could not be listed by this scan ("private/x/"), so Harvey cannot tell which values');
+        }
+        expectNoValue(runs);
+      });
+
+      it.skipIf(process.getuid?.() === 0)("keeps the #2455 disclosure, not hide-all, when the walk stopped and no folder is known to be unlistable", () => {
+        const { report, runs } = scanWith([[".gitignore", "aaa/"], ["aaa/1.ts", "export const a = 1;"], ["secrets.json", jsonOf("")], ...pair("")], undefined, { ignoredListingLimits: { entries: 1, milliseconds: 5_000 } });
+        expect(report.credentialFilesIgnoredByTarget).toMatchObject({ unlisted: "entries", unreadable: [] });
+        for (const findings of runs) {
+          expect(credRow(findings)?.evidence).toContain("stopped at its limit of 1 folder entries");
+          expect(credRow(findings)?.impact).toContain("A credential value can be shown in a clone preview");
+        }
+      });
+
+      it("adds the folders, sorted and once each, and returns the same report when it adds none", () => {
+        const base = { duplicates: [], statistics: { total: {}, formats: {} } } as unknown as JscpdReport;
+        expect(withUnlistableFolders(base, [])).toBe(base);
+        const merged = withUnlistableFolders({ ...base, credentialFilesIgnoredByTarget: { files: ["a.json"], unreadable: ["z/"] } }, ["b/", "z/", "b/"]);
+        expect(merged.credentialFilesIgnoredByTarget).toEqual({ files: ["a.json"], unreadable: ["b/", "z/"] });
+        expect(withUnlistableFolders(base, ["q/"]).credentialFilesIgnoredByTarget).toEqual({ unreadable: ["q/"] });
+      });
+
+      // GitLab #2589 (457-R5-1): no field of the row says a value can be shown while every preview value is hidden, and a
+      // file that fails to read is not described as read.
+      it.skipIf(process.getuid?.() === 0)("says in no field that a value can be shown when every preview value is hidden, whatever else the row reports", () => {
+        const { runs } = scanWith(
+          [[".gitignore", "private/"], ["private/x/note.ts", "export const n = 1;"], ...pair("")],
+          (target) => chmodSync(join(target, "private"), 0o000),
+          {},
+          { cleanup: (target) => chmodSync(join(target, "private"), 0o755), edit: (r) => ({ ...r, credentialCheckClientExcludes: ["ignore"] }) },
+        );
+        for (const findings of runs) {
+          const row = credRow(findings)!;
+          expect(row.evidence).toContain("could not be listed by this scan");
+          for (const text of [row.evidence, row.impact, row.fix]) expect(text).not.toMatch(/can be shown|can appear/);
+          expect(row.impact).toContain("show no strings, numbers or comments");
+        }
       });
     });
   });
@@ -3317,5 +3386,56 @@ describe("M5 knip rows: package manager and issue-type meaning (#2438, #2447)", 
       expect(found[0]!.title).not.toContain("declared in");
       expect(htmlText(buildHtml({ meta, findings: found }))).toContain("Unused catalog entry reported at pnpm-workspace.yaml");
     });
+  });
+});
+
+// GitLab #2499 (457-R4-1): once knip ran on a scope holding a source file the audit could not read, any row it draws may be wrong
+// because knip never saw that file's imports. Discovery-backed: the fields of KnipIssue are read from the source, so a row
+// kind added to knipToFindings without this treatment fails here, and so does a field this table has no value for.
+describe("knipToFindings — rows of a scope holding an unreadable source file", () => {
+  const SOURCE = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "quality-scan.ts"), "utf8");
+  const interfaceBody = /export interface KnipIssue \{([\s\S]*?)\n\}/.exec(SOURCE)![1]!;
+  const FIELDS = [...interfaceBody.matchAll(/^\s+(\w+)\??:/gm)].map((match) => match[1]!).filter((name) => name !== "file" && name !== "owners");
+  const named = [{ name: "left-pad", line: 1 }];
+  const VALUES: Record<string, unknown> = {
+    exports: named, types: named, dependencies: named, devDependencies: named, optionalPeerDependencies: named,
+    unlisted: named, unresolved: named, binaries: [{ name: "tsc" }], duplicates: [[{ name: "a", line: 1 }, { name: "b", line: 2 }]],
+    enumMembers: { Colour: [{ name: "Red", line: 1 }] }, catalog: [{ name: "left-pad", line: 1 }],
+  };
+  const SENTENCE = "Harvey could not read src/c.ts, so a use inside it is not seen; check before acting on this row.";
+  const file = "package.json";
+
+  it("lists every field of KnipIssue in this table", () => {
+    expect(FIELDS.length).toBeGreaterThan(5);
+    for (const field of FIELDS) expect(VALUES, `a value for KnipIssue.${field}`).toHaveProperty(field);
+  });
+
+  for (const field of Object.keys(VALUES)) {
+    it(`${field}: every row it draws is review tier with its own sentence, and unchanged without an unreadable file`, () => {
+      const report: KnipReport = { files: [], issues: [{ file, [field]: VALUES[field] } as KnipReport["issues"][number]] };
+      const plain = knipToFindings(report);
+      expect(plain.length, `knipToFindings draws a row for ${field}`).toBeGreaterThan(0);
+      const held = knipToFindings(report, {}, new Set(), new Set(), new Set(), new Set(), new Map(), new Set(), new Map([[file, ["src/c.ts"]]]));
+      expect(held.length).toBe(plain.length);
+      for (const [index, row] of held.entries()) {
+        expect(row.confidence, row.title).not.toBe("Confirmed");
+        if (row.precisionTier !== undefined) expect(row.precisionTier, row.title).toBe("review");
+        for (const text of [row.evidence, row.impact]) expect(text, row.title).toContain(SENTENCE);
+        expect(row.fix, row.title).toContain("Restore read access to src/c.ts (see M5-00) and rerun");
+        for (const other of ["ships no knip config", "Entry/plugin resolution was incomplete", "Harvey-inferred"]) {
+          expect(`${row.evidence} ${row.impact} ${row.fix}`, `${row.title}: ${other}`).not.toContain(other);
+        }
+        expect(plain[index]!.evidence, row.title).not.toContain("Harvey could not read");
+      }
+    });
+  }
+
+  it("file rows: the same treatment, and the unreadable file's own row is the caller's to drop", () => {
+    const plain = knipToFindings({ files: ["src/d.ts"], issues: [] });
+    const held = knipToFindings({ files: ["src/d.ts"], issues: [] }, {}, new Set(), new Set(), new Set(), new Set(), new Map(), new Set(), new Map([["src/d.ts", ["src/c.ts"]]]));
+    expect(plain[0]!.confidence).toBe("Confirmed");
+    expect(held[0]!.confidence).toBe("Review");
+    expect(held[0]!.evidence).toContain(SENTENCE);
+    expect(held[0]!.precisionTier).toBe("review");
   });
 });

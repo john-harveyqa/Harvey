@@ -607,7 +607,9 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   const compared = report.statistics.formats === undefined ? undefined
     : new Set(Object.values(report.statistics.formats).flatMap((format) => Object.keys(format.sources ?? {}).map(unprefixed)));
   // GitLab #2469: a listing that failed hides every literal of every clone quoted from its files.
-  const skipped = report.credentialFilesUnlisted === true ? "unlisted"
+  // Operator ruling 2026-12-05 (narrows the #2455 ruling for this case): a folder this scan failed to list may hold credential-named
+  // files, so which values are credentials is unknown and the previews fail closed, as when the listing itself did not complete.
+  const skipped = report.credentialFilesUnlisted === true || (report.credentialFilesIgnoredByTarget?.unreadable.length ?? 0) > 0 ? "unlisted"
     : compared === undefined || report.credentialFilesInTarget === undefined ? undefined
     : report.credentialFilesInTarget.filter((name) => !compared.has(name));
   // GitLab #2455: and so are the ones only the target's own .gitignore or .git/info/exclude kept from jscpd.
@@ -687,6 +689,20 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   return findings;
 }
 
+
+/**
+ * Operator ruling 2026-12-05, GitLab #2499 (457-S5-1): the folders any walk of this scan failed to list, not only the
+ * gitignored-files walk, make the previews fail closed. That walk stops at its limit and follows no link, so a folder it
+ * never reached (past the stop, or behind a link) is added here from the scan's own walk, which names it in M4-UNREAD-00.
+ * A walk that merely stopped, with no folder known to be unlistable, keeps the disclosure of #2455 (a value can appear).
+ */
+export function withUnlistableFolders(report: JscpdReport, folders: readonly string[]): JscpdReport {
+  const own = report.credentialFilesIgnoredByTarget;
+  const unreadable = [...new Set([...(own?.unreadable ?? []), ...folders])].sort();
+  if (unreadable.length === (own?.unreadable.length ?? 0)) return report;
+  return { ...report, credentialFilesIgnoredByTarget: { ...own, unreadable } };
+}
+
 /**
  * GitLab #2455 (operator ruling 2026-12-02): the files whose copied values the clone previews' credential check did not
  * read, named for the client. Those the project's own jscpd configuration leaves out are not read by decision; those the
@@ -698,18 +714,19 @@ function uncheckedCredentialFilesFinding(report: JscpdReport): Finding | undefin
   const excludes = report.credentialCheckClientExcludes ?? [];
   const ignored = report.credentialFilesIgnoredByTarget;
   const readIgnored = (ignored?.files ?? []).filter(readForValues);
+  const hidesAll = report.credentialFilesUnlisted === true || (ignored?.unreadable.length ?? 0) > 0;
   const consequence = "a credential value that such a file holds, and that two compared files copy, can appear in a clone preview in this report unless another check hides it";
   const sentences = [
     // GitLab #2469: said first, as it decides every preview quoted from the files.
     ...(report.credentialFilesUnlisted === true ? ["The listing of the credential-named files the duplication engine was asked to consider did not complete on this scan, so whether a value of such a file is copied into a clone is not known: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown."] : []),
-    ...(excludes.length > 0 ? [`The project's jscpd configuration (.jscpd.json or the jscpd key of package.json) leaves files out of the duplication comparison with its ${excludes.join(", ")} setting${excludes.length === 1 ? "" : "s"}, and copied values from files the project's jscpd configuration excludes are not checked: ${consequence}.`] : []),
-    ...(ignored?.unlisted === "entries" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${ignored.limits.entries.toLocaleString("en-US")} folder entries, so none of them was read for its values: ${consequence}.`] : []),
-    ...(ignored?.unlisted === "time" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${(ignored.limits.milliseconds / 1000).toLocaleString("en-US")} seconds, so none of them was read for its values: ${consequence}.`] : []),
-    ...(ignored?.unlisted !== undefined && (ignored.unlisted === "unavailable" || !ignored.limits) ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out did not complete, so none of them was read for its values: ${consequence}.`] : []),
-    ...(ignored !== undefined && ignored.unreadable.length > 0 ? [`${ignored.unreadable.length === 1 ? "One folder" : `${ignored.unreadable.length} folders`} of the project could not be listed by this scan (${quotedPaths(ignored.unreadable)}), so files the project's .gitignore leaves out inside ${ignored.unreadable.length === 1 ? "it were" : "them were"} not read for their values: ${consequence}.`] : []),
+    ...(excludes.length > 0 && !hidesAll ? [`The project's jscpd configuration (.jscpd.json or the jscpd key of package.json) leaves files out of the duplication comparison with its ${excludes.join(", ")} setting${excludes.length === 1 ? "" : "s"}, and copied values from files the project's jscpd configuration excludes are not checked: ${consequence}.`] : []),
+    ...(!hidesAll && ignored?.unlisted === "entries" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${ignored.limits.entries.toLocaleString("en-US")} folder entries, so none of them was read for its values: ${consequence}.`] : []),
+    ...(!hidesAll && ignored?.unlisted === "time" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${(ignored.limits.milliseconds / 1000).toLocaleString("en-US")} seconds, so none of them was read for its values: ${consequence}.`] : []),
+    ...(!hidesAll && ignored?.unlisted !== undefined && (ignored.unlisted === "unavailable" || !ignored.limits) ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out did not complete, so none of them was read for its values: ${consequence}.`] : []),
+    ...(ignored !== undefined && ignored.unreadable.length > 0 ? [`${ignored.unreadable.length === 1 ? "One folder" : `${ignored.unreadable.length} folders`} of the project could not be listed by this scan (${quotedPaths(ignored.unreadable)}), so Harvey cannot tell which values in the files inside ${ignored.unreadable.length === 1 ? "it are" : "them are"} credentials: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown.`] : []),
     // 426-R1-1, GitLab #2493: a gitignored file is read for its longer strings and numbers and the shorter ones a credential
     // name owns, so what it does not count is said.
-    ...(readIgnored.length > 0 ? [`${readIgnored.length === 1 ? "One credential-named file" : `${readIgnored.length} credential-named files`} that only the project's .gitignore or .git/info/exclude leaves out ${readIgnored.length === 1 ? "was" : "were"} read for ${readIgnored.length === 1 ? "its" : "their"} values (${quotedPaths(readIgnored)}), and only ${readIgnored.length === 1 ? "its" : "their"} strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters, and shorter ones under a credential name (a variable, key or function whose name names a credential, written in the file's code or JSON keys rather than in a comment), count as values: a shorter value under no such name, a comment or any other text copied from ${readIgnored.length === 1 ? "it" : "one of them"} into two compared files can appear in a clone preview in this report unless another check hides it.`] : []),
+    ...(!hidesAll && readIgnored.length > 0 ? [`${readIgnored.length === 1 ? "One credential-named file" : `${readIgnored.length} credential-named files`} that only the project's .gitignore or .git/info/exclude leaves out ${readIgnored.length === 1 ? "is" : "are"} read for ${readIgnored.length === 1 ? "its" : "their"} values (${quotedPaths(readIgnored)}; a file that fails to read hides every string, number and comment of the clone previews quoted from its files, and each preview says so), and only ${readIgnored.length === 1 ? "its" : "their"} strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters, and shorter ones under a credential name (a variable, key or function whose name names a credential, written in the file's code or JSON keys rather than in a comment), count as values: a shorter value under no such name, a comment or any other text copied from ${readIgnored.length === 1 ? "it" : "one of them"} into two compared files can appear in a clone preview in this report unless another check hides it.`] : []),
   ];
   if (sentences.length === 0) return undefined;
   return {
@@ -722,8 +739,8 @@ function uncheckedCredentialFilesFinding(report: JscpdReport): Finding | undefin
     location: "(repo-wide)",
     status: "Open",
     // !435 security review, round 1: with the listing failed no credential-named file is read, so what is checked is not said.
-    evidence: report.credentialFilesUnlisted === true ? sentences.join(" ") : `${sentences.join(" ")} What the previews do check: a credential-named file that the duplication engine left out for its size or line limits is read for each of its strings, numbers and comments; one that only the project's .gitignore or .git/info/exclude leaves out (outside build output, dependency folders and tool copies such as a nested checkout, and not through a symbolic link) is read for its strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters and its shorter ones under a credential name, and for nothing else; each counts only in JSON or a programming language this report reads. A clone that copies one of those values has every string, number and comment of its preview hidden.`,
-    impact: report.credentialFilesUnlisted === true && sentences.length === 1
+    evidence: hidesAll ? sentences.join(" ") : `${sentences.join(" ")} What the previews do check: a credential-named file that the duplication engine left out for its size or line limits is read for each of its strings, numbers and comments; one that only the project's .gitignore or .git/info/exclude leaves out (outside build output, dependency folders and tool copies such as a nested checkout, and not through a symbolic link) is read for its strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters and its shorter ones under a credential name, and for nothing else; each counts only in JSON or a programming language this report reads. A clone that copies one of those values has every string, number and comment of its preview hidden.`,
+    impact: hidesAll
       ? "The clone previews read from their files show no strings, numbers or comments in this report. The duplication percentage and the clone findings themselves are unaffected."
       : "A credential value can be shown in a clone preview in the cases named above. The duplication percentage and the clone findings themselves are unaffected.",
     fix: `Review the clone previews in this report for credential values before sharing it further.${report.credentialFilesUnlisted === true ? " Rerun the scan to have the listing of credential-named files complete and the previews' values shown." : ""} To have such files checked, keep them in the duplication comparison (narrow the jscpd ignore, pattern or format setting), give this scan read access to the folders named, or rerun on a checkout with fewer ignored files, such as a fresh clone.`,
@@ -1079,9 +1096,32 @@ export function knipToFindings(
   // package.json paths whose scope declares a dependency that is not installed there. Knip learns which program a
   // package provides from its installed copy, so a binary "provided by no dependency" may be one of these (GitLab #2463).
   uninstalledDependencyPaths: Set<string> = new Set(),
+  // GitLab #2499 (457-R4-1): for each file a row is drawn from (a file row's own path, an issue's file), the source files
+  // in the scope knip ran over that the audit could not read. Knip never saw their imports, so any row drawn from such a
+  // scope may be wrong in either direction; each is review tier with a sentence of its own, whatever kind it is. Not the
+  // inferred-entry or unresolved-config sets above, whose reasons are other conditions.
+  unreadableScopeFiles: ReadonlyMap<string, readonly string[]> = new Map(),
 ): Finding[] {
   const findings: Finding[] = [];
   let n = 0;
+  let marked: { from: number; path: string } | undefined;
+  const flushUnreadable = (): void => {
+    if (marked === undefined) return;
+    const files = unreadableScopeFiles.get(marked.path);
+    if (files !== undefined && files.length > 0) {
+      const names = files.length <= 3 ? files.join(", ") : `${files.slice(0, 3).join(", ")} and ${files.length - 3} more`;
+      const sentence = `Harvey could not read ${names}, so a use inside ${files.length === 1 ? "it is" : "them is"} not seen; check before acting on this row.`;
+      for (let i = marked.from; i < findings.length; i += 1) {
+        const row = findings[i]!;
+        if (row.confidence === "Confirmed") row.confidence = "Review";
+        if (row.precisionTier === "high") row.precisionTier = "review";
+        row.evidence = `${row.evidence} ${sentence}`;
+        row.impact = `${row.impact} ${sentence} The row is shown at review tier.`;
+        row.fix = `Restore read access to ${names} (see M5-00) and rerun; then ${row.fix.charAt(0).toLowerCase()}${row.fix.slice(1)}`;
+      }
+    }
+    marked = undefined;
+  };
 
   // #1101: M5 ids are positional, and knip's own file/issue order is not stable run-to-run
   // (MEASURED 2026-07-26: 8 identical `pnpm quality-scan targets/calibration` runs produced 3
@@ -1092,6 +1132,8 @@ export function knipToFindings(
   const sortedIssues = [...report.issues].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 
   for (const file of sortedFiles) {
+    flushUnreadable();
+    marked = { from: findings.length, path: file };
     n += 1;
     const lines = fileLineCounts[file];
     const securityPath = touchesSecurityPath(file);
@@ -1145,7 +1187,10 @@ export function knipToFindings(
     }
     return parsedFiles.get(cacheKey) as T | undefined;
   };
+  flushUnreadable();
   for (const issue of sortedIssues) {
+    flushUnreadable();
+    marked = { from: findings.length, path: issue.file };
     const securityPath = touchesSecurityPath(issue.file);
     // #1080: knip's CODEOWNERS enrichment on this row (present only when the target ships a
     // CODEOWNERS file) — appended to every finding built from this issue below rather than its own
@@ -1482,6 +1527,7 @@ export function knipToFindings(
       });
     }
   }
+  flushUnreadable();
 
   return findings;
 }

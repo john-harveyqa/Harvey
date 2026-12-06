@@ -35,8 +35,8 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
-import { basename, dirname, extname, join, posix, relative, resolve } from "node:path";
-import { readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, statSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
+import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
@@ -71,6 +72,7 @@ import {
   knipUnavailableFinding,
   matchesGlob,
   mergeJscpdReports,
+  withUnlistableFolders,
   mergeKnipReports,
   touchesSecurityPath,
   touchesTenantSupabasePath,
@@ -695,14 +697,26 @@ function withProductInventoryIgnore(config: Record<string, unknown>, inventory: 
   return { ...config, ignore: [...new Set([...existing, ...generated])] };
 }
 
+// GitLab #2499 (457-R1-1): the folders this run found it may not list, as detectTargetFramework's source loader is
+// told them (`root`-relative, a directory with a trailing `/`), so it leaves them out as the other walks do.
+function unlistableFolders(root: string, inventory: ProductSourceInventory): ReadonlySet<string> {
+  const folders = new Set<string>();
+  for (const gap of inventory.unresolvedConfigurations) if (gap.kind === "unreadable") folders.add(gap.path);
+  for (const folder of unreadablePaths) {
+    const inside = relative(root, join(targetDir, folder)).split(sep).join("/");
+    if (inside !== "" && inside !== ".." && !inside.startsWith("../")) folders.add(folder.endsWith("/") ? `${inside}/` : inside);
+  }
+  return folders;
+}
+
 function sourceOnlyKnipConfig(dir: string, inventory: ProductSourceInventory, graph?: KnipGraph): Record<string, unknown> {
-  const config = buildDegradedKnipConfig(detectTargetFramework(dir, { root: dir, inventory }), KNIP_PLUGIN_NAMES);
+  const config = buildDegradedKnipConfig(detectTargetFramework(dir, { root: dir, inventory, disclosedUnreadable: unlistableFolders(dir, inventory) }), KNIP_PLUGIN_NAMES);
   const project = ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}"];
   const members = graph?.members ?? discoverTargets(dir).apps.map((app) => app.path);
   const workspaces = Object.fromEntries([...new Set([dir, ...members])].map((member) => {
     const memberInventory = productSourceInventoryForScope(dir, member, inventory);
     const inferred = member === dir ? config
-      : buildDegradedKnipConfig(detectTargetFramework(member, { root: member, inventory: memberInventory }), KNIP_PLUGIN_NAMES);
+      : buildDegradedKnipConfig(detectTargetFramework(member, { root: member, inventory: memberInventory, disclosedUnreadable: unlistableFolders(member, memberInventory) }), KNIP_PLUGIN_NAMES);
     return [relative(dir, member).replaceAll("\\", "/") || ".", { entry: inferred.entry, project }];
   }));
   // Knip shallow-merges package.json#knip even with -c. Reset authored selection/report settings
@@ -765,7 +779,7 @@ function runKnip(
     } else if (existing === undefined) {
       // No config of its own: knip can't infer non-app entries (tests above all) and floods the
       // unused-files list. Generate framework-derived + universal entry globs so it doesn't (#696).
-      const framework = detectTargetFramework(dir, { root: dir, inventory });
+      const framework = detectTargetFramework(dir, { root: dir, inventory, disclosedUnreadable: unlistableFolders(dir, inventory) });
       config = buildInferredKnipConfig(framework);
       // A package-manager workspace may keep Vite in the root manifest while the member owns the
       // Vite config. Knip's direct-member run does not inherit that dependency declaration, so its
@@ -879,20 +893,44 @@ function excludedProductPath(relPath: string): boolean {
   return sourceInventory.excludedDirectoryFor(relPath) !== undefined;
 }
 
+// GitLab #2499: a folder the process may not list is recorded and read as empty, so one of them does not end every
+// in-process walk below (and with it the findings file); M4-UNREAD-00 names each, relative to the target. The target
+// itself, or a folder outside it, is not a folder inside the project, so its error still ends the run.
+const unreadablePaths = new Set<string>();
+function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe>["entries"] {
+  const path = join(dir, rel);
+  try {
+    return readEntriesSafe(path).entries;
+  } catch (error) {
+    const named = relative(targetDir, path).split(sep).join("/");
+    if (named === "" || named === ".." || named.startsWith("../") || isAbsolute(named) || !isPermissionError(error)) throw error;
+    unreadablePaths.add(`${named}/`);
+    return [];
+  }
+}
+
+// 457-R1-3: the same for a source file the process may not read; named without a trailing `/`.
+function readSource(dir: string, relPath: string): string | undefined {
+  try {
+    return readFileSync(join(dir, relPath), "utf8");
+  } catch (error) {
+    if (!isPermissionError(error)) throw error;
+    unreadablePaths.add(relPath);
+    return undefined;
+  }
+}
+
 function securityPathFiles(dir: string, rel = "", observed?: Set<string>): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
-  for (const entry of readEntriesSafe(join(dir, rel)).entries) {
+  for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
       if (!excludedProductPath(relPath)) files.push(...securityPathFiles(dir, relPath, observed));
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
       observed?.add(relPath);
-      if (touchesSecurityPath(relPath)) {
-        files.push({ path: relPath, source: readFileSync(join(dir, relPath), "utf8") });
-      } else {
-        const source = readFileSync(join(dir, relPath), "utf8");
-        if (touchesTenantSupabasePath(source)) files.push({ path: relPath, source });
-      }
+      const source = readSource(dir, relPath);
+      if (source === undefined) continue;
+      if (touchesSecurityPath(relPath) || touchesTenantSupabasePath(source)) files.push({ path: relPath, source });
     }
   }
   return files;
@@ -904,12 +942,13 @@ function securityPathFiles(dir: string, rel = "", observed?: Set<string>): Secur
 // same family once under each taxonomy.
 function allSourceFiles(dir: string, rel = ""): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
-  for (const entry of readEntriesSafe(join(dir, rel)).entries) {
+  for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
       if (!excludedProductPath(relPath)) files.push(...allSourceFiles(dir, relPath));
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
-      files.push({ path: relPath, source: readFileSync(join(dir, relPath), "utf8") });
+      const source = readSource(dir, relPath);
+      if (source !== undefined) files.push({ path: relPath, source });
     }
   }
   return files;
@@ -925,7 +964,7 @@ function countSourceFiles(dir: string, rel = "", inventory: ProductSourceInvento
 
 function sourceFilePaths(dir: string, inventory: ProductSourceInventory, rel = ""): string[] {
   const paths: string[] = [];
-  for (const entry of readEntriesSafe(join(dir, rel)).entries) {
+  for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
       if (!inventory.excludedDirectoryFor(relPath)) paths.push(...sourceFilePaths(dir, inventory, relPath));
@@ -951,7 +990,7 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
     .filter((entry, index, all) => all.findIndex((candidate) => candidate.glob === entry.glob) === index);
   const counts = new Map<string, { count: number; example?: string; reason?: string }>(entries.map((entry) => [entry.glob, { count: 0, reason: entry.reason }]));
   const walk = (curRel: string): void => {
-    for (const entry of readEntriesSafe(join(dir, curRel)).entries) {
+    for (const entry of listFolder(dir, curRel)) {
       const relPath = curRel ? `${curRel}/${entry.name}` : entry.name;
       if (entry.isDirectory) {
         // The M4 run skips configured output/store directories, but this disclosure walk must
@@ -1082,6 +1121,10 @@ const knipRuns: Array<{ dir: string; covered: string[]; stripPrefix?: string; gr
     }]
   : scopes.map((dir) => ({ dir, covered: [dir] }));
 const deepestScopes = [...scopes].sort((left, right) => right.length - left.length);
+// 457-R2-1: read every eligible source file before knip runs, so the files this process may not read are known to the
+// framework-detection walk below and it leaves them out instead of throwing.
+const observedProductSources = new Set<string>();
+const narrowFiles = securityPathFiles(targetDir, "", observedProductSources);
 for (const run of knipRuns) {
   const label = run.covered.map(scopeLabel).join(", ");
   // Descendants project the already-built target inventory; rediscovering their ancestor would
@@ -1206,7 +1249,9 @@ for (const run of knipRuns) {
     // GitLab #2324: a refusal is Harvey's own bounded sentence about the client's configuration, kept whole. It quotes
     // only relative text, and is still rendered for the client frame, which withholds it whole if it holds one of the
     // operator's own folders (!367 367-S1-2).
-    const detail = err instanceof KnipConfigRefusal ? renderClientText([err.message], reportFrame(targetDir)) : knipFailureReason(err);
+    // 457-R1-2: a Harvey-side error keeps its text (knipFailureReason) but is rendered for the client frame too, so the
+    // operator's own folders in it are not printed.
+    const detail = renderClientText([err instanceof KnipConfigRefusal ? err.message : knipFailureReason(err)], reportFrame(targetDir));
     if (!(err instanceof KnipConfigRefusal)) console.error(knipOperatorLine(label, err));
     const reason = degradedKnipReason ? `${degradedKnipReason}; source-only Knip failed: ${detail}` : detail;
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason });
@@ -1228,9 +1273,7 @@ const jscpdReport = mergeJscpdReports(jscpdReports);
 
 // #360/#399: the Type-3 near-miss layer jscpd structurally cannot provide — diverged copies of
 // security checks. Scoped to securityPathFiles's admitted subset (touchesSecurityPath OR
-// touchesTenantSupabasePath).
-const observedProductSources = new Set<string>();
-const narrowFiles = securityPathFiles(targetDir, "", observedProductSources);
+// touchesTenantSupabasePath). Its walk runs before the knip loop above (457-R2-1).
 const divergedFindings = divergedCloneFindings(narrowFiles, { exactClones: jscpdReport.duplicates });
 
 // #809: opt-in whole-codebase extension. Runs over the COMPLEMENT of narrowFiles — every other
@@ -1257,6 +1300,8 @@ for (const path of observedProductSources) {
   const paths = sourcePathsByScope.get(label);
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
+  // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit was not permitted to read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
@@ -1304,6 +1349,36 @@ const divergedScopeDisclosure = wholeRepoDiverged || eligibleFileCount === 0
 
 const knipReport = knipReports.length ? mergeKnipReports(knipReports) : undefined;
 
+// 457-R3-1, 457-R4-1: knip never saw the imports of a source file this process may not read, so any row drawn from the
+// scopes that knip run covered may be wrong (a file, export or dependency only that file uses looks unused). Each such row
+// is shown at review tier with a sentence of its own (knipToFindings). The reach is the knip run: one run over a monorepo
+// graph covers every scope in it, so a use can cross workspaces (MEASURED 2026-12-05, a relative import from apps/a into
+// packages/b: a Confirmed "Unused file" in packages/b while the file was unreadable, none while it was readable); runs per
+// scope see no other scope's files whether or not they can be read, so only that scope is affected. A row naming the
+// unreadable file itself is left out: the knip gap says its own results were not assessed, and the dropped row is not a
+// produced finding, so the conservation equation has nothing to balance for it.
+const unreadableSourceFiles = new Set([...unreadablePaths].filter((path) => observedProductSources.has(path)));
+const unreadableScopeFiles = new Map<string, string[]>();
+if (knipReport && unreadableSourceFiles.size > 0) {
+  const scopeOf = (file: string): string | undefined => deepestScopes.find((scope) => scope === targetDir || file.startsWith(`${relative(targetDir, scope).replaceAll("\\", "/")}/`));
+  const runOf = (file: string): (typeof knipRuns)[number] | undefined => {
+    const scope = scopeOf(file);
+    return scope === undefined ? undefined : knipRuns.find((run) => run.covered.includes(scope));
+  };
+  knipReport.files = knipReport.files.filter((file) => !unreadableSourceFiles.has(file));
+  knipReport.issues = knipReport.issues.filter((issue) => !unreadableSourceFiles.has(issue.file));
+  const unreadableByRun = new Map<(typeof knipRuns)[number], string[]>();
+  for (const file of [...unreadableSourceFiles].sort()) {
+    const run = runOf(file);
+    if (run) unreadableByRun.set(run, [...(unreadableByRun.get(run) ?? []), file]);
+  }
+  for (const path of [...knipReport.files, ...knipReport.issues.map((issue) => issue.file)]) {
+    const run = runOf(path);
+    const held = run ? unreadableByRun.get(run) : undefined;
+    if (held) unreadableScopeFiles.set(path, held);
+  }
+}
+
 const fileLineCounts: Record<string, number> = {};
 if (knipReport) {
   for (const file of knipReport.files) {
@@ -1349,11 +1424,17 @@ const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied, ig
 const knipSettingsDisclosure = knipSettingsFinding([...knipSettingsNotAppliedNames].sort());
 
 // GitLab #2400: each quoted clone is judged on what its two files show around the copy, read inside the target only.
+// 457-S5-1: the previews fail closed on every folder this scan's own walks failed to list, the ones M4-UNREAD-00 names.
+const previewReport = withUnlistableFolders(jscpdReport, [...unreadablePaths].filter((path) => path.endsWith("/")));
 const findings: Finding[] = [
-  ...jscpdToFindings(jscpdReport, cloneSourceIn(targetDir)),
+  ...jscpdToFindings(previewReport, cloneSourceIn(targetDir)),
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),
+  ...checkUnreadablePaths([...unreadablePaths], "M4-UNREAD-00", {
+    evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
+    impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
+  }),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),
   ...(jscpdSettingsDisclosure ? [jscpdSettingsDisclosure] : []),
   ...(knipReport
@@ -1366,6 +1447,7 @@ const findings: Finding[] = [
         unresolvedUnlistedImportPaths,
         citedFileText,
         uninstalledDependencyPaths,
+        unreadableScopeFiles,
       )
     : []),
   ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),
