@@ -150,6 +150,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/osv-fixture-drift.ts#osvVersion": "a scanner --version probe",
   "src/cli/osv-fixture-drift.ts#runOsvScanner": "osv-scanner on Harvey's own calibration lockfile",
   "src/cli/path-scope-census.ts#git": HARVEY_REPO,
+  "src/cli/priority-census.ts#api": FORGE,
   "src/cli/recapture-trufflehog-fixtures.ts#<module>": "a scanner --version probe",
   "src/cli/relay-census.ts#<module>": FORGE,
   "src/cli/review-replay.ts#git": HARVEY_REPO,
