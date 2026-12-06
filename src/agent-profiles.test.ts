@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -14,7 +16,8 @@ interface Profile { file: string; text: string; tools: string[] }
 function readProfiles(dir: string): Profile[] {
   return readNamesSafe(dir).filter((n) => n.endsWith(".md")).sort().map((file) => {
     const text = readRegularFileText(join(dir, file));
-    const tools = /^tools:\s*(.*)$/m.exec(text)?.[1]?.split(",").map((t) => t.trim()) ?? [];
+    // A profile with no `tools:` line inherits every tool, Bash included.
+    const tools = /^tools:\s*(.*)$/m.exec(text)?.[1]?.split(",").map((t) => t.trim()) ?? ["Bash"];
     return { file, text, tools };
   });
 }
@@ -25,7 +28,15 @@ const RUBRIC = ".claude/issue-priority-rubric.md";
 const missingRmRule = (profiles: Profile[]): string[] => profiles.filter((p) => p.tools.includes("Bash") && !p.text.includes(RM_RULE)).map((p) => p.file);
 const missingRubric = (profiles: Profile[]): string[] => profiles.filter((p) => !p.text.includes(RUBRIC)).map((p) => p.file);
 
-const profile = (file: string, tools: string, body: string): Profile => ({ file, text: `---\ntools: ${tools}\n---\n${body}`, tools: tools.split(", ") });
+const profile = (file: string, tools: string | undefined, body: string): Profile => {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-profile-"));
+  try {
+    writeFileSync(join(dir, file), tools === undefined ? `---\nname: x\n---\n${body}` : `---\ntools: ${tools}\n---\n${body}`);
+    return readProfiles(dir)[0]!;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
 
 describe("agent profiles", () => {
   const profiles = readProfiles(AGENTS);
@@ -44,8 +55,8 @@ describe("agent profiles", () => {
   });
 
   it("FAILING DIRECTION: a profile without the rule or the rubric is named", () => {
-    const planted = [profile("ok.md", "Bash, Read", `${RM_RULE} ${RUBRIC}`), profile("bare.md", "Bash, Read", "nothing"), profile("readonly.md", "Read", RUBRIC)];
-    expect(missingRmRule(planted)).toEqual(["bare.md"]);
-    expect(missingRubric(planted)).toEqual(["bare.md"]);
+    const planted = [profile("ok.md", "Bash, Read", `${RM_RULE} ${RUBRIC}`), profile("bare.md", "Bash, Read", "nothing"), profile("readonly.md", "Read", RUBRIC), profile("notools.md", undefined, "nothing")];
+    expect(missingRmRule(planted)).toEqual(["bare.md", "notools.md"]);
+    expect(missingRubric(planted)).toEqual(["bare.md", "notools.md"]);
   });
 });

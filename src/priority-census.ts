@@ -1,6 +1,6 @@
 // Priority census (GitLab #2592): the sweep-start count of open issues with no priority label
 // (0 expected) and of open P1s. A caller supplies the GitLab reader; the CLI reads it.
-import { PRIORITY_LABELS } from "./acceptance-conservation.js";
+import { checkAcceptance, PRIORITY_LABELS, type IssueRecord } from "./acceptance-conservation.js";
 
 interface OpenIssue { iid: number; title: string; labels: string[] }
 
@@ -43,4 +43,30 @@ export function formatPriorityCensus(c: PriorityCensus): string[] {
     `Open P1s (each is a candidate until checked against current main and for duplicates): ${c.p1.length}`,
     ...c.p1.map(row),
   ];
+}
+
+/** A GitLab issue as `projects/:id/issues/<n>` serves it, as the acceptance gate's record. A 404 is an issue that does not exist; any other failure propagates. */
+function readIssueRecord(api: (path: string) => unknown, n: number): IssueRecord | undefined {
+  try {
+    const raw = api(`projects/:id/issues/${n}`) as { iid: number; state: string; labels: string[] };
+    return { number: raw.iid, state: raw.state === "opened" ? "OPEN" : "CLOSED", body: "", comments: [], labelNames: raw.labels };
+  } catch (e) {
+    if (/404/.test(String(e))) return undefined;
+    throw e;
+  }
+}
+
+/**
+ * The `follow-up: #N` lines of a merge request description, held to the acceptance gate's follow-up
+ * check (exists, open, exactly one priority label). That gate reads GitHub through `gh`, so on
+ * GitLab this is the live check. A reader that throws is not a pass: the caller exits non-zero.
+ */
+export function checkMrFollowUps(api: (path: string) => unknown, iid: number): { ok: boolean; lines: string[] } {
+  const mr = api(`projects/:id/merge_requests/${iid}`) as { description: string | null };
+  const report = checkAcceptance(mr.description ?? "", (n, repo) => (repo ? undefined : readIssueRecord(api, n)));
+  const followUps = report.remainders.filter((r) => r.kind === "follow-up");
+  if (followUps.length === 0) return { ok: true, lines: [`MR !${iid}: 0 follow-ups declared, nothing to rate`] };
+  const ok = followUps.every((f) => f.ok);
+  if (ok) return { ok, lines: [`MR !${iid}: ${followUps.length} follow-ups, all rated`] };
+  return { ok, lines: followUps.flatMap((f) => f.conditions.filter((c) => c.status === "fail").map((c) => `follow-up #${f.remainder}: ${c.name}: ${c.detail}`)) };
 }
