@@ -3,13 +3,13 @@
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
-import { validateFindings, type Finding } from "../findings.js";
+import { TRACE_TEXT_LIMIT, validateFindings, type Finding } from "../findings.js";
 import { toSarif } from "../sarif.js";
 import { mechanicalFinding } from "./common.js";
 import { redactSecrets } from "../secret-redact.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
 import { parseGitleaksFindings, parseTruffleHogFindings } from "./secrets.js";
-import { attachSourceExcerpts, redactedLines, WITHHELD_LINE } from "./source-excerpt.js";
+import { attachSourceExcerpts, clip, redactedLines, WITHHELD_LINE } from "./source-excerpt.js";
 
 // A literal the repository's secret redaction does not recognise: only the credential mask can keep it out.
 const PLANTED = "Zx9qLm2Pw7Rt4Vb8Nc6Hd3Jf";
@@ -273,5 +273,40 @@ describe("a planted credential stays out of the delivered report and SARIF (GitL
     expect(sarif).toContain("[withheld: this line carries a credential");
     expect(html).not.toContain(PLANTED);
     expect(sarif).not.toContain(PLANTED);
+  });
+
+  // 461-R3-1: the quoted values are hidden on top of the cut line, and a hidden 8-character value (or a cut-off
+  // `[REDACTE…`) is written as the 10-character marker; a 301-character line made the whole document invalid.
+  it.each([
+    ["a multi-word quoted value at the cut", 263, "ab cd ef"],
+    ["a single-token value the redaction hides, cut inside its marker", 267, "Zq9wX7vB3nK2LmPq"],
+  ])("keeps every excerpt line within the bound and the document valid: %s", (_label, pad, value) => {
+    const line = `x = { n: "${"n".repeat(pad)}", password: "${value}" };`;
+    const file = `a\n${line}\nb\n`;
+    const [located] = attachSourceExcerpts([row("M5-long", "src/long.ts:2", { category: "Maintainability", taxonomy: "Fixture" })], (path) => (path === "src/long.ts" ? file : undefined));
+    const lengths = located!.sourceSnippet!.lines.map((entry) => entry.length);
+    expect(Math.max(...lengths, clip(line).length)).toBeLessThanOrEqual(TRACE_TEXT_LIMIT);
+    expect(JSON.stringify(located!.sourceSnippet)).not.toContain(value);
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [located!], META, [], {});
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+  });
+});
+
+// 461-R3-2: with a PEM block blanked line for line, the quoted values are read in the blanked text, and the offset steps
+// through that text's lines; stepped through the original lines, every range after the block landed off.
+describe("redactedLines hides a quoted value after a PEM block at its own place", () => {
+  const KEY = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx7vB3nK2LmPqRsTu\n-----END RSA PRIVATE KEY-----";
+  const GREETING = `const greeting = "Welcome back to the Acme customer portal, please sign in below";`;
+
+  it("on the same line as ordinary text, which prints whole", () => {
+    const lines = redactedLines(`${KEY}\n${GREETING} const db = { password: "ab cd efgh ijkl" };`)!;
+    expect(lines.slice(0, 3)).toEqual(["[REDACTED]", "[REDACTED]", "[REDACTED]"]);
+    expect(lines[3]).toBe(`${GREETING} const db = { password: "[REDACTED]" };`);
+  });
+
+  it("on the line after an ordinary line, which prints whole", () => {
+    const lines = redactedLines(`${KEY}\n${GREETING}\nconst db = { password: "ab cd efgh ijkl" };`)!;
+    expect(lines[3]).toBe(GREETING);
+    expect(lines[4]).toBe(`const db = { password: "[REDACTED]" };`);
   });
 });
