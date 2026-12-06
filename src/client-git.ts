@@ -36,6 +36,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
+import { stripTerminalControls } from "./terminal-text.js";
 
 const GIT = "git";
 // 398-S2-1: a clone's upload-pack runs in the client's repository, and git strips GIT_CONFIG_COUNT from its environment,
@@ -393,19 +394,34 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
 // redaction every probe uses (src/scan/git-refusal.ts); the raw `stderr` and `stdout` stay readable for the callers that
 // classify a failure by them (gitProbeRefusal) but are not enumerable, so they print nowhere by themselves.
 function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }): Error {
-  const first = (label === "push" ? pushReason(failure.stderr) : undefined) ?? (failure.stderr.trim() || failure.note || "git failed without a diagnostic");
+  const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
   const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
-  const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${gitRefusalSummary(first, repo)}`), { code: failure.status ?? failure.signal });
+  const summary = (label === "push" ? pushSummary(failure.stderr, repo) : undefined) ?? gitRefusalSummary(first, repo);
+  const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${summary}`), { code: failure.status ?? failure.signal });
   if (typeof failure.status === "number") Object.assign(error, { status: failure.status });
   return Object.defineProperties(error, { stderr: { value: failure.stderr, enumerable: false }, stdout: { value: failure.stdout, enumerable: false } });
 }
 
-// 461-R1-1: a push the remote refuses prints `To <url>` first and the reason after it (` ! [rejected] <src> -> <branch>
-// (fetch first)`, git 2.54.0), so the first line named the remote and not why. The reason line is taken instead: a ref's
-// ` ! ` status line, else git's own `fatal:` or `error:`, else the remote's `remote:`; the summary still redacts it.
-function pushReason(stderr: string): string | undefined {
-  const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
-  return lines.find((line) => line.startsWith("! ")) ?? lines.find((line) => /^(?:fatal|error):/.test(line)) ?? lines.find((line) => line.startsWith("remote:"));
+// 461-R1-1, 461-R2-1: a failed push says why across several lines, and which one holds the reason depends on the failure
+// (git 2.54.0): a refused ref prints `To <url>` and then ` ! [rejected] <src> -> <branch> (fetch first)`; ssh prints its
+// own reason (`Permission denied (publickey).`, an unknown host) before git's generic `fatal: Could not read from remote
+// repository.`; a hook decline prints the hook's `remote:` lines before ` ! [remote rejected] … (pre-receive hook
+// declined)`. So no one line is picked: every line but the `To <url>` header and the empty or rule-only `remote:` lines is
+// kept, each with its escapes and control characters removed and through the same summary as any git refusal (so no URL
+// credential or local path prints), joined on one line. Past PUSH_SUMMARY_LIMIT characters the ` ! ` status lines are
+// kept and the rest is cut from the end, which says so.
+const PUSH_SUMMARY_LIMIT = 600;
+function pushSummary(stderr: string, repo: string): string | undefined {
+  const lines = stderr.split("\n").map((line) => stripTerminalControls(line).trim())
+    .filter((line) => line !== "" && !/^To \S/.test(line) && !/^remote:[\s=*-]*$/.test(line))
+    .map((line) => gitRefusalSummary(line, repo));
+  if (lines.length === 0) return undefined;
+  const whole = lines.join(" | ");
+  if (whole.length <= PUSH_SUMMARY_LIMIT) return whole;
+  const status = lines.filter((line) => line.startsWith("! "));
+  const room = Math.max(0, PUSH_SUMMARY_LIMIT - status.join(" | ").length);
+  const reasons = lines.filter((line) => !line.startsWith("! ")).join(" | ");
+  return [...status, `${reasons.slice(0, room)}… [cut at ${PUSH_SUMMARY_LIMIT} characters]`].join(" | ");
 }
 
 const subcommandOf = (argv: readonly string[]): string => argv[argv.indexOf("-C") + 2] ?? "command";

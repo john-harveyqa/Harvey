@@ -995,7 +995,50 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       expect(printed).not.toContain(token);
       expect(printed).not.toContain("harvey-push-");
     }
-    expect(failure.message).toMatch(/^git push failed \(exit 1\): ! \[rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \((?:fetch first|non-fast-forward)\)$/);
+    expect(failure.message).toMatch(/^git push failed \(exit 1\): ! \[rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \((?:fetch first|non-fast-forward)\)/);
+  });
+
+  // 461-R2-1: ssh prints its own reason before git's generic `fatal: Could not read from remote repository.`, and a hook
+  // decline prints the hook's `remote:` lines before ` ! [remote rejected] … (pre-receive hook declined)`; a summary that
+  // picked one line by its prefix kept the generic one. Both reasons must reach the message, with no token, no temporary
+  // clone path and no terminal escape.
+  const failedPush = (client: PushClient): Error & Record<string, unknown> => {
+    let thrown: unknown;
+    try {
+      withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fixOf(client)));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const failure = thrown as Error & Record<string, unknown>;
+    for (const printed of [failure.message, String(thrown), failure.stack ?? "", inspect(thrown, { depth: 6 }), JSON.stringify(Object.entries(failure))]) {
+      expect(printed).not.toContain("Zq9QueryToken2504");
+      expect(printed).not.toContain("harvey-push-");
+      expect(printed).not.toContain("\x1b");
+    }
+    return failure;
+  };
+  const tokenRemote = (remote: string): string => `${sshUrl(remote)}?private_token=Zq9QueryToken2504ssh`;
+
+  it("names ssh's own reason when ssh refuses the connection", () => {
+    const client = pushClient(tokenRemote);
+    const ssh = join(client.remote, "..", "denying-ssh");
+    writeFileSync(ssh, "#!/bin/sh\necho 'git@harvey.invalid: Permission denied (publickey).' >&2\nexit 255\n");
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    const failure = failedPush(client);
+    expect(failure.message).toMatch(/^git push failed \(exit 128\): .*Permission denied \(publickey\)/);
+  });
+
+  it("names the hook's own message when a pre-receive hook declines the push", () => {
+    const client = pushClient(tokenRemote);
+    symlinkSync(client.remote, `${client.remote}?private_token=Zq9QueryToken2504ssh`);
+    const hook = join(client.remote, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nprintf 'remote-side: \\033[31mGitLab: You are not allowed to push code to protected branches on this project.\\033[0m\\n' >&2\nexit 1\n");
+    chmodSync(hook, 0o755);
+    const failure = failedPush(client);
+    expect(failure.message).toContain("You are not allowed to push code to protected branches on this project.");
+    expect(failure.message).toMatch(/! \[remote rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \(pre-receive hook declined\)/);
   });
 
   it("starts gh outside the checkout, naming the repository with GH_REPO, with no HARVEY_* variable", () => {
