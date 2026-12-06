@@ -27,7 +27,7 @@ import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, 
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
-import { environmentCredentialValues, redactSecrets, redactSecretsThen } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
@@ -443,8 +443,11 @@ export const standUpCredentials = (runner: Pick<StandUpRunner, "credentialEnviro
   const anonKeys = Object.entries(environment).flatMap(([name, value]) => (STAND_UP_ANON_KEY.test(name) && typeof value === "string" && value.length >= 8 ? [value] : []));
   return [...environmentCredentialValues(environment), ...anonKeys];
 };
+// GitLab #2495 (461-S2-1's rule): main's redaction (the quoted-value pass off). The stand-ups cut what this returns in
+// many places (`.slice(-400)`, `.slice(0, 300)`), and a cut made on a redaction that hides more is made at another
+// place, so it could keep text main's cut left out; on main's redaction every cut is main's.
 export function redactChildOutput(output: string, credentialValues: readonly string[]): string {
-  return redactSecrets(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
+  return redactSecretsWithoutQuotedValues(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
 }
 
 export interface DynamicValidationResult {
