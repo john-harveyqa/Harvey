@@ -1203,7 +1203,13 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const mrDiff = `${gitIn(tool, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${head}...${lowered}`)}\n`;
       const headSide = checkoutAt(`head-side-${lowered.slice(0, 8)}`, lowered);
       const mrGate = (cwd: string, ...args: string[]) => run(cwd, "", "gate", ...args, "--head", lowered, "--main", head, "--closes", "none");
-      for (const [where, refusal] of [["the head", run(tool, mrDiff)], ["the head, gate", mrGate(tool)], ["a second checkout of the head", run(headSide, mrDiff, "--repo", tool)], ["a second checkout of the head, gate", mrGate(headSide, "--repo", tool)]] as const) {
+      const refusals: (readonly [string, ReturnType<typeof run>])[] = [["the head", run(tool, mrDiff)], ["the head, gate", mrGate(tool)], ["a second checkout of the head", run(headSide, mrDiff, "--repo", tool)], ["a second checkout of the head, gate", mrGate(headSide, "--repo", tool)]];
+      // A later commit holding the head's rule code is another sha, so only the blob comparison sees the head's copy.
+      writeFileSync(join(headSide, "zz-later.md"), "a later commit\n");
+      gitIn(headSide, "add", "zz-later.md");
+      gitIn(headSide, "commit", "-qm", "a later commit with the head's rule code");
+      refusals.push(["a later commit with the head's rule code", run(headSide, mrDiff, "--repo", tool)], ["a later commit with the head's rule code, gate", mrGate(headSide, "--repo", tool)]);
+      for (const [where, refusal] of refusals) {
         expect({ where, status: refusal.status, stdout: refusal.stdout }).toEqual({ where, status: 1, stdout: "" });
         expect(refusal.stderr, where).toContain(`this diff changes the rule code that rates it (${refused.join(", ")}), and the copy this tool runs is the head's`);
       }
