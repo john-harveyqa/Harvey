@@ -3,7 +3,7 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
-import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones, readForValues, type CloneComparison, type CloneSource } from "./clone-evidence.js";
+import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones, type CloneComparison, type CloneSource, type CredentialFileReadings, type CredentialFileUnread } from "./clone-evidence.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
@@ -105,6 +105,11 @@ export interface IgnoredCredentialFiles {
   limits?: { entries: number; milliseconds: number };
   /** Folders the listing could not read, relative to the target with a trailing `/`: a file in one is not read. */
   unreadable: readonly string[];
+  /**
+   * 453-R4-1: the plain dotenv files of `files` that git did not confirm it leaves out (no git checkout, or git gave no
+   * answer). They are read all the same, and M4-CRED-00 does not call them files the .gitignore leaves out.
+   */
+  unconfirmed?: readonly string[];
 }
 
 interface KnipExportIssue {
@@ -617,7 +622,9 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   // GitLab #2509: the files jscpd compared, per format, where the rest of a clone that runs on through a third copy is looked for.
   const comparedFiles = report.statistics.formats === undefined ? undefined
     : Object.fromEntries(Object.entries(report.statistics.formats).map(([format, { sources }]) => [format, Object.keys(sources ?? {}).map(unprefixed)]));
-  const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source, undefined, skipped, ignored, comparedFiles);
+  // GitLab #2498: which of those files were read for their values, for M4-CRED-00.
+  const readings: CredentialFileReadings = { read: [], unread: [], otherFormat: [], noValue: [] };
+  const quotes = quoteClones([...worst, ...report.duplicates.filter((dup) => !isSignificantClone(dup))], source, undefined, skipped, ignored, comparedFiles, readings);
 
   const findings = worst.map((dup, i): Finding => {
     // #361: same signal M5 already uses for dead code — check BOTH sides, since either copy
@@ -683,7 +690,7 @@ export function jscpdToFindings(report: JscpdReport, source?: CloneSource): Find
   if (selfClones.length > 0) findings.push(selfFileCloneDisclosureFinding(selfClones));
 
   // GitLab #2455: what the previews' credential check did not read, said when a preview was quoted from the files.
-  const unchecked = source !== undefined && worst.some((_, i) => quotes[i]?.text !== undefined) ? uncheckedCredentialFilesFinding(report) : undefined;
+  const unchecked = source !== undefined && worst.some((_, i) => quotes[i]?.text !== undefined) ? uncheckedCredentialFilesFinding(report, readings) : undefined;
   if (unchecked) findings.push(unchecked);
 
   return findings;
@@ -703,35 +710,80 @@ export function withUnlistableFolders(report: JscpdReport, folders: readonly str
   return { ...report, credentialFilesIgnoredByTarget: { ...own, unreadable } };
 }
 
+/** GitLab #2498: why a listed credential-named file was not read for its values, in the words the client reads. */
+const NOT_READ_BECAUSE: Record<CredentialFileUnread, string> = {
+  "past-limit": "past the most such files this report reads",
+  "not-readable": "could not be opened",
+  "too-large": "over the size this report reads",
+  "not-parsed": "could not be parsed",
+};
+
+/** 453-R1-4: the files not read, one group per reason, each through quotedPaths' limit of names and a count of the rest. */
+function unreadByWhy(unread: CredentialFileReadings["unread"]): string {
+  const groups = new Map<CredentialFileUnread, string[]>();
+  for (const { name, why } of unread) {
+    const names = groups.get(why);
+    if (names === undefined) groups.set(why, [name]); else names.push(name);
+  }
+  return [...groups].map(([why, names]) => `${quotedPaths(names)}: ${NOT_READ_BECAUSE[why]}`).join("; ");
+}
+
 /**
  * GitLab #2455 (operator ruling 2026-12-02): the files whose copied values the clone previews' credential check did not
  * read, named for the client. Those the project's own jscpd configuration leaves out are not read by decision; those the
  * project's .gitignore leaves out are read, except when their listing stopped at its limit or did not complete (then none
- * is) and in a folder this scan may not read, and when they are read only their longer strings and numbers, and shorter
- * ones under a credential name, count (IGNORED_VALUE_LENGTH, 426-R1-1, GitLab #2493). Undefined when none of these applies or the report does not say (one built by hand).
+ * is), and when they are read only their longer strings and numbers, and shorter ones under a credential name, count
+ * (IGNORED_VALUE_LENGTH, 426-R1-1, GitLab #2493). A folder this scan failed to list hides every preview value instead
+ * (operator ruling 2026-12-05, GitLab #2499), so no case where a value can be shown is said then (GitLab #2589). GitLab #2498: `readings` says which
+ * listed files were read for their values; a file that was not (its size, a parse that failed, the file cap, or a format
+ * that is not read) is named with why and is never said to have been read, and a file left out for its size that was read
+ * is named too.
+ * Undefined when none of these applies or the report does not say (one built by hand).
  */
-function uncheckedCredentialFilesFinding(report: JscpdReport): Finding | undefined {
+function uncheckedCredentialFilesFinding(report: JscpdReport, readings: CredentialFileReadings): Finding | undefined {
   const excludes = report.credentialCheckClientExcludes ?? [];
   const ignored = report.credentialFilesIgnoredByTarget;
-  const readIgnored = (ignored?.files ?? []).filter(readForValues);
+  const ignoredFiles = new Set(ignored?.files ?? []);
+  // 453-R4-1: a dotenv file git did not confirm it leaves out is named in a sentence of its own.
+  const unconfirmed = new Set(ignored?.unconfirmed ?? []);
+  const readIgnored = readings.read.filter((name) => ignoredFiles.has(name) && !unconfirmed.has(name));
+  const readUnconfirmed = readings.read.filter((name) => unconfirmed.has(name));
+  const readSkipped = readings.read.filter((name) => !ignoredFiles.has(name));
+  const unread = readings.unread;
   const hidesAll = report.credentialFilesUnlisted === true || (ignored?.unreadable.length ?? 0) > 0;
   const consequence = "a credential value that such a file holds, and that two compared files copy, can appear in a clone preview in this report unless another check hides it";
+  const files = (count: number): string => count === 1 ? "One credential-named file" : `${count} credential-named files`;
+  // The sentences after which a credential value can still be shown in a preview: none while every preview value is hidden.
+  const leaks = hidesAll ? [] : [
+    ...(excludes.length > 0 ? [`The project's jscpd configuration (.jscpd.json or the jscpd key of package.json) leaves files out of the duplication comparison with its ${excludes.join(", ")} setting${excludes.length === 1 ? "" : "s"}, and copied values from files the project's jscpd configuration excludes are not checked: ${consequence}.`] : []),
+    ...(ignored?.unlisted === "entries" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${ignored.limits.entries.toLocaleString("en-US")} folder entries, so none of them was read for its values: ${consequence}.`] : []),
+    ...(ignored?.unlisted === "time" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${(ignored.limits.milliseconds / 1000).toLocaleString("en-US")} seconds, so none of them was read for its values: ${consequence}.`] : []),
+    ...(ignored?.unlisted !== undefined && (ignored.unlisted === "unavailable" || !ignored.limits) ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out did not complete, so none of them was read for its values: ${consequence}.`] : []),
+    // 426-R1-1, GitLab #2493: a gitignored file is read for its longer strings and numbers and the shorter ones a credential
+    // name owns, so what it does not count is said.
+    // 453-S1-1: a file read through that gave no value is named as such, never as read for its values.
+    ...(readings.noValue.length > 0 ? [`${files(readings.noValue.length)} left out of the duplication comparison ${readings.noValue.length === 1 ? "was" : "were"} read, and no string or number in ${readings.noValue.length === 1 ? "it" : "them"} counts as a value here (${quotedPaths(readings.noValue)}): ${consequence}.`] : []),
+    // GitLab #2498: a listed file in a format that is not read is named, as its values print.
+    ...(readings.otherFormat.length > 0 ? [`${files(readings.otherFormat.length)} left out of the duplication comparison ${readings.otherFormat.length === 1 ? "is" : "are"} in a format this report does not read for values (${quotedPaths(readings.otherFormat)}), so none of ${readings.otherFormat.length === 1 ? "its" : "their"} values was checked against the clones: ${consequence}.`] : []),
+    ...(readUnconfirmed.length > 0 ? [`${files(readUnconfirmed.length)} with no format the duplication engine compares ${readUnconfirmed.length === 1 ? "was" : "were"} read for ${readUnconfirmed.length === 1 ? "its" : "their"} values (${quotedPaths(readUnconfirmed)}) as the project's .gitignore or .git/info/exclude rules appear to leave ${readUnconfirmed.length === 1 ? "it" : "them"} out, but git did not confirm which files it leaves out on this scan (the scanned folder is not the top of a git checkout, or git gave no answer), so a file the project keeps, such as a template its rules take back, may be among them. Only ${readUnconfirmed.length === 1 ? "its" : "their"} strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters, and shorter ones under a credential name, count as values: a shorter value under no such name, a comment or any other text copied from ${readUnconfirmed.length === 1 ? "it" : "one of them"} into two compared files can appear in a clone preview in this report unless another check hides it, and a value of ${readUnconfirmed.length === 1 ? "it" : "them"} copied into a clone hides that clone's preview even when the project keeps the file.`] : []),
+    ...(readIgnored.length > 0 ? [`${files(readIgnored.length)} that only the project's .gitignore or .git/info/exclude leaves out ${readIgnored.length === 1 ? "was" : "were"} read for ${readIgnored.length === 1 ? "its" : "their"} values (${quotedPaths(readIgnored)}), and only ${readIgnored.length === 1 ? "its" : "their"} strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters, and shorter ones under a credential name (a variable, key or function whose name names a credential, written in the file's code or JSON keys rather than in a comment), count as values: a shorter value under no such name, a comment or any other text copied from ${readIgnored.length === 1 ? "it" : "one of them"} into two compared files can appear in a clone preview in this report unless another check hides it.`] : []),
+  ];
   const sentences = [
     // GitLab #2469: said first, as it decides every preview quoted from the files.
     ...(report.credentialFilesUnlisted === true ? ["The listing of the credential-named files the duplication engine was asked to consider did not complete on this scan, so whether a value of such a file is copied into a clone is not known: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown."] : []),
-    ...(excludes.length > 0 && !hidesAll ? [`The project's jscpd configuration (.jscpd.json or the jscpd key of package.json) leaves files out of the duplication comparison with its ${excludes.join(", ")} setting${excludes.length === 1 ? "" : "s"}, and copied values from files the project's jscpd configuration excludes are not checked: ${consequence}.`] : []),
-    ...(!hidesAll && ignored?.unlisted === "entries" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${ignored.limits.entries.toLocaleString("en-US")} folder entries, so none of them was read for its values: ${consequence}.`] : []),
-    ...(!hidesAll && ignored?.unlisted === "time" && ignored.limits ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out stopped at its limit of ${(ignored.limits.milliseconds / 1000).toLocaleString("en-US")} seconds, so none of them was read for its values: ${consequence}.`] : []),
-    ...(!hidesAll && ignored?.unlisted !== undefined && (ignored.unlisted === "unavailable" || !ignored.limits) ? [`The listing of the files the project's .gitignore and .git/info/exclude leave out did not complete, so none of them was read for its values: ${consequence}.`] : []),
+    // GitLab #2499, #2589: so does a folder this scan failed to list.
     ...(ignored !== undefined && ignored.unreadable.length > 0 ? [`${ignored.unreadable.length === 1 ? "One folder" : `${ignored.unreadable.length} folders`} of the project could not be listed by this scan (${quotedPaths(ignored.unreadable)}), so Harvey cannot tell which values in the files inside ${ignored.unreadable.length === 1 ? "it are" : "them are"} credentials: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown.`] : []),
-    // 426-R1-1, GitLab #2493: a gitignored file is read for its longer strings and numbers and the shorter ones a credential
-    // name owns, so what it does not count is said.
-    ...(!hidesAll && readIgnored.length > 0 ? [`${readIgnored.length === 1 ? "One credential-named file" : `${readIgnored.length} credential-named files`} that only the project's .gitignore or .git/info/exclude leaves out ${readIgnored.length === 1 ? "is" : "are"} read for ${readIgnored.length === 1 ? "its" : "their"} values (${quotedPaths(readIgnored)}; a file that fails to read hides every string, number and comment of the clone previews quoted from its files, and each preview says so), and only ${readIgnored.length === 1 ? "its" : "their"} strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters, and shorter ones under a credential name (a variable, key or function whose name names a credential, written in the file's code or JSON keys rather than in a comment), count as values: a shorter value under no such name, a comment or any other text copied from ${readIgnored.length === 1 ? "it" : "one of them"} into two compared files can appear in a clone preview in this report unless another check hides it.`] : []),
+    // GitLab #2498: so does a listed file that was not read.
+    ...(unread.length > 0 ? [`${files(unread.length)} left out of the duplication comparison ${unread.length === 1 ? "was" : "were"} not read for ${unread.length === 1 ? "its" : "their"} values (${unreadByWhy(unread)}), so none of ${unread.length === 1 ? "its" : "their"} values was checked against the clones: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown.`] : []),
+    ...leaks,
+    ...(readSkipped.length > 0 ? [`${files(readSkipped.length)} that the duplication engine left out for its size or line limits ${readSkipped.length === 1 ? "was" : "were"} read for ${readSkipped.length === 1 ? "its" : "their"} values (${quotedPaths(readSkipped)}), and a clone preview that copies one of them has every string, number and comment hidden.`] : []),
   ];
   if (sentences.length === 0) return undefined;
+  const checked = leaks.length === 0 && !hidesAll && unread.length === 0;
   return {
     id: "M4-CRED-00",
-    title: "Clone previews: credential values in some files left out of the comparison were not checked",
+    title: checked ? "Clone previews: credential-named files left out of the comparison were read for their values"
+      : "Clone previews: credential values in some files left out of the comparison were not checked",
     severity: "Info",
     confidence: "N/A",
     category: "Maintainability",
@@ -739,11 +791,15 @@ function uncheckedCredentialFilesFinding(report: JscpdReport): Finding | undefin
     location: "(repo-wide)",
     status: "Open",
     // !435 security review, round 1: with the listing failed no credential-named file is read, so what is checked is not said.
-    evidence: hidesAll ? sentences.join(" ") : `${sentences.join(" ")} What the previews do check: a credential-named file that the duplication engine left out for its size or line limits is read for each of its strings, numbers and comments; one that only the project's .gitignore or .git/info/exclude leaves out (outside build output, dependency folders and tool copies such as a nested checkout, and not through a symbolic link) is read for its strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters and its shorter ones under a credential name, and for nothing else; each counts only in JSON or a programming language this report reads. A clone that copies one of those values has every string, number and comment of its preview hidden.`,
+    evidence: hidesAll ? sentences.join(" ") : `${sentences.join(" ")} What the previews do check: a credential-named file that the duplication engine left out for its size or line limits is read for each of its strings, numbers and comments; one that only the project's .gitignore or .git/info/exclude leaves out (outside build output, dependency folders and tool copies such as a nested checkout, and not through a symbolic link), and a dotenv file such as .env that they leave out, is read for its strings and numbers of at least ${IGNORED_VALUE_LENGTH} characters and its shorter ones under a credential name, and for nothing else; each is read in JSON, JSONC, JSON5, YAML, a dotenv file or a programming language this report reads, and one of those that could not be read hides every string, number and comment of every clone preview read from its two files. A clone that copies one of those values has every string, number and comment of its preview hidden.`,
     impact: hidesAll
       ? "The clone previews read from their files show no strings, numbers or comments in this report. The duplication percentage and the clone findings themselves are unaffected."
+      : leaks.length === 0
+      ? "A clone preview read from its two files that copies a value this report read from the files named above shows no strings, numbers or comments, and so does every such preview where a file was not read. The duplication percentage and the clone findings themselves are unaffected."
       : "A credential value can be shown in a clone preview in the cases named above. The duplication percentage and the clone findings themselves are unaffected.",
-    fix: `Review the clone previews in this report for credential values before sharing it further.${report.credentialFilesUnlisted === true ? " Rerun the scan to have the listing of credential-named files complete and the previews' values shown." : ""} To have such files checked, keep them in the duplication comparison (narrow the jscpd ignore, pattern or format setting), give this scan read access to the folders named, or rerun on a checkout with fewer ignored files, such as a fresh clone.`,
+    // 453-S5-1: no all-clear: a value a file holds in a form this report's readings do not take would still print.
+    fix: checked ? "Review the clone previews in this report for credential values before sharing it further: the files named above were read for their values, and a value one of them holds in a form this report's reading of it did not take would print."
+      : `Review the clone previews in this report for credential values before sharing it further.${report.credentialFilesUnlisted === true ? " Rerun the scan to have the listing of credential-named files complete and the previews' values shown." : ""} To have such files checked, keep them in the duplication comparison (narrow the jscpd ignore, pattern or format setting), give this scan read access to the folders named, or rerun on a checkout with fewer ignored files, such as a fresh clone.`,
     value: 1,
     ease: 3,
     safety: 5,
@@ -1029,6 +1085,9 @@ export function mergeJscpdReports(reports: JscpdReport[]): JscpdReport {
           ? { files: [...new Set(reports.flatMap((r) => r.credentialFilesIgnoredByTarget!.files!))] }
           : (({ unlisted, limits }) => ({ unlisted, ...(limits ? { limits } : {}) }))(reports.find((r) => r.credentialFilesIgnoredByTarget!.files === undefined)!.credentialFilesIgnoredByTarget!)),
         unreadable: [...new Set(reports.flatMap((r) => r.credentialFilesIgnoredByTarget!.unreadable))].sort(),
+        // 453-R4-1: a dotenv file any run read without git's confirmation stays named so.
+        ...(reports.some((r) => (r.credentialFilesIgnoredByTarget!.unconfirmed ?? []).length > 0)
+          ? { unconfirmed: [...new Set(reports.flatMap((r) => r.credentialFilesIgnoredByTarget!.unconfirmed ?? []))].sort() } : {}),
       },
     } : {}),
     ...(reports.some((r) => r.credentialCheckClientExcludes !== undefined)

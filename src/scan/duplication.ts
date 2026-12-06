@@ -11,9 +11,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runClientGit } from "../client-git.js";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken } from "../clone-evidence.js";
-import { credentialFileName } from "../credential-name.js";
+import { credentialFileName, dotenvFileName } from "../credential-name.js";
 import { boundedGlobFileSystem, readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { type IgnoredCredentialFiles, JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
@@ -313,8 +314,10 @@ function credentialFilesInTarget(scanDir: string, configDir: string, honoured: R
 
 /**
  * The credential-named files of jscpd's own walk over `ignore` (see credentialFilesInTarget): its fast-glob, pattern and
- * format step, with `glob` added to the fast-glob options. Undefined when that fast-glob or the tokenizer fails to load;
- * a throw from the walk reaches the caller.
+ * format step, with `glob` added to the fast-glob options. GitLab #2498: plain dotenv files and credential-named JSONC files
+ * too, which have no jscpd format but are read for their values (453-R5-2); runJscpd keeps them out of the list of files
+ * jscpd was asked to consider. Undefined when that fast-glob or the tokenizer fails to load; a throw from the walk reaches
+ * the caller.
  */
 function credentialFileListing(scanDir: string, configDir: string, honoured: Record<string, unknown>, ignore: readonly string[], glob: object): string[] | undefined {
   const fastGlob = jscpdFastGlob(), tokenizer = jscpdTokenizer();
@@ -326,7 +329,48 @@ function credentialFileListing(scanDir: string, configDir: string, honoured: Rec
     [`./${pattern}`],
     { ignore: ignoreSpellings(scanDir, configDir, ignore), onlyFiles: true, dot: true, absolute: false, cwd: scanDir, ...glob },
   );
-  return found.map((name) => name.replace(/^\.\//, "")).filter((name) => credentialFileName(name) && formats.includes(formatOf(name, honoured.formatsExts, honoured.formatsNames) ?? "")).sort();
+  return found.map((name) => name.replace(/^\.\//, "")).filter((name) => {
+    const format = formatOf(name, honoured.formatsExts, honoured.formatsNames);
+    // 453-S1-1: a dotenv-shaped name jscpd reads as source (`secrets/.env.ts`) is a credential-named file like any other.
+    return format === undefined ? dotenvFileName(name) || (credentialFileName(name) && /\.jsonc$/i.test(name)) : credentialFileName(name) && formats.includes(format);
+  }).sort();
+}
+
+/**
+ * 453-R2-1, 453-R3-1, 453-S3-2: the gitignored listing walks without the target's rules and drops what jscpd was asked to
+ * consider, and jscpd's ignore entries have no negation, so a dotenv file git keeps (`.env*` then `!.env.example`, a
+ * nested .gitignore's `!.env`, a tracked file) was listed as gitignored and read as a secret file. A listed name with no
+ * jscpd format (a plain dotenv file, and 453-R6-1 a JSONC file: jscpd never compares either, so the listing only decides
+ * template or secret) is dropped only when git itself, asked in the target's
+ * checkout, does not list it among the untracked files its ignore rules leave out: git applies its own precedence (nested
+ * .gitignore files, .git/info/exclude, an excluded parent folder, anchored and folder-only patterns). When the target is
+ * no git checkout, or git is missing or refuses, every name is kept and read, as one git did not confirm (`unconfirmed`):
+ * reading a file git keeps only hides more, and M4-CRED-00 does not say the .gitignore leaves it out (453-R4-1). So is
+ * every name when the scanned folder is not the top of the checkout git finds (453-R5-1): from a parent checkout, git
+ * applies rules that are not the project's, and one that ignores the folder holding the target ignores every file in it.
+ */
+function withoutFilesGitKeeps(ignored: IgnoredCredentialFiles, scanDir: string, honoured: Record<string, unknown>): IgnoredCredentialFiles {
+  const plain = (ignored.files ?? []).filter((name) => jscpdFormatOf(name, honoured) === undefined);
+  if (plain.length === 0) return ignored;
+  let leftOut: Set<string>;
+  try {
+    const top = runClientGit(scanDir, ["rev-parse", "--show-toplevel"], { timeout: 10_000, stderr: "ignore" }).trim();
+    if (realpathSync.native(top).normalize("NFC") !== realpathSync.native(scanDir).normalize("NFC")) return { ...ignored, unconfirmed: plain };
+    const args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...plain.map((name) => `:(literal)${name}`)];
+    // 453-S4-2: git may spell a name in another Unicode form than the folder listing (core.precomposeunicode on macOS
+    // prints NFC for a name stored in NFD), so both sides are compared in NFC.
+    leftOut = new Set(runClientGit(scanDir, args, { timeout: 10_000, stderr: "ignore" }).split("\0").filter(Boolean).map((name) => name.normalize("NFC")));
+  } catch {
+    // 453-R4-1: read all the same, and named as not confirmed by git, never as files the .gitignore leaves out.
+    return { ...ignored, unconfirmed: plain };
+  }
+  return { ...ignored, files: ignored.files!.filter((name) => !plain.includes(name) || leftOut.has(name.normalize("NFC"))) };
+}
+
+/** jscpd's format of `name` under the client's tables; undefined when it has none (or the tokenizer fails to load). */
+function jscpdFormatOf(name: string, honoured: Record<string, unknown>): string | undefined {
+  const formatOf = jscpdTokenizer()?.getFormatByFile as ((name: string, exts: unknown, names: unknown) => string | undefined) | undefined;
+  return typeof formatOf === "function" ? formatOf(name, honoured.formatsExts, honoured.formatsNames) : undefined;
 }
 
 /** The ignore entries of jscpd's configuration file as its finder hands them to fast-glob (resolveIgnorePattern, then the finder's spellings). */
@@ -671,12 +715,15 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       formatsNames: honoured.formatsNames,
     };
     for (const dup of report.duplicates) dup.compared = compared;
-    // GitLab #2446: the target's credential-named files, listed once jscpd's run is over.
-    const credentialFiles = credentialFilesInTarget(scanDir, outDir, honoured, ignoreEntries);
+    // GitLab #2446: the target's credential-named files, listed once jscpd's run is over. GitLab #2498: a dotenv file the
+    // walk lists is no file jscpd was asked to consider (it has no format), so it is left out here and is read only when
+    // the target's own rules keep it out.
+    const listed = credentialFilesInTarget(scanDir, outDir, honoured, ignoreEntries);
+    const credentialFiles = listed?.filter((name) => jscpdFormatOf(name, honoured) !== undefined);
     // GitLab #2455: the ones only the target's own rules kept from jscpd. With no such rule there are none to walk for.
-    const ignoredByTarget = credentialFiles === undefined ? undefined
+    const ignoredByTarget = listed === undefined ? undefined
       : targetRules.length === 0 ? { files: [], unreadable: [] }
-      : credentialFilesIgnoredByTarget(scanDir, outDir, honoured, clientAndHarveyIgnore, contextIgnore, credentialFiles, opts.ignoredListingLimits ?? IGNORED_LISTING_LIMITS);
+      : withoutFilesGitKeeps(credentialFilesIgnoredByTarget(scanDir, outDir, honoured, clientAndHarveyIgnore, contextIgnore, listed, opts.ignoredListingLimits ?? IGNORED_LISTING_LIMITS), scanDir, honoured);
     const clientExcludes = [...(targetIgnore.length > 0 ? ["ignore"] : []), ...["pattern", "format", "formatsExts", "formatsNames"].filter((key) => honoured[key] !== undefined && !notApplied.includes(key))];
     return {
       ...report,

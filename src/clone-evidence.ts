@@ -22,7 +22,8 @@
 // the file of another clone of the same text (quoteClones, below). When a file is not readable the copied text is
 // judged alone, as before.
 import ts from "typescript";
-import { credentialName, credentialPathName } from "./credential-name.js";
+import { isPair, isScalar, parseAllDocuments, visit } from "yaml";
+import { credentialName, credentialPathName, dotenvFileName } from "./credential-name.js";
 import { isStackOverflow } from "./json-nesting.js";
 import { redactSecrets } from "./secret-redact.js";
 
@@ -2161,10 +2162,10 @@ interface QuotedClone { format: string; fragment: string; firstFile: CloneFileRe
  * a 6-line block in `api-keys/stripe.ts` and at the top of two longer files gave a 7-line clone that named the keys
  * file and a 21-line clone between the other two, and with only the longer one given its values printed.
  */
-export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }, skipped?: readonly string[] | "unlisted", ignored: readonly string[] = [], compared?: ComparedFiles): Array<CloneQuote | undefined> {
+export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource, meter: { steps: number } = { steps: 0 }, skipped?: readonly string[] | "unlisted", ignored: readonly string[] = [], compared?: ComparedFiles, readings?: CredentialFileReadings): Array<CloneQuote | undefined> {
   const byPath = pathVerdicts(clones, meter);
   const quotes = clones.map((clone, index) => quoteCodeClone(clone.fragment, clone.format, byPath[index] !== 0));
-  if (source !== undefined) quoteFromFiles(clones, quotes, byPath, source, meter, skipped, ignored, compared);
+  if (source !== undefined) quoteFromFiles(clones, quotes, byPath, source, meter, skipped, ignored, compared, readings);
   quotes.forEach((quote, index) => { if (quote?.path !== undefined && byPath[index] === 2) quote.pathShared = true; });
   return quotes;
 }
@@ -2173,7 +2174,7 @@ export function quoteClones(clones: readonly QuotedClone[], source?: CloneSource
 type ComparedFiles = Readonly<Record<string, readonly string[]>>;
 
 /** Replaces, in `quotes`, the quote of each clone whose two files `source` reads with what the files show. */
-function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }, skipped: readonly string[] | "unlisted" | undefined, ignored: readonly string[], compared: ComparedFiles | undefined): void {
+function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote | undefined>, byPath: Uint8Array, source: CloneSource, meter: { steps: number }, skipped: readonly string[] | "unlisted" | undefined, ignored: readonly string[], compared: ComparedFiles | undefined, readings: CredentialFileReadings | undefined): void {
   const uses = new Map<string, Array<{ clone: number; second: boolean }>>();
   const planned: number[] = [];
   clones.forEach((clone, index) => {
@@ -2404,7 +2405,7 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       else quoted.push([index, first]);
     }
   }
-  const fromFile = literalsOfSkippedCredentialFiles(planned.length > 0, skipped, ignored, source, meter);
+  const fromFile = literalsOfSkippedCredentialFiles(planned.length > 0, skipped, ignored, source, meter, readings);
   const byFile = new Uint8Array(clones.length);
   if (fromFile.hashes.size > 0 || fromFile.unread) {
     for (const index of planned) {
@@ -2542,7 +2543,8 @@ const FORMAT_OF_EXTENSION: ReadonlyMap<string, string> = new Map(
  * values are hashed decoded, as JSON.parse gives them, and its numbers by their source text (the reviver's
  * `source`), so a number past 2^53 or with trailing zeros is the text the code copy has. A clone that copies one of
  * them hides every literal, as it does for a file of its own whose path names a credential. A file that is not read
- * (over the limit, gone, not read through as source, not valid JSON, or past the cap) is `unread`, and every literal of
+ * (over the limit, gone, not read through as source, not parsed, or past the cap) is `unread` and named in `readings`
+ * with why (GitLab #2498), and every literal of
  * every clone is hidden, since what the file holds is not known; so is every literal when the files could not be listed
  * (`skipped` is "unlisted", GitLab #2469). A hash is the whole match, so a short value shared by
  * chance hides a quote it need not: the quote loses text, never the finding. Credential-named files jscpd did compare
@@ -2551,35 +2553,212 @@ const FORMAT_OF_EXTENSION: ReadonlyMap<string, string> = new Map(
  */
 function literalsOfSkippedCredentialFiles(
   any: boolean, skipped: readonly string[] | "unlisted" | undefined, ignored: readonly string[], source: CloneSource, meter: { steps: number },
+  readings?: CredentialFileReadings,
 ): { hashes: Set<number>; unread: boolean; unlisted: boolean } {
   const out = { hashes: new Set<number>(), unread: false, unlisted: false };
   if (!any || skipped === undefined) return out;
   // GitLab #2469: the credential-named files could not be listed, so what they hold is not known.
   if (skipped === "unlisted") { out.unread = true; out.unlisted = true; return out; }
+  // GitLab #2498: a file in a format that is read but was not read hides every literal; each is named for the report, and
+  // so is a file in a format that is not read, whose values print as on main.
+  const notRead = (name: string, why: CredentialFileUnread): void => { out.unread = true; readings?.unread.push({ name, why }); };
   let read = 0;
   for (const [name, isIgnored] of [...skipped.map((name) => [name, false] as const), ...ignored.map((name) => [name, true] as const)]) {
-    if (!readForValues(name)) continue;
-    const extension = extensionOf(name), format = FORMAT_OF_EXTENSION.get(extension);
-    if (read++ >= SKIPPED_CREDENTIAL_FILE_LIMIT) { out.unread = true; break; }
+    if (!readForValues(name)) { readings?.otherFormat.push(name); continue; }
+    if (read++ >= SKIPPED_CREDENTIAL_FILE_LIMIT) { notRead(name, "past-limit"); continue; }
     const got = source(name);
-    if (got === undefined || "tooLarge" in got) { out.unread = true; continue; }
-    const keep = isIgnored ? isIgnoredFileValue : undefined;
-    if (extension === "json") {
-      if (!addJsonLiteralHashes(got.text, out.hashes, meter, keep)) out.unread = true;
-      continue;
-    }
-    const file = readWholeFile(got.text, format!, extension, meter);
-    if (typeof file === "string") { out.unread = true; continue; }
-    const { k, s, e } = file.tokens;
-    const owned = keep === undefined ? undefined : file.codedWhy();
-    for (let t = 0; t < k.length; t++) {
-      meter.steps++;
-      if (k[t] === NL || file.segOf[t]! < 0) continue;
-      if (keep !== undefined && !keep(k[t]!, file.src.slice(s[t], e[t]), (owned!(file.segOf[t]!) & 1) !== 0)) continue;
-      for (const hash of literalHashes(k[t]!, file.src.slice(s[t], e[t]))) out.hashes.add(hash);
-    }
+    if (got === undefined) { notRead(name, "not-readable"); continue; }
+    if ("tooLarge" in got) { notRead(name, "too-large"); continue; }
+    // 453-S5-2: the YAML parser's work grows with the text past what one scan should spend; past the bound it is not read.
+    if (YAML_EXTENSIONS.has(extensionOf(name)) && got.text.length > YAML_READ_LIMIT) { notRead(name, "too-large"); continue; }
+    // 453-S1-1: a file read through in which no string or number was found is not reported as read for its values. A
+    // gitignored file's literals that the length rule turns down still count as found: the report says that rule.
+    let found = 0;
+    const keep = isIgnored ? (kind: number, text: string, owned: boolean): boolean => { found++; return isIgnoredFileValue(kind, text, owned); } : undefined;
+    const own = new Set<number>();
+    if (!addFileLiteralHashes(name, got.text, own, meter, keep)) { notRead(name, "not-parsed"); continue; }
+    // 453-S5-1: a data file's parser can miss a value another reader of the format gives; the plain reading adds each line's.
+    if (dataFile(name)) addPlainLineHashes(got.text, own, meter, keep);
+    if (!isIgnored) found = own.size;
+    for (const hash of own) out.hashes.add(hash);
+    (found === 0 ? readings?.noValue : readings?.read)?.push(name);
   }
   return out;
+}
+
+/** 453-S5-2: the most characters of a YAML file read for its values (yaml 2.9.1 with uniqueKeys off is linear in them). */
+const YAML_READ_LIMIT = 400_000;
+const YAML_EXTENSIONS: ReadonlySet<string> = new Set(["yml", "yaml"]);
+
+/** GitLab #2498: why a credential-named file left out of the comparison was not read for its values. */
+export type CredentialFileUnread = "past-limit" | "not-readable" | "too-large" | "not-parsed";
+/**
+ * GitLab #2498, filled by quoteClones: the credential-named files left out of the comparison that were read for their values,
+ * the ones in a format that is read that were not (with why), the ones in a format that is not read (readForValues), and
+ * the ones read through that gave no value this module counts (`noValue`, 453-S1-1).
+ */
+export interface CredentialFileReadings { read: string[]; unread: Array<{ name: string; why: CredentialFileUnread }>; otherFormat: string[]; noValue: string[] }
+
+/**
+ * Adds the hashes of the values of one credential-named file (see literalsOfSkippedCredentialFiles), by its format; false when
+ * the file could not be read through. JSON by JSON.parse, YAML by the yaml package, a dotenv file by its assignments, JSONC
+ * and JSON5 as the JavaScript expression each is, and a programming language this module lexes as source code.
+ */
+function addFileLiteralHashes(name: string, text: string, into: Set<number>, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): boolean {
+  const extension = extensionOf(name);
+  if (extension === "json") return addJsonLiteralHashes(text, into, meter, keep);
+  if (extension === "yml" || extension === "yaml") return addYamlLiteralHashes(text, into, meter, keep);
+  // A JSONC or JSON5 text is a JavaScript expression once in brackets; the line break ends a comment on its last line.
+  const script = extension === "jsonc" || extension === "json5";
+  // 453-S1-1: a dotenv-shaped name in a format read as source (`secrets/.env.ts`) is read as that source, as on main.
+  if (!script && !FORMAT_OF_EXTENSION.has(extension) && dotenvFileName(name)) return addDotenvLiteralHashes(text, into, meter, keep);
+  const file = readWholeFile(script ? `(${text}\n)` : text, script ? "javascript" : FORMAT_OF_EXTENSION.get(extension)!, script ? "js" : extension, meter);
+  if (typeof file === "string") return false;
+  const { k, s, e } = file.tokens;
+  const owned = keep === undefined ? undefined : file.codedWhy();
+  for (let t = 0; t < k.length; t++) {
+    meter.steps++;
+    if (k[t] === NL || file.segOf[t]! < 0) continue;
+    if (keep !== undefined && !keep(k[t]!, file.src.slice(s[t], e[t]), (owned!(file.segOf[t]!) & 1) !== 0)) continue;
+    for (const hash of literalHashes(k[t]!, file.src.slice(s[t], e[t]))) into.add(hash);
+  }
+  return true;
+}
+
+/** A string value's hashes, decoded and (when given) as written between its quote marks; a number's, by its text, unsigned. */
+function addValueHashes(into: Set<number>, kind: number, value: string, written?: string): void {
+  if (kind === STR) {
+    into.add(hashOf(value.toLowerCase()));
+    if (written !== undefined) into.add(hashOf(written.toLowerCase()));
+  } else {
+    // A code literal is a number token after a unary minus, so the sign is no part of the value.
+    into.add(hashOf(value.replace(/^[-+]/, "").toLowerCase()));
+  }
+}
+
+/**
+ * GitLab #2498: the values of a YAML file, every document of it: each string and number scalar that is not a key, the string
+ * decoded and as written inside its quote marks, the number by its text. With `keep`, a value is owned when the key of the
+ * pair it is in, or of a pair around it, names a credential. False when the text does not parse; an alias is not followed.
+ */
+function addYamlLiteralHashes(text: string, into: Set<number>, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): boolean {
+  // A text nested deeper than the parser's or the visit's stack also ends here, as not parsed.
+  try {
+    // 453-S5-2: with uniqueKeys on, the parser compares every key with every other (80,000 keys took 27 s); off, a key that
+    // comes twice keeps both values, and both are read.
+    const documents = parseAllDocuments(text, { uniqueKeys: false });
+    const all = Array.isArray(documents) ? documents : [];
+    if (all.some((document) => document.errors.length > 0)) return false;
+    for (const document of all) {
+      visit(document, {
+        Scalar(key, node, path) {
+          meter.steps++;
+          if (key === "key") return;
+          const written = node.range === undefined || node.range === null ? undefined : text.slice(node.range[0], node.range[1]);
+          const owned = keep !== undefined && path.some((at) => isPair(at) && isScalar(at.key) && credentialName(String(at.key.value)));
+          if (typeof node.value === "string") {
+            if (keep !== undefined && !keep(STR, JSON.stringify(node.value), owned)) return;
+            addValueHashes(into, STR, node.value, written !== undefined && (node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE") ? written.slice(1, -1) : undefined);
+            // 453-S5-1: a `|` or `>` block keeps its last line break, which no copy in code has.
+            const bare = node.value.replace(/[\r\n]+$/, "");
+            if (bare !== node.value && bare !== "") addValueHashes(into, STR, bare);
+          } else if ((typeof node.value === "number" || typeof node.value === "bigint") && written !== undefined) {
+            if (keep !== undefined && !keep(NUM, written.trim().replace(/^[-+]/, ""), owned)) return;
+            addValueHashes(into, NUM, written.trim());
+          } else if (node.value !== null && typeof node.value !== "boolean" && typeof node.value !== "number" && typeof node.value !== "bigint") {
+            // 453-S5-1: a `!!binary` scalar (bytes), a timestamp or a custom tag's object: by its text, and bytes decoded too.
+            if (written === undefined) throw new Error("a scalar of another type with no source text");
+            const values = [written.trim(), written.replace(/\s+/g, ""), ...(node.value instanceof Uint8Array ? [Buffer.from(node.value).toString("utf8")] : [])];
+            for (const value of values) if (value !== "" && (keep === undefined || keep(STR, JSON.stringify(value), owned))) addValueHashes(into, STR, value);
+          }
+        },
+      });
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+// A dotenv assignment, `NAME=value` or `export NAME=value`, at the start of a line.
+const DOTENV_ASSIGNMENT = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*/gm;
+
+/**
+ * GitLab #2498: the values of a dotenv file, as the dotenv package reads them: a value in double quotes (over several lines,
+ * `\n` a line break), single quotes or backticks as written, an unquoted one up to a ` #` comment, trimmed. With `keep`, a
+ * value is owned when its name names a credential. False when a quoted value does not close.
+ */
+function addDotenvLiteralHashes(raw: string, into: Set<number>, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): boolean {
+  // 453-S5-1: the dotenv package reads a lone CR as a line end, as CRLF is; a byte order mark is no part of the first name.
+  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  DOTENV_ASSIGNMENT.lastIndex = 0;
+  for (let match = DOTENV_ASSIGNMENT.exec(text); match !== null; match = DOTENV_ASSIGNMENT.exec(text)) {
+    meter.steps++;
+    const start = match.index + match[0].length;
+    const quote = text[start];
+    let value: string, written: string, end: number;
+    if (quote === '"' || quote === "'" || quote === "`") {
+      end = start + 1;
+      while (end < text.length && text[end] !== quote) end += quote === '"' && text[end] === "\\" ? 2 : 1;
+      if (end >= text.length) return false;
+      written = text.slice(start + 1, end);
+      value = quote === '"' ? written.replace(/\\(?:n|r|(["\\]))/g, (escape, kept: string | undefined) => kept ?? (escape === "\\n" ? "\n" : "\r")) : written;
+    } else {
+      end = text.indexOf("\n", start);
+      if (end < 0) end = text.length;
+      // One pass over the line for a ` #` or tab-`#` comment: a pattern with `[ \t]+#` backtracks over a long run of spaces.
+      const line = text.slice(start, end);
+      const comment = line.startsWith("#") ? 0 : line.search(/[ \t]#/);
+      value = written = (comment < 0 ? line : line.slice(0, comment)).trim();
+    }
+    DOTENV_ASSIGNMENT.lastIndex = Math.max(end, DOTENV_ASSIGNMENT.lastIndex);
+    if (value === "") continue;
+    if (keep !== undefined && !keep(STR, JSON.stringify(value), credentialName(match[1]!))) continue;
+    addValueHashes(into, STR, value, written === value ? undefined : written);
+    if (/^[-+]?\d/.test(value)) addValueHashes(into, NUM, value);
+  }
+  return true;
+}
+
+/** Whether `name` is a data file whose parser the plain line reading backs (453-S5-1): JSON, JSONC, JSON5, YAML or dotenv. */
+function dataFile(name: string): boolean {
+  const extension = extensionOf(name);
+  return ["json", "jsonc", "json5", "yml", "yaml"].includes(extension) || (!FORMAT_OF_EXTENSION.has(extension) && dotenvFileName(name));
+}
+
+/**
+ * 453-S5-1: a second, deliberately plain reading of a data file, added to its parser's. Each line, split at CR, LF and CRLF
+ * with a byte order mark dropped, gives its text and its right-hand side after the first `=` and after the first `:`; each
+ * of those with and without a `#` tail (from the first `#`, and from the first space or tab before one), a trailing comma,
+ * a leading `- ` or YAML tag, and one pair of quote marks around it. A parser can miss a value another reader of the format
+ * gives (dotenv's `K=v#note` and lone-CR line ends, a YAML block's last line break); this reading takes every one-line
+ * value whatever the syntax around it, and a value over several lines is the parser's, with each of its lines here too.
+ * With `keep`, a value counts as a gitignored file's does, owned when the text before its `=` or `:` names a credential.
+ */
+function addPlainLineHashes(text: string, into: Set<number>, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): void {
+  for (const line of text.replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
+    meter.steps++;
+    const whole = line.trim();
+    if (whole === "") continue;
+    const sides: Array<[name: string, value: string]> = [["", whole]];
+    for (const separator of ["=", ":"]) {
+      const at = whole.indexOf(separator);
+      if (at > 0) sides.push([whole.slice(0, at).trim(), whole.slice(at + 1)]);
+    }
+    for (const [name, side] of sides) {
+      const owned = credentialName(name.replace(/^export\s+/, "").replace(/^["'`]|["'`]$/g, ""));
+      const cuts = [side, side.split("#")[0]!, side.split(/[ \t]#/)[0]!];
+      for (const cut of cuts) {
+        const trimmed = cut.trim().replace(/,$/, "").trim().replace(/^- /, "").replace(/^!\S*\s+/, "").trim();
+        for (const value of [trimmed, /^(["'`]).*\1$/s.test(trimmed) ? trimmed.slice(1, -1) : trimmed]) {
+          meter.steps++;
+          if (value === "" || (keep !== undefined && !keep(STR, JSON.stringify(value), owned))) continue;
+          addValueHashes(into, STR, value);
+          if (/^[-+]?\d/.test(value)) addValueHashes(into, NUM, value);
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -2597,10 +2776,15 @@ function literalsOfSkippedCredentialFiles(
  */
 export const IGNORED_VALUE_LENGTH = 8;
 
-/** Whether a skipped or gitignored credential-named file is read for its values: a JSON file, or one in a format this module lexes. */
-export function readForValues(name: string): boolean {
+/**
+ * Whether a skipped or gitignored credential-named file is read for its values: a JSON, JSONC, JSON5, YAML or dotenv file, or
+ * one in a format this module lexes. Any other (SQL, Markdown, markup, styles, TOML, INI, a language this module does not
+ * lex) is not read, and M4-CRED-00 names it (GitLab #2498): hiding every literal for it would blank the previews of most
+ * targets, whose migrations and docs under an `auth` folder are such files (MEASURED 2026-12-04, see the MR).
+ */
+function readForValues(name: string): boolean {
   const extension = extensionOf(name);
-  return extension === "json" || FORMAT_OF_EXTENSION.has(extension);
+  return ["json", "jsonc", "json5", "yml", "yaml"].includes(extension) || dotenvFileName(name) || FORMAT_OF_EXTENSION.has(extension);
 }
 /** Whether a literal of a gitignored credential-named file counts as a value (see IGNORED_VALUE_LENGTH); `owned`: a credential name in code owns it. */
 function isIgnoredFileValue(kind: number, text: string, owned: boolean): boolean {
@@ -2623,15 +2807,7 @@ function isIgnoredFileValue(kind: number, text: string, owned: boolean): boolean
  * with each holder's answer kept so every holder is looked at once.
  */
 function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): boolean {
-  const add = (kind: number, value: string, written: string | undefined): void => {
-    if (kind === STR) {
-      into.add(hashOf(value.toLowerCase()));
-      if (written !== undefined) into.add(hashOf(written.slice(1, -1).toLowerCase()));
-    } else {
-      // A code literal is a number token after a unary minus, so the sign is no part of the value.
-      into.add(hashOf(value.replace(/^-/, "").toLowerCase()));
-    }
-  };
+  const add = (kind: number, value: string, written: string | undefined): void => addValueHashes(into, kind, value, written?.slice(1, -1));
   // Values `keep` turned down as not long enough, kept with their holder and key until the keys around them are known.
   const waiting: Array<[holder: object, key: string, kind: number, value: string, written: string | undefined]> = [];
   const placeOf = new Map<object, [holder: object, key: string]>();
@@ -2696,8 +2872,12 @@ function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: n
 // kept from jscpd is read the same way, for its strings and numbers of 8 characters or more and (GitLab #2493) its
 // shorter ones, not empty, that a credential name in its code or JSON keys owns (isIgnoredFileValue); a short value under
 // no such name, or under one written only in a comment, prints. GitLab #2488: a dotenv-style JSON file (`.env.json`,
-// `.env.<name>.json`) counts as credential-named for both of those readings (credentialFileName). NOT
-// read at all, and so printing as on main: a credential-named file that the client's jscpd ignore, pattern or format
+// `.env.<name>.json`) counts as credential-named for both of those readings (credentialFileName). GitLab #2498: such a
+// file is read in YAML, JSONC, JSON5 and a plain dotenv file (`.env`, `.env.local`, `production.env`) too, a gitignored
+// dotenv file being listed although jscpd has no format for it (dotenvFileName); one of those that could not be read
+// hides every literal of every clone quoted from its files, and M4-CRED-00 names it with why. NOT read at all, and so
+// printing as on main: a listed credential-named file in any other format (readForValues; M4-CRED-00 names it), one
+// that the client's jscpd ignore, pattern or format
 // setting left out (operator ruling 2026-12-02 on GitLab #2455; M4-CRED-00 names it in the report), one Harvey's own
 // ignore globs or the inventory's excluded directories left out, a gitignored one in a tool copy, build output or
 // dependency folder (TOOL_COPY_GLOBS and any folder holding its own .git, in src/scan/duplication.ts), one reached
@@ -2708,11 +2888,9 @@ function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: n
 // the residual: a credential copy under jscpd's minimum (the client's minLines or minTokens, default 5 lines or 50
 // tokens) in a file jscpd did compare, so that no clone names the file and the clone between two ordinary files that
 // hold the same lines prints them; a secret in a file whose path names nothing, among them an ordinary file that a
-// credential-named symbolic link points at; a skipped or gitignored credential-named file in a format this module does
-// not lex (YAML, a .jsonc or .json5 file) copied into code (GitLab #2498); a plain dotenv file (`.env`, `.env.local`),
-// credential-named or not, which jscpd has no format for, so neither listing reaches it (out of GitLab #2488's scope,
-// which covers dotenv-style JSON only); and a value written in pieces (`"ab" + "cd"`) in the
-// skipped file and whole in the copy, or a number written in another base.
+// credential-named symbolic link points at; a dotenv file git keeps (a template a negation takes back, a tracked file),
+// which jscpd never compares; and a value written in pieces (`"ab" + "cd"`) in the skipped file and whole in the copy, or a
+// number written in another base.
 // jscpd files two non-code extensions under a code format (@jscpd/tokenizer FORMATS, MEASURED 2026-11-29): `.edn`, a
 // data notation, under clojure, and `.z80` assembly under c. Both are held to the data rule.
 const DATA_UNDER_A_CODE_FORMAT = /\.(?:edn|z80)$/i;
