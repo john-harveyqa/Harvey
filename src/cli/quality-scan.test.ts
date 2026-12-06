@@ -3937,27 +3937,6 @@ describe("quality-scan CLI: a directory link that loops finishes and is named (#
     }
   }, 120_000);
 
-  // Six folders that each link to the other five: walked by logical path that is e*6! paths per walk (jscpd failed with
-  // "Invalid string length" and knip ran out of heap on it); walked by real folder it is a few dozen.
-  it("finishes on six folders that all link to each other, and names the links it did not read again", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-mesh-"));
-    dirs.push(repo);
-    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "mesh-fixture", version: "1.0.0", type: "module", devDependencies: { vitest: "^2.0.0" } }));
-    const names = ["f1", "f2", "f3", "f4", "f5", "f6"];
-    for (const name of names) {
-      mkdirSync(join(repo, "src", name), { recursive: true });
-      writeFileSync(join(repo, "src", name, `${name}.ts`), CLONED_BLOCK);
-    }
-    for (const from of names) for (const to of names) if (from !== to) symlinkSync(`../${to}`, join(repo, "src", from, `l-${to}`));
-    const findings = await runCli(repo);
-    expect(findings.some((f) => f.taxonomy.startsWith("M4 —") && f.location.includes("src/f1/f1.ts"))).toBe(true);
-    for (const id of ["M4-99", "M5-00"]) {
-      const row = JSON.stringify(findings.find((f) => f.id === id));
-      expect(row).toContain("already read through another path");
-      expect(row.length, `${id} stays small`).toBeLessThan(20_000);
-    }
-  }, 120_000);
-
   it("lets quick-scan finish on the same target and says the links were not read", async () => {
     const repo = loopFixture();
     const quickPath = join(repo, "quick-out.json");

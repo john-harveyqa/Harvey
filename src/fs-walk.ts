@@ -251,27 +251,24 @@ export function readNamesSafe(dir: string): string[] {
 }
 
 // GitLab #2470: the lister above returns every entry it always did, because most callers only list a folder and must
-// see each of its links (a pnpm node_modules holds `app -> ..` on purpose). A link to a folder is the one thing that
-// makes a WALK repeat itself: the folder behind it resolves, so it looks like any other directory, and a link back to
-// a folder the walk is inside of (or a mesh of folders that link to each other) multiplies the tree. A walk bounds
-// itself by REAL folders, not by the logical path: one WalkedFolders per walk, asked before each descent.
-//   - A folder reached without a link is always descended, as it always was.
-//   - A link is descended when its real folder has not been descended in this walk yet. A link to a folder the walk
-//     already descended (an ancestor, a sibling reached earlier, another link to it) is not descended again: it is
-//     named in `aliases` (walk-relative, `/`-separated) for the caller to say it was not assessed again.
-// What differs from before, and only for a tree holding such a link: the second and later link to one real folder is
-// no longer walked a second time (a link met before the real folder, or before another link to it, is still walked).
+// see each of its links (a pnpm node_modules holds `app -> ..` on purpose). A link back to a folder the walk is already
+// inside of is the one thing that makes a WALK repeat itself without end: the folder behind it resolves, so it looks
+// like any other directory, and each descent finds the link again. A walk asks WalkedFolders before descending:
+//   - it declines a link ONLY when the link's real folder is one of the folders on the current descent chain (`up -> ..`,
+//     `self -> .`, a two-step loop, an absolute link to an ancestor, a spelling in another case);
+//   - everything else is descended exactly as before, including a second link to a folder walked elsewhere, because a
+//     path that maps to meaning (a route `/api/v2/users` under `app/api/v2 -> v1`) is not a duplicate;
+//   - the answer depends on the chain, not on listing order, and no file is lost by it: the declined link leads to a
+//     folder the walk is already inside, whose files it reaches by their own path.
+// A declined link is named in `aliases` (walk-relative, `/`-separated); the inventory discloses it as a source alias.
 export class WalkedFolders {
   readonly aliases: string[] = [];
   private readonly root: string;
   private readonly keys = new Map<string, string>();
-  private readonly descended = new Set<string>();
 
   constructor(root: string) {
     this.root = resolve(root);
-    const key = realOrSelfPath(this.root);
-    this.keys.set(this.root, key);
-    this.descended.add(key);
+    this.keys.set(this.root, realOrSelfPath(this.root));
   }
 
   /** Whether the walk descends `entry` (a directory the lister returned); false names it in `aliases`. */
@@ -279,12 +276,16 @@ export class WalkedFolders {
     const logical = resolve(entry.path);
     const parentKey = this.keys.get(dirname(logical));
     const key = entry.isLink || parentKey === undefined ? realOrSelfPath(logical) : join(parentKey, entry.name);
-    if (entry.isLink && this.descended.has(key)) {
-      this.aliases.push(relative(this.root, logical).split(sep).join("/"));
-      return false;
+    if (entry.isLink) {
+      for (let folder = dirname(logical); ; folder = dirname(folder)) {
+        if (this.keys.get(folder) === key) {
+          this.aliases.push(relative(this.root, logical).split(sep).join("/"));
+          return false;
+        }
+        if (dirname(folder) === folder) break;
+      }
     }
     this.keys.set(logical, key);
-    this.descended.add(key);
     return true;
   }
 }
