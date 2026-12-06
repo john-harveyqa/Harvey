@@ -730,12 +730,16 @@ s.on("data", () => { s.destroy(); report("ok"); }); s.on("error", (e) => report(
     return { line, outsideWritten: existsSync(join(base, "prisma-wrote-outside.txt")) || existsSync(join(checkout, "prisma-wrote.txt")) };
   }
 
+  // GitLab #2598: each of the two runs is its own row, so two pii-classify children do not share one timeout.
   it("runs the target's Prisma CLI with no read outside the project or of its .git and .env, no write and no network, and says so in M10's source line", async () => {
     const sandboxed = await classifyThroughMarkerPrisma({});
     expect(sandboxed.line).toContain("zq-probe read=EPERM gitConfig=EPERM env=EPERM writeProject=EPERM writeOutside=EPERM net=EPERM");
     expect(sandboxed.line).toContain("It also runs under the client-code sandbox (GitLab #2523)");
     expect(sandboxed.outsideWritten).toBe(false);
-    // The same CLI with no sandbox reaches each of them: every denial above is the profile's.
+  });
+
+  // The same CLI with no sandbox reaches each of them: every denial above is the profile's.
+  it("reaches the same reads, writes and connection from M10's Prisma CLI with no sandbox, so each denial above is the profile's", async () => {
     const open = await classifyThroughMarkerPrisma({ HARVEY_CLIENT_SANDBOX: "unavailable" });
     expect(open.line).toContain("zq-probe read=ok gitConfig=ok env=ok writeProject=ok writeOutside=ok net=ok");
     expect(open.line).not.toContain("GitLab #2523");
@@ -745,7 +749,9 @@ s.on("data", () => { s.destroy(); report("ok"); }); s.on("error", (e) => report(
   // 450-S1-1: what the CLI prints becomes the data map, its findings and the M10 source line. A stand-in that copies a
   // clone token from the project's .git/config and a value from its .env into column names (plain, and hex-encoded so
   // no redaction rule knows it) gets neither under the sandbox, in a run that succeeds and in one that fails.
-  it("keeps a token planted in the project's .git/config and .env out of the data map, the findings and M10's source line", async () => {
+  // GitLab #2598: one row per outcome of the CLI, each with its sandboxed run and its open control, so four pii-classify
+  // children (8302 ms on a passing hosted run, 20459 ms on a loaded one) do not share one timeout.
+  it.each([["succeeding", false], ["failing", true]] as const)("keeps a token planted in the project's .git/config and .env out of the data map, the findings and M10's source line, with the CLI %s", async (_outcome, fail) => {
     const token = ["glpat", "ZQ450plantedProbe0123ab"].join("-");
     const envValue = "zq450-env-planted-value-77";
     const hex = (text: string): string => Buffer.from(text).toString("hex");
@@ -768,13 +774,11 @@ ${fail ? 'process.stderr.write("token=" + tok + " hex=" + hex(tok) + " env=" + v
       return [result.stdout, sourceLine(result.stderr) ?? "", read(join(out, "findings.json")), read(join(out, "map.json"))].join("\n");
     };
     const secrets = [token, hex(token), envValue, hex(envValue)];
-    for (const fail of [false, true]) {
-      const sandboxed = await run({}, fail);
-      for (const secret of secrets) expect(sandboxed, `${secret} with the CLI ${fail ? "failing" : "succeeding"}`).not.toContain(secret);
-      // The same run with no sandbox carries the hex-encoded token out: the case can see a leak when there is one.
-      const open = await run({ HARVEY_CLIENT_SANDBOX: "unavailable" }, fail);
-      expect(open).toContain(hex(token));
-    }
+    const sandboxed = await run({}, fail);
+    for (const secret of secrets) expect(sandboxed, `${secret} with the CLI ${fail ? "failing" : "succeeding"}`).not.toContain(secret);
+    // The same run with no sandbox carries the hex-encoded token out: the case can see a leak when there is one.
+    const open = await run({ HARVEY_CLIENT_SANDBOX: "unavailable" }, fail);
+    expect(open).toContain(hex(token));
   });
 });
 
