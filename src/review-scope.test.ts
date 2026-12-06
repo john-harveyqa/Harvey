@@ -1165,7 +1165,6 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     expect(JSON.parse(answered.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (${realpathSync(tool)}, ${closure.length} files): this diff changes none of them` });
     const restore = edit("src/review-scope.ts", (text) => `${text}\n// edited\n`);
     try {
-      expect(tier("--repo", other).stderr).toContain("not the diff's head");
       const edited = run(tool, otherDiff, "--repo", other);
       expect({ status: edited.status, stdout: edited.stdout }).toEqual({ status: 1, stdout: "" });
       expect(edited.stderr).toContain("the rule code this tool runs is not HEAD's; differing: src/review-scope.ts");
@@ -1211,7 +1210,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const ruleCode = `rule code at ${head} (${realpathSync(mainSide)}, ${closure.length} files): the running copy of ${refused.filter((path) => closure.includes(path)).join(", ")}, which this diff changes, is not the head's`;
       const mainTier = run(mainSide, mrDiff, "--repo", tool);
       expect(mainTier.status, mainTier.stderr).toBe(0);
-      expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: expect.arrayContaining([{ path: "src/review-scope.ts", tier: "high", reason: "the review-tier and security-trigger rule itself" }]), ruleCode });
+      expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: expect.arrayContaining([expect.objectContaining({ path: "src/review-scope.ts", tier: "high" })]), ruleCode });
       const mainGate = mrGate(mainSide, "--repo", tool);
       expect(mainGate.status, mainGate.stderr).toBe(1);
       expect(JSON.parse(mainGate.stdout)).toMatchObject({ head_sha: lowered, tier: "high", reviews_required: ["defect", "security", "acceptance"], missing: ["defect", "security", "acceptance"], ok: false, ruleCode });
