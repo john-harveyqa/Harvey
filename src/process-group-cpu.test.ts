@@ -188,7 +188,7 @@ describe("process-group CPU meter (#1497)", () => {
       // Ends on evidence, not on a timer: the busy group must use a real amount of CPU however starved this
       // host is, and the idle one is sampled over the same span. GitLab #1914: stopping at the first clock
       // tick (10 ms) let a loaded runner charge the idle group one tick of its own startup, equal to the
-      // busy group's one tick, in three hosted runs. 300 ms is 30 ticks, so one stray tick cannot tie.
+      // busy group's one tick, in three hosted runs. 300 ms is 30 ticks, so one stray tick no longer ties.
       while (busyMeter.total - busyBase < 300) {
         await new Promise((done) => setTimeout(done, 50));
         await busyMeter.advance();
