@@ -163,6 +163,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/test-deps.ts#lightSuite": HARVEY_REPO,
   "src/cli/validate-acceptance.ts#currentRepo": FORGE,
   "src/cli/validate-acceptance.ts#gh": FORGE,
+  "src/cli/validate-acceptance.ts#glab": FORGE,
   "src/cli/validate-alert-paths.ts#<module>": HARVEY_REPO,
   "src/cli/validate-alert-paths.ts#runGh.<callback:retrying:0>": FORGE,
   "src/cli/validate-free-recall.ts#<module>": GIT,

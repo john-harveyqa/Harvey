@@ -33,13 +33,20 @@ describe("priority census", () => {
   });
 });
 
+// What execFileSync throws when `glab api` exits 1: the message, plus the child's status, stdout and stderr
+// (MEASURED 2026-12-06, glab 1.122.0: a missing issue prints `{"message":"404 Not found"}` and
+// `glab: 404 Not found (HTTP 404)`).
+const glabFailure = (path: string, stdout: string, stderr: string): Error =>
+  Object.assign(new Error(`Command failed: glab api ${path}\n${stderr}`), { status: 1, stdout, stderr });
+const notFound = (path: string): Error => glabFailure(path, '{"message":"404 Not found"}', "glab: 404 Not found (HTTP 404)\n");
+
 // A stub for `glab api`: one MR description and a table of issues; anything else is a 404.
 const mrApi = (description: string | null, issues: Record<number, { state: string; labels: string[] }>) => (path: string): unknown => {
   if (path === "projects/:id/merge_requests/7") return { description };
   const n = /^projects\/:id\/issues\/(\d+)$/.exec(path)?.[1];
   const found = n === undefined ? undefined : issues[Number(n)];
   if (found) return { iid: Number(n), ...found };
-  throw new Error("glab: 404 Not Found");
+  throw notFound(path);
 };
 
 describe("checkMrFollowUps", () => {
@@ -91,5 +98,24 @@ describe("checkMrFollowUps", () => {
     };
     expect(() => checkMrFollowUps(boom, 7)).toThrow(/500/);
     expect(() => checkMrFollowUps(() => { throw new Error("glab: not logged in"); }, 7)).toThrow(/not logged in/);
+  });
+
+  // GitLab #2602: the issue number is in the error text, so "404 anywhere" read a server error on #2404 as missing.
+  it.each([
+    ["a server error", '{"message":"500 Internal Server Error"}', "glab: 500 Internal Server Error (HTTP 500)\n"],
+    ["a rate limit", "Retry later", "glab: 429 Too Many Requests (HTTP 429)\n"],
+    ["a missing project", '{"message":"404 Project Not Found"}', "glab: 404 Project Not Found (HTTP 404)\n"],
+  ])("reports %s on an issue whose number contains 404 as a read failure, not a missing issue", (_name, stdout, stderr) => {
+    const api = (path: string): unknown => {
+      if (path === "projects/:id/merge_requests/7") return { description: body(2404, 404) };
+      throw glabFailure(path, stdout, stderr);
+    };
+    expect(() => checkMrFollowUps(api, 7)).toThrow(/Command failed: glab api projects\/:id\/issues\/2404/);
+  });
+
+  it("still reads GitLab's exact not-found on #2404 as a missing issue", () => {
+    const r = checkMrFollowUps(mrApi(body(2404), {}), 7);
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("#2404 does not exist");
   });
 });

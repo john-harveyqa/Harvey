@@ -1,9 +1,17 @@
 // The acceptance-criteria conservation gate (#1315) and its remainder-liveness half (#1316).
 //
-//   tools/harvey-tsx src/cli/validate-acceptance.ts --pr <number> [--repo <owner/repo>] [--json]
-//   tools/harvey-tsx src/cli/validate-acceptance.ts --body-file <path> [--json]
-//   tools/harvey-tsx src/cli/validate-acceptance.ts --closed-issue <number> [--act]
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --mr <iid> [--repo <group/project>] [--json]
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --body-file <path> [--json]
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --closed-issue <iid>
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --forge github --pr <number> [--repo <owner/repo>] [--json]
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --forge github --closed-issue <number> [--act]
 //   tools/harvey-tsx src/cli/validate-acceptance.ts --selftest | --selftest-close
+//
+// --forge names the tracker and is never inferred (GitLab #1385): a hosted vitest child inherits
+// GITLAB_CI, and this checkout carries a GitLab and a GitHub remote. On GitLab the gate reads through
+// `glab api` (src/acceptance-gitlab.ts), and an MR is the change for issue N when its description
+// carries an `ACCEPTANCE #N` line or a closing keyword; `--act` stays GitHub-only, so nothing here
+// writes to GitLab. The GitHub account is suspended, so `--forge github` answers 403 outside its tests.
 //
 // Reads the PR body, finds every closing keyword, and asserts that each acceptance bullet of each
 // issue it would close is mapped to `met` (with evidence), `split` (to a live remainder),
@@ -73,8 +81,10 @@ import {
   selftestCases,
   type ClosingRef,
   type EvidenceWorld,
+  type IssueLookup,
   type IssueRecord,
 } from "../acceptance-conservation.js";
+import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLOSE_LABEL = "acceptance-unaccounted";
@@ -170,9 +180,36 @@ function currentRepo(): string | undefined {
   return r.status === 0 ? (r.stdout ?? "").trim() || undefined : undefined;
 }
 
+const forge = flag("--forge");
+if (forge !== "gitlab" && forge !== "github") die("name the tracker with --forge gitlab (this project's tracker) or --forge github (the suspended GitHub account). It is not inferred: a CI variable reaches child processes it was not meant for, and this checkout has a remote on each forge.");
+const onGitLab = forge === "gitlab";
+// Refused before anything is read: on GitLab this tool writes nothing, so it can never re-open, label or close an issue there.
+if (onGitLab && args.includes("--act")) die("--act (comment, label, re-open) is GitHub-only; on GitLab this gate is read-only. Run --closed-issue without --act and act on its report by hand.");
+if (onGitLab && args.includes("--pr")) die("on GitLab pass --mr <iid>; --pr is the GitHub flag");
+if (!onGitLab && args.includes("--mr")) die("--mr is the GitLab flag; on GitHub pass --pr <number>");
+
+const glab = (path: string): GlabResult => {
+  const r = spawnSync("glab", ["api", path], { encoding: "utf8", cwd: REPO_ROOT, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error) die(`\`glab api\` could not be run (${(r.error as NodeJS.ErrnoException).code ?? "spawn error"}). This gate needs an authenticated glab; reporting a pass here would be the silent omission it exists to prevent.`);
+  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+};
+
+/** A GitLab read that failed for any reason but a confirmed missing issue stops the run: exit 2, never a pass or a zero. */
+function fromGitLab<T>(read: () => T, during = ""): T {
+  try {
+    return read();
+  } catch (e) {
+    if (e instanceof GitLabReadError) die(`${e.message}${during}`);
+    throw e;
+  }
+}
+
+const tracker: GitLabTracker | undefined = onGitLab ? fromGitLab(() => gitLabTracker(glab, resolveProject(glab, repoFlag))) : undefined;
+if (tracker) console.log(`ℹ GitLab project ${tracker.project.path} (id ${tracker.project.id}), ${repoFlag ? "named by --repo" : "resolved by glab from this checkout's remote"}. A #N here is an issue of this project.\n`);
+
 // Resolved once, before anything can look an issue up: the lookup itself needs it to tell a
 // cross-repo linked PR from a local one.
-const self = currentRepo();
+const self = tracker ? tracker.project.path : currentRepo();
 
 // `undefined` must mean "does not exist" and nothing else — a fetch that merely failed has to stop
 // the run, never quietly become a nonexistent issue that fails the gate for the wrong reason.
@@ -221,6 +258,8 @@ function lookup(issue: number, repo?: string): IssueRecord | undefined {
   return record;
 }
 
+const readIssue: IssueLookup = tracker ? (issue, repo) => fromGitLab(() => tracker.lookup(issue, repo)) : lookup;
+
 // #1341 — the close path. `closedByPullRequestsReferences` is the field that sees a Development-
 // sidebar link: the sidebar records the same reference GitHub acts on at merge, and it is populated
 // whether or not the PR body carries a keyword (measured 2026-07-28 against #1318 → PR #1343). A
@@ -229,30 +268,34 @@ const closedIssueFlag = flag("--closed-issue");
 if (closedIssueFlag) {
   if (!/^\d+$/.test(closedIssueFlag)) die("--closed-issue needs an issue number");
   const issue = Number(closedIssueFlag);
-  const r = gh(["issue", "view", String(issue), ...repoArgs, "--json", "number,state,body,comments,author,closedByPullRequestsReferences"]);
-  if (r.status !== 0) die(`\`gh issue view ${issue}\` failed (exit ${r.status}): ${r.stderr.trim()}`);
-  const raw = JSON.parse(r.stdout) as {
-    number: number;
-    state: string;
-    body: string;
-    comments: { body: string; url?: string }[];
-    author: { login: string; is_bot: boolean };
-    closedByPullRequestsReferences: { number: number; repository?: { name: string; owner: { login: string } } }[];
-  };
-  cache.set(`#${issue}`, {
-    number: raw.number,
-    state: raw.state === "OPEN" ? "OPEN" : "CLOSED",
-    body: raw.body ?? "",
-    comments: (raw.comments ?? []).map((c) => ({ body: c.body ?? "", url: c.url })),
-    linkedPrs: linkedPrBodies(raw.closedByPullRequestsReferences ?? []),
-  });
+  let authorIsBot = false;
+  if (tracker) {
+    // GitLab: the lookup reads the issue's venues (its non-system notes and the merged MRs that
+    // disposition it). Its author is not read, so a bot-opened issue is assessed like any other, the
+    // strict direction. Issues close by hand there, so this is meant to run BEFORE `glab issue close`.
+    if (readIssue(issue) === undefined) die(`#${issue} does not exist in ${tracker.project.path}`);
+  } else {
+    const r = gh(["issue", "view", String(issue), ...repoArgs, "--json", "number,state,body,comments,author,closedByPullRequestsReferences"]);
+    if (r.status !== 0) die(`\`gh issue view ${issue}\` failed (exit ${r.status}): ${r.stderr.trim()}`);
+    const raw = JSON.parse(r.stdout) as {
+      number: number;
+      state: string;
+      body: string;
+      comments: { body: string; url?: string }[];
+      author: { login: string; is_bot: boolean };
+      closedByPullRequestsReferences: { number: number; repository?: { name: string; owner: { login: string } } }[];
+    };
+    cache.set(`#${issue}`, {
+      number: raw.number,
+      state: raw.state === "OPEN" ? "OPEN" : "CLOSED",
+      body: raw.body ?? "",
+      comments: (raw.comments ?? []).map((c) => ({ body: c.body ?? "", url: c.url })),
+      linkedPrs: linkedPrBodies(raw.closedByPullRequestsReferences ?? []),
+    });
+    authorIsBot = raw.author?.is_bot === true;
+  }
 
-  const closeReport = checkClosedIssue(
-    { issue, authorIsBot: raw.author?.is_bot === true },
-    lookup,
-    self,
-    evidenceWorld(),
-  );
+  const closeReport = checkClosedIssue({ issue, authorIsBot }, readIssue, self, evidenceWorld());
   console.log(args.includes("--json") ? JSON.stringify(closeReport, null, 2) : formatClosedIssue(closeReport));
 
   // The failure ACTION, run here rather than in YAML so it is the same code the tests and the drill
@@ -356,10 +399,17 @@ function changedInput(message: string): never {
   process.exit(1);
 }
 
-const prFlag = flag("--pr");
+/** The change under test as each forge reads it: GitHub's PR with its closing references, or a GitLab MR whose close set is its own ACCEPTANCE lines. */
+function readChange(pr: string, phase: string): PrSnapshot {
+  return tracker ? fromGitLab(() => tracker.mergeRequest(Number(pr)), ` (during ${phase}; no current acceptance verdict is available)`) : readPrSnapshot(pr, phase);
+}
+
+const changeFlag = onGitLab ? "--mr" : "--pr";
+const prFlag = flag(changeFlag);
 const bodyFile = flag("--body-file");
-if (prFlag && !/^[1-9]\d*$/.test(prFlag)) die("--pr needs a positive PR number");
-if (!prFlag && !bodyFile) die("nothing to check — pass --pr <number>, --body-file <path>, --closed-issue <number>, --selftest or --selftest-close");
+if (prFlag && !/^[1-9]\d*$/.test(prFlag)) die(`${changeFlag} needs a positive ${onGitLab ? "MR" : "PR"} number`);
+if (!prFlag && !bodyFile) die(`nothing to check — pass ${changeFlag} <number>, --body-file <path>, --closed-issue <number>, --selftest or --selftest-close`);
+const changeLabel = onGitLab ? `MR !${prFlag}` : `PR #${prFlag}`;
 
 let body: string;
 let source: string;
@@ -369,20 +419,24 @@ let source: string;
 let linkedCloses: ClosingRef[] = [];
 let sidebarNote = "";
 let initialPr: PrSnapshot | undefined;
-const event = prFlag && !bodyFile ? prEvent(prFlag) : undefined;
+const event = prFlag && !bodyFile && !onGitLab ? prEvent(prFlag) : undefined;
 if (bodyFile) {
   body = readFileSync(bodyFile, "utf8");
   source = bodyFile;
   // Every clause here has to be true READ ALONE (#1573). The row used to open "reads the text
   // supplied and nothing else" and then correctly say two sentences later that issue comments WERE
   // read — and the opening clause is the part a skimmer keeps.
-  sidebarNote = `ℹ NOT ASSESSED  --body-file takes the CLOSE SET from the supplied text alone, so GitHub's own \`closingIssuesReferences\` (which a Development-sidebar link populates with no keyword in the body) was NOT consulted. Issue comments and every LINKED PR body WERE read, over \`gh\`, so the one-disposition-per-criterion rule is checked in full. Re-run with \`--pr <n>\` once the PR exists for the sidebar half.${prFlag ? "" : " If this body already belongs to an open PR, pass `--pr <n>` alongside --body-file so that PR is not read as a linked venue AND as this body."}`;
+  if (onGitLab) {
+    // On GitLab the close set IS the text's own ACCEPTANCE lines and closing keywords, so nothing is left out.
+    linkedCloses = dispositionedIssues(body, self);
+    sidebarNote = `ℹ --body-file on GitLab: the close set is every issue this text names in an ACCEPTANCE line or a closing keyword. Each issue's notes and every merged MR that dispositions it WERE read over \`glab api\`.${prFlag ? "" : " If this body already belongs to a merged MR, pass `--mr <iid>` alongside --body-file so that MR is not read as a linked venue AND as this body."}`;
+  } else sidebarNote = `ℹ NOT ASSESSED  --body-file takes the CLOSE SET from the supplied text alone, so GitHub's own \`closingIssuesReferences\` (which a Development-sidebar link populates with no keyword in the body) was NOT consulted. Issue comments and every LINKED PR body WERE read, over \`gh\`, so the one-disposition-per-criterion rule is checked in full. Re-run with \`--pr <n>\` once the PR exists for the sidebar half.${prFlag ? "" : " If this body already belongs to an open PR, pass `--pr <n>` alongside --body-file so that PR is not read as a linked venue AND as this body."}`;
 } else {
-  initialPr = readPrSnapshot(prFlag!, "before scoring");
+  initialPr = readChange(prFlag!, "before scoring");
   inputProvenance(prFlag!, "before", initialPr, event);
   if (event && initialPr.head !== event.head) changedInput(`PR #${prFlag} source head differs from this event's source head.`);
   body = initialPr.body;
-  source = `PR #${prFlag}`;
+  source = changeLabel;
   linkedCloses = initialPr.linkedCloses;
 }
 
@@ -421,13 +475,13 @@ if (seeded.length > 0) console.log("  The gate MUST exit 1 below. Exit 0 means i
 
 // `selfPr` keeps this PR from being read twice: it is one of its issues' linked PRs as well as the
 // body under test (#1581).
-const report = checkAcceptance(body, lookup, self, evidenceWorld(), { linkedCloses, selfPr: prFlag ? `#${prFlag}` : undefined });
+const report = checkAcceptance(body, readIssue, self, evidenceWorld(), { linkedCloses, selfPr: prFlag ? (onGitLab ? `!${prFlag}` : `#${prFlag}`) : undefined });
 if (initialPr) {
-  const finalPr = readPrSnapshot(prFlag!, "after scoring");
+  const finalPr = readChange(prFlag!, "after scoring");
   inputProvenance(prFlag!, "after", finalPr, event);
-  if (finalPr.head !== initialPr.head) changedInput(`PR #${prFlag} source head changed during acceptance scoring.`);
-  if (finalPr.body !== initialPr.body) changedInput(`PR #${prFlag} exact body changed during acceptance scoring.`);
-  if (JSON.stringify(finalPr.linkedCloses) !== JSON.stringify(initialPr.linkedCloses)) changedInput(`PR #${prFlag} closing references changed during acceptance scoring.`);
+  if (finalPr.head !== initialPr.head) changedInput(`${changeLabel} source head changed during acceptance scoring.`);
+  if (finalPr.body !== initialPr.body) changedInput(`${changeLabel} exact body changed during acceptance scoring.`);
+  if (JSON.stringify(finalPr.linkedCloses) !== JSON.stringify(initialPr.linkedCloses)) changedInput(`${changeLabel} closing references changed during acceptance scoring.`);
 }
 console.log(args.includes("--json") ? JSON.stringify(report, null, 2) : formatAcceptance(report));
 // #1568. A PR that closes nothing is a legitimate green no-op, so it is DECLARED rather than left
