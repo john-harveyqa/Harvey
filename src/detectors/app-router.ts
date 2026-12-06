@@ -29,6 +29,7 @@ import type { BoundaryAdapter, M9Check, ServerMutation } from "./boundary-model.
 import { notAssessedCheckNote } from "./boundary-model.js";
 import { returnedRawRow, returnExpressions } from "./boundary-leak.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
+import { redactedSourceText, stringLiteralsIn } from "../scan/evidence-label.js";
 import {
   AUTH_PATTERN,
   bindingNames,
@@ -704,7 +705,7 @@ function renderOnlyPropGate(childSf: ts.SourceFile | undefined, componentName: s
       ts.forEachChild(n, scan);
     };
     scan(stmt.expression);
-    if (readsProp) return `if (${stmt.expression.getText(childSf)}) return …`;
+    if (readsProp) return `if (${redactedSourceText(stmt.expression, childSf, 200)}) return …`;
   }
   return undefined;
 }
@@ -2608,7 +2609,7 @@ function detectMissingServerOnly(sources: Map<string, ts.SourceFile>, nextId: Ne
         category: "Security",
         taxonomy: "M9 — Missing server-only guard",
         location: loc(path, sf, secretNode),
-        evidence: `\`${secretNode.getText(sf)}\` is read here, but the file has no \`import "server-only"\` poison-pill.`,
+        evidence: `\`${redactedSourceText(secretNode, sf, 200)}\` is read here, but the file has no \`import "server-only"\` poison-pill.`,
         impact: "If this module is ever transitively imported from a Client Component, the secret is bundled into client-side JS with no build error.",
         fix: `Add \`import "server-only";\` as the first import in this file.`,
         value: 5,
@@ -3713,22 +3714,30 @@ function literalText(node: ts.Node | undefined): string | undefined {
 }
 
 // What a node reads from the request when it reads a credential, spelled as the source spells it.
+// GitLab #1959: printed by the shared redaction step, so only the cookie or header name may print as
+// written; any other literal in the read (an extra argument, one in the receiver chain) prints as the
+// placeholder.
 function credentialRead(node: ts.Node): string | undefined {
   let recv: ts.Expression | undefined;
+  let nameNode: ts.Node | undefined;
   let name: string | undefined;
   if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "get") {
     recv = node.expression.expression;
-    name = literalText(node.arguments[0]);
+    nameNode = node.arguments[0];
+    name = literalText(nameNode);
   } else if (ts.isPropertyAccessExpression(node)) {
     recv = node.expression;
     name = node.name.text;
   } else if (ts.isElementAccessExpression(node)) {
     recv = node.expression;
-    name = literalText(node.argumentExpression);
+    nameNode = node.argumentExpression;
+    name = literalText(nameNode);
   }
   if (!recv || name === undefined) return undefined;
   const key = compactReceiver(recv);
-  if ((COOKIE_RECEIVER.test(key) && CREDENTIAL_NAME.test(name)) || (HEADER_RECEIVER.test(key) && CREDENTIAL_HEADER.test(name))) return node.getText();
+  if ((COOKIE_RECEIVER.test(key) && CREDENTIAL_NAME.test(name)) || (HEADER_RECEIVER.test(key) && CREDENTIAL_HEADER.test(name))) {
+    return redactedSourceText(node, node.getSourceFile(), 200, new Set(nameNode ? [nameNode] : []));
+  }
   return undefined;
 }
 
@@ -3871,6 +3880,12 @@ function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: 
         .map((a) => a.getText(sf))
         .join(" ");
       if (PER_USER_KEY_TOKEN.test(identity)) continue;
+      // GitLab #1959: the key and tags print through the shared redaction step; a key part that is a
+      // plain name ("orders") prints as written, any other literal as the placeholder.
+      const shownIdentity = call.arguments
+        .slice(1)
+        .map((a) => redactedSourceText(a, sf, 200, stringLiteralsIn(a)))
+        .join(" ");
 
       findings.push(
         makeFinding(nextId, {
@@ -3880,7 +3895,7 @@ function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: 
           category: "Security",
           taxonomy: "M9 — Cross-user cache bleed",
           location: loc(path, sf, call),
-          evidence: `This \`unstable_cache(...)\` ${why}, but its cache key/tags (${identity || "none supplied"}) contain no per-user component — every caller reads and writes the same entry.`,
+          evidence: `This \`unstable_cache(...)\` ${why}, but its cache key/tags (${shownIdentity || "none supplied"}) contain no per-user component — every caller reads and writes the same entry.`,
           impact: "One user's rows are served to every other user from the Data Cache: whoever populates the entry first defines what everyone sees, for the whole revalidate window. Cross-user data disclosure, not a stale-content bug.",
           fix: "Put the identity in the cache key AND the tags — `unstable_cache(fn, [\"orders\", userId], { tags: [`orders-${userId}`] })` — or don't cache a per-user read at all.",
           value: 5,
@@ -4010,7 +4025,7 @@ function findAwaitedDbDeclarations(block: ts.Block, sf: ts.SourceFile): AwaitedD
     const call = decl.initializer.expression;
     if (!ts.isCallExpression(call) || !isDbQueryChain(call)) return;
     const names = boundNames(decl.name);
-    out.push({ displayName: names[0] ?? decl.name.getText(sf), boundNames: names, node: stmt, text: stmt.getText(sf), index });
+    out.push({ displayName: names[0] ?? redactedSourceText(decl.name, sf, 80), boundNames: names, node: stmt, text: stmt.getText(sf), index });
   });
   return out;
 }
@@ -5090,7 +5105,7 @@ function detectSsrBrowserApiMisuse(sources: Map<string, ts.SourceFile>, nextId: 
               category: "Performance",
               taxonomy: "M9 — SSR-only API misuse",
               location: loc(path, sf, node),
-              evidence: `\`${node.getText(sf)}\` is read ${readSite}, not inside a useEffect callback, an event handler, or a \`typeof ${global} !== "undefined"\` guard — so it executes during server-side rendering.`,
+              evidence: `\`${redactedSourceText(node, sf, 200)}\` is read ${readSite}, not inside a useEffect callback, an event handler, or a \`typeof ${global} !== "undefined"\` guard — so it executes during server-side rendering.`,
               impact: `Browser globals are undefined on the server: this throws "${global} is not defined" on first render, or hydration-mismatches when the server and client HTML disagree.`,
               fix: `Move the read into a \`useEffect\`/event handler (client-only), or guard it with \`typeof ${global} !== "undefined"\`; make the component a Client Component if it genuinely needs the browser.`,
               value: 3,
@@ -5374,7 +5389,7 @@ function detectUnboundedRouteOrEdge(sources: Map<string, ts.SourceFile>, nextId:
             category: "Performance",
             taxonomy: "M9 — Unbounded/self-calling route or edge fn",
             location: loc(path, sf, node),
-            evidence: `\`${node.getText(sf).slice(0, 60).replace(/\s+/g, " ")}…\` never terminates — its body has no \`break\`, \`return\`, or \`throw\`. Route/edge handlers run per request under a wall-clock limit.`,
+            evidence: `\`${redactedSourceText(node, sf, 60)}\` never terminates — its body has no \`break\`, \`return\`, or \`throw\`. Route/edge handlers run per request under a wall-clock limit.`,
             impact: "The handler spins until the platform kills it (timeout/OOM), burning compute on every request and never returning a response — a self-inflicted denial of service and a runaway bill.",
             fix: "Add a terminating condition (a counter/pagination bound, a `break`, or a timeout) so the loop provably ends.",
             value: 4,
@@ -5392,7 +5407,7 @@ function detectUnboundedRouteOrEdge(sources: Map<string, ts.SourceFile>, nextId:
             category: "Performance",
             taxonomy: "M9 — Unbounded/self-calling route or edge fn",
             location: loc(path, sf, node),
-            evidence: `\`${node.getText(sf).slice(0, 80).replace(/\s+/g, " ")}\` fetches the incoming request's own URL from inside the handler — the route calls back into itself.`,
+            evidence: `\`${redactedSourceText(node, sf, 80)}\` fetches the incoming request's own URL from inside the handler — the route calls back into itself.`,
             impact: "Each invocation triggers another invocation: an unbounded recursive fan-out that multiplies compute and cost with every hop until the platform's concurrency or timeout limit trips.",
             fix: "Call the underlying function/data source directly instead of re-fetching this route's own URL; if a redirect/proxy is intended, target a different endpoint.",
             value: 4,
@@ -5561,6 +5576,12 @@ function enclosingHandler(node: ts.Node): ts.Node | undefined {
   return ts.findAncestor(node, (a) => ts.isFunctionDeclaration(a) || ts.isFunctionExpression(a) || ts.isArrowFunction(a) || ts.isMethodDeclaration(a)) ?? undefined;
 }
 
+// The retry loop's header for its evidence, through the shared redaction step (GitLab #1959).
+function loopHeader(node: ts.ForStatement | ts.WhileStatement | ts.DoStatement, sf: ts.SourceFile): string {
+  const header = ts.isForStatement(node) ? node.condition : node.expression;
+  return header === undefined ? "(none)" : redactedSourceText(header, sf, 200);
+}
+
 function detectUncappedRetryFanOut(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
   const findings: Finding[] = [];
   for (const [path, sf] of sources) {
@@ -5577,7 +5598,7 @@ function detectUncappedRetryFanOut(sources: Map<string, ts.SourceFile>, nextId: 
             category: "Performance",
             taxonomy: "M9 — Uncapped retry/fan-out",
             location: loc(path, sf, node),
-            evidence: `\`${node.getText(sf).slice(0, 70).replace(/\s+/g, " ")}…\` re-issues an outbound call after catching a failure, and its attempt count resolves to no literal or constant bound in this file — the loop header is \`${(ts.isForStatement(node) ? node.condition?.getText(sf) : node.expression.getText(sf)) ?? "(none)"}\`. Scope of this check: it reads the loop HEADER only, so a counter or flag the body updates on each attempt could still bound this loop and this rule would not see it (#1440).`,
+            evidence: `\`${redactedSourceText(node, sf, 70)}\` re-issues an outbound call after catching a failure, and its attempt count resolves to no literal or constant bound in this file — the loop header is \`${loopHeader(node, sf)}\`. Scope of this check: it reads the loop HEADER only, so a counter or flag the body updates on each attempt could still bound this loop and this rule would not see it (#1440).`,
             impact: "A dependency that is down or rate-limiting turns every request into an unbounded retry storm: the handler holds its slot until the platform timeout, amplifies load onto the failing dependency, and multiplies the bill exactly when the system is least healthy.",
             fix: "Cap the attempts with a literal/const maximum and back off between them (or delegate to a retry helper configured with a maxAttempts).",
             value: 4,
@@ -5599,7 +5620,7 @@ function detectUncappedRetryFanOut(sources: Map<string, ts.SourceFile>, nextId: 
               category: "Performance",
               taxonomy: "M9 — Uncapped retry/fan-out",
               location: loc(path, sf, node),
-              evidence: `\`${node.getText(sf).slice(0, 80).replace(/\s+/g, " ")}\` issues one outbound call per element of \`${fanOut.collection}\`, which comes from the incoming request, with no \`.slice(…)\`/\`.splice(…)\` bound on the mapped expression. Scope of this check: it reads the mapped expression only, so a length check or early return elsewhere in the handler would also bound the fan-out and this rule cannot see one.`,
+              evidence: `\`${redactedSourceText(node, sf, 80)}\` issues one outbound call per element of \`${fanOut.collection}\`, which comes from the incoming request, with no \`.slice(…)\`/\`.splice(…)\` bound on the mapped expression. Scope of this check: it reads the mapped expression only, so a length check or early return elsewhere in the handler would also bound the fan-out and this rule cannot see one.`,
               impact: "The caller chooses how many outbound calls one request makes: a large array multiplies compute, connections and third-party spend per request, and is a ready-made amplification vector against both this service and whatever it calls.",
               fix: "Validate the collection's length against a maximum before the map (rejecting oversized input), and/or bound concurrency with a limiter and chunk the work.",
               value: 4,

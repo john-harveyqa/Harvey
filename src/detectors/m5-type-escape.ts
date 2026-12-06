@@ -1,6 +1,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
+import { redactedSourceLine, redactedSourceText } from "../scan/evidence-label.js";
 import { loc, parse, type SourceInput } from "./common.js";
 import { inWalkOrder, isGeneratedSource, NON_PRODUCT, SOURCE_FILE } from "./load-sources.js";
 
@@ -100,7 +101,7 @@ function assertionRows(sf: ts.SourceFile): EscapeRow[] {
     if (ts.isAsExpression(node) && !ts.isAsExpression(node.parent)) {
       const kind = assertionKind(node);
       if (kind && !justifiedAssertion(node, sf)) {
-        const base = baseExpression(node).getText(sf).replace(/\s+/g, " ").slice(0, 120);
+        const base = redactedSourceText(baseExpression(node), sf, 120);
         rows.push({
           kind,
           node,
@@ -131,7 +132,7 @@ function ignoredDirectiveRows(sf: ts.SourceFile): EscapeRow[] {
         if (!explained) {
           const start = scanner.getTokenStart();
           const line = sf.getLineAndCharacterOfPosition(start).line;
-          const suppressed = sourceLine(sf, line + 1).trim().slice(0, 120);
+          const suppressed = redactedSourceLine(sf, line + 1, 120);
           rows.push({
             kind: "unexplained-ts-ignore",
             node: sf,

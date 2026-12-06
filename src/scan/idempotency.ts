@@ -1433,7 +1433,7 @@ function analyzeKey(
       return origin;
     }
     if (node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword) {
-      opaque.add(`\`${nodeText}\` is not an enclosing-function parameter or immutable local alias`);
+      opaque.add(`\`${redactedSourceText(node, sf, 80)}\` is not an enclosing-function parameter or immutable local alias`);
       return false;
     }
     if (node !== expression && isRuntimeFunctionLike(node)) {

@@ -23,6 +23,7 @@
 import { posix } from "node:path";
 import ts from "typescript";
 import type { Finding } from "../findings.js";
+import { redactedSourceText, stringLiteralsIn } from "../scan/evidence-label.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
 import { parse, type NextId, type SourceInput } from "./common.js";
 
@@ -91,7 +92,7 @@ function titleOf(node: ts.CallExpression, sf: ts.SourceFile): string {
   const arg = node.arguments[0];
   if (!arg) return "";
   if (ts.isStringLiteralLike(arg)) return arg.text;
-  return arg.getText(sf);
+  return redactedSourceText(arg, sf, 120);
 }
 
 function callbackOf(node: ts.CallExpression): ts.FunctionLikeDeclaration | undefined {
@@ -478,8 +479,8 @@ function detectTautological(ctx: TestFileContext, nextId: NextId): Finding[] {
     for (const a of block.assertions) {
       if (a.kind !== "expect" || !a.matcher || !EQUALITY_MATCHERS.has(a.matcher) || a.chain.includes("not")) continue;
       if (!isStableReference(a.expectArg) || !isStableReference(a.matcherArg)) continue;
-      const actual = a.expectArg!.getText(ctx.sf);
-      if (actual !== a.matcherArg!.getText(ctx.sf)) continue;
+      if (a.expectArg!.getText(ctx.sf) !== a.matcherArg!.getText(ctx.sf)) continue;
+      const actual = redactedSourceText(a.expectArg!, ctx.sf, 120, stringLiteralsIn(a.expectArg!));
       findings.push(
         makeFinding(nextId, {
           title: `Tautological assertion: \`expect(${actual}).${a.matcher}(${actual})\``,

@@ -2,6 +2,7 @@ import ts from "typescript";
 import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "../scan/common.js";
+import { redactedSourceText } from "../scan/evidence-label.js";
 import { leadingDirective, loc, parse, type SourceInput } from "./common.js";
 
 export const M1_HARDCODED_TENANT_TAXONOMY = "M1 — Hardcoded tenant identifier at client/request boundary";
@@ -255,10 +256,10 @@ function classifyContext(
 }
 
 function compactConsumer(context: ConsumerContext, sf: ts.SourceFile): string {
-  if (ts.isCallExpression(context.node)) return `${context.node.expression.getText(sf)}(…)`;
-  if (ts.isNewExpression(context.node)) return `new ${context.node.expression.getText(sf)}(…)`;
-  if (ts.isVariableDeclaration(context.node)) return `${context.node.name.getText(sf)} configuration`;
-  if (ts.isPropertyAssignment(context.node)) return `${context.node.name.getText(sf)}: …`;
+  if (ts.isCallExpression(context.node)) return `${redactedSourceText(context.node.expression, sf, 80)}(…)`;
+  if (ts.isNewExpression(context.node)) return `new ${redactedSourceText(context.node.expression, sf, 80)}(…)`;
+  if (ts.isVariableDeclaration(context.node)) return `${redactedSourceText(context.node.name, sf, 80)} configuration`;
+  if (ts.isPropertyAssignment(context.node)) return `${redactedSourceText(context.node.name, sf, 80)}: …`;
   return context.node.kind === ts.SyntaxKind.StringLiteral ? "literal consumer" : context.kind;
 }
 

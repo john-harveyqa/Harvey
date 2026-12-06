@@ -45,6 +45,7 @@
 
 import ts from "typescript";
 import type { Finding } from "../findings.js";
+import { redactedSourceText } from "../scan/evidence-label.js";
 import { callChainNames, parse, type NextId, type SourceInput } from "./common.js";
 import { inWalkOrder, SOURCE_FILE } from "./load-sources.js";
 
@@ -167,7 +168,7 @@ function detectJsonStringifyEquality(sf: ts.SourceFile, path: string, nextId: Ne
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: deep equality via JSON string comparison — may be worth investigating",
         taxonomy: "M6 — Indicator: JSON deep-equal",
-        evidence: `\`${node.getText(sf).slice(0, 70)}\` — compares two values by comparing their JSON serializations (key order and unserializable values change the result).`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — compares two values by comparing their JSON serializations (key order and unserializable values change the result).`,
       });
       if (f) findings.push(f);
     }
@@ -218,7 +219,7 @@ function detectQueryStringParse(sf: ts.SourceFile, path: string, nextId: NextId)
       const f = makeIndicator(nextId, sf, path, amp, {
         title: "Looks hand-rolled: query-string parsing via string splits — may be worth investigating",
         taxonomy: "M6 — Indicator: query-string parsing",
-        evidence: `\`${amp.getText(sf).slice(0, 70)}\` — splits on "&" with a companion split on "=" in the same scope, the shape of by-hand key=value parsing (no percent-decoding, no repeated-key handling).`,
+        evidence: `\`${redactedSourceText(amp, sf, 70)}\` — splits on "&" with a companion split on "=" in the same scope, the shape of by-hand key=value parsing (no percent-decoding, no repeated-key handling).`,
       });
       if (f) findings.push(f);
     }
@@ -237,7 +238,7 @@ function detectCookieParse(sf: ts.SourceFile, path: string, nextId: NextId): Fin
     const f = makeIndicator(nextId, sf, path, node, {
       title: "Looks hand-rolled: cookie-header parsing — may be worth investigating",
       taxonomy: "M6 — Indicator: cookie parsing",
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — takes a raw cookie string apart by hand (quoting, encoding, and attribute edge cases are easy to get wrong).`,
+      evidence: `\`${redactedSourceText(node, sf, 70)}\` — takes a raw cookie string apart by hand (quoting, encoding, and attribute edge cases are easy to get wrong).`,
     });
     if (f) findings.push(f);
   };
@@ -293,7 +294,7 @@ function detectRandomStringId(sf: ts.SourceFile, path: string, nextId: NextId): 
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: random-string id from Math.random() — may be worth investigating",
         taxonomy: "M6 — Indicator: random-string id",
-        evidence: `\`${node.getText(sf).slice(0, 70)}\` — builds an identifier from Math.random(), which is neither collision-safe nor unpredictable.`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — builds an identifier from Math.random(), which is neither collision-safe nor unpredictable.`,
       });
       if (f) findings.push(f);
     }
@@ -349,7 +350,7 @@ function detectClassMerge(sf: ts.SourceFile, path: string, nextId: NextId, depGa
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: class-string merge — may be worth investigating",
         taxonomy: "M6 — Indicator: class-string merge",
-        evidence: `\`${node.getText(sf).slice(0, 70)}\` — merges conditional class names by hand while a class-merge library is already in the dependency tree.`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — merges conditional class names by hand while a class-merge library is already in the dependency tree.`,
       });
       if (f) findings.push(f);
     }
@@ -403,7 +404,7 @@ function detectRawMsDateMath(sf: ts.SourceFile, path: string, nextId: NextId, de
     const f = makeIndicator(nextId, sf, path, node, {
       title: "Looks hand-rolled: date math on raw millisecond constants — may be worth investigating",
       taxonomy: "M6 — Indicator: raw-millisecond date math",
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — computes a time span from raw millisecond arithmetic while a date library is already in the dependency tree (DST and calendar boundaries don't fit fixed offsets).`,
+      evidence: `\`${redactedSourceText(node, sf, 70)}\` — computes a time span from raw millisecond arithmetic while a date library is already in the dependency tree (DST and calendar boundaries don't fit fixed offsets).`,
     });
     if (f) findings.push(f);
   };
@@ -450,7 +451,7 @@ function detectMimeLookupTable(sf: ts.SourceFile, path: string, nextId: NextId):
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: file-extension content-type table — may be worth investigating",
           taxonomy: "M6 — Indicator: MIME-type lookup table",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — maps file extensions to content-type strings by hand (${rows.length} rows; types outside the table fall through).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — maps file extensions to content-type strings by hand (${rows.length} rows; types outside the table fall through).`,
         });
         if (f) findings.push(f);
       }
@@ -481,7 +482,7 @@ function detectCurrencyToFixed(sf: ts.SourceFile, path: string, nextId: NextId):
     const f = makeIndicator(nextId, sf, path, node, {
       title: "Looks hand-rolled: currency formatting via symbol + toFixed concatenation — may be worth investigating",
       taxonomy: "M6 — Indicator: currency formatting",
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — formats money by gluing a currency symbol onto toFixed output (locale, grouping, and negative amounts are unhandled).`,
+      evidence: `\`${redactedSourceText(node, sf, 70)}\` — formats money by gluing a currency symbol onto toFixed output (locale, grouping, and negative amounts are unhandled).`,
     });
     if (f) findings.push(f);
   };
@@ -524,7 +525,7 @@ function detectEmailShapeRegex(sf: ts.SourceFile, path: string, nextId: NextId, 
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: email-shape validation regex — may be worth investigating",
         taxonomy: "M6 — Indicator: email-shape regex",
-        evidence: `\`${node.getText(sf).slice(0, 70)}\` — an email-shaped regex literal while a schema-validation library is already in the dependency tree (hand-written email regexes drift from the addresses they intend to accept).`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — an email-shaped regex literal while a schema-validation library is already in the dependency tree (hand-written email regexes drift from the addresses they intend to accept).`,
       });
       if (f) findings.push(f);
     }
@@ -578,7 +579,7 @@ function detectDateGetterFormat(sf: ts.SourceFile, path: string, nextId: NextId)
     const f = makeIndicator(nextId, sf, path, node, {
       title: "Looks hand-rolled: date formatting via calendar-getter concatenation — may be worth investigating",
       taxonomy: "M6 — Indicator: manual date formatting",
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — assembles a date string from the year/month/day getters by hand (zero-based months, zero-padding, and locale order are all manual here).`,
+      evidence: `\`${redactedSourceText(node, sf, 70)}\` — assembles a date string from the year/month/day getters by hand (zero-based months, zero-padding, and locale order are all manual here).`,
     });
     if (f) findings.push(f);
   };
@@ -666,7 +667,7 @@ function detectQueryStringBuild(sf: ts.SourceFile, path: string, nextId: NextId)
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: query-string building via key=value joins — may be worth investigating",
           taxonomy: "M6 — Indicator: query-string building",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — assembles a query string by joining key=value templates on "&" (encoding and repeated-key handling are easy to get wrong).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — assembles a query string by joining key=value templates on "&" (encoding and repeated-key handling are easy to get wrong).`,
         });
         if (f) findings.push(f);
       }
@@ -732,7 +733,7 @@ function detectBase64UrlChain(sf: ts.SourceFile, path: string, nextId: NextId): 
       const f = makeIndicator(nextId, sf, path, anchor, {
         title: "Looks hand-rolled: URL-safe base64 conversion via replace chain — may be worth investigating",
         taxonomy: "M6 — Indicator: base64url conversion",
-        evidence: `\`${stmt.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — converts between the standard and URL-safe base64 alphabets by character replacement (padding and alphabet edge cases are easy to get wrong).`,
+        evidence: `\`${redactedSourceText(stmt, sf, 70)}\` — converts between the standard and URL-safe base64 alphabets by character replacement (padding and alphabet edge cases are easy to get wrong).`,
       });
       if (f) findings.push(f);
     }
@@ -790,7 +791,7 @@ function detectCookieSerialize(sf: ts.SourceFile, path: string, nextId: NextId):
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: cookie-header serialization — may be worth investigating",
           taxonomy: "M6 — Indicator: cookie serialization",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — builds a cookie string with attribute literals by hand (attribute rules, encoding, and expiry formats are easy to get wrong).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — builds a cookie string with attribute literals by hand (attribute rules, encoding, and expiry formats are easy to get wrong).`,
         });
         if (f) findings.push(f);
       }
@@ -892,7 +893,7 @@ function detectFilterIndexOfUnique(sf: ts.SourceFile, path: string, nextId: Next
           const f = makeIndicator(nextId, sf, path, node, {
             title: "Looks hand-rolled: array de-duplication via filter + indexOf — may be worth investigating",
             taxonomy: "M6 — Indicator: array-unique via filter",
-            evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — de-duplicates by scanning for each element's first index (quadratic, and NaN/object identity behave surprisingly).`,
+            evidence: `\`${redactedSourceText(node, sf, 70)}\` — de-duplicates by scanning for each element's first index (quadratic, and NaN/object identity behave surprisingly).`,
           });
           if (f) findings.push(f);
         }
@@ -914,7 +915,7 @@ function detectCompositeTimestampId(sf: ts.SourceFile, path: string, nextId: Nex
     const f = makeIndicator(nextId, sf, path, node, {
       title: "Looks hand-rolled: composite id from a timestamp and Math.random() — may be worth investigating",
       taxonomy: "M6 — Indicator: composite timestamp-random id",
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — builds an identifier by gluing Date.now() to Math.random(), which is neither collision-safe nor unpredictable.`,
+      evidence: `\`${redactedSourceText(node, sf, 70)}\` — builds an identifier by gluing Date.now() to Math.random(), which is neither collision-safe nor unpredictable.`,
     });
     if (f) findings.push(f);
   };
@@ -960,7 +961,7 @@ function detectNonCryptoHash(sf: ts.SourceFile, path: string, nextId: NextId): F
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: non-cryptographic string hash loop — may be worth investigating",
           taxonomy: "M6 — Indicator: non-crypto string hash",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — accumulates a hash over character codes by shift/multiply (collision-prone, and not a cryptographic digest).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — accumulates a hash over character codes by shift/multiply (collision-prone, and not a cryptographic digest).`,
         });
         if (f) findings.push(f);
       }
@@ -994,7 +995,7 @@ function detectNameArrays(sf: ts.SourceFile, path: string, nextId: NextId): Find
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: month/day-name literal array — may be worth investigating",
           taxonomy: "M6 — Indicator: month/day-name array",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — spells out calendar names as string literals (locale and ordering are then all manual).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — spells out calendar names as string literals (locale and ordering are then all manual).`,
         });
         if (f) findings.push(f);
       }
@@ -1081,7 +1082,7 @@ function detectJwtDecodeByHand(sf: ts.SourceFile, path: string, nextId: NextId):
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: token payload decoded by hand — may be worth investigating",
           taxonomy: "M6 — Indicator: JWT decode by hand",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — splits a token on ".", base64-decodes a segment, and parses it as JSON, with no signature verification.`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — splits a token on ".", base64-decodes a segment, and parses it as JSON, with no signature verification.`,
         });
         if (f) findings.push(f);
       }
@@ -1141,7 +1142,7 @@ function detectMarkdownToHtml(sf: ts.SourceFile, path: string, nextId: NextId): 
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: markdown-to-HTML via string replace — may be worth investigating",
           taxonomy: "M6 — Indicator: markdown-to-HTML by regex",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — emits HTML tags from a string replace (nesting, escaping, and — if rendered as HTML — injection are all unhandled here).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — emits HTML tags from a string replace (nesting, escaping, and — if rendered as HTML — injection are all unhandled here).`,
         });
         if (f) findings.push(f);
       }
@@ -1164,7 +1165,7 @@ function detectThousandsRegex(sf: ts.SourceFile, path: string, nextId: NextId): 
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: thousands-separator grouping regex — may be worth investigating",
         taxonomy: "M6 — Indicator: thousands-separator regex",
-        evidence: `\`${node.getText(sf).slice(0, 70)}\` — inserts digit-group separators with a lookahead regex (locale grouping and decimals are unhandled).`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — inserts digit-group separators with a lookahead regex (locale grouping and decimals are unhandled).`,
       });
       if (f) findings.push(f);
     }
@@ -1231,7 +1232,7 @@ function detectReduceConcatFlatten(sf: ts.SourceFile, path: string, nextId: Next
           const f = makeIndicator(nextId, sf, path, node, {
             title: "Looks hand-rolled: array flattening via reduce + concat — may be worth investigating",
             taxonomy: "M6 — Indicator: array flatten via reduce",
-            evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — flattens a nested array by reducing with concat over an empty-array seed (a new array is allocated at each step).`,
+            evidence: `\`${redactedSourceText(node, sf, 70)}\` — flattens a nested array by reducing with concat over an empty-array seed (a new array is allocated at each step).`,
           });
           if (f) findings.push(f);
         }
@@ -1262,7 +1263,7 @@ function detectShuffleSort(sf: ts.SourceFile, path: string, nextId: NextId): Fin
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: array shuffle via a random sort comparator — may be worth investigating",
           taxonomy: "M6 — Indicator: random-comparator shuffle",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — shuffles by sorting with a Math.random() comparator (the resulting order is biased and engine-dependent).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — shuffles by sorting with a Math.random() comparator (the resulting order is biased and engine-dependent).`,
         });
         if (f) findings.push(f);
       }
@@ -1309,7 +1310,7 @@ function detectZeroPadSlice(sf: ts.SourceFile, path: string, nextId: NextId): Fi
           const f = makeIndicator(nextId, sf, path, node, {
             title: "Looks hand-rolled: zero-padding via string concatenation and slice — may be worth investigating",
             taxonomy: "M6 — Indicator: zero-pad via slice",
-            evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — pads a value to a fixed width by prepending zeros and slicing (values wider than the prefix silently truncate).`,
+            evidence: `\`${redactedSourceText(node, sf, 70)}\` — pads a value to a fixed width by prepending zeros and slicing (values wider than the prefix silently truncate).`,
           });
           if (f) findings.push(f);
         }
@@ -1352,7 +1353,7 @@ function detectPathGetReduce(sf: ts.SourceFile, path: string, nextId: NextId, ga
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: nested property access via a dotted-path split + reduce — may be worth investigating",
         taxonomy: "M6 — Indicator: nested-path get via split/reduce",
-        evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — walks a dotted path string to read a nested property by hand while a helper for this is already in the dependency tree (missing keys and array indices are unhandled).`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — walks a dotted path string to read a nested property by hand while a helper for this is already in the dependency tree (missing keys and array indices are unhandled).`,
       });
       if (f) findings.push(f);
     }
@@ -1378,7 +1379,7 @@ function detectIdTemplate(sf: ts.SourceFile, path: string, nextId: NextId): Find
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: id built from an 'xxxx' placeholder template — may be worth investigating",
           taxonomy: "M6 — Indicator: placeholder-template id",
-          evidence: `\`${node.getText(sf).slice(0, 70)}\` — generates an identifier by replacing placeholder characters in a template string (the result is not collision-resistant).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — generates an identifier by replacing placeholder characters in a template string (the result is not collision-resistant).`,
         });
         if (f) findings.push(f);
       }
@@ -1413,7 +1414,7 @@ function detectFetchTimeoutRace(sf: ts.SourceFile, path: string, nextId: NextId)
         const f = makeIndicator(nextId, sf, path, node, {
           title: "Looks hand-rolled: fetch timeout via Promise.race against a timer — may be worth investigating",
           taxonomy: "M6 — Indicator: fetch timeout via Promise.race",
-          evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — imposes a request timeout by racing fetch against a setTimeout promise (the underlying request keeps running after the timeout).`,
+          evidence: `\`${redactedSourceText(node, sf, 70)}\` — imposes a request timeout by racing fetch against a setTimeout promise (the underlying request keeps running after the timeout).`,
         });
         if (f) findings.push(f);
       }
@@ -1450,7 +1451,7 @@ function detectEnvJsonParse(sf: ts.SourceFile, path: string, nextId: NextId, gat
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: configuration parsed from an environment variable by hand — may be worth investigating",
         taxonomy: "M6 — Indicator: env JSON parsing",
-        evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — parses JSON out of a process environment variable while a schema-validation library is already in the dependency tree (a malformed value throws at the parse with nothing validated).`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — parses JSON out of a process environment variable while a schema-validation library is already in the dependency tree (a malformed value throws at the parse with nothing validated).`,
       });
       if (f) findings.push(f);
     }
@@ -1488,7 +1489,7 @@ function detectViteEnvCoercion(sf: ts.SourceFile, path: string, nextId: NextId, 
     const f = makeIndicator(nextId, sf, path, node, {
       title: "Looks hand-rolled: environment value coerced or validated by hand — may be worth investigating",
       taxonomy: "M6 — Indicator: Vite env coercion",
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — coerces or parses a build-time environment value by hand while a schema-validation library is already in the dependency tree (types, ranges, and defaults go unchecked).`,
+      evidence: `\`${redactedSourceText(node, sf, 70)}\` — coerces or parses a build-time environment value by hand while a schema-validation library is already in the dependency tree (types, ranges, and defaults go unchecked).`,
     });
     if (f) findings.push(f);
   };
@@ -1528,7 +1529,7 @@ function detectStoragePublicUrl(sf: ts.SourceFile, path: string, nextId: NextId)
     const f = makeIndicator(nextId, sf, path, node, {
       title: "Looks hand-rolled: storage object URL built by string concatenation — may be worth investigating",
       taxonomy: "M6 — Indicator: storage object URL concat",
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — assembles a storage object URL from the fixed \`/storage/v1/object/public/\` path by hand (bucket names and path encoding are manual here).`,
+      evidence: `\`${redactedSourceText(node, sf, 70)}\` — assembles a storage object URL from the fixed \`/storage/v1/object/public/\` path by hand (bucket names and path encoding are manual here).`,
     });
     if (f) findings.push(f);
   };
@@ -1587,7 +1588,7 @@ function detectClipboardExecCommand(sf: ts.SourceFile, path: string, nextId: Nex
       const f = makeIndicator(nextId, sf, path, node, {
         title: "Looks hand-rolled: clipboard copy via a deprecated command — may be worth investigating",
         taxonomy: "M6 — Indicator: clipboard via execCommand",
-        evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — copies text through the deprecated execCommand path (which needs a hidden element and focus juggling and is unsupported on newer browsers).`,
+        evidence: `\`${redactedSourceText(node, sf, 70)}\` — copies text through the deprecated execCommand path (which needs a hidden element and focus juggling and is unsupported on newer browsers).`,
       });
       if (f) findings.push(f);
     }
@@ -1710,7 +1711,7 @@ function detectManualPaginationOffset(sf: ts.SourceFile, path: string, nextId: N
           const f = makeIndicator(nextId, sf, path, rc, {
             title: "Looks hand-rolled: pagination via a manually incremented offset — may be worth investigating",
             taxonomy: "M6 — Indicator: manual pagination offset",
-            evidence: `\`${rc.getText(sf).replace(/\s+/g, " ").slice(0, 70)}\` — the \`.range()\` bound is reassigned elsewhere in the same loop, the shape of manually paging through the whole result set (off-by-one and page-size drift are easy to get wrong by hand).`,
+            evidence: `\`${redactedSourceText(rc, sf, 70)}\` — the \`.range()\` bound is reassigned elsewhere in the same loop, the shape of manually paging through the whole result set (off-by-one and page-size drift are easy to get wrong by hand).`,
           });
           if (f) findings.push(f);
         }

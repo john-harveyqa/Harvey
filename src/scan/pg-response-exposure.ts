@@ -29,6 +29,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
@@ -205,12 +206,12 @@ function findExposure(fn: ts.Node, sf: ts.SourceFile): ExposureHit | undefined {
         }
         for (const prop of arg.properties) {
           if (ts.isSpreadAssignment(prop) && rowExprs.has(prop.expression.getText(sf))) {
-            hit = { arg, kind: "select-star", field: prop.expression.getText(sf) };
+            hit = { arg, kind: "select-star", field: redactedSourceText(prop.expression, sf, 120) };
             return;
           }
         }
       } else if (rowExprs.has(arg.getText(sf))) {
-        hit = { arg, kind: "select-star", field: arg.getText(sf) };
+        hit = { arg, kind: "select-star", field: redactedSourceText(arg, sf, 120) };
         return;
       }
     }

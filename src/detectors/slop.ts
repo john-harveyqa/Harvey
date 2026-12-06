@@ -21,6 +21,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { collectPathAliases, resolveImport } from "./app-router.js";
 import { parse, type NextId, type SourceInput } from "./common.js";
+import { redactedSourceText, stringLiteralsIn } from "../scan/evidence-label.js";
 import { SOURCE_FILE } from "./load-sources.js";
 
 function makeFinding(
@@ -202,7 +203,7 @@ function detectSingleCallWrapper(sf: ts.SourceFile, path: string, nextId: NextId
         confidence: "Review",
         taxonomy: "M5 — Single-call wrapper",
         location: `${path}:${lineOf(sf, node)}`,
-        evidence: `\`${name}\` does nothing but \`return ${call.getText(sf).slice(0, 50)}\` — an indirection with no added behavior.`,
+        evidence: `\`${name}\` does nothing but \`return ${redactedSourceText(call, sf, 50)}\` — an indirection with no added behavior.`,
         impact: "A layer the reader must trace through for no benefit (unless it's a deliberate seam).",
         fix: "Inline it at the call sites, unless it exists as an intentional test/refactor seam.",
         value: 2,
@@ -254,7 +255,7 @@ function detectPlaceholder(sf: ts.SourceFile, comments: Comment[], path: string,
   const visit = (node: ts.Node) => {
     if (ts.isThrowStatement(node) && ts.isNewExpression(node.expression)) {
       const arg = node.expression.arguments?.[0];
-      if (arg && ts.isStringLiteralLike(arg) && STUB_THROW.test(arg.text)) push(lineOf(sf, node), node.getText(sf));
+      if (arg && ts.isStringLiteralLike(arg) && STUB_THROW.test(arg.text)) push(lineOf(sf, node), redactedSourceText(node, sf, 80));
     }
     ts.forEachChild(node, visit);
   };
@@ -350,7 +351,7 @@ function detectRedundantBoolean(sf: ts.SourceFile, path: string, nextId: NextId)
           confidence: "Likely",
           taxonomy: "M5 — Redundant boolean",
           location: `${path}:${lineOf(sf, node)}`,
-          evidence: `\`${node.getText(sf).slice(0, 60)}\` — the condition already is the boolean; the ternary is noise.`,
+          evidence: `\`${redactedSourceText(node, sf, 60)}\` — the condition already is the boolean; the ternary is noise.`,
           impact: "Verbosity that obscures intent; a reliable tell of mechanically-expanded code.",
           fix: "Use the condition directly (`Boolean(cond)` if a cast is needed), or its negation.",
           value: 1,
@@ -435,7 +436,7 @@ function detectEmoji(sf: ts.SourceFile, comments: Comment[], path: string, nextI
       if (/^(console|logger|log)$/.test(obj)) {
         for (const arg of node.arguments) {
           if ((ts.isStringLiteralLike(arg) || ts.isTemplateLiteral(arg)) && hasDecorativeEmoji(arg.getText(sf))) {
-            push(lineOf(sf, arg), "a log call", arg.getText(sf));
+            push(lineOf(sf, arg), "a log call", redactedSourceText(node, sf, 60));
             break;
           }
         }
@@ -547,7 +548,7 @@ function unusedParamFindings(fn: ts.FunctionLikeDeclaration, fnName: string, sf:
         confidence: "Review",
         taxonomy: "M5 — Unused parameter",
         location: `${path}:${lineOf(sf, p)}`,
-        evidence: `\`${fnName}(${params.map((x) => x.getText(sf)).join(", ")})\` — \`${p.name.text}\` never appears in the body, so the function's output can't depend on it.`,
+        evidence: `\`${fnName}(${params.map((x) => redactedSourceText(x, sf, 80)).join(", ")})\` — \`${p.name.text}\` never appears in the body, so the function's output can't depend on it.`,
         impact: "Stub-shaped code: the signature looks parameterized but silently ignores an input — the historical D-091 example (`getPublicKey(kid)` always returning the same PEM) was exactly this shape.",
         fix: "Reference the parameter, prefix it `_name` if intentionally unused, or remove it (and update call sites).",
         value: 3,
@@ -565,7 +566,7 @@ function detectUnusedParameter(sf: ts.SourceFile, path: string, nextId: NextId):
     if (ts.isFunctionDeclaration(node) && node.name && node.body) {
       findings.push(...unusedParamFindings(node, node.name.text, sf, path, nextId));
     } else if (ts.isMethodDeclaration(node) && node.body) {
-      const name = ts.isIdentifier(node.name) ? node.name.text : node.name.getText(sf);
+      const name = ts.isIdentifier(node.name) ? node.name.text : redactedSourceText(node.name, sf, 80);
       findings.push(...unusedParamFindings(node, name, sf, path, nextId));
     } else if (
       ts.isVariableDeclaration(node) &&
@@ -624,7 +625,7 @@ function detectUnusedImport(sf: ts.SourceFile, path: string, nextId: NextId): Fi
   const findings: Finding[] = [];
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue; // no clause = side-effect-only import
-    const moduleSpecifier = ts.isStringLiteralLike(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : stmt.moduleSpecifier.getText(sf);
+    const moduleSpecifier = ts.isStringLiteralLike(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : redactedSourceText(stmt.moduleSpecifier, sf, 80);
     for (const b of importedBindings(stmt.importClause)) {
       if (isReactPragma(path, b.name)) continue;
       if (referencedOutsideImport(sf, stmt, b.name)) continue;
@@ -1168,7 +1169,7 @@ function literalBoolValue(node: ts.Expression): boolean | undefined {
 
 function detectUnreachableBranch(sf: ts.SourceFile, path: string, nextId: NextId): Finding[] {
   const findings: Finding[] = [];
-  const flag = (node: ts.Node, snippet: string) =>
+  const flag = (node: ts.Node, condition: ts.Expression) =>
     findings.push(
       makeFinding(nextId, {
         title: "Unreachable branch (condition can never hold at runtime)",
@@ -1176,7 +1177,7 @@ function detectUnreachableBranch(sf: ts.SourceFile, path: string, nextId: NextId
         confidence: "Likely",
         taxonomy: "M5 — Unreachable branch",
         location: `${path}:${lineOf(sf, node)}`,
-        evidence: `\`${snippet.slice(0, 70)}\` — the condition is a constant, so this branch never runs.`,
+        evidence: `\`${redactedSourceText(node, sf, 70, stringLiteralsIn(condition))}\` — the condition is a constant, so this branch never runs.`,
         impact: "Dead branch that reads as live logic; the D-091 catalog's own example (an always-false `else if`) shipped as a real bug this shape would have caught.",
         fix: "Delete the unreachable branch, or fix the condition if it was meant to be reachable.",
         value: 3,
@@ -1187,13 +1188,13 @@ function detectUnreachableBranch(sf: ts.SourceFile, path: string, nextId: NextId
   const visit = (node: ts.Node) => {
     if (ts.isIfStatement(node)) {
       const val = literalBoolValue(node.expression);
-      if (val === false) flag(node, node.getText(sf));
-      else if (val === true && node.elseStatement) flag(node, node.getText(sf));
+      if (val === false) flag(node, node.expression);
+      else if (val === true && node.elseStatement) flag(node, node.expression);
     } else if (ts.isWhileStatement(node)) {
-      if (literalBoolValue(node.expression) === false) flag(node, node.getText(sf));
+      if (literalBoolValue(node.expression) === false) flag(node, node.expression);
     } else if (ts.isConditionalExpression(node)) {
       const val = literalBoolValue(node.condition);
-      if (val === true || val === false) flag(node, node.getText(sf));
+      if (val === true || val === false) flag(node, node.condition);
     }
     ts.forEachChild(node, visit);
   };

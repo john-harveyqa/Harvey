@@ -37,6 +37,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 
 const POWERED_BY_HEADER = /^x-powered-by$/i;
 
@@ -111,7 +112,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
       category: "Information disclosure",
       taxonomy: "Framework version disclosed via X-Powered-By",
       location: `${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`,
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 60)}\` builds an Express app, and no \`disable("x-powered-by")\`, \`set("x-powered-by", false)\`, \`removeHeader("X-Powered-By")\` or helmet use appears anywhere in ${path} — Express therefore sets \`X-Powered-By: Express\` on every response this app serves. SCOPE OF THIS CHECK: it reads the module that CONSTRUCTS the app and nothing else. A disable applied in another module that imports this app, or a header stripped at a reverse proxy, CDN or ingress in front of it, is OUTSIDE what this pass can see — so a live response may well not carry the header. Confirm against the deployed response before treating this as present.`,
+      evidence: `\`${redactedSourceText(node, sf, 60)}\` builds an Express app, and no \`disable("x-powered-by")\`, \`set("x-powered-by", false)\`, \`removeHeader("X-Powered-By")\` or helmet use appears anywhere in ${path} — Express therefore sets \`X-Powered-By: Express\` on every response this app serves. SCOPE OF THIS CHECK: it reads the module that CONSTRUCTS the app and nothing else. A disable applied in another module that imports this app, or a header stripped at a reverse proxy, CDN or ingress in front of it, is OUTSIDE what this pass can see — so a live response may well not carry the header. Confirm against the deployed response before treating this as present.`,
       impact:
         "Every response names the server framework, which lets an attacker skip fingerprinting and go straight to Express- and middleware-specific exploits when a CVE lands. Low on its own; it is reconnaissance that shortens the path to a real finding.",
       fix: 'Call `app.disable("x-powered-by")` immediately after creating the app (or mount `helmet()`, whose hidePoweredBy default removes it). If the header is already stripped at a proxy or CDN, keep the app-level disable anyway so the app is not dependent on the edge staying configured.',
