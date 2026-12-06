@@ -826,7 +826,7 @@ describe("detectNoTestSuite — a census with unreadable paths (#2597)", () => {
   });
 
   it("keeps a verdict that does not depend on the census: no runner at all is still suite-absent", () => {
-    const result = detectNoTestSuite({ name: "x" }, false, [], undefined, ["tests/"]);
+    const result = detectNoTestSuite({ scripts: {} }, false, [], undefined, ["tests/"]);
     expect(result.missing).toBe(true);
     expect(result.reason).toContain("no known test-runner dependency");
   });
