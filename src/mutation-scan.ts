@@ -14,6 +14,8 @@
 // and did not.
 
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { stripVTControlCharacters } from "node:util";
 import { safeNativeDiagnostic } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -1865,4 +1867,59 @@ export function noCoverageFindings(summary: MutationSummary): Finding[] {
         safety: 5,
       } satisfies Finding;
     });
+}
+
+const insideOf = (base: string, path: string): string | undefined => {
+  const rel = relative(base, path).split(sep).join("/");
+  return rel === ".." || rel.startsWith("../") || isAbsolute(rel) ? undefined : rel;
+};
+
+/** A path the scan could not list or read: relative to the target, or (`outside`) relative to the walk root beside it. */
+interface UnreadableName { path: string; outside: boolean }
+
+/**
+ * GitLab #2571 (467-R1-3): the one place a path this scan could not list or read gets its name for the disclosure, so
+ * a folder reached by two walks, or by a walk rooted above the target (the root-scoped rung, #655), is named once and
+ * never as a path that reads as target-relative when it is not. `target` is the audited folder, `root` the folder
+ * the walk or copy started from, `absolute` the path itself. Inside the target: `path` relative to it. Elsewhere under
+ * `root`: `outside` is true and `path` is relative to `root`. The label is not part of the path (467-R2-1): the
+ * renderer encodes paths, so words inside one would be encoded with it. `undefined` for the target or the root itself,
+ * or a path outside both: the caller then lets the error end the run.
+ */
+export function unreadableFolderName(target: string, root: string, absolute: string, directory: boolean): UnreadableName | undefined {
+  const trail = directory ? "/" : "";
+  const inTarget = insideOf(target, absolute);
+  if (inTarget === "") return undefined;
+  if (inTarget !== undefined) return { path: `${inTarget}${trail}`, outside: false };
+  const inRoot = insideOf(root, absolute);
+  return inRoot === undefined || inRoot === "" ? undefined : { path: `${inRoot}${trail}`, outside: true };
+}
+
+const M8_UNREAD_IMPACT = "No source file or test beneath these folders was counted, mutated or checked, so an absence of M8 findings in them is not assessed, not clean. mutation-scan read every other folder it could list.";
+
+/**
+ * The M8 disclosure for the folders this scan could not list: the `M8-UNREAD-00` row and the sentence for the module
+ * record. In-target paths render as every module's rows do. Folders beside the target in the same checkout are named
+ * in plain words and only their paths are encoded (467-R2-1).
+ */
+export function unreadableDisclosure(inTarget: readonly string[], outside: readonly string[]): { row: Finding; note: string } | undefined {
+  if (inTarget.length + outside.length === 0) return undefined;
+  const inRow = checkUnreadablePaths(inTarget, "M8-UNREAD-00", {
+    evidenceLead: "mutation-scan reads the target in place. The operating system refused it permission to list these folders, so it did not read the source files or tests beneath them:",
+    impact: M8_UNREAD_IMPACT,
+  })[0];
+  const outRow = checkUnreadablePaths(outside, "M8-UNREAD-00", {
+    evidenceLead: `${inRow ? "The same checkout holds more folders beside the target that it was refused too" : "mutation-scan reads the target in place, and the checkout holds folders beside the target that the operating system refused it permission to list"} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them:`,
+    impact: M8_UNREAD_IMPACT,
+  })[0];
+  const everything = checkUnreadablePaths([...inTarget, ...outside], "M8-UNREAD-00", { evidenceLead: "", impact: M8_UNREAD_IMPACT })[0]!;
+  const row: Finding = { ...everything, evidence: [inRow?.evidence, outRow?.evidence].filter(Boolean).join(" "), impact: M8_UNREAD_IMPACT };
+  const count = inTarget.length + outside.length;
+  const listed = (paths: readonly string[]): string => `${paths.slice(0, 5).map(encodedTargetPath).join(", ")}${paths.length > 5 ? `, and ${paths.length - 5} more` : ""}`;
+  const parts = [
+    inTarget.length ? `${listed(inTarget)}` : undefined,
+    outside.length ? `beside the target in the same checkout, with paths relative to the workspace root: ${listed(outside)}` : undefined,
+  ].filter(Boolean).join("; ");
+  const note = `Not assessed: ${count} folder${count === 1 ? "" : "s"} the audit was not permitted to list (${parts}), so the source files and tests beneath ${count === 1 ? "it were" : "them were"} not examined by mutation testing (M8-UNREAD-00).`;
+  return { row, note };
 }

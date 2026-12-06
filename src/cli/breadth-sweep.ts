@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
+import { walkBreadthTree, type BreadthWalk } from "../scan/breadth-walk.js";
 import { fileURLToPath } from "node:url";
 import { cloneAtPin } from "../scan/corpus-clone.js";
 import { BREADTH_SWEEP } from "../scan/breadth-sweep.js";
@@ -105,12 +105,12 @@ const SKIP_WALK = new Set(["node_modules", ".git", ".next", "dist", "build", ".t
 // classifiers the graded corpus's M10 adapter uses. Prisma uses the CLI-independent fallback parser
 // — no target install, which is correct for a source-tier breadth run. Returns findings + the
 // source it read (or the reason nothing was found — never a silent zero).
-function runM10(dir: string): { findings: Finding[]; source: string; seconds: number } {
+function runM10(dir: string, walked: BreadthWalk): { findings: Finding[]; source: string; seconds: number } {
   const started = Date.now();
   const findings: Finding[] = [];
   const sources: string[] = [];
 
-  const { sql, prisma } = collectSchemaFiles(dir);
+  const { sql, prisma } = collectSchemaFiles(dir, walked);
   if (sql.length) {
     const concatenated = sql.sort().map((f) => readFileSync(f, "utf8")).join("\n\n");
     const { dataMap } = classifyMigrationSql(concatenated);
@@ -124,56 +124,29 @@ function runM10(dir: string): { findings: Finding[]; source: string; seconds: nu
   if (prisma.length) sources.push(`${prisma.length} schema.prisma`);
 
   const seconds = (Date.now() - started) / 1000;
-  return { findings, source: sources.join(" + ") || "no schema found (probed *.sql + schema.prisma)", seconds };
+  // GitLab #2571: a folder the walk could not list may hold the schema, so "no schema found" is not said without it.
+  const unlistedNote = walked.unlisted.length ? ` (not assessed: ${walked.unlisted.length} folder(s) could not be listed: ${walked.unlisted.slice(0, 5).join(", ")}${walked.unlisted.length > 5 ? ", ..." : ""})` : "";
+  return { findings, source: (sources.join(" + ") || "no schema found (probed *.sql + schema.prisma)") + unlistedNote, seconds };
 }
 
-function collectSchemaFiles(dir: string, depth = 0, acc: { sql: string[]; prisma: string[] } = { sql: [], prisma: [] }): { sql: string[]; prisma: string[] } {
-  if (depth > 6) return acc;
-  let entries: SafeDirEntry[];
-  try {
-    entries = readEntriesSafe(dir).entries;
-  } catch {
-    return acc;
-  }
-  for (const e of entries) {
-    const p = join(dir, e.name);
-    if (e.isDirectory) {
-      if (!SKIP_WALK.has(e.name)) collectSchemaFiles(p, depth + 1, acc);
-    } else if (e.name.endsWith(".prisma")) {
-      // Any .prisma file, not just schema.prisma — Prisma's multi-file schema feature puts the
-      // models in a schema/ dir of arbitrarily-named .prisma files (e.g. documenso), which an
-      // exact schema.prisma match silently misses.
-      acc.prisma.push(p);
-    } else if (e.name.endsWith(".sql")) {
-      acc.sql.push(p);
-    }
+// Schema files within six folders of the root, from the one walk (GitLab #2571).
+function collectSchemaFiles(dir: string, walked: BreadthWalk): { sql: string[]; prisma: string[] } {
+  const acc: { sql: string[]; prisma: string[] } = { sql: [], prisma: [] };
+  for (const path of walked.files) {
+    if (path.split("/").length - 1 > 6) continue;
+    // Any .prisma file, not just schema.prisma — Prisma's multi-file schema feature puts the
+    // models in a schema/ dir of arbitrarily-named .prisma files (e.g. documenso), which an
+    // exact schema.prisma match silently misses.
+    if (path.endsWith(".prisma")) acc.prisma.push(join(dir, path));
+    else if (path.endsWith(".sql")) acc.sql.push(join(dir, path));
   }
   return acc;
 }
 
 // Volume: total non-ignored files + TS/TSX subset, so a wall-clock reading can be read against
 // repo size ("module X is unusable above N files" — #899 deliverable 2).
-function countFiles(dir: string): { files: number; tsFiles: number } {
-  let files = 0;
-  let tsFiles = 0;
-  const walk = (d: string): void => {
-    let entries: SafeDirEntry[];
-    try {
-      entries = readEntriesSafe(d).entries;
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (e.isDirectory) {
-        if (!SKIP_WALK.has(e.name)) walk(join(d, e.name));
-      } else {
-        files++;
-        if (/\.tsx?$/.test(e.name)) tsFiles++;
-      }
-    }
-  };
-  walk(dir);
-  return { files, tsFiles };
+function countFiles(walked: BreadthWalk): { files: number; tsFiles: number } {
+  return { files: walked.files.length, tsFiles: walked.files.filter((path) => /\.tsx?$/.test(path)).length };
 }
 
 // The module a finding rolls up to. An explicit "M<n> — …" taxonomy always wins — quick-scan emits
@@ -232,6 +205,8 @@ interface TargetResult {
   reason?: string;
   files?: number;
   tsFiles?: number;
+  /** Folders the sweep's own walk could not list (GitLab #2571); nothing beneath them is counted. */
+  unlistedFolders?: string[];
   wallclockSec?: number;
   scanners?: ScannerRow[];
   findingsByModule?: Record<string, number>;
@@ -267,8 +242,11 @@ for (const target of targets) {
       cloneAtPin(target.repo, target.commit, dir);
     }
 
-    const { files, tsFiles } = countFiles(dir);
+    const walked = walkBreadthTree(dir, SKIP_WALK);
+    const { files, tsFiles } = countFiles(walked);
+    const unlistedFolders = walked.unlisted;
     console.error(`  ${files} files (${tsFiles} .ts/.tsx)`);
+    if (unlistedFolders.length) console.error(`  NOT ASSESSED: ${unlistedFolders.length} folder(s) could not be listed, so no file beneath them is counted or scanned by the walks here: ${unlistedFolders.slice(0, 5).join(", ")}${unlistedFolders.length > 5 ? ", ..." : ""} (GitLab #2571)`);
 
     const scanners: ScannerRow[] = [];
     const findings: Finding[] = [];
@@ -279,7 +257,7 @@ for (const target of targets) {
       for (const f of got) findings.push({ ...f, sweepScanner: row.name } as Finding & { sweepScanner: string });
     }
 
-    const m10 = runM10(dir);
+    const m10 = runM10(dir, walked);
     console.error(`  ${"pii-classify".padEnd(16)} ${(m10.findings.length ? "ok" : "empty").padEnd(8)} ${String(m10.findings.length).padStart(5)} findings  ${round(m10.seconds)}s  — ${m10.source}`);
     scanners.push({ name: "pii-classify", modules: "M10 (schema)", seconds: round(m10.seconds), status: m10.findings.length ? "ok" : "empty", findingCount: m10.findings.length, detail: m10.source });
     for (const f of m10.findings) findings.push({ ...f, sweepScanner: "pii-classify" } as Finding & { sweepScanner: string });
@@ -303,7 +281,7 @@ for (const target of targets) {
       warning: "UNGRADED — these findings are unverified CLAIMS from a volume sweep (#899), NOT scored capability. No baseline, no triage. Do not quote a count here as recall/precision. #900 owns the triage that turns these into facts.",
       target: { slug: target.slug, repo: target.repo, commit: target.commit, defaultBranch: target.defaultBranch, license: target.license, bucket: target.bucket, what: target.what },
       scannedAt: new Date().toISOString(),
-      volume: { files, tsFiles },
+      volume: { files, tsFiles, unlistedFolders },
       wallclockSec,
       scanners,
       notRunTiers: NOT_RUN_TIERS,
@@ -316,7 +294,7 @@ for (const target of targets) {
 
     index.push({
       slug: target.slug, repo: target.repo, commit: target.commit, status: "scanned",
-      files, tsFiles, wallclockSec, scanners, findingsByModule: byModule, findingsBySeverity: bySeverity, totalFindings: findings.length,
+      files, tsFiles, unlistedFolders, wallclockSec, scanners, findingsByModule: byModule, findingsBySeverity: bySeverity, totalFindings: findings.length,
     });
   } catch (err) {
     const reason = (err as Error).message.slice(0, 400);
@@ -347,6 +325,6 @@ console.error(`\n──── breadth sweep (UNGRADED) ────`);
 console.error(`  scanned: ${scanned.length}   dropped: ${dropped.length}`);
 for (const r of index) {
   if (r.status === "dropped") console.error(`  ✗ ${r.slug.padEnd(18)} DROPPED — ${r.reason}`);
-  else console.error(`  • ${r.slug.padEnd(18)} ${String(r.totalFindings).padStart(5)} ungraded findings  ${r.wallclockSec}s  (${r.files} files)`);
+  else console.error(`  • ${r.slug.padEnd(18)} ${String(r.totalFindings).padStart(5)} ungraded findings  ${r.wallclockSec}s  (${r.files} files${r.unlistedFolders?.length ? `; ${r.unlistedFolders.length} folder(s) not listed` : ""})`);
 }
 console.error(`\nArtifacts → ${outDir}`);

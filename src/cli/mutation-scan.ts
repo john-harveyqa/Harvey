@@ -121,7 +121,7 @@ import { relativizeRunPaths } from "../terminal-text.js";
 import { checkRunFolder, childFileRefusal, findOnPath, installCopyModules, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
-import { readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isPermissionError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -192,6 +192,8 @@ import {
   type NativeMutationComparison,
   type PackageJsonForTestDetection,
   type StrykerReport,
+  unreadableDisclosure,
+  unreadableFolderName,
 } from "../mutation-scan.js";
 import { parseJsonObject } from "../workspaces.js";
 
@@ -213,6 +215,40 @@ if (!targetArg) {
 }
 
 const targetDir = resolve(targetArg);
+
+// GitLab #2571: a folder this process may not list is recorded and read as empty, so one of them does not end the run
+// with an uncaught EACCES and no artifact. Every artifact this run writes then names each one as not assessed
+// (`M8-UNREAD-00`, and a partial moduleRecord the M8 probe turns into the row's reason): the source files and tests
+// beneath it were not examined. Every name comes from unreadableFolderName, so a folder reached twice is one name;
+// one outside the target (a walk rooted above it, #655) says so; the target itself still throws.
+// Folders under the target, and (`unreadableOutside`) folders beside it that a walk rooted above it reached (#655).
+const unreadablePaths = new Set<string>();
+const unreadableOutside = new Set<string>();
+function recordUnreadable(root: string, absolute: string, directory: boolean): boolean {
+  const named = unreadableFolderName(targetDir, root, absolute, directory);
+  if (named === undefined) return false;
+  (named.outside ? unreadableOutside : unreadablePaths).add(named.path);
+  return true;
+}
+function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
+  try {
+    return readEntriesSafe(dir).entries;
+  } catch (error) {
+    if (!isPermissionError(error) || !recordUnreadable(root, dir, true)) throw error;
+    return [];
+  }
+}
+
+function withUnreadable<T extends Record<string, unknown>>(output: T): T {
+  const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
+  if (disclosure === undefined) return output;
+  const { row, note } = disclosure;
+  const record = output.moduleRecord as { note?: unknown } | undefined;
+  // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
+  const moduleRecord = { ...(record ?? {}), noSuite: undefined, status: "partial", note: typeof record?.note === "string" ? `${record.note.replace(/\.?\s*$/, ".")} ${note}` : note };
+  const existing = Array.isArray(output.findings) ? output.findings as unknown[] : output.finding ? [output.finding] : [];
+  return { ...output, findings: [...existing, row], moduleRecord, unreadablePaths: [...unreadablePaths].sort(), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort() } : {}) };
+}
 // GitLab #2449 (438-R5-1, quality-scan's --checkout-root): the client checkout that holds the target when the target is one
 // app of it. --install's copy is of the target's install root, never above this folder, or above the target when it is
 // not given, so a monorepo member installs against its root's lockfile only when the operator names the monorepo here.
@@ -514,7 +550,7 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
     emitAndExit({ moduleRecord: mutationNotRunModuleRecord(reason), sourceScope }, `M8 source scope is not assessed: ${reason}`);
   }
   const walk = (dir: string) => {
-    for (const { path: full, isDirectory } of readEntriesSafe(dir).entries) {
+    for (const { path: full, isDirectory } of listFolder(root, dir)) {
       if (isDirectory) {
         const rel = relative(root, full).split(sep).join("/");
         const exclusions = inventory.exclusionsFor(rel);
@@ -536,7 +572,7 @@ const readRel = (root: string, rel: string): { path: string; text: string } => (
 // files inside a retained mixed source/output directory. Source aliases resolve within the copy.
 const copySource = (root: string, destination: string): void => {
   const inventory = productSourceInventoryForTarget(root);
-  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path));
+  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path), undefined, (path) => { recordUnreadable(root, join(root, path), path.endsWith("/")); });
 };
 
 const mirrorSourceDependencies = (root: string, destination: string) => {
@@ -594,7 +630,7 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // GitLab #2521 (item 5), decided: a link out of `dir` among the files Stryker reads (in a build-output folder too) stops
   // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
-  copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config));
+  copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); });
   // The same disclosure every disposable copy makes (mirrorSourceDependencies): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   const unresolved = mirrorEveryNodeModules(dir, copy);
@@ -722,7 +758,7 @@ const PRISTINE_WALK_EXCLUDED_DIR = /^(node_modules|\.git)$/;
 function snapshotTreePaths(root: string): Map<string, string> {
   const paths = new Map<string, string>();
   const walk = (dir: string) => {
-    for (const { name, path: full } of readEntriesSafe(dir).entries) {
+    for (const { name, path: full } of listFolder(root, dir)) {
       const st = statSafe(full);
       if (!st) continue; // a link that resolved during readEntriesSafe but not now
       const rel = relative(root, full).split(sep).join("/");
@@ -988,7 +1024,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
       if (recorded && typeof recorded.note === "string" && ["seatbelt", "none", "mixed", "unknown"].includes(recorded.state)) states.push(recorded);
       else if (workspace.artifact === undefined) missingRecords++;
     }
-    const json = JSON.stringify(withClientSandboxState(output, combineClientSandboxStates(states, missingRecords)), null, 2) + "\n";
+    const json = JSON.stringify(withClientSandboxState(withUnreadable(output), combineClientSandboxStates(states, missingRecords)), null, 2) + "\n";
     if (outPath) writeResultFile(outPath, json); else console.log(json);
     if (scopeOutPath) writeResultFile(scopeOutPath, JSON.stringify(output.workspaceCoverage, null, 2) + "\n");
     console.error(`M8 workspace plan and original command receipts retained at ${storage}`);
@@ -1209,7 +1245,7 @@ if (!reportPath) {
     // readable manifest the runner is unknown, so say that instead of claiming the suite is absent.
     console.error(`✗ ${targetDir}: package.json ${manifestUnreadable} — M8 could not determine how the ${detectOnlyTestFiles.length} test file(s) run (#1681); measurement gap, not 'no test suite'.`);
     const output = { finding: invalidManifestFinding(manifestUnreadable, detectOnlyTestFiles.length), moduleRecord: invalidManifestModuleRecord(manifestUnreadable, detectOnlyTestFiles.length) };
-    const json = JSON.stringify(output, null, 2);
+    const json = JSON.stringify(withUnreadable(output), null, 2);
     if (outPath) {
       writeResultFile(outPath, json + "\n");
       console.error(`wrote M8 finding to ${outPath}`);
@@ -1249,7 +1285,7 @@ if (!reportPath) {
           ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.`, ...("sandboxed" in attempt && attempt.sandboxed ? { sandboxed: true } : {}) }
           : refused ? { ...baseRecord, note: `${baseRecord.note} Root-scoped run (#655): ${refused}.` } : baseRecord;
         const output = withClientSandboxState({ finding: rootWorkspaceTestFinding(rootSuite), moduleRecord, ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
-        const json = JSON.stringify(output, null, 2);
+        const json = JSON.stringify(withUnreadable(output), null, 2);
         if (outPath) {
           writeResultFile(outPath, json + "\n");
           console.error(`wrote M8 finding to ${outPath}`);
@@ -1271,7 +1307,7 @@ if (!reportPath) {
         console.error(`✗ ${targetDir}: no root-level test suite, but ${workspaceSuites.length} workspace(s) carry their own (e.g. ${workspaceSuites[0]!.path}) — measurement gap, not 'no test suite' (#932).`);
         console.error(`M8 coverage: partial (workspace test suites not reachable from the root, #932) — emitting the measurement-gap finding instead of M8-00.`);
         const output = { finding: workspaceTestSuiteFinding(workspaceSuites), moduleRecord: workspaceTestSuiteModuleRecord(workspaceSuites) };
-        const json = JSON.stringify(output, null, 2);
+        const json = JSON.stringify(withUnreadable(output), null, 2);
         if (outPath) {
           writeResultFile(outPath, json + "\n");
           console.error(`wrote M8 finding to ${outPath}`);
@@ -1288,7 +1324,7 @@ if (!reportPath) {
     console.error(`✗ ${targetDir}: no automated test suite detected (${why}) — mutation testing has nothing to run against.`);
     console.error(`M8 coverage: partial (no test suite) — emitting the "no automated test suite" finding instead.`);
     const output = { finding: noTestSuiteFinding(why), moduleRecord: noTestSuiteModuleRecord(why) };
-    const json = JSON.stringify(output, null, 2);
+    const json = JSON.stringify(withUnreadable(output), null, 2);
     if (outPath) {
       writeResultFile(outPath, json + "\n");
       console.error(`wrote M8 finding to ${outPath}`);
@@ -1306,7 +1342,7 @@ if (!reportPath) {
 
   if (detectOnly) {
     console.error(`✓ ${targetDir}: test suite detected — mutation scoring skipped (--detect-only; a real run needs a provisioned Stryker install)`);
-    const json = "[]";
+    const json = unreadablePaths.size + unreadableOutside.size === 0 ? "[]" : JSON.stringify(withUnreadable<Record<string, unknown>>({}).findings, null, 2);
     if (outPath) writeResultFile(outPath, json + "\n");
     else console.log(json);
     emitDetectOnlyScope();
@@ -1451,7 +1487,7 @@ if (stubCheck) {
     if (runFolderIntact(copyDir)) rmSync(copyDir, { recursive: true, force: true });
   }
   // GitLab #2522: the sandbox state of the stub check's test command, when it ran.
-  const stubJson = JSON.stringify(withClientSandboxState(stubOutput, suiteSandbox()), null, 2);
+  const stubJson = JSON.stringify(withClientSandboxState(withUnreadable(stubOutput), suiteSandbox()), null, 2);
   if (outPath) {
     writeResultFile(outPath, stubJson + "\n");
     console.error(`wrote stub-check results to ${outPath}`);
@@ -1476,7 +1512,7 @@ function installCopyRecord(): { installCopy?: { note?: string; packages?: string
 // instead of a bare non-zero exit it could only record as a generic requires-live-run.
 function emitAndExit(output: Record<string, unknown>, stderrNote: string): never {
   console.error(stderrNote);
-  const json = JSON.stringify(withClientSandboxState({ ...output, ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox()), null, 2);
+  const json = JSON.stringify(withClientSandboxState(withUnreadable({ ...output, ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }), suiteSandbox()), null, 2);
   if (outPath) {
     writeResultFile(outPath, json + "\n");
     console.error(`wrote M8 artifact to ${outPath}`);
@@ -2581,7 +2617,7 @@ else if (!scope.verified) console.error(`⚠ M8 coverage: partial (mutate scope 
 // pass, which runs the target's OWN test runner in the target's own tree.
 if (pristine) assertTreePristine(pristine, "#1285");
 // GitLab #2522: whether the client's tests ran sandboxed, in the record and (through testQualityFromArtifact) the report.
-const json = JSON.stringify(withClientSandboxState(output, suiteSandbox()), null, 2);
+const json = JSON.stringify(withClientSandboxState(withUnreadable(output), suiteSandbox()), null, 2);
 if (outPath) {
   writeResultFile(outPath, json + "\n");
   console.error(`wrote summary to ${outPath}`);

@@ -52,6 +52,8 @@ import {
   verifyMutationScope,
   validateMutationRunnerReport,
   withClientSandboxState,
+  unreadableDisclosure,
+  unreadableFolderName,
   withOffTreeScratch,
   withTs7TsconfigBypass,
   workspaceTestSuiteFinding,
@@ -1769,5 +1771,79 @@ describe("testQualityFromArtifact (#1045)", () => {
     const withCovered = { ...artifact, summary: { ...artifact.summary, overall: { ...artifact.summary.overall, mutationScoreBasedOnCoveredCode: 58.1 } } };
     expect(testQualityFromArtifact(withCovered)!.mutationScoreBasedOnCoveredCode).toBe(58.1);
     expect(testQualityFromArtifact(artifact)!.mutationScoreBasedOnCoveredCode).toBeUndefined();
+  });
+});
+
+// GitLab #2571 (467-R1-3, 467-R2-1): the root-scoped rung (#655) walks and copies from the workspace root above the target.
+// A folder is named once, whichever walk reached it; one beside the target is named in plain words with only its path
+// encoded, so the client never reads the label as a path. This is the naming and wording only: the root-scoped rung
+// itself is not run here.
+describe("unreadableFolderName and unreadableDisclosure (467-R1-3, 467-R2-1)", () => {
+  const root = "/ws";
+  const target = "/ws/apps/web";
+  const names = (walkRoot: string, absolutes: [string, boolean][]) => absolutes.map(([path, directory]) => unreadableFolderName(target, walkRoot, path, directory));
+
+  it("names a folder inside the target relative to the target, whichever root the walk started from", () => {
+    expect(names(target, [["/ws/apps/web/locked", true]])).toEqual([{ path: "locked/", outside: false }]);
+    expect(names(root, [["/ws/apps/web/locked", true]])).toEqual([{ path: "locked/", outside: false }]);
+  });
+
+  it("carries a folder beside the target as data: relative to the root, flagged outside, no label in the path", () => {
+    expect(names(root, [["/ws/apps/admin/secret", true]])).toEqual([{ path: "apps/admin/secret/", outside: true }]);
+  });
+
+  it("collapses the in-target folder reached by the target walk and the root walk to one name", () => {
+    const seen = new Set([...names(target, [["/ws/apps/web/locked", true]]), ...names(root, [["/ws/apps/web/locked", true]])].map((name) => JSON.stringify(name)));
+    expect(seen.size).toBe(1);
+  });
+
+  it("gives a file no trailing slash, and names neither the target nor the root nor a path outside both", () => {
+    expect(names(root, [["/ws/apps/web/src/c.ts", false]])).toEqual([{ path: "src/c.ts", outside: false }]);
+    expect(names(root, [[target, true], [root, true], ["/elsewhere/x", true]])).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("does not take a sibling whose name starts with the target's as inside the target", () => {
+    expect(names(root, [["/ws/apps/web-admin/secret", true]])).toEqual([{ path: "apps/web-admin/secret/", outside: true }]);
+  });
+
+  // Every call site passes the original checkout as `root`: the target, or the workspace root above it on the root-scoped
+  // rung. Scratch copies are destinations, never walked or listed for unreadable folders, and a copy holds only files
+  // that were readable. A walk rooted at a copy would name an in-target folder as beside the target by design: it is
+  // not under the target path. This row shows that, so the behaviour is stated rather than assumed.
+  it("names a path under a scratch copy as beside the target, never as in the target", () => {
+    expect(unreadableFolderName(target, "/tmp/copy", "/tmp/copy/locked", true)).toEqual({ path: "locked/", outside: true });
+  });
+
+  const rendered = unreadableDisclosure(["locked/"], ["apps/admin/secret/"])!;
+
+  it("renders the sibling folder in plain words with only its path encoded: no %5B, the label once, in the evidence and the note", () => {
+    for (const text of [rendered.row.evidence, rendered.note]) {
+      expect(text).not.toContain("%5B");
+      expect(text).not.toContain("%20");
+      expect(text).toContain("apps/admin/secret/");
+      expect(text).toContain("beside the target");
+      expect(text).toContain("workspace root");
+      expect(text.split("beside the target").length - 1).toBe(1);
+    }
+    expect(rendered.row.evidence).toContain("locked/");
+    expect(rendered.row.title).toContain("2 ");
+  });
+
+  it("encodes only the path of a sibling folder whose name needs it", () => {
+    const odd = unreadableDisclosure([], ["apps/my app/secret/"])!;
+    expect(odd.row.evidence).toContain("apps/my%20app/secret/");
+    expect(odd.row.evidence).not.toContain("%5B");
+    expect(odd.note).toContain("apps/my%20app/secret/");
+  });
+
+  it("renders in-target folders exactly as before and says nothing about beside the target", () => {
+    const inside = unreadableDisclosure(["locked/"], [])!;
+    expect(inside.row.evidence).toContain("locked/");
+    expect(inside.row.evidence).not.toContain("beside the target");
+    expect(inside.note).not.toContain("beside the target");
+  });
+
+  it("is undefined when nothing was unreadable", () => {
+    expect(unreadableDisclosure([], [])).toBeUndefined();
   });
 });

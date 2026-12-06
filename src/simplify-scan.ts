@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 // The brief's M6 section only — the file also carries M5/M8 sections that would dilute the pass.
 // Delimited by the "## " headings in briefs/quality-extras.txt.
@@ -58,6 +59,16 @@ interface SimplifyPacket {
   // so renderPacket can disclose IN THE ARTIFACT when this packet is a subset. Previously this
   // was only logged to stderr (src/cli/simplify-scan.ts), which does not travel with --out.
   totalSourceFiles: number;
+  // GitLab #2571: folders (trailing `/`) the audit was not permitted to list, so no file beneath them is in this packet.
+  unreadable: string[];
+}
+
+// The orchestrator reads the unreadable folders from a file the CLI writes at the path it was given
+// (`--unreadable-out`), never from the packet text: the packet embeds the client's own files, which can hold any
+// line. A list that is not a JSON array of strings is `undefined`, so the caller says the list is unknown instead of
+// reading it as "no folder was unreadable" (GitLab #2571, 467-R1-2).
+export function parseUnreadableList(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? (value as string[]) : undefined;
 }
 
 // hotspots: M3 hotspot ranking (repo-relative paths, hottest first — the same newline list M8's
@@ -76,6 +87,7 @@ export function buildPacket(
   hotspots: string[] = [],
   manifestPaths: string[] = [],
   totalSourceFiles: number = filePaths.length,
+  unreadable: string[] = [],
 ): SimplifyPacket {
   const rankOf = new Map(hotspots.map((h, i) => [h, i + 1]));
   const files = filePaths.map((p) => {
@@ -87,7 +99,7 @@ export function buildPacket(
     files.sort((a, b) => (a.hotspotRank ?? Infinity) - (b.hotspotRank ?? Infinity));
   }
   const manifests = manifestPaths.map((p) => ({ path: relative(targetDir, p), text: readFileSync(p, "utf8") }));
-  return { brief: extractM6Brief(briefText), target: targetDir, files, hotspotRanked: rankOf.size > 0, manifests, totalSourceFiles };
+  return { brief: extractM6Brief(briefText), target: targetDir, files, hotspotRanked: rankOf.size > 0, manifests, totalSourceFiles, unreadable };
 }
 
 export function renderPacket(packet: SimplifyPacket): string {
@@ -110,10 +122,15 @@ export function renderPacket(packet: SimplifyPacket): string {
   const scopeNote = packet.totalSourceFiles > packet.files.length
     ? `\n**SCOPED REVIEW**: this packet covers ${packet.files.length} of ${packet.totalSourceFiles} source file(s) under the target (scoped to M3 hotspots, #621). The other ${packet.totalSourceFiles - packet.files.length} file(s) are NOT included here and are UNREVIEWED by this pass.\n`
     : "";
+  // GitLab #2571: a folder the audit could not list is a population this pass never saw; the packet says so in the
+  // artifact, as the scoped-review note does, rather than reading as a review of the whole tree.
+  const unreadableNote = packet.unreadable.length
+    ? `\n**NOT REVIEWED**: the audit was not permitted to list ${packet.unreadable.length} folder${packet.unreadable.length === 1 ? "" : "s"} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so no source file beneath ${packet.unreadable.length === 1 ? "it is" : "them is"} in this packet and none was reviewed by this pass: not assessed, not clean. Grant read access (for example \`chmod u+rx\`) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
+    : "";
   return `# M6 — simplification / reuse review pass
 
 Target: ${packet.target}
-${scopeNote}
+${scopeNote}${unreadableNote}
 
 You are ONE OF TWO independent reviewers (docs/design/m6-simplification-eval.md §3.5, #813) —
 M6's paid verdict is never asserted from a single pass. Do not consult, or attempt to infer,
