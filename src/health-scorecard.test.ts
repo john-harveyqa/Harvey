@@ -278,6 +278,19 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
     expect(limited.dimensions.find((row) => row.module === "M10")).toMatchObject({ status: "risk-band", count: 1, band: "High" });
   });
 
+  // GitLab #2617: when the mechanical scan did not run, M6's indicators (which run inside it) are not a clean zero, and M1
+  // says what answers the gap. Every other row is the same as when M1 alone is not assessed. Fails without the branch.
+  it("marks M1 and M6 not assessed when the mechanical scan did not run, and leaves the other rows as they are", () => {
+    const assessed = input({ duplication: { percentage: 0, duplicatedLines: 0, totalLines: 120 }, m1: { gradedCount: 0, indicatorCount: 0 }, m1AssessmentGap: "The mechanical (M1) scan did not run: a loop." });
+    const notRun = buildHealthScorecard({ ...assessed, mechanicalNotRun: { m6Reason: "The M6 indicators run inside the mechanical scan, which did not run.", needs: "remove the loop" } });
+    const m1Alone = buildHealthScorecard(assessed);
+    expect(m1Alone.dimensions.find((row) => row.module === "M6")).toMatchObject({ status: "indicator-only", count: 0 });
+    expect(notRun.dimensions.find((row) => row.module === "M6")).toMatchObject({ status: "not-assessed", reason: "The M6 indicators run inside the mechanical scan, which did not run.", needs: "remove the loop" });
+    expect(notRun.dimensions.find((row) => row.module === "M1")).toMatchObject({ status: "not-assessed", needs: "remove the loop", scope: expect.stringContaining("because the mechanical scan did not run on this target") });
+    const others = (scorecard: typeof notRun) => scorecard.dimensions.filter((row) => !["M1", "M6"].includes(row.module));
+    expect(others(notRun)).toEqual(others(m1Alone));
+  });
+
   it.each([0, 1])("uses the actual M1 population instead of a conflicting pricing gap: %s product file(s)", (files) => {
     const pathsSha256 = createHash("sha256").update(JSON.stringify(files ? ["database.types.ts"] : [])).digest("hex");
     const pricingGap = "The pricing inventory excludes database.types.ts.";

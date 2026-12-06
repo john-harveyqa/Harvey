@@ -452,6 +452,11 @@ export interface ScorecardInput {
   // M6: the hand-rolled indicator rollup the free report already carries (#267).
   handrolledClasses: number;
   handrolledTotal: number;
+  /**
+   * The mechanical scan did not run (GitLab #2617). M1 and the M6 indicators come from it, so their rows say why and what
+   * answers it; a hand-rolled count of 0 is then no result, not a clean one.
+   */
+  mechanicalNotRun?: { readonly m6Reason: string; readonly needs: string };
   // M8: whether package.json declares a test script. A runner declared with no test files behind it
   // is a louder finding than no runner at all, so the row distinguishes them.
   testRunnerDeclared?: boolean;
@@ -505,10 +510,10 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     ?? (input.m1.grade === undefined || input.m1.score === undefined ? "No M1 source assessment was supplied for this scorecard." : undefined);
   if (m1AssessmentGap) {
     dimensions.push({
-      ...notAssessedRow(spec("M1"), m1AssessmentGap, SOURCE_POPULATION_NEXT_STEP),
+      ...notAssessedRow(spec("M1"), m1AssessmentGap, input.mechanicalNotRun?.needs ?? SOURCE_POPULATION_NEXT_STEP),
       count: input.m1.gradedCount,
       measure: `${input.m1.gradedCount} independently assessed mechanical hygiene issue(s); no product-source hygiene grade assigned`,
-      scope: "Independently assessed mechanical findings remain visible. No hygiene grade was assigned because no JS/TS product source was available for examination.",
+      scope: `Independently assessed mechanical findings remain visible. No hygiene grade was assigned because ${input.mechanicalNotRun ? "the mechanical scan did not run on this target" : "no JS/TS product source was available for examination"}.`,
       ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
     });
   } else {
@@ -616,7 +621,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
 
   // M6 — indicator-only by the correction's own framing: a hand-rolled shape may be a deliberate
   // choice, so it is surfaced and never composed into the grade.
-  dimensions.push(input.sourcePopulationGap && input.handrolledTotal === 0
+  dimensions.push(input.mechanicalNotRun
+    ? notAssessedRow(spec("M6"), input.mechanicalNotRun.m6Reason, input.mechanicalNotRun.needs)
+    : input.sourcePopulationGap && input.handrolledTotal === 0
     ? notAssessedRow(spec("M6"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP)
     : {
         ...spec("M6"),

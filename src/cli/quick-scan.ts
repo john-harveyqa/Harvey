@@ -44,7 +44,8 @@ import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveS
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
-import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
+import type { MechanicalSourcePopulation } from "../scan/mechanical.js";
+import { runMechanicalScanOrDiscloseLoop } from "../scan/unstaged-scope.js";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
@@ -617,7 +618,9 @@ async function main(): Promise<void> {
   // HERE, before any consumer below (the free report, --findings-out, the handrolled grouping,
   // SARIF) — quick-scan is the client-facing free report; a per-run/per-machine scratch path in
   // front of every finding location is unreadable and looks like a leaked internal path.
-  const mechanical = await runMechanicalScanDetailed({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  // GitLab #2617: a directory-link loop stops the mechanical scan before it starts; the run goes on and says so.
+  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  const unstaged = "notAssessed" in mechanical ? mechanical.notAssessed : undefined;
   const absDir = resolve(dir);
   // A Git target's scope copy names each tracked file it could not reach (`locked/a.ts`), not the directory it may not
   // search (`locked/`), so each named path's directories count as disclosed too. One is consulted only when listing
@@ -669,7 +672,7 @@ async function main(): Promise<void> {
   const m1SourcePopulation = mechanical.sourcePopulation;
   const m1AssessmentGap = m1SourcePopulation.productJsTs.files === 0
     ? [
-        sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
+        unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
         mechanicalInputAvailability(m1SourcePopulation),
       ].join(" ")
     : undefined;
@@ -719,7 +722,8 @@ async function main(): Promise<void> {
       + m5Receipt.populations.filter((population) => population.identified.count > 0)
         .map((population) => `${population.language}: ${population.examined.count}/${population.identified.count} examined (${population.status}${population.reason ? `; ${population.reason}` : ""})`)
         .join("; ")
-      + (sourcePopulationGap ? `. ${sourcePopulationGap}` : "."),
+      + (sourcePopulationGap ? `. ${sourcePopulationGap}` : ".")
+      + (unstaged ? ` ${unstaged.m5Note}` : ""),
   };
   const pii = classifySchema(absDir, disclosedUnreadable);
   const scorecard = buildHealthScorecard({
@@ -735,6 +739,7 @@ async function main(): Promise<void> {
       : measureDuplication(absDir, size.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
     handrolledClasses: report.handrolled.length,
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
+    ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),
     testRunnerDeclared: declaresTestScript(absDir),
     ...(sourcePopulationGap ? { sourcePopulationGap } : {}),
     m1SourcePopulation,
