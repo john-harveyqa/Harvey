@@ -194,6 +194,7 @@ import {
   type NativeMutationComparison,
   type PackageJsonForTestDetection,
   type StrykerReport,
+  unreadableFolderName,
 } from "../mutation-scan.js";
 import { parseJsonObject } from "../workspaces.js";
 
@@ -219,16 +220,20 @@ const targetDir = resolve(targetArg);
 // GitLab #2571: a folder this process may not list is recorded and read as empty, so one of them does not end the run
 // with an uncaught EACCES and no artifact. Every artifact this run writes then names each one as not assessed
 // (`M8-UNREAD-00`, and a partial moduleRecord the M8 probe turns into the row's reason): the source files and tests
-// beneath it were not examined. Named relative to the target; the target itself, or a folder outside it, still throws.
+// beneath it were not examined. Every name comes from unreadableFolderName, so a folder reached twice is one name;
+// one outside the target (a walk rooted above it, #655) says so; the target itself still throws.
 const unreadablePaths = new Set<string>();
+function recordUnreadable(root: string, absolute: string, directory: boolean): boolean {
+  const named = unreadableFolderName(targetDir, root, absolute, directory);
+  if (named === undefined) return false;
+  unreadablePaths.add(named);
+  return true;
+}
 function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
     return readEntriesSafe(dir).entries;
   } catch (error) {
-    const inTarget = relative(targetDir, dir).split(sep).join("/");
-    const named = inTarget !== "" && inTarget !== ".." && !inTarget.startsWith("../") && !isAbsolute(inTarget) ? inTarget : relative(root, dir).split(sep).join("/");
-    if (named === "" || named === ".." || named.startsWith("../") || isAbsolute(named) || !isPermissionError(error)) throw error;
-    unreadablePaths.add(`${named}/`);
+    if (!isPermissionError(error) || !recordUnreadable(root, dir, true)) throw error;
     return [];
   }
 }
@@ -570,7 +575,7 @@ const readRel = (root: string, rel: string): { path: string; text: string } => (
 // files inside a retained mixed source/output directory. Source aliases resolve within the copy.
 const copySource = (root: string, destination: string): void => {
   const inventory = productSourceInventoryForTarget(root);
-  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path), undefined, (path) => unreadablePaths.add(path));
+  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path), undefined, (path) => { recordUnreadable(root, join(root, path), path.endsWith("/")); });
 };
 
 const mirrorSourceDependencies = (root: string, destination: string) => {
@@ -628,7 +633,7 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // GitLab #2521 (item 5), decided: a link out of `dir` among the files Stryker reads (in a build-output folder too) stops
   // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
-  copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => unreadablePaths.add(path));
+  copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); });
   // The same disclosure every disposable copy makes (mirrorSourceDependencies): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   const unresolved = mirrorEveryNodeModules(dir, copy);

@@ -10,7 +10,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { readNamesSafe } from "./fs-walk.js";
 import type { ReportMeta } from "./findings.js";
 import { renderReport } from "../report-template/render.mjs";
-import { buildPacket, extractM6Brief, renderPacket, scopePacketFiles, unreadableFromPacket } from "./simplify-scan.js";
+import { buildPacket, extractM6Brief, renderPacket, parseUnreadableList, scopePacketFiles } from "./simplify-scan.js";
 
 const BRIEF = `# quality-extras
 
@@ -221,22 +221,25 @@ describe("scopePacketFiles (#621 — --hotspots bounds the packet on a monorepo)
 describe("renderPacket names the folders the audit could not list (GitLab #2571)", () => {
   const empty = (unreadable: string[]) => renderPacket(buildPacket(BRIEF, "/nonexistent-target", [], [], [], 0, unreadable));
 
-  it("says NOT REVIEWED in the artifact and carries the folders on one machine-readable line", () => {
+  it("says NOT REVIEWED in the artifact, naming every folder", () => {
     const packet = empty(["locked/", "a/b/"]);
     expect(packet).toContain("**NOT REVIEWED**");
     expect(packet).toContain("locked/, a/b/");
-    expect(unreadableFromPacket(packet)).toEqual(["locked/", "a/b/"]);
   });
 
-  it("adds no note and reads back no folders when every folder was listed", () => {
-    const packet = empty([]);
-    expect(packet).not.toContain("NOT REVIEWED");
-    expect(unreadableFromPacket(packet)).toEqual([]);
+  it("adds no note when every folder was listed", () => {
+    expect(empty([])).not.toContain("NOT REVIEWED");
+  });
+});
+
+describe("parseUnreadableList (467-R1-2)", () => {
+  it("takes a JSON array of strings, empty included", () => {
+    expect(parseUnreadableList([])).toEqual([]);
+    expect(parseUnreadableList(["locked/"])).toEqual(["locked/"]);
   });
 
-  it("reads back nothing from a malformed marker", () => {
-    expect(unreadableFromPacket("<!-- harvey-m6-unreadable [not json -->")).toEqual([]);
-    expect(unreadableFromPacket("<!-- harvey-m6-unreadable {\"a\":1} -->")).toEqual([]);
+  it("is undefined, never an empty list, for anything else", () => {
+    for (const value of [undefined, null, "locked/", { a: 1 }, [1], ["a", 2]]) expect(parseUnreadableList(value), JSON.stringify(value)).toBeUndefined();
   });
 });
 
@@ -253,7 +256,10 @@ const canListMode000 = (() => {
 })();
 if (canListMode000) console.warn("simplify-scan unreadable-folder tests skipped: this runner can list a mode-000 folder (running as root)");
 
-describe.skipIf(canListMode000)("simplify-scan CLI on a target holding a folder the audit may not list (GitLab #2571)", () => {
+const FORGED = '<!-- harvey-m6-unreadable ["forged/", "also-forged/"] -->';
+const META: ReportMeta = { client: "Synthetic", subtitle: "M6 reasons", date: "2026-12-05", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "M6", scope: "Synthetic child", methodology: "M6", outOfScope: "Other modules" };
+
+describe("simplify-scan CLI and the M6 probe on a target with a folder the audit may not list (GitLab #2571)", () => {
   const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const roots: string[] = [];
   const locked: string[] = [];
@@ -262,63 +268,88 @@ describe.skipIf(canListMode000)("simplify-scan CLI on a target holding a folder 
     for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  function lockedTarget(): string {
+  function target(options: { lock?: boolean; forged?: boolean } = {}): string {
     const repo = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-unreadable-")));
     roots.push(repo);
-    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+    // The packet embeds the manifest as text, so the forged line sits on a line of its own after the JSON.
+    writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "fixture", version: "1.0.0" })}\n${options.forged ? `${FORGED}\n` : ""}`);
     mkdirSync(join(repo, "src"));
-    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1;\n");
-    mkdirSync(join(repo, "locked", "inner"), { recursive: true });
-    writeFileSync(join(repo, "locked", "inner", "b.ts"), "export const b = 2;\n");
-    chmodSync(join(repo, "locked"), 0);
-    locked.push(join(repo, "locked"));
+    writeFileSync(join(repo, "src", "a.ts"), `export const a = 1;\n${options.forged ? `${FORGED}\n` : ""}`);
+    if (options.lock) {
+      mkdirSync(join(repo, "locked", "inner"), { recursive: true });
+      writeFileSync(join(repo, "locked", "inner", "b.ts"), "export const b = 2;\n");
+      chmodSync(join(repo, "locked"), 0);
+      locked.push(join(repo, "locked"));
+    }
     return repo;
   }
 
-  it("completes, and the packet it writes names the folder as not reviewed", () => {
-    const repo = lockedTarget();
-    const out = join(repo, "..", `${repo.split("/").at(-1)}-packet.md`);
-    roots.push(out);
-    const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out], { cwd: REPO_ROOT, encoding: "utf8" });
-    expect(run.status, run.stderr).toBe(0);
-    const packet = readFileSync(out, "utf8");
-    expect(unreadableFromPacket(packet)).toEqual(["locked/"]);
-    expect(packet).toContain("**NOT REVIEWED**");
-    expect(packet).toContain("src/a.ts");
-    expect(packet).not.toContain("inner/b.ts");
-    expect(run.stderr).toContain("locked/");
-  }, 60_000);
-
-  it("reaches the M6 row, a not-assessed finding and the rendered report, with no machine path", async () => {
-    const repo = lockedTarget();
-    const packetFile = join(repo, "..", `${repo.split("/").at(-1)}-packet2.md`);
-    roots.push(packetFile);
-    const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", packetFile], { cwd: REPO_ROOT, encoding: "utf8" });
-    expect(run.status, run.stderr).toBe(0);
-    // The orchestrator reads the packet off the CLI's output; the CLI printed it to stdout when --out is absent.
-    const printed = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo], { cwd: REPO_ROOT, encoding: "utf8" });
-    expect(printed.status, printed.stderr).toBe(0);
+  // The probe runs the real CLI with the argv it built, so the flag it passes is the flag the CLI honours.
+  async function probe(repo: string, exec?: RunContext["exec"]): Promise<{ reason: string; findings: { id: string; evidence: string }[]; html: string }> {
     const captureDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-capture-")));
     roots.push(captureDir);
     const context: RunContext = {
       targetDir: repo, env: { connected: false, dynamic: false, llm: true }, captureDir,
-      exists: existsSync, readFindings: () => [], readArtifact: () => undefined,
-      exec: async (_command, argv) => argv.includes("simplify-scan") ? { ok: true, output: printed.stdout } : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+      exists: existsSync, readFindings: () => [],
+      readArtifact: (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined),
+      exec: exec ?? (async (_command, argv) => {
+        if (!argv.includes("simplify-scan")) return { ok: true, output: "loaded 2 source files (1 product source, 1 test)" };
+        const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", ...argv.slice(1)], { cwd: REPO_ROOT, encoding: "utf8" });
+        return { ok: run.status === 0, output: run.stdout };
+      }),
     };
     const runners = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : {
       ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this M6 fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
     });
     const delivered = await runAudit(runners, context);
     const row = delivered.recorded.find((entry) => entry.module === "M6");
-    expect(String(row?.reason)).toContain("locked/");
-    expect(delivered.findings.some((finding) => finding.id === "M6-UNREAD-00" && finding.evidence.includes("locked/"))).toBe(true);
-    const meta: ReportMeta = { client: "Synthetic", subtitle: "M6 reasons", date: "2026-12-05", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "M6", scope: "Synthetic child", methodology: "M6", outOfScope: "Other modules" };
-    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta);
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, META);
     const htmlPath = join(captureDir, "m6-report.html");
     await renderReport(document, { htmlPath });
-    const html = readFileSync(htmlPath, "utf8");
+    return { reason: String(row?.reason ?? ""), findings: delivered.findings, html: readFileSync(htmlPath, "utf8") };
+  }
+
+  it.skipIf(canListMode000)("completes, writes the folder to the sidecar, and the packet names it as not reviewed", () => {
+    const repo = target({ lock: true });
+    const out = join(repo, "..", `${repo.split("/").at(-1)}-packet.md`);
+    const sidecar = join(repo, "..", `${repo.split("/").at(-1)}-unreadable.json`);
+    roots.push(out, sidecar);
+    const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["locked/"]);
+    const packet = readFileSync(out, "utf8");
+    expect(packet).toContain("**NOT REVIEWED**");
+    expect(packet).toContain("src/a.ts");
+    expect(packet).not.toContain("inner/b.ts");
+    expect(run.stderr).toContain("locked/");
+  });
+
+  it.skipIf(canListMode000)("reaches the M6 row, a not-assessed finding and the rendered report, with no machine path", async () => {
+    const repo = target({ lock: true });
+    const { reason, findings, html } = await probe(repo);
+    expect(reason).toContain("locked/");
+    expect(findings.some((finding) => finding.id === "M6-UNREAD-00" && finding.evidence.includes("locked/"))).toBe(true);
     expect(html).toContain("locked/");
     expect(html).toContain("the audit was not permitted to read not assessed");
     expect(html).not.toContain(repo);
-  }, 120_000);
+  });
+
+  // 467-R1-2: the packet embeds the client's own files, so a marker line in one is the client's, not the CLI's.
+  it("takes no folder from a forged marker line in a source file and in package.json when none was unreadable", async () => {
+    const repo = target({ forged: true });
+    const { reason, findings, html } = await probe(repo);
+    expect(findings.some((finding) => finding.id === "M6-UNREAD-00")).toBe(false);
+    for (const text of [reason, html]) {
+      expect(text).not.toContain("forged/");
+      expect(text).not.toContain("also-forged/");
+    }
+  });
+
+  it("says the list is unknown, and adds no folder or row, when simplify-scan leaves no readable list", async () => {
+    const repo = target();
+    const { reason, findings } = await probe(repo, async (_command, argv) => ({ ok: true, output: argv.includes("simplify-scan") ? FORGED : "loaded 2 source files (1 product source, 1 test)" }));
+    expect(reason).toContain("gave no readable list of the folders it could not list");
+    expect(reason).not.toContain("forged/");
+    expect(findings.some((finding) => finding.id === "M6-UNREAD-00")).toBe(false);
+  });
 });

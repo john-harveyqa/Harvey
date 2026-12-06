@@ -37,7 +37,7 @@ import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.j
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { unreadableFromPacket } from "./simplify-scan.js";
+import { parseUnreadableList } from "./simplify-scan.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
@@ -1687,7 +1687,10 @@ const m6: ModuleRunner = {
         falsifier: `${indicatorCommand} — a non-zero product-source count on that line makes the indicator half of this reason false`,
       };
     }
-    const { ok, output, receipt, command } = await runCli(ctx, "simplify-scan", [ctx.targetDir]);
+    // 467-R1-2: the unreadable folders come back in a file this probe names inside its own capture folder, never from
+    // the packet text, which embeds the client's files and so can hold any line.
+    const unreadableOut = ctx.captureDir ? join(ctx.captureDir, "M6.unreadable.json") : undefined;
+    const { ok, output, receipt, command } = await runCli(ctx, "simplify-scan", [ctx.targetDir, ...(unreadableOut ? ["--unreadable-out", unreadableOut] : [])]);
     // #683 (sibling of #682): when the paid simplify-scan sub-step is blocked, the free indicator
     // sub-step above may already have scanned and produced findings. Degrading to requires-live-run
     // would DISCARD them — the silent omission the coverage doctrine forbids — so if the indicator
@@ -1710,14 +1713,20 @@ const m6: ModuleRunner = {
     // The packet path: when the indicator layer also scanned, the file count is the honest unit;
     // when it did not, the one thing this pass demonstrably examined is the packet simplify-scan
     // built, and the scope says exactly that rather than borrowing a count it never had.
-    const unreadableFolders = unreadableFromPacket(output);
+    let unreadableFolders: string[] | undefined;
+    if (unreadableOut) {
+      try { unreadableFolders = parseUnreadableList(ctx.readArtifact?.(unreadableOut)); } catch { /* unparsable: unknown, said below */ }
+    }
+    const unreadableUnknown = unreadableFolders === undefined
+      ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder is missing from the packet is not known (GitLab #2571).`
+      : "";
     return {
       kind: "examined",
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders.length ? ` Not assessed: the audit was not permitted to list ${unreadableFolders.map(encodedTargetPath).join(", ")}, so no source beneath ${unreadableFolders.length === 1 ? "it was" : "them was"} in the packet (GitLab #2571; M6-UNREAD-00).` : ""), pass.reason),
-      findings: [...indicatorFindings, ...checkUnreadablePaths(unreadableFolders, "M6-UNREAD-00", M6_UNREAD_WORDS)],
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders?.length ? ` Not assessed: the audit was not permitted to list ${unreadableFolders.map(encodedTargetPath).join(", ")}, so no source beneath ${unreadableFolders.length === 1 ? "it was" : "them was"} in the packet (GitLab #2571; M6-UNREAD-00).` : "") + unreadableUnknown, pass.reason),
+      findings: [...indicatorFindings, ...checkUnreadablePaths(unreadableFolders ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS)],
     };
   },
 };

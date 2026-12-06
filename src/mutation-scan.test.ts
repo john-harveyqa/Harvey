@@ -52,6 +52,7 @@ import {
   verifyMutationScope,
   validateMutationRunnerReport,
   withClientSandboxState,
+  unreadableFolderName,
   withOffTreeScratch,
   withTs7TsconfigBypass,
   workspaceTestSuiteFinding,
@@ -1771,3 +1772,36 @@ describe("testQualityFromArtifact (#1045)", () => {
     expect(testQualityFromArtifact(artifact)!.mutationScoreBasedOnCoveredCode).toBeUndefined();
   });
 });
+
+// GitLab #2571 (467-R1-3): the root-scoped rung (#655) walks and copies from the workspace root above the target. A
+// folder is named once, whichever walk reached it, and one outside the target never reads as a target-relative path.
+// This is the naming only: the root-scoped rung itself is not run here.
+describe("unreadableFolderName (467-R1-3)", () => {
+  const root = "/ws";
+  const target = "/ws/apps/web";
+  const names = (walkRoot: string, absolutes: [string, boolean][]) => absolutes.map(([path, directory]) => unreadableFolderName(target, walkRoot, path, directory));
+
+  it("names a folder inside the target relative to the target, whichever root the walk started from", () => {
+    expect(names(target, [["/ws/apps/web/locked", true]])).toEqual(["locked/"]);
+    expect(names(root, [["/ws/apps/web/locked", true]])).toEqual(["locked/"]);
+  });
+
+  it("names a folder outside the target as outside it, relative to the root, never as a target-relative path", () => {
+    expect(names(root, [["/ws/apps/admin/secret", true]])).toEqual(["[outside the target] apps/admin/secret/"]);
+  });
+
+  it("collapses the in-target folder reached by the target walk and the root walk to one name", () => {
+    const seen = new Set([...names(target, [["/ws/apps/web/locked", true]]), ...names(root, [["/ws/apps/web/locked", true]]), ...names(root, [["/ws/apps/admin/secret", true]])]);
+    expect([...seen].sort()).toEqual(["[outside the target] apps/admin/secret/", "locked/"]);
+  });
+
+  it("gives a file no trailing slash, and names neither the target nor the root nor a path outside both", () => {
+    expect(names(root, [["/ws/apps/web/src/c.ts", false]])).toEqual(["src/c.ts"]);
+    expect(names(root, [[target, true], [root, true], ["/elsewhere/x", true]])).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("does not take a sibling whose name starts with the target's as inside the target", () => {
+    expect(names(root, [["/ws/apps/web-admin/secret", true]])).toEqual(["[outside the target] apps/web-admin/secret/"]);
+  });
+});
+

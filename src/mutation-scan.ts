@@ -1866,3 +1866,25 @@ export function noCoverageFindings(summary: MutationSummary): Finding[] {
       } satisfies Finding;
     });
 }
+
+const insideOf = (base: string, path: string): string | undefined => {
+  const rel = relative(base, path).split(sep).join("/");
+  return rel === ".." || rel.startsWith("../") || isAbsolute(rel) ? undefined : rel;
+};
+
+/**
+ * GitLab #2571 (467-R1-3): the one place a path this scan could not list or read gets its name for the disclosure, so
+ * a folder reached by two walks, or by a walk rooted above the target (the root-scoped rung, #655), is named once and
+ * never as a path that reads as target-relative when it is not. `target` is the audited folder, `root` the folder
+ * the walk or copy started from, `absolute` the path itself. Inside the target: relative to it, a folder with a
+ * trailing `/`. Elsewhere under `root`: `[outside the target] <path relative to root>`. `undefined` for the target or
+ * the root itself, or a path outside both: the caller then lets the error end the run.
+ */
+export function unreadableFolderName(target: string, root: string, absolute: string, directory: boolean): string | undefined {
+  const trail = directory ? "/" : "";
+  const inTarget = insideOf(target, absolute);
+  if (inTarget === "") return undefined;
+  if (inTarget !== undefined) return `${inTarget}${trail}`;
+  const inRoot = insideOf(root, absolute);
+  return inRoot === undefined || inRoot === "" ? undefined : `[outside the target] ${inRoot}${trail}`;
+}

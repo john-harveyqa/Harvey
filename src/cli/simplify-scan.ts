@@ -61,7 +61,10 @@ function manifestFiles(dir: string): string[] {
 }
 
 const args = process.argv.slice(2);
-const targetArg = args.find((a) => !a.startsWith("--"));
+const VALUED_FLAGS = new Set(["--out", "--hotspots", "--unreadable-out"]);
+const targetArg = args.find((a, index) => !a.startsWith("--") && !VALUED_FLAGS.has(args[index - 1] ?? ""));
+const unreadableOutIdx = args.indexOf("--unreadable-out");
+const unreadableOutPath = unreadableOutIdx >= 0 ? args[unreadableOutIdx + 1] : undefined;
 const outIdx = args.indexOf("--out");
 const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
 const hotspotsIdx = args.indexOf("--hotspots");
@@ -75,6 +78,9 @@ if (!targetArg) {
 const targetDir = resolve(targetArg);
 targetRoot = targetDir;
 const allFiles = sourceFiles(targetDir);
+const manifests = manifestFiles(targetDir);
+// 467-R1-2: the list the M6 probe reads, on a channel the client's files cannot write; written even when empty.
+if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify([...unreadable].sort())}\n`);
 if (!allFiles.length) {
   console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list ${[...unreadable].sort().join(", ")}.` : ""}`);
   process.exit(1);
@@ -93,7 +99,6 @@ if (hotspotsPath && !files.length) {
   process.exit(1);
 }
 
-const manifests = manifestFiles(targetDir);
 if (!manifests.length) {
   console.error(`M6: no package.json found under ${targetDir} — the packet will say the dependency-tree class is unverifiable.`);
 }

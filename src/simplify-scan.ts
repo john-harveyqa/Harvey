@@ -63,19 +63,12 @@ interface SimplifyPacket {
   unreadable: string[];
 }
 
-// The packet carries the unreadable folders on one machine-readable line, so the orchestrator that runs the CLI can
-// read them off its output and put them in the M6 row and a not-assessed finding; the reviewer sees the same words.
-const UNREADABLE_MARKER = "<!-- harvey-m6-unreadable ";
-
-export function unreadableFromPacket(text: string): string[] {
-  const line = text.split(/\r?\n/).find((candidate) => candidate.startsWith(UNREADABLE_MARKER));
-  if (!line || !line.endsWith(" -->")) return [];
-  try {
-    const value: unknown = JSON.parse(line.slice(UNREADABLE_MARKER.length, -" -->".length));
-    return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
-  } catch {
-    return [];
-  }
+// The orchestrator reads the unreadable folders from a file the CLI writes at the path it was given
+// (`--unreadable-out`), never from the packet text: the packet embeds the client's own files, which can hold any
+// line. A list that is not a JSON array of strings is `undefined`, so the caller says the list is unknown instead of
+// reading it as "no folder was unreadable" (GitLab #2571, 467-R1-2).
+export function parseUnreadableList(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? (value as string[]) : undefined;
 }
 
 // hotspots: M3 hotspot ranking (repo-relative paths, hottest first — the same newline list M8's
@@ -132,7 +125,7 @@ export function renderPacket(packet: SimplifyPacket): string {
   // GitLab #2571: a folder the audit could not list is a population this pass never saw; the packet says so in the
   // artifact, as the scoped-review note does, rather than reading as a review of the whole tree.
   const unreadableNote = packet.unreadable.length
-    ? `\n**NOT REVIEWED**: the audit was not permitted to list ${packet.unreadable.length} folder${packet.unreadable.length === 1 ? "" : "s"} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so no source file beneath ${packet.unreadable.length === 1 ? "it is" : "them is"} in this packet and none was reviewed by this pass: not assessed, not clean. Grant read access (for example \`chmod u+rx\`) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n${UNREADABLE_MARKER}${JSON.stringify(packet.unreadable)} -->\n`
+    ? `\n**NOT REVIEWED**: the audit was not permitted to list ${packet.unreadable.length} folder${packet.unreadable.length === 1 ? "" : "s"} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so no source file beneath ${packet.unreadable.length === 1 ? "it is" : "them is"} in this packet and none was reviewed by this pass: not assessed, not clean. Grant read access (for example \`chmod u+rx\`) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
     : "";
   return `# M6 — simplification / reuse review pass
 
