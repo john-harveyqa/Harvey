@@ -125,6 +125,18 @@ function isDbMutationChain(text: string): boolean {
   return MUTATION_PATTERN.test(text);
 }
 
+// GitLab #2356: Prisma's other write verbs (and its raw-execute calls) are as much a data write as
+// `update`, but `create` is also `Object.create(…)` and `stripe.customers.create(…)`,
+// so unlike MUTATION_PATTERN they count only on a database receiver
+// (`isDbReceiver`): the AST decides, not the action's text. `$queryRaw` is left out, as it is a read
+// as often as a write, and the tagged-template spelling (a `$executeRaw` template literal) is not a call this pass sees.
+const DB_WRITE_VERB = /^(?:create|createMany|createManyAndReturn|updateMany|updateManyAndReturn|deleteMany|\$executeRaw|\$executeRawUnsafe)$/;
+
+// Whether the action makes a DB_WRITE_VERB call on a database receiver. Defined below with writeSites.
+function hasDbVerbWrite(fn: ts.Node): boolean {
+  return writeSites(fn).some((w) => DB_WRITE_VERB.test((w.expression as ts.PropertyAccessExpression).name.text));
+}
+
 // #1681: MUTATION_PATTERN is name-only, so ANY receiver with a `.delete()` satisfies it — Headers,
 // Map, Set, URLSearchParams, FormData, localStorage. MEASURED 2026-07-31 on carbon @92e19c04:
 // `apps/mes/app/routes/x+/proxy.$.tsx` is a pure request proxy with no database write anywhere in
@@ -1854,7 +1866,7 @@ function writeSites(fn: ts.Node): ts.CallExpression[] {
       const u = skipParensUp(n);
       if (!((ts.isCallExpression(u.parent) || ts.isNewExpression(u.parent)) && u.parent.arguments?.includes(u as ts.Expression))) return;
     }
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && MUTATION_PATTERN.test(`.${n.expression.name.text}(`) && isDbReceiver(n.expression.expression, txParams)) out.push(n);
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MUTATION_PATTERN.test(`.${n.expression.name.text}(`) || DB_WRITE_VERB.test(n.expression.name.text)) && isDbReceiver(n.expression.expression, txParams)) out.push(n);
     ts.forEachChild(n, visit);
   };
   visit(fn);
@@ -2432,7 +2444,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       const deniesCall = deniesCallIn(gates, path, bareStops);
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
-      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node) && (!anyCheck || unguardedWrite(action.node, checks, deniesCall) !== undefined)) continue;
+      if (((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node)) && (!anyCheck || unguardedWrite(action.node, checks, deniesCall) !== undefined)) continue;
       const params = collectParamRootNames(action.node);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
       for (const site of calledSites(action.node)) {
@@ -2819,7 +2831,7 @@ function detectClientSuppliedOwnerId(
   for (const [path, sf] of sources) {
     for (const action of mutationsFor(path, sf)) {
       const text = sf.text.slice(action.node.getStart(sf), action.node.getEnd());
-      if (!isDbMutationChain(text)) continue;
+      if (!isDbMutationChain(text) && !hasDbVerbWrite(action.node)) continue;
 
       // Literals and comments blanked first (#845): a `// TODO: add auth` used to vouch for the
       // action here and silence it through the rule below — a false negative on the raw test.
@@ -3442,7 +3454,7 @@ function detectServerActionAuthAndValidation(
     for (const action of mutationsFor(path, sf)) {
       const text = stripLiteralsAndComments(sf, action.node);
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
-      if (!isDbMutationChain(text) || onlyBuiltinCollectionMutations(sf, action.node)) continue;
+      if (!((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node))) continue;
 
       const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
       // GitLab #2201, #2281: a check counts only where it has decided before each of the action's
