@@ -89,7 +89,8 @@ export interface IssueRecord {
  * The two optional fields are set by the GitLab reader only (GitLab #1385), so a GitHub run is unchanged:
  * `order` is the merge time, which lets a later MR's terminal disposition retire an earlier MR's line
  * (478-R1-1); `dispositionsOnly` limits the venue to its disposition and no-stated-criteria lines for
- * this issue, because its deferrals were held live when it merged and may since have closed (478-R1-2).
+ * this issue and the remainders of its `split` lines for this issue (478-R1-2, 478-R2-1): its follow-ups and
+ * other issues' splits were held when it merged and may since have closed.
  */
 export interface LinkedChange {
   ref: string;
@@ -880,6 +881,8 @@ interface AcceptanceReport {
   parseErrors: string[];
   /** `split` dispositions, read from every venue, that yield no remainder issue: none names one, or the rule refuses the row. */
   splitsWithoutRemainder: number;
+  /** GitLab only, and only when non-zero: `split` lines a later MR retired, whose remainders were therefore not held live. */
+  retiredSplits?: number;
   /** True when the PR carries no closing keyword, no remainder and no follow-up — the gate's green no-op. */
   noop: boolean;
   ok: boolean;
@@ -1123,10 +1126,13 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
     const p = parseBody(v.text, repo, v.label);
     const ordered = (d: DispositionLine): DispositionLine => (v.order === undefined ? d : { ...d, order: v.order });
     // GitLab #1385 (478-R1-2): an earlier merged MR is a venue for its dispositions of THIS issue only. Its
-    // deferrals were held live when it merged; re-checking them here fails a later, unrelated close.
+    // follow-ups and its splits of other issues were held when it merged; re-checking them fails a later,
+    // unrelated close. Its splits of THIS issue stay (478-R2-1): while one is the disposition of record, its
+    // remainder is held live below, and a split a later MR retired is dropped there.
     if (v.onlyIssue !== undefined) {
       parsed.dispositions.push(...p.dispositions.filter((d) => d.issue === v.onlyIssue).map(ordered));
       parsed.noCriteria.push(...p.noCriteria.filter((n) => n.issue === v.onlyIssue));
+      parsed.remainders.push(...p.remainders.filter((r) => r.kind === "remainder" && r.original === v.onlyIssue));
       return;
     }
     parsed.dispositions.push(...p.dispositions.map(ordered));
@@ -1143,13 +1149,17 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
 
   // Two venues repeating one deferral is one deferral, not two — the duplicate DISPOSITION is what
   // fails, and a second identical remainder row underneath it just says the same thing twice.
-  const seen = new Set<string>();
-  parsed.remainders = parsed.remainders.filter((r) => {
-    const key = `${r.kind}:${r.original ?? ""}#${r.remainder}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const dedupe = (refs: RemainderRef[]): RemainderRef[] => {
+    const seen = new Set<string>();
+    return refs.filter((r) => {
+      const key = `${r.kind}:${r.original ?? ""}#${r.remainder}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  const allRemainders = parsed.remainders;
+  parsed.remainders = dedupe(allRemainders);
 
   const venuesContributing = [...new Set([...parsed.dispositions, ...parsed.noCriteria, ...parsed.remainders].map((x) => x.venue))];
   // An unresolvable closing reference keeps the run OUT of the green no-op: a body carrying one is
@@ -1167,11 +1177,19 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
   }
   const noop = closes.length === 0 && parsed.remainders.length === 0 && parsed.unresolvedCloses.length === 0 && foreignCloses.length === 0 && parsed.parseErrors.length === 0;
   const issues = closes.map((c) => checkIssue(c, parsed, lookup, world));
-  const remainders = parsed.remainders.map((r) => checkRemainder(r, lookup, closes));
+  // GitLab #1385 (478-R2-1): a `split` a later MR's terminal disposition retired is no longer the record, so its
+  // remainder is not held live. Only the GitLab reader orders venues, so on GitHub nothing is retired here.
+  const retired = new Set(issues.flatMap((i) => i.criteria.flatMap((c) => (c.retiredByLaterMr ?? [])
+    .filter((r) => r.disposition === "split").map((r) => `${i.issue}\u0000${r.venue}\u0000${r.line}`))));
+  const held = retired.size === 0
+    ? parsed.remainders
+    : dedupe(allRemainders.filter((r) => r.original === undefined || !retired.has(`${r.original}\u0000${r.venue}\u0000${r.line}`)));
+  const remainders = held.map((r) => checkRemainder(r, lookup, closes));
   const ok = parsed.parseErrors.length === 0 && issues.every((i) => i.ok) && remainders.every((r) => r.ok);
   return {
     closes, unresolvedCloses: parsed.unresolvedCloses, ...(extras?.localOnly === true ? { foreignCloses } : {}),
-    evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, splitsWithoutRemainder, noop, ok,
+    evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, splitsWithoutRemainder,
+    ...(retired.size > 0 ? { retiredSplits: retired.size } : {}), noop, ok,
   };
 }
 
@@ -1187,7 +1205,11 @@ export function formatAcceptance(report: AcceptanceReport): string {
   const numberlessSplits = report.splitsWithoutRemainder;
   const gate2Noop = numberlessSplits > 0
     ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${numberlessSplits} \`split\` disposition(s) yield no remainder issue (none names one, or the rule in the error below refuses the row), so there is no remainder whose liveness could be checked. The error below fails them.`
-    : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.";
+    : (report.retiredSplits ?? 0) > 0
+      ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${report.retiredSplits} \`split\` line(s) were retired by a later MR's disposition (LATER MR SUPERSEDES below), so their remainders are not held live, and no other \`remainder:\`, \`follow-up:\` or \`split\` line defers work to another issue.`
+      : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.";
+  // GitLab #1385 (478-R2-1): a header that lists the held remainders also says which splits were not held.
+  const retiredNote = (report.retiredSplits ?? 0) > 0 ? ` ${report.retiredSplits} retired \`split\` line(s) are not held live (LATER MR SUPERSEDES below).` : "";
   // "no closing keyword" would be FALSE when one was found and could not be read. A green with the
   // wrong reason attached is the unexplained green wearing a sentence.
   const gate1Head = gate1Refs.length > 0
@@ -1199,7 +1221,7 @@ export function formatAcceptance(report: AcceptanceReport): string {
     gate1Head,
     report.remainders.length === 0
       ? gate2Noop
-      : `● Gate 2 (remainder liveness, #1316): ${report.remainders.length} deferral reference(s) — ${report.remainders.map((r) => `${r.kind} #${r.remainder}`).join(", ")}.`,
+      : `● Gate 2 (remainder liveness, #1316): ${report.remainders.length} deferral reference(s) — ${report.remainders.map((r) => `${r.kind} #${r.remainder}`).join(", ")}.${retiredNote}`,
     "",
   ];
   if (report.noop) return `${out.join("\n")}✓ nothing for either gate to assert on this PR.`;

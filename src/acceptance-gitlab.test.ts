@@ -288,10 +288,13 @@ describe("a later merged MR completes an earlier slice (478-R1-1, 478-R1-2)", ()
     expect(close(world(noted).api, 10).report!.issues[0]!.criteria[0]!.problems.join()).toContain("mapped 3 times");
   });
 
-  it("does not re-check the slice MR's deferrals: its follow-up and its other issue's split have closed since", () => {
+  it("does not re-check the slice MR's deferrals: its follow-up, its other issue's split and its retired splits", () => {
     const report = close(world(issues([SLICE, DONE])).api, 10);
     expect(report.report!.remainders).toEqual([]);
     expect(report.report!.parseErrors).toEqual([]);
+    // 478-R2-1: the two retired splits are said, not hidden behind "no split disposition".
+    expect(report.report!.retiredSplits).toBe(2);
+    expect(formatAcceptance(report.report!)).toContain("2 `split` line(s) were retired by a later MR's disposition");
   });
 
   // Scenario A of the round-1 defect verdict: slice `relayed` with a follow-up that has since closed, completer `met`.
@@ -311,6 +314,61 @@ describe("a later merged MR completes an earlier slice (478-R1-1, 478-R1-2)", ()
     const noted = close(world({ 10: { ...ISSUE(1), related: [done], notes: [{ body: "follow-up: #20" }] }, 20: { state: "closed" } }).api, 10);
     expect(noted.ok).toBe(false);
     expect(noted.report!.remainders.map((r) => r.remainder)).toEqual([20]);
+  });
+});
+
+// !478 review round 2. Stub cases G and I and the split_dead_remainder / split_closed_remainder probes of the
+// round-2 verdicts, and case H: a merged MR's split of the issue under check is held live while it is the record.
+describe("a merged MR's split of record is held live (478-R2-1, 478-S2-1)", () => {
+  const T1 = "2026-12-01T00:00:00Z";
+  const T2 = "2026-12-02T00:00:00Z";
+  const split = (iid: number, at: string, to: number) => ({ iid, state: "merged", merged_at: at, description: `ACCEPTANCE #10.1 split: carried to #${to}\n` });
+  const remainderFailures = (report: ReturnType<typeof close>) =>
+    report.report!.remainders.flatMap((r) => r.conditions.filter((c) => c.status === "fail").map((c) => c.detail)).join("\n");
+
+  it("fails the close when a lone merged split names a remainder that does not exist", () => {
+    const report = close(world({ 10: { ...ISSUE(1), related: [split(1, T1, 4406)] } }).api, 10);
+    expect(report.ok).toBe(false);
+    expect(remainderFailures(report)).toContain("#4406 does not exist");
+    expect(formatAcceptance(report.report!)).toContain("● Gate 2 (remainder liveness, #1316): 1 deferral reference(s) — remainder #4406.");
+  });
+
+  it("fails the close when a lone merged split names a remainder that has closed", () => {
+    const report = close(world({ 10: { ...ISSUE(1), related: [split(1, T1, 4406)], notes: [{ body: "split to #4406" }] }, 4406: { state: "closed" } }).api, 10);
+    expect(report.ok).toBe(false);
+    expect(remainderFailures(report)).toContain("#4406 is CLOSED");
+  });
+
+  it("passes the same lone split while its remainder is open and cross-linked", () => {
+    expect(close(world({ 10: { ...ISSUE(1), related: [split(1, T1, 4406)], notes: [{ body: "split to #4406" }] }, 4406: {} }).api, 10).ok).toBe(true);
+  });
+
+  it("fails the close when a later MR's split to a closed remainder retires an earlier met (case I)", () => {
+    const earlier = { iid: 1, state: "merged", merged_at: T1, description: met(10, 1) };
+    const report = close(world({ 10: { ...ISSUE(1), related: [earlier, split(2, T2, 4406)], notes: [{ body: "split to #4406" }] }, 4406: { state: "closed" } }).api, 10);
+    expect(report.ok).toBe(false);
+    expect(report.report!.issues[0]!.criteria[0]!.disposition).toBe("split");
+    expect(remainderFailures(report)).toContain("#4406 is CLOSED");
+  });
+
+  it("does not hold a merged MR's own split live once a later MR retired it, on a re-run of that MR (case H)", () => {
+    const slice = { iid: 3, state: "merged", merged_at: T1, description: `refs #10\n${met(10, 1)}\nACCEPTANCE #10.2 split: remainder #20.\n` };
+    const done = { iid: 9, state: "merged", merged_at: T2, description: `${met(10, 1)}\n${met(10, 2)}\n` };
+    const report = gate(world({ 10: { ...ISSUE(2), related: [slice, done] }, 20: { state: "closed" } }, { iid: 3, description: slice.description, merged_at: T1 }).api, 3);
+    expect(report.ok).toBe(true);
+    expect(report.remainders).toEqual([]);
+    expect(formatAcceptance(report)).toContain("1 `split` line(s) were retired by a later MR's disposition");
+  });
+
+  // Operator ruling 2026-12-06: a later merged MR's terminal disposition may supersede an earlier `ruled-unmet`,
+  // and the retirement stays visible.
+  it("lets a later merged MR's met supersede an earlier MR's ruled-unmet, with the row shown", () => {
+    const ruled = { iid: 1, state: "merged", merged_at: T1, description: "ACCEPTANCE #10.1 ruled-unmet: operator @jharvieux — declined the extra export format for this release\n" };
+    const done = { iid: 9, state: "merged", merged_at: T2, description: met(10, 1) };
+    const report = close(world({ 10: { ...ISSUE(1), related: [ruled, done] } }).api, 10);
+    expect(report.ok).toBe(true);
+    expect(report.report!.issues[0]!.criteria[0]!.retiredByLaterMr).toEqual([expect.objectContaining({ venue: "linked PR !1", disposition: "ruled-unmet" })]);
+    expect(formatAcceptance(report.report!)).toContain("retires the `ruled-unmet` line at linked PR !1");
   });
 });
 

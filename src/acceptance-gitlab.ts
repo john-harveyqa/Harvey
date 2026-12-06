@@ -7,7 +7,8 @@
 // `related_merge_requests` list every MENTION, follow-ups and context references included. So the MR says
 // it: an `ACCEPTANCE #N` line (or a closing keyword, which the parser already reads) puts N in the close
 // set, and a merged MR of this project carrying such a line is one of N's linked venues, ordered by merge
-// time and read for its dispositions of N only. Design note and review round 1 (!478) on GitLab #1385.
+// time and read for its dispositions of N (with their split remainders) only. Design note and review
+// rounds on !478 and GitLab #1385.
 // Only the pinned project is ever read: a path is `projects/:id`, `projects/<encoded --repo>` or
 // `projects/<numeric id>/...`, never a project named by the text under test.
 //
@@ -127,8 +128,8 @@ export function gitLabTracker(api: GlabApi, project: GitLabProject): GitLabTrack
 
   // A merged MR of THIS project whose description dispositions this issue. Its description comes in the list
   // row, so no further read is made. An MR in another project is skipped (478-S1-2): its bare `#N` means
-  // that project's issue N, not this one. It contributes only its dispositions of this issue, ordered by
-  // merge time (LinkedChange in src/acceptance-conservation.ts).
+  // that project's issue N, not this one. It contributes only its dispositions of this issue and their split
+  // remainders, ordered by merge time (LinkedChange in src/acceptance-conservation.ts).
   const linkedMrs = (issue: number): LinkedChange[] => {
     const rows = readPages(api, `projects/${project.id}/issues/${issue}/related_merge_requests`);
     const out: LinkedChange[] = [];
