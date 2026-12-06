@@ -11,9 +11,9 @@
 // deterministic and offline. Feed the packet to a reviewer, then triage the writeup by hand.
 
 import "./sync-stdio.js";
-import { closeSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { isPermissionError, readEntriesSafe } from "../fs-walk.js";
+import { isPermissionError, readEntriesSafe, statSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { buildPacket, renderPacket, scopePacketFiles } from "../simplify-scan.js";
@@ -44,7 +44,7 @@ function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] 
 // file: a link to a device or a named pipe is named as not assessed, not opened, because opening one fails or blocks.
 // The probe is named without a trailing `/`; any other read error still ends the run.
 function readable(file: string): boolean {
-  const regular = readUnlessUnreadable(() => statSync(file).isFile());
+  const regular = readUnlessUnreadable(() => statSafe(file)?.isFile());
   if (regular === true && readUnlessUnreadable(() => { closeSync(openSync(file, "r")); return true; }) === true) return true;
   unreadable.add(relative(targetRoot, file).split(sep).join("/"));
   return false;
