@@ -36,7 +36,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
-import { stripTerminalControls } from "./terminal-text.js";
+import { stripTerminalControls } from "./terminal-controls.js";
 
 const GIT = "git";
 // 398-S2-1: a clone's upload-pack runs in the client's repository, and git strips GIT_CONFIG_COUNT from its environment,
