@@ -35,6 +35,9 @@ import { M3_EXPORT_NOT_PRODUCED_EXIT, parseM3DisclosureLines } from "./hotspot-s
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
+import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { unreadableFromPacket } from "./simplify-scan.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
@@ -1618,6 +1621,12 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
 // monorepo runs it once per enumerated app.
 const m5: ModuleRunner = { module: "M5", typed: true, producers: [...forModule(QUALITY_PRODUCERS, "M5"), ...forModule(STATIC_DETECT_PRODUCERS, "M5"), typedNotAssessed("M5", "m5Run")], run: perApp(m5Run) };
 
+// GitLab #2571: simplify-scan reads the target in place and builds the packet from what it could list.
+const M6_UNREAD_WORDS = {
+  evidenceLead: "simplify-scan reads the target in place. The operating system refused it permission to list these folders, so no source file beneath them is in the review packet:",
+  impact: "No file beneath these folders was put before the M6 reviewers, so an absence of M6 flags in them is not assessed, not clean. simplify-scan packaged every other folder it could list.",
+};
+
 // M6's free indicator layer (src/detectors/handrolled.ts, taxonomy `M6 — Indicator: …`) runs INSIDE
 // detect-static, the same CLI M7/M9 shell out to — same pattern as M8_TAXONOMY_PREFIX below (M8's
 // test-intent findings out of the same mixed detect-static Finding[]).
@@ -1701,13 +1710,14 @@ const m6: ModuleRunner = {
     // The packet path: when the indicator layer also scanned, the file count is the honest unit;
     // when it did not, the one thing this pass demonstrably examined is the packet simplify-scan
     // built, and the scope says exactly that rather than borrowing a count it never had.
+    const unreadableFolders = unreadableFromPacket(output);
     return {
       kind: "examined",
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)", pass.reason),
-      findings: indicatorFindings,
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders.length ? ` Not assessed: the audit was not permitted to list ${unreadableFolders.map(encodedTargetPath).join(", ")}, so no source beneath ${unreadableFolders.length === 1 ? "it was" : "them was"} in the packet (GitLab #2571; M6-UNREAD-00).` : ""), pass.reason),
+      findings: [...indicatorFindings, ...checkUnreadablePaths(unreadableFolders, "M6-UNREAD-00", M6_UNREAD_WORDS)],
     };
   },
 };

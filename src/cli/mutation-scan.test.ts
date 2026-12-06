@@ -3634,3 +3634,73 @@ if (args[0] === 'list') {
     expect(readFileSync(victim, "utf8")).toBe("VICTIM-2448\n");
   });
 });
+
+// GitLab #2571: the walks over the real target (the env, test and source census, the pristine snapshot, the copies)
+// ended the whole run with an uncaught EACCES on a folder at mode 000, and wrote no artifact. A runner that can list a
+// mode-000 folder (root) cannot show the defect, so these say so and stand down.
+const canListMode000 = (() => {
+  const probe = mkdtempSync(join(tmpdir(), "harvey-m8-mode000-probe-"));
+  try {
+    chmodSync(probe, 0);
+    try { readNamesSafe(probe); return true; } catch { return false; }
+  } finally {
+    chmodSync(probe, 0o755);
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+if (canListMode000) console.warn("mutation-scan unreadable-folder tests skipped: this runner can list a mode-000 folder (running as root)");
+
+describe.skipIf(canListMode000)("mutation-scan names a folder the audit may not list as not assessed (#2571)", () => {
+  const locked: string[] = [];
+  afterEach(() => { for (const dir of locked.splice(0)) chmodSync(dir, 0o755); });
+
+  function lockedRepo(testFiles: Record<string, string>): string {
+    const repo = fixtureRepo(testFiles);
+    mkdirSync(join(repo, "locked", "inner"), { recursive: true });
+    writeFileSync(join(repo, "locked", "inner", "hidden.test.ts"), "import { it } from 'vitest';\nit('hidden', () => {});\n");
+    chmodSync(join(repo, "locked"), 0);
+    locked.push(join(repo, "locked"));
+    return repo;
+  }
+
+  const SUITE = { "src/a.test.ts": "import { it } from 'vitest';\nit('a', () => {});\n" };
+  for (const [label, files, extra] of [
+    ["no test suite outside the folder", {}, []],
+    ["a suite and no Stryker to run it", SUITE, []],
+    ["--detect-only", SUITE, ["--detect-only"]],
+  ] as const) {
+    it(`completes and names the folder in the artifact: ${label}`, async () => {
+      sandboxOff();
+      const repo = lockedRepo({ ...files });
+      const { status, out } = await runCli(repo, [...extra]);
+      expect(status).toBe(0);
+      const artifact = JSON.parse(out) as unknown;
+      const found = Array.isArray(artifact) ? artifact : (artifact as { findings: Finding[] }).findings;
+      const rows = found.filter((finding: Finding) => finding.id === "M8-UNREAD-00");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.evidence).toContain("locked/");
+      expect(JSON.stringify(rows)).not.toContain(repo);
+      if (!Array.isArray(artifact)) {
+        const record = (artifact as { moduleRecord: { status: string; note: string; noSuite?: boolean } }).moduleRecord;
+        expect(record.status).toBe("partial");
+        expect(record.note).toContain("locked/");
+        expect(record.noSuite).toBeUndefined();
+      }
+    });
+  }
+
+  it("carries the folder through the M8 row and the rendered report, with no machine path", async () => {
+    sandboxOff();
+    const repo = lockedRepo({});
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const captureDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-unreadable-report-")));
+    dirs.push(captureDir);
+    const { status: rowStatus, reason, html } = await m8RowAndReport(repo, captureDir, JSON.parse(out) as Record<string, unknown>);
+    expect(rowStatus).toBe("partial");
+    expect(reason).toContain("locked/");
+    expect(html).toContain("locked/");
+    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).not.toContain(repo);
+  });
+});

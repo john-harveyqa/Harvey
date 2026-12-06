@@ -12,8 +12,8 @@
 
 import "./sync-stdio.js";
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { isPermissionError, readEntriesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { buildPacket, renderPacket, scopePacketFiles } from "../simplify-scan.js";
 
@@ -22,9 +22,25 @@ const briefPath = join(repoRoot, "briefs", "quality-extras.txt");
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
 
+// GitLab #2571: a folder the process may not list is recorded (relative to the target, trailing `/`) and read as empty,
+// so one of them does not end the run with an uncaught EACCES; the packet names each as not reviewed. The target itself
+// still throws.
+const unreadable = new Set<string>();
+let targetRoot = "";
+function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
+  try {
+    return readEntriesSafe(dir).entries;
+  } catch (error) {
+    const named = relative(targetRoot, dir).split(sep).join("/");
+    if (named === "" || named === ".." || named.startsWith("../") || !isPermissionError(error)) throw error;
+    unreadable.add(`${named}/`);
+    return [];
+  }
+}
+
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];
-  for (const { name: entry, path: full, isDirectory } of readEntriesSafe(dir).entries) {
+  for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
     if (SKIP_DIRS.has(entry)) continue;
     if (isDirectory) out.push(...sourceFiles(full));
     else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry)) out.push(full);
@@ -36,7 +52,7 @@ function sourceFiles(dir: string): string[] {
 // only evidence for the rubric's "already in the dependency tree" class.
 function manifestFiles(dir: string): string[] {
   const out: string[] = [];
-  for (const { name: entry, path: full, isDirectory } of readEntriesSafe(dir).entries) {
+  for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
     if (SKIP_DIRS.has(entry)) continue;
     if (isDirectory) out.push(...manifestFiles(full));
     else if (entry === "package.json") out.push(full);
@@ -57,9 +73,10 @@ if (!targetArg) {
 }
 
 const targetDir = resolve(targetArg);
+targetRoot = targetDir;
 const allFiles = sourceFiles(targetDir);
 if (!allFiles.length) {
-  console.error(`M6: no source files under ${targetDir} — nothing to review.`);
+  console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list ${[...unreadable].sort().join(", ")}.` : ""}`);
   process.exit(1);
 }
 
@@ -81,7 +98,8 @@ if (!manifests.length) {
   console.error(`M6: no package.json found under ${targetDir} — the packet will say the dependency-tree class is unverifiable.`);
 }
 
-const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, allFiles.length));
+if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit was not permitted to list ${unreadable.size} folder(s): ${[...unreadable].sort().join(", ")} (GitLab #2571); the packet says so.`);
+const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, allFiles.length, [...unreadable].sort()));
 if (hotspotsPath) {
   console.error(`M6: scoped packet to ${files.length} file(s) matching ${hotspots.length} M3 hotspot(s) (of ${allFiles.length} source files under the target).`);
 }

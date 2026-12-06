@@ -1,5 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { buildPacket, extractM6Brief, renderPacket, scopePacketFiles } from "./simplify-scan.js";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { runAudit, type RunContext } from "./audit-runner.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { readNamesSafe } from "./fs-walk.js";
+import type { ReportMeta } from "./findings.js";
+import { renderReport } from "../report-template/render.mjs";
+import { buildPacket, extractM6Brief, renderPacket, scopePacketFiles, unreadableFromPacket } from "./simplify-scan.js";
 
 const BRIEF = `# quality-extras
 
@@ -205,4 +216,109 @@ describe("scopePacketFiles (#621 — --hotspots bounds the packet on a monorepo)
     expect(scoped).toEqual(["/repo/apps/main/a.ts"]);
     expect(scoped).not.toContain("/repo/apps/main/b.ts");
   });
+});
+
+describe("renderPacket names the folders the audit could not list (GitLab #2571)", () => {
+  const empty = (unreadable: string[]) => renderPacket(buildPacket(BRIEF, "/nonexistent-target", [], [], [], 0, unreadable));
+
+  it("says NOT REVIEWED in the artifact and carries the folders on one machine-readable line", () => {
+    const packet = empty(["locked/", "a/b/"]);
+    expect(packet).toContain("**NOT REVIEWED**");
+    expect(packet).toContain("locked/, a/b/");
+    expect(unreadableFromPacket(packet)).toEqual(["locked/", "a/b/"]);
+  });
+
+  it("adds no note and reads back no folders when every folder was listed", () => {
+    const packet = empty([]);
+    expect(packet).not.toContain("NOT REVIEWED");
+    expect(unreadableFromPacket(packet)).toEqual([]);
+  });
+
+  it("reads back nothing from a malformed marker", () => {
+    expect(unreadableFromPacket("<!-- harvey-m6-unreadable [not json -->")).toEqual([]);
+    expect(unreadableFromPacket("<!-- harvey-m6-unreadable {\"a\":1} -->")).toEqual([]);
+  });
+});
+
+// A runner that can list a mode-000 folder (root) cannot show the defect, so these say so and stand down.
+const canListMode000 = (() => {
+  const probe = mkdtempSync(join(tmpdir(), "harvey-m6-mode000-probe-"));
+  try {
+    chmodSync(probe, 0);
+    try { readNamesSafe(probe); return true; } catch { return false; }
+  } finally {
+    chmodSync(probe, 0o755);
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+if (canListMode000) console.warn("simplify-scan unreadable-folder tests skipped: this runner can list a mode-000 folder (running as root)");
+
+describe.skipIf(canListMode000)("simplify-scan CLI on a target holding a folder the audit may not list (GitLab #2571)", () => {
+  const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const roots: string[] = [];
+  const locked: string[] = [];
+  afterEach(() => {
+    for (const dir of locked.splice(0)) chmodSync(dir, 0o755);
+    for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function lockedTarget(): string {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-unreadable-")));
+    roots.push(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1;\n");
+    mkdirSync(join(repo, "locked", "inner"), { recursive: true });
+    writeFileSync(join(repo, "locked", "inner", "b.ts"), "export const b = 2;\n");
+    chmodSync(join(repo, "locked"), 0);
+    locked.push(join(repo, "locked"));
+    return repo;
+  }
+
+  it("completes, and the packet it writes names the folder as not reviewed", () => {
+    const repo = lockedTarget();
+    const out = join(repo, "..", `${repo.split("/").at(-1)}-packet.md`);
+    roots.push(out);
+    const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    const packet = readFileSync(out, "utf8");
+    expect(unreadableFromPacket(packet)).toEqual(["locked/"]);
+    expect(packet).toContain("**NOT REVIEWED**");
+    expect(packet).toContain("src/a.ts");
+    expect(packet).not.toContain("inner/b.ts");
+    expect(run.stderr).toContain("locked/");
+  }, 60_000);
+
+  it("reaches the M6 row, a not-assessed finding and the rendered report, with no machine path", async () => {
+    const repo = lockedTarget();
+    const packetFile = join(repo, "..", `${repo.split("/").at(-1)}-packet2.md`);
+    roots.push(packetFile);
+    const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", packetFile], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    // The orchestrator reads the packet off the CLI's output; the CLI printed it to stdout when --out is absent.
+    const printed = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(printed.status, printed.stderr).toBe(0);
+    const captureDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-capture-")));
+    roots.push(captureDir);
+    const context: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: true }, captureDir,
+      exists: existsSync, readFindings: () => [], readArtifact: () => undefined,
+      exec: async (_command, argv) => argv.includes("simplify-scan") ? { ok: true, output: printed.stdout } : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+    };
+    const runners = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : {
+      ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this M6 fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+    });
+    const delivered = await runAudit(runners, context);
+    const row = delivered.recorded.find((entry) => entry.module === "M6");
+    expect(String(row?.reason)).toContain("locked/");
+    expect(delivered.findings.some((finding) => finding.id === "M6-UNREAD-00" && finding.evidence.includes("locked/"))).toBe(true);
+    const meta: ReportMeta = { client: "Synthetic", subtitle: "M6 reasons", date: "2026-12-05", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "M6", scope: "Synthetic child", methodology: "M6", outOfScope: "Other modules" };
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta);
+    const htmlPath = join(captureDir, "m6-report.html");
+    await renderReport(document, { htmlPath });
+    const html = readFileSync(htmlPath, "utf8");
+    expect(html).toContain("locked/");
+    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).not.toContain(repo);
+  }, 120_000);
 });
