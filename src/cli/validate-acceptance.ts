@@ -84,7 +84,7 @@ import {
   type IssueLookup,
   type IssueRecord,
 } from "../acceptance-conservation.js";
-import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
+import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLOSE_LABEL = "acceptance-unaccounted";
@@ -334,6 +334,8 @@ interface PrSnapshot {
   head: string;
   body: string;
   linkedCloses: ClosingRef[];
+  /** GitLab only: the MR's merge time, ordered against the merged MRs that disposition the same issue. */
+  order?: number;
 }
 
 /** Read each snapshot fresh: the issue lookup cache must never hide a concurrent PR edit. */
@@ -475,7 +477,12 @@ if (seeded.length > 0) console.log("  The gate MUST exit 1 below. Exit 0 means i
 
 // `selfPr` keeps this PR from being read twice: it is one of its issues' linked PRs as well as the
 // body under test (#1581).
-const report = checkAcceptance(body, readIssue, self, evidenceWorld(), { linkedCloses, selfPr: prFlag ? (onGitLab ? `!${prFlag}` : `#${prFlag}`) : undefined });
+const report = checkAcceptance(body, readIssue, self, evidenceWorld(), {
+  linkedCloses,
+  selfPr: prFlag ? (onGitLab ? `!${prFlag}` : `#${prFlag}`) : undefined,
+  // GitLab #1385: read only the pinned project (478-S1-1), and order this body among the merged MRs (478-R1-1).
+  ...(onGitLab ? { localOnly: true, bodyOrder: initialPr?.order ?? UNMERGED_ORDER } : {}),
+});
 if (initialPr) {
   const finalPr = readChange(prFlag!, "after scoring");
   inputProvenance(prFlag!, "after", finalPr, event);

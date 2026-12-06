@@ -1,7 +1,7 @@
 // GitLab #1385: the acceptance gate's GitLab reader, driven through the production checkAcceptance against a
 // stubbed `glab api`. Every read that is not GitLab's exact not-found must stop the run, never pass or count zero.
 import { describe, expect, it } from "vitest";
-import { checkAcceptance, checkClosedIssue } from "./acceptance-conservation.js";
+import { checkAcceptance, checkClosedIssue, formatAcceptance } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, gitLabTracker, isGitLabNotFound, resolveProject, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
 
 const PROJECT = { id: 42, path: "acme/widgets" };
@@ -16,14 +16,14 @@ interface IssueFixture {
   description?: string | null;
   labels?: string[];
   notes?: { body: string; system?: boolean }[];
-  related?: { iid: number; state: string; description: string | null; project_id?: number }[];
+  related?: { iid: number; state: string; description: string | null; project_id?: number; merged_at?: string }[];
 }
 
 /**
  * Serves issues, their notes and related merge requests, and one MR, the way GitLab pages them; anything
  * else is GitLab's not-found. `override` answers a path before the fixtures do. `calls` records every path.
  */
-function world(issues: Record<number, IssueFixture>, mr: { iid: number; description: string } = { iid: 7, description: "" }, override?: (path: string) => GlabResult | undefined): { api: GlabApi; calls: string[] } {
+function world(issues: Record<number, IssueFixture>, mr: { iid: number; description: string; merged_at?: string } = { iid: 7, description: "" }, override?: (path: string) => GlabResult | undefined): { api: GlabApi; calls: string[] } {
   const calls: string[] = [];
   const api: GlabApi = (path) => {
     calls.push(path);
@@ -33,7 +33,7 @@ function world(issues: Record<number, IssueFixture>, mr: { iid: number; descript
     const page = Number(/(?:^|&)page=(\d+)/.exec(query)?.[1] ?? "1");
     const per = Number(/per_page=(\d+)/.exec(query)?.[1] ?? "20");
     const slice = (rows: unknown[]): GlabResult => ok(rows.slice((page - 1) * per, page * per));
-    if (route === `projects/${PROJECT.id}/merge_requests/${mr.iid}`) return ok({ iid: mr.iid, sha: HEAD, description: mr.description });
+    if (route === `projects/${PROJECT.id}/merge_requests/${mr.iid}`) return ok({ iid: mr.iid, sha: HEAD, description: mr.description, state: mr.merged_at ? "merged" : "opened", merged_at: mr.merged_at ?? null });
     const m = new RegExp(`^projects/${PROJECT.id}/issues/(\\d+)(/notes|/related_merge_requests)?$`).exec(route!);
     const issue = m ? issues[Number(m[1])] : undefined;
     if (!m || !issue) return NOT_FOUND;
@@ -48,11 +48,16 @@ function world(issues: Record<number, IssueFixture>, mr: { iid: number; descript
 const ISSUE = (criteria: number): IssueFixture => ({ description: `## Acceptance\n${Array.from({ length: criteria }, (_, i) => `- criterion ${i + 1} holds`).join("\n")}\n` });
 const met = (issue: number, n: number): string => `ACCEPTANCE #${issue}.${n} met: \`src/acceptance-gitlab.test.ts\` covers criterion ${n}`;
 
-/** The production path of `--forge gitlab --mr 7`: the MR's close set, its issues' venues, one verdict. */
+/** The production path of `--forge gitlab --mr 7`, with the extras src/cli/validate-acceptance.ts passes on GitLab. */
 function gate(api: GlabApi, iid = 7) {
   const tracker = gitLabTracker(api, PROJECT);
   const mr = tracker.mergeRequest(iid);
-  return checkAcceptance(mr.body, tracker.lookup, PROJECT.path, undefined, { linkedCloses: mr.linkedCloses, selfPr: `!${iid}` });
+  return checkAcceptance(mr.body, tracker.lookup, PROJECT.path, undefined, { linkedCloses: mr.linkedCloses, selfPr: `!${iid}`, localOnly: true, bodyOrder: mr.order });
+}
+
+/** The production path of `--forge gitlab --closed-issue <n>`. */
+function close(api: GlabApi, issue: number) {
+  return checkClosedIssue({ issue, authorIsBot: false }, gitLabTracker(api, PROJECT).lookup, PROJECT.path);
 }
 
 describe("isGitLabNotFound (GitLab #1385, #2602)", () => {
@@ -111,10 +116,10 @@ describe("the GitLab close set and venues (GitLab #1385)", () => {
       { iid: 6, state: "merged", description: "refs #10, no disposition here\nfollow-up: #99\n" },
     ];
     const record = gitLabTracker(world({ 10: { ...ISSUE(1), related } }).api, PROJECT).lookup(10)!;
-    expect(record.linkedPrs).toEqual([{ ref: "!3", body: met(10, 1) }]);
+    expect(record.linkedPrs).toEqual([{ ref: "!3", body: met(10, 1), dispositionsOnly: true }]);
   });
 
-  it("does not read the MR under test twice, and does fail a sibling MR's second disposition of one criterion", () => {
+  it("does not read the MR under test twice, and fails a second disposition from a sibling MR with no merge time", () => {
     const self = { iid: 7, state: "merged", description: `refs #10\n${met(10, 1)}\n` };
     expect(gate(world({ 10: { ...ISSUE(1), related: [self] } }, self).api).ok).toBe(true);
     const sibling = { iid: 3, state: "merged", description: met(10, 1) };
@@ -207,5 +212,113 @@ describe("a read that fails stops the run (GitLab #1385, criterion carried from 
     expect(() => resolveProject(api, "acme/gone")).toThrow(/Project Not Found/);
     expect(() => resolveProject(api, "acme/widgets?x=1")).toThrow(/project path/);
     expect(() => resolveProject(() => ok({ id: "42" }))).toThrow(GitLabReadError);
+  });
+});
+
+// !478 review round 1. Each row names the finding it holds.
+describe("only the pinned project is read (478-S1-1, 478-S1-2)", () => {
+  /** A stub that fails the test on any path outside projects/:id and the pinned project. */
+  const pinnedOnly = (inner: GlabApi): { api: GlabApi; strays: string[] } => {
+    const strays: string[] = [];
+    return { strays, api: (path) => {
+      if (path !== "projects/:id" && !path.startsWith(`projects/${PROJECT.id}/`)) strays.push(path);
+      return inner(path);
+    } };
+  };
+
+  it("discloses another project's closing reference as not assessed and never reads it", () => {
+    const { api, strays } = pinnedOnly(world({ 10: ISSUE(1) }, { iid: 7, description: `Closes victim-group/secret#7\n${met(10, 1)}\n` }).api);
+    const report = gate(api);
+    expect(strays).toEqual([]);
+    expect(report.foreignCloses).toEqual(["victim-group/secret#7"]);
+    expect(report.issues.map((i) => i.issue)).toEqual([10]);
+    expect(formatAcceptance(report)).toContain("NOT ASSESSED  closing reference `victim-group/secret#7` names an issue in another project");
+  });
+
+  it("keeps a body whose only close is another project's out of the green no-op", () => {
+    const { api, strays } = pinnedOnly(world({}, { iid: 7, description: "Closes victim-group/secret#7\n" }).api);
+    const report = gate(api);
+    expect(strays).toEqual([]);
+    expect(report.noop).toBe(false);
+    expect(formatAcceptance(report)).toContain("1 closing reference(s), none of which resolve to an issue this gate can read");
+  });
+
+  it("refuses a lookup into another project before any read", () => {
+    const { api, calls } = world({});
+    expect(() => gitLabTracker(api, PROJECT).lookup(7, "victim-group/secret")).toThrow(/reads only acme\/widgets/);
+    expect(calls).toEqual([]);
+    expect(gitLabTracker(world({ 7: ISSUE(1) }).api, PROJECT).lookup(7, "ACME/widgets")?.number).toBe(7);
+  });
+
+  it("leaves a criterion unmapped when only another project's merged MR dispositions it", () => {
+    const foreign = { iid: 3, project_id: 99, state: "merged", merged_at: "2026-12-01T00:00:00Z", description: `Mentions acme/widgets#10 in passing.\n${met(10, 1)}\n` };
+    const report = close(world({ 10: { ...ISSUE(1), related: [foreign] } }).api, 10);
+    expect(report.ok).toBe(false);
+    expect(report.report!.issues[0]!.criteria[0]!.problems.join()).toContain("UNMAPPED");
+    expect(close(world({ 10: { ...ISSUE(1), related: [{ ...foreign, project_id: PROJECT.id }] } }).api, 10).ok).toBe(true);
+  });
+});
+
+// 478-R1-1, built from the live shape: !433 (merged 2026-12-03) recorded #2494.1-.2 `met` and .3-.4 `split`
+// to #2504 with `follow-up: #2504`, and !449 (merged 2026-12-05) completed #2494 with four `met` lines. #2504
+// has since closed.
+describe("a later merged MR completes an earlier slice (478-R1-1, 478-R1-2)", () => {
+  const SLICE = { iid: 3, state: "merged", merged_at: "2026-12-03T10:48:20Z", description: `${met(10, 1)}\n${met(10, 2)}\nACCEPTANCE #10.3 split: remainder #20.\nACCEPTANCE #10.4 split: remainder #20.\nACCEPTANCE #11.1 split: remainder #21.\nfollow-up: #20\n` };
+  const DONE = { iid: 9, state: "merged", merged_at: "2026-12-05T18:42:12Z", description: `refs #10\n${[1, 2, 3, 4].map((n) => met(10, n)).join("\n")}\n` };
+  const issues = (related: typeof SLICE[]) => ({ 10: { ...ISSUE(4), related }, 20: { state: "closed" as const }, 21: { state: "closed" as const } });
+
+  it.each([[[SLICE, DONE]], [[DONE, SLICE]]])("passes the close: the later MR's lines are the record and the slice's are retired (order %#)", (related) => {
+    const report = close(world(issues(related)).api, 10);
+    expect(report.ok).toBe(true);
+    const criteria = report.report!.issues[0]!.criteria;
+    expect(criteria.map((c) => c.disposition)).toEqual(["met", "met", "met", "met"]);
+    expect(criteria[2]!.retiredByLaterMr).toEqual([expect.objectContaining({ venue: "linked PR !3", disposition: "split" })]);
+    expect(formatAcceptance(report.report!)).toContain("LATER MR SUPERSEDES (GitLab #1385)");
+  });
+
+  it("passes the completing MR re-run after it merged, ordered against the slice", () => {
+    const report = gate(world(issues([SLICE, DONE]), { iid: 9, description: DONE.description, merged_at: DONE.merged_at }).api, 9);
+    expect(report.ok).toBe(true);
+  });
+
+  it("still fails two dispositions in one MR, and a set that includes an issue comment", () => {
+    const twiceInOne = { ...DONE, description: `${DONE.description}${met(10, 1)}\n` };
+    expect(close(world(issues([SLICE, twiceInOne])).api, 10).report!.issues[0]!.criteria[0]!.problems.join()).toContain("mapped 3 times");
+    const noted = { ...issues([SLICE, DONE]), 10: { ...ISSUE(4), related: [SLICE, DONE], notes: [{ body: met(10, 1) }] } };
+    expect(close(world(noted).api, 10).report!.issues[0]!.criteria[0]!.problems.join()).toContain("mapped 3 times");
+  });
+
+  it("does not re-check the slice MR's deferrals: its follow-up and its other issue's split have closed since", () => {
+    const report = close(world(issues([SLICE, DONE])).api, 10);
+    expect(report.report!.remainders).toEqual([]);
+    expect(report.report!.parseErrors).toEqual([]);
+  });
+
+  // Scenario A of the round-1 defect verdict: slice `relayed` with a follow-up that has since closed, completer `met`.
+  it("passes a completed relay whose slice declared a follow-up that has since closed", () => {
+    const slice = { iid: 1, state: "merged", merged_at: "2026-12-01T00:00:00Z", description: "ACCEPTANCE #10.1 relayed: asked on the issue\nfollow-up: #4405\n" };
+    const done = { iid: 9, state: "merged", merged_at: "2026-12-02T00:00:00Z", description: met(10, 1) };
+    const world1 = world({ 10: { ...ISSUE(1), related: [slice, done], notes: [{ body: "Which way, A or B?" }] }, 4405: { state: "closed" } }, { iid: 9, description: done.description, merged_at: done.merged_at });
+    expect(gate(world1.api, 9).ok).toBe(true);
+    expect(close(world1.api, 10).ok).toBe(true);
+  });
+
+  it("still holds a deferral declared by the body under test or by a note on the issue", () => {
+    const body = { iid: 7, description: `refs #10\n${met(10, 1)}\nfollow-up: #20\n` };
+    expect(gate(world({ 10: ISSUE(1), 20: { state: "closed" } }, body).api).ok).toBe(false);
+    const done = { ...DONE, description: met(10, 1) };
+    expect(close(world({ 10: { ...ISSUE(1), related: [done] } }).api, 10).ok).toBe(true);
+    const noted = close(world({ 10: { ...ISSUE(1), related: [done], notes: [{ body: "follow-up: #20" }] }, 20: { state: "closed" } }).api, 10);
+    expect(noted.ok).toBe(false);
+    expect(noted.report!.remainders.map((r) => r.remainder)).toEqual([20]);
+  });
+});
+
+describe("glab is a command in `met` evidence (478-R1-3)", () => {
+  it("accepts `glab api` evidence the way it accepts `gh api`, and still refuses prose", () => {
+    const evidence = (detail: string) => gate(world({ 10: ISSUE(1) }, { iid: 7, description: `ACCEPTANCE #10.1 met: ${detail}\n` }).api).ok;
+    expect(evidence("the supervisor applied the three label descriptions through glab api on 2026-12-06")).toBe(true);
+    expect(evidence("read back with glab label list")).toBe(true);
+    expect(evidence("the supervisor applied the three label descriptions by hand on 2026-12-06")).toBe(false);
   });
 });

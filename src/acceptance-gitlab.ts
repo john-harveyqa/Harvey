@@ -6,11 +6,14 @@
 // `closed_by` was [] for four of their issues (MEASURED 2026-12-06), and `related_issues` /
 // `related_merge_requests` list every MENTION, follow-ups and context references included. So the MR says
 // it: an `ACCEPTANCE #N` line (or a closing keyword, which the parser already reads) puts N in the close
-// set, and a merged MR carrying such a line is one of N's linked venues. Design note on GitLab #1385.
+// set, and a merged MR of this project carrying such a line is one of N's linked venues, ordered by merge
+// time and read for its dispositions of N only. Design note and review round 1 (!478) on GitLab #1385.
+// Only the pinned project is ever read: a path is `projects/:id`, `projects/<encoded --repo>` or
+// `projects/<numeric id>/...`, never a project named by the text under test.
 //
 // Every failure but one stops the run: the only read that becomes "does not exist" is GitLab's exact
 // not-found for an issue, never the text 404 somewhere in an error (GitLab #2602).
-import { parseBody, type ClosingRef, type IssueRecord } from "./acceptance-conservation.js";
+import { parseBody, type ClosingRef, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
 
 export interface GlabResult {
   status: number;
@@ -96,10 +99,21 @@ export function dispositionedIssues(body: string, repo?: string): ClosingRef[] {
   return numbers.map((number) => ({ number, ref: `#${number}` }));
 }
 
+/** Stands for "not merged yet": an open MR under test is later than every merged sibling. */
+export const UNMERGED_ORDER = Number.MAX_SAFE_INTEGER;
+
 export interface MergeRequestSnapshot {
   head: string;
   body: string;
   linkedCloses: ClosingRef[];
+  /** The merge time in ms, or UNMERGED_ORDER: the MR's place among the merged MRs that disposition the same issue. */
+  order: number;
+}
+
+/** A merged MR's merge time in ms, or undefined when GitLab gives none (its lines then keep the strict duplicate rule). */
+function mergedAt(value: unknown): number | undefined {
+  const ms = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 export interface GitLabTracker {
@@ -111,31 +125,35 @@ export interface GitLabTracker {
 export function gitLabTracker(api: GlabApi, project: GitLabProject): GitLabTracker {
   const cache = new Map<string, IssueRecord | undefined>();
 
-  // A merged MR whose description dispositions this issue. Its description comes in the list row, so no
-  // further read is made; an MR in another project keeps that project's reference.
-  const linkedMrs = (projectPath: string, issue: number): { ref: string; body: string }[] => {
-    const rows = readPages(api, `projects/${projectPath}/issues/${issue}/related_merge_requests`);
-    const out: { ref: string; body: string }[] = [];
+  // A merged MR of THIS project whose description dispositions this issue. Its description comes in the list
+  // row, so no further read is made. An MR in another project is skipped (478-S1-2): its bare `#N` means
+  // that project's issue N, not this one. It contributes only its dispositions of this issue, ordered by
+  // merge time (LinkedChange in src/acceptance-conservation.ts).
+  const linkedMrs = (issue: number): LinkedChange[] => {
+    const rows = readPages(api, `projects/${project.id}/issues/${issue}/related_merge_requests`);
+    const out: LinkedChange[] = [];
     for (const row of rows) {
       if (!isRecord(row) || typeof row.iid !== "number" || typeof row.state !== "string" || !(typeof row.description === "string" || row.description === null)) {
         throw new GitLabReadError(`a related merge request of #${issue} has no iid, state or description`);
       }
-      if (row.state !== "merged") continue;
+      if (row.state !== "merged" || row.project_id !== project.id) continue;
       const body = row.description ?? "";
       if (!dispositionedIssues(body).some((d) => d.number === issue)) continue;
-      const full = isRecord(row.references) && typeof row.references.full === "string" ? row.references.full : undefined;
-      out.push({ ref: row.project_id === project.id || full === undefined ? `!${row.iid}` : full, body });
+      const order = mergedAt(row.merged_at);
+      out.push({ ref: `!${row.iid}`, body, dispositionsOnly: true, ...(order === undefined ? {} : { order }) });
     }
     return out;
   };
 
   const lookup = (issue: number, repo?: string): IssueRecord | undefined => {
-    const other = repo !== undefined && repo.toLowerCase() !== project.path.toLowerCase();
-    if (other && !/^[\w.-]+(?:\/[\w.-]+)+$/.test(repo)) throw new GitLabReadError(`unreadable project reference ${JSON.stringify(repo)}`);
-    const key = `${other ? repo.toLowerCase() : ""}#${issue}`;
+    // 478-S1-1: the text under test never chooses what the operator's token reads. checkAcceptance with
+    // `localOnly` keeps another project's reference from reaching here; this refuses it if one ever does.
+    if (repo !== undefined && repo.toLowerCase() !== project.path.toLowerCase()) {
+      throw new GitLabReadError(`refusing to read ${JSON.stringify(repo)}#${issue}: this gate reads only ${project.path}`);
+    }
+    const key = `#${issue}`;
     if (cache.has(key)) return cache.get(key);
-    const projectPath = other ? encodeURIComponent(repo) : String(project.id);
-    const path = `projects/${projectPath}/issues/${issue}`;
+    const path = `projects/${project.id}/issues/${issue}`;
     const r = api(path);
     if (r.status !== 0) {
       if (isGitLabNotFound(r)) {
@@ -168,7 +186,7 @@ export function gitLabTracker(api: GlabApi, project: GitLabProject): GitLabTrack
       state: raw.state === "opened" ? "OPEN" : "CLOSED",
       body: raw.description ?? "",
       comments,
-      linkedPrs: linkedMrs(projectPath, issue),
+      linkedPrs: linkedMrs(issue),
       labelNames: raw.labels as string[],
     };
     cache.set(key, record);
@@ -183,7 +201,7 @@ export function gitLabTracker(api: GlabApi, project: GitLabProject): GitLabTrack
       throw new GitLabReadError(`merge request !${iid} returned no iid, 40-character head sha or description`);
     }
     const body = raw.description ?? "";
-    return { head: raw.sha.toLowerCase(), body, linkedCloses: dispositionedIssues(body, project.path) };
+    return { head: raw.sha.toLowerCase(), body, linkedCloses: dispositionedIssues(body, project.path), order: raw.state === "merged" ? mergedAt(raw.merged_at) ?? UNMERGED_ORDER : UNMERGED_ORDER };
   };
 
   return { project, lookup, mergeRequest };

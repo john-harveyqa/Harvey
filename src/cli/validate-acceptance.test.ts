@@ -938,4 +938,25 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
     expect(bare.code, bare.out).toBe(1);
     expect(bare.out).toContain("UNMAPPED");
   });
+
+  // !478 round 1, 478-S1-1: the shipping line passes `localOnly`, so a reference into another project is
+  // disclosed and never requested.
+  it("never requests another project named in the MR description, and discloses it", async () => {
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`Closes victim-group/secret#7\nrefs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700) });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("NOT ASSESSED  closing reference `victim-group/secret#7` names an issue in another project");
+    expect(r.calls.filter((c) => c !== "api projects/:id" && !c.startsWith("api projects/42/"))).toEqual([]);
+  });
+
+  // 478-R1-1: the shipping line orders the MR under test by its merge time against the slice MR merged before it.
+  it("passes a merged completing MR over an earlier slice MR's lines for the same criteria", async () => {
+    const slice = { iid: 3, project_id: 42, state: "merged", merged_at: "2026-12-03T10:00:00Z", description: `refs #700\n\n${disposition(700, 1)}\nACCEPTANCE #700.2 split: remainder #701.\nfollow-up: #701\n` };
+    const done = `refs #700\n\n${disposition(700, 2)}\n`;
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], {
+      "projects/42/merge_requests/7": { iid: 7, sha: SHA, description: done, state: "merged", merged_at: "2026-12-05T10:00:00Z" },
+      ...issueAt(700, {}, [slice, { iid: 7, project_id: 42, state: "merged", merged_at: "2026-12-05T10:00:00Z", description: done }]),
+    });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("LATER MR SUPERSEDES (GitLab #1385)");
+  });
 });
