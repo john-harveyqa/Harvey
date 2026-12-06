@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runClientGit } from "../client-git.js";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
@@ -58,14 +58,13 @@ function anchoredIgnore(targetDir: string, pattern: string): string {
 // absolute entry (the anchored form above) filters the files it lists afterwards and still walks the directory. For a
 // link that forms a cycle that is the difference between one pass and a walk through every nested copy of the tree (two
 // links to the tree's root took jscpd past its 120 s limit, MEASURED 2026-12-06). So each context entry also goes in
-// config-relative form, which jscpd resolves back to a path relative to the scan directory. A backslash escape becomes
-// the equivalent one-character class, because that rebasing turns every backslash into a slash; an entry that still
-// holds a backslash stays absolute only.
+// config-relative form, which jscpd resolves back to a path relative to the scan directory. The escaped literal is kept
+// as it is, backslashes and all: ignoreRelativeToTemporaryConfig turns every backslash into a slash, which is why this
+// does not use it, and a link named `up!` or `a\b` is pruned like any other (the names are the client's, so no
+// character of one may decide whether the entry is written).
 function pruningIgnore(configDir: string, targetDir: string, glob: string): string | undefined {
   if (isAbsolute(glob) || glob.startsWith("**/") || glob.startsWith("!")) return undefined;
-  // `!` is left out: `[!]` is a negated class, so an entry with one stays absolute only.
-  const classes = glob.replace(/\\([()[\]{}*?+@|])/g, "[$1]");
-  return classes.includes("\\") ? undefined : ignoreRelativeToTemporaryConfig(configDir, targetDir, classes);
+  return posix.join(relative(configDir, targetDir).split(sep).join("/"), glob);
 }
 
 // A client's own .jscpd.json entry is a path as the client wrote it, not one of Harvey's escaped literals, so it keeps

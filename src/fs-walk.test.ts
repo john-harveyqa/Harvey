@@ -5,11 +5,12 @@
 // client directory to is called against a tree containing the exact shapes found in the wild.
 
 import { execFileSync } from "node:child_process";
-import { Dir, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { Dir, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, readNamesVolatile, statSafe } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, readNamesSafe, readNamesVolatile, readRecursiveSafe, statSafe, WalkedFolders } from "./fs-walk.js";
+import { mirrorNodeModules } from "./stub-worktree.js";
 import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
 import { buildResidualScopeInventory } from "./residual-scope.js";
 import { planMutationWorkspaces } from "./mutation-workspace.js";
@@ -98,47 +99,98 @@ describe("statSafe / readEntriesSafe (#1451)", () => {
   });
 });
 
-// GitLab #2470: a link to a folder the walk is inside of resolves, so nothing above treats it as dangling, and every
-// walker descended it again until the operating system's link limit. These trees hold ONE such link per loop, so the
-// restored defect still ends (a chain of copies, 32 deep) and the count is what differs; the exponential case is two
+// GitLab #2470. The lister returns every entry it always did: most callers only list a folder and must see each of its
+// links, and pnpm writes links back into the tree on purpose (`"app": "link:."` gives node_modules/app -> ..). Only a WALK
+// repeats itself, so only a walk asks WalkedFolders before it descends. These trees hold one loop per shape so the old
+// behaviour still ends (a chain of copies, 32 deep) and what differs is the list; the exponential case is a mesh or two
 // links, which the quality-scan CLI test in src/cli/quality-scan.test.ts runs under a deadline.
-describe("a link back to a folder the walk is inside of is not an entry (#2470)", () => {
+describe("a walk descends a real folder once; the lister still lists every link (#2470)", () => {
   function loopTree(): string {
     const dir = mkdtempSync(join(tmpdir(), "harvey-loop-"));
     dirs.push(dir);
     mkdirSync(join(dir, "a"));
     mkdirSync(join(dir, "b"));
+    mkdirSync(join(dir, "c"));
     writeFileSync(join(dir, "a", "one.ts"), "export const one = 1;\n");
     writeFileSync(join(dir, "b", "two.ts"), "export const two = 2;\n");
+    writeFileSync(join(dir, "c", "three.ts"), "export const three = 3;\n");
     symlinkSync(".", join(dir, "a", "self"));
     symlinkSync("..", join(dir, "a", "up"));
-    // A two-step loop: a/x leads to b, and b/y leads back to a. Neither link points at a folder above its own.
+    // A two-step loop: a/x leads to b, and b/y leads back to a.
     symlinkSync("../b", join(dir, "a", "x"));
     symlinkSync("../a", join(dir, "b", "y"));
-    // An ordinary link to a sibling folder holding no loop is still followed.
-    mkdirSync(join(dir, "c"));
-    writeFileSync(join(dir, "c", "three.ts"), "export const three = 3;\n");
     symlinkSync("../c", join(dir, "a", "to-c"));
     return dir;
   }
 
-  it("names the link in cyclic and leaves it out of entries, whether it points at the folder, a parent or the first step of a two-step loop", () => {
+  it("lists every link in a folder, flagging a link to a folder, so a caller that only lists loses nothing", () => {
     const dir = loopTree();
-    const top = readEntriesSafe(join(dir, "a"));
-    expect([...top.cyclic].sort()).toEqual(["self", "up"]);
-    expect(top.entries.map((e) => e.name).sort()).toEqual(["one.ts", "to-c", "x"]);
-    // Reached through a/x (which is b), the link y leads to a, a folder that walk came down through.
-    const through = readEntriesSafe(join(dir, "a", "x"));
-    expect(through.cyclic).toEqual(["y"]);
-    expect(through.entries.map((e) => e.name)).toEqual(["two.ts"]);
+    const { entries, dangling } = readEntriesSafe(join(dir, "a"));
+    expect(dangling).toEqual([]);
+    expect(entries.map((e) => e.name).sort()).toEqual(["one.ts", "self", "to-c", "up", "x"]);
+    expect(entries.filter((e) => e.isLink).map((e) => e.name).sort()).toEqual(["self", "to-c", "up", "x"]);
+    expect(entries.find((e) => e.name === "one.ts")).toEqual({ name: "one.ts", path: join(dir, "a", "one.ts"), isDirectory: false });
   });
 
-  it("walks a tree once however many loops it holds, and still follows a link that loops nowhere", () => {
+  it("mirrors a node_modules whose links lead back into the project, as pnpm writes them (x -> .., root -> ../../..)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-nm-"));
+    dirs.push(dir);
+    const copy = mkdtempSync(join(tmpdir(), "harvey-nm-copy-"));
+    dirs.push(copy);
+    mkdirSync(join(dir, "packages", "m", "node_modules"), { recursive: true });
+    mkdirSync(join(dir, "node_modules", ".pnpm"), { recursive: true });
+    symlinkSync("..", join(dir, "node_modules", "x"));
+    mkdirSync(join(dir, "node_modules", "@s"));
+    symlinkSync("../..", join(dir, "node_modules", "@s", "root"));
+    expect(readNamesSafe(join(dir, "node_modules")).sort()).toEqual([".pnpm", "@s", "x"]);
+    expect(readNamesSafe(join(dir, "node_modules", "@s"))).toEqual(["root"]);
+    mirrorNodeModules(dir, copy);
+    expect(lstatSync(join(copy, "node_modules", "x")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(copy, "node_modules", "@s", "root")).isSymbolicLink()).toBe(true);
+  });
+
+  it("walks a tree holding every loop shape once, naming each link it did not descend", () => {
     const dir = loopTree();
-    const found = walkSourceFiles(dir).map((file) => file.path).sort();
-    // b/y reaches a from b, a folder that walk has not been through, so it is followed once; the links inside it that
-    // lead back are not.
-    expect(found).toEqual(["a/one.ts", "a/to-c/three.ts", "a/x/two.ts", "b/two.ts", "b/y/one.ts", "b/y/to-c/three.ts", "c/three.ts"]);
+    const walked = new WalkedFolders(dir);
+    const found = readRecursiveSafe(dir, undefined, walked).sort();
+    expect(found).toEqual(["a", "a/one.ts", "a/self", "a/to-c", "a/to-c/three.ts", "a/up", "a/x", "a/x/two.ts", "a/x/y", "b", "b/two.ts", "b/y", "c", "c/three.ts"]);
+    expect(walked.aliases.sort()).toEqual(["a/self", "a/up", "a/x/y", "b/y"]);
+  });
+
+  it("is bounded by real folders on a mesh: six folders that each link to the other five", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-mesh-"));
+    dirs.push(dir);
+    const names = ["f1", "f2", "f3", "f4", "f5", "f6"];
+    for (const name of names) {
+      mkdirSync(join(dir, name));
+      writeFileSync(join(dir, name, `${name}.ts`), "export {};\n");
+    }
+    for (const from of names) for (const to of names) if (from !== to) symlinkSync(`../${to}`, join(dir, from, `l-${to}`));
+    // Walked by logical path this is about e*6! entries (3,912 measured at N=6, 219,200 at N=8); by real folder it is a
+    // listing of each folder once through its real path and once through the first link that reached it.
+    expect(readRecursiveSafe(dir)).toHaveLength(72);
+  });
+
+  it("prunes nothing a tree without a repeated link holds: a link met before its folder is still walked, as before", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-plain-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "a"));
+    mkdirSync(join(dir, "z"));
+    writeFileSync(join(dir, "z", "real.ts"), "export {};\n");
+    symlinkSync("../z", join(dir, "a", "to-z"));
+    expect(readRecursiveSafe(dir).sort()).toEqual(["a", "a/to-z", "a/to-z/real.ts", "z", "z/real.ts"]);
+  });
+
+  it("does not follow a second link to a folder the walk already descended, and says which", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-twice-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "a"));
+    mkdirSync(join(dir, "z"));
+    writeFileSync(join(dir, "a", "real.ts"), "export {};\n");
+    symlinkSync("../a", join(dir, "z", "again"));
+    const walked = new WalkedFolders(dir);
+    expect(readRecursiveSafe(dir, undefined, walked).sort()).toEqual(["a", "a/real.ts", "z", "z/again"]);
+    expect(walked.aliases).toEqual(["z/again"]);
   });
 });
 

@@ -948,6 +948,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
   const unreadableDirectories: string[] = [];
   const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
+  const descended = new Set<string>([canonicalRoot]);
   const collectConfigs = (dir: string, ancestors: ReadonlySet<string>): void => {
     // GitLab #2152: one directory the audit may not list (mode 000) ended the inventory, and every scan built on
     // it, with EACCES. It is recorded as unreadable and the walk goes on; scan-scope names it in M1-UNREAD-00.
@@ -959,16 +960,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       unreadableDirectories.push(`${posix(relative(root, dir))}/`);
       return;
     }
-    // GitLab #2470: readEntriesSafe leaves a link to a folder the walk is inside of out of `entries` so that no walker
-    // descends it; the inventory is the one that names it, as it names the cycles it finds itself below.
-    for (const name of listing.cyclic) {
-      const rel = posix(relative(root, join(dir, name)));
-      if (Object.hasOwn(alwaysExcluded, name)
-        || /dependency (?:vendor )?directory|package store|pnpm store-dir declared/.test(exclusions[rel] ?? "")
-        || (pnpm && [".pnpm-store", ".pnpm"].includes(name))) continue;
-      const [lead, rest] = ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
-      sourceAliases.push({ path: rel, directory: true, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
-    }
     for (const entry of listing.entries) {
       const rel = posix(relative(root, entry.path));
       const dependencyBoundary = exclusions[rel];
@@ -978,10 +969,16 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       const identity = canonicalExistingPath(entry.path);
       const outside = identity !== undefined && !canonicalPathIsInside(canonicalRoot, identity);
       const cycle = entry.isDirectory && identity !== undefined && ancestors.has(identity);
-      if (outside || cycle) {
+      // GitLab #2470: a link to a folder this walk already read is not read again. Folders that link to each other
+      // would otherwise be read once per path through them (factorially many), and jscpd and knip, which follow links,
+      // would read them the same way; the exclusion below keeps both tools out of the repeat.
+      const repeat = !cycle && entry.isLink === true && identity !== undefined && descended.has(identity);
+      if (outside || cycle || repeat) {
         const [lead, rest] = outside
           ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
-          : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
+          : cycle
+            ? ["Source directory alias ", " forms a cycle; its recursive population is not assessed"]
+            : ["Source directory alias ", " leads to a folder this assessment already read through another path; its population is not assessed again"];
         sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
         continue;
       }
@@ -990,6 +987,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       });
       if (!entry.isDirectory) candidateFiles.push(entry.path);
       if (entry.isDirectory) {
+        descended.add(identity ?? entry.path);
         collectConfigs(entry.path, new Set([...ancestors, identity ?? entry.path]));
       } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
         tsconfigs.push(entry.path);

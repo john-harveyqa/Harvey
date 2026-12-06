@@ -17,7 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { EXCLUDED_DIR, isGeneratedSource } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 
@@ -39,6 +39,7 @@ interface Unread {
 function scan(dir: string, loaded: Set<string>): { loadedCount: number; unread: Unread } {
   const unread: Unread = { byExtension: new Map(), generated: 0, danglingLinks: 0, example: undefined };
   let loadedCount = 0;
+  const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
     const { entries, dangling } = readEntriesSafe(current);
     // #1451's residual, counted rather than chosen silently. Every walk in Harvey now SKIPS a
@@ -53,9 +54,10 @@ function scan(dir: string, loaded: Set<string>): { loadedCount: number; unread: 
       unread.danglingLinks += 1;
       unread.example ??= relative(dir, join(current, name)).split(sep).join("/");
     }
-    for (const { name: entry, path: full, isDirectory } of entries) {
+    for (const item of entries) {
+      const { name: entry, path: full, isDirectory } = item;
       if (isDirectory) {
-        if (!EXCLUDED_DIR.test(entry)) walk(full);
+        if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
       if (!SOURCE_LIKE.test(entry)) continue;

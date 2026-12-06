@@ -11,7 +11,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { relative } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 
@@ -37,10 +37,11 @@ interface WebExtManifest {
   content_scripts?: { matches?: string[] }[];
 }
 
-function findManifests(dir: string, out: string[] = []): string[] {
-  for (const { name, path: p, isDirectory } of readEntriesSafe(dir).entries) {
+function findManifests(dir: string, out: string[] = [], walked: WalkedFolders = new WalkedFolders(dir)): string[] {
+  for (const item of readEntriesSafe(dir).entries) {
+    const { name, path: p, isDirectory } = item;
     if (name === "node_modules" || name === ".next" || name === ".git" || name === "dist") continue;
-    if (isDirectory) findManifests(p, out);
+    if (isDirectory) { if (walked.enter(item)) findManifests(p, out, walked); }
     else if (name === "manifest.json") out.push(p);
   }
   return out;

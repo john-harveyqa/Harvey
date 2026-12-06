@@ -11,7 +11,7 @@
 
 import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
-import { readEntriesSafe, statSafe } from "../fs-walk.js";
+import { readEntriesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 
@@ -59,10 +59,12 @@ function findInfrastructureFiles(target: string | AdmittedFiles): Map<string, In
     return byClass;
   }
   const dir = target;
+  const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
-    for (const { name: entry, path: full, isDirectory } of readEntriesSafe(current).entries) {
+    for (const item of readEntriesSafe(current).entries) {
+      const { name: entry, path: full, isDirectory } = item;
       if (isDirectory) {
-        if (!EXCLUDED_DIR.test(entry)) walk(full);
+        if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
       const rel = relative(dir, full).split(sep).join("/");

@@ -3888,7 +3888,7 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
 // again, so quality-scan was still running after 120 s on a target of a few files. The spawn is bounded by the
 // harness's own deadline (it kills the process group), so a restored loop fails this file instead of leaving a run.
 describe("quality-scan CLI: a directory link that loops finishes and is named (#2470)", () => {
-  function loopFixture(): string {
+  function loopFixture(linkNames: readonly [string, string] = ["up", "back"]): string {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quality-loop-"));
     dirs.push(repo);
     const write = (rel: string, text: string) => {
@@ -3901,8 +3901,7 @@ describe("quality-scan CLI: a directory link that loops finishes and is named (#
     write("src/order.ts", CLONED_BLOCK);
     write("src/invoice.ts", CLONED_BLOCK);
     // Two links to the tree's own root: one is slow, two are past any limit. A two-step loop sits in an ignored folder.
-    symlinkSync("..", join(repo, "src", "up"));
-    symlinkSync("..", join(repo, "src", "back"));
+    for (const name of linkNames) symlinkSync("..", join(repo, "src", name));
     write(".gitignore", "ignored/\n");
     mkdirSync(join(repo, "ignored"));
     mkdirSync(join(repo, "linked"));
@@ -3924,6 +3923,39 @@ describe("quality-scan CLI: a directory link that loops finishes and is named (#
     const everything = JSON.stringify(findings);
     expect(everything).not.toContain(repo);
     expect(everything).not.toContain(realpathSync(repo));
+  }, 120_000);
+
+  // A link's name is the client's to choose, and neither tool's pruning may depend on how it is spelled: knip drops an
+  // ignoreWorkspaces value that ends in `!`, and a backslash is both a glob escape and part of a legal name.
+  it.each([["up!", "back!"], ["a\\b", "c[d]"], ["e{f,g}", "-h i"], ["j(k)", "*"]] as const)("finishes, finds the clone and names both links when they are called %j and %j", async (first, second) => {
+    const repo = loopFixture([first, second]);
+    const findings = await runCli(repo);
+    expect(findings.some((f) => f.taxonomy.startsWith("M4 —") && f.location.includes("src/order.ts") && f.location.includes("src/invoice.ts"))).toBe(true);
+    for (const id of ["M4-99", "M5-00"]) {
+      const row = JSON.stringify(findings.find((f) => f.id === id));
+      expect(row).toContain("forms a cycle");
+    }
+  }, 120_000);
+
+  // Six folders that each link to the other five: walked by logical path that is e*6! paths per walk (jscpd failed with
+  // "Invalid string length" and knip ran out of heap on it); walked by real folder it is a few dozen.
+  it("finishes on six folders that all link to each other, and names the links it did not read again", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-mesh-"));
+    dirs.push(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "mesh-fixture", version: "1.0.0", type: "module", devDependencies: { vitest: "^2.0.0" } }));
+    const names = ["f1", "f2", "f3", "f4", "f5", "f6"];
+    for (const name of names) {
+      mkdirSync(join(repo, "src", name), { recursive: true });
+      writeFileSync(join(repo, "src", name, `${name}.ts`), CLONED_BLOCK);
+    }
+    for (const from of names) for (const to of names) if (from !== to) symlinkSync(`../${to}`, join(repo, "src", from, `l-${to}`));
+    const findings = await runCli(repo);
+    expect(findings.some((f) => f.taxonomy.startsWith("M4 —") && f.location.includes("src/f1/f1.ts"))).toBe(true);
+    for (const id of ["M4-99", "M5-00"]) {
+      const row = JSON.stringify(findings.find((f) => f.id === id));
+      expect(row).toContain("already read through another path");
+      expect(row.length, `${id} stays small`).toBeLessThan(20_000);
+    }
   }, 120_000);
 
   it("lets quick-scan finish on the same target and says the links were not read", async () => {

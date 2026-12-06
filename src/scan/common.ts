@@ -4,7 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import type { SourceInput } from "../detectors/common.js";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 
@@ -20,10 +20,11 @@ const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 // ENOENT on a dangling one. MEASURED 2026-07-28 — this walker throws on liam, dub and cal-diy, 3 of
 // the 15 #899 breadth targets, each over a committed link into a gitignored file (`.env`, an EE
 // `LICENSE.md`). It runs inside runMechanicalScan, so the throw takes the whole M1 pass with it.
-export function walkSourceFiles(dir: string, root: string = dir, out: SourceInput[] = []): SourceInput[] {
-  for (const { name, path: full, isDirectory } of readEntriesSafe(dir).entries) {
+export function walkSourceFiles(dir: string, root: string = dir, out: SourceInput[] = [], walked: WalkedFolders = new WalkedFolders(dir)): SourceInput[] {
+  for (const entry of readEntriesSafe(dir).entries) {
+    const { name, path: full, isDirectory } = entry;
     if (SKIP_DIRS.has(name)) continue;
-    if (isDirectory) walkSourceFiles(full, root, out);
+    if (isDirectory) { if (walked.enter(entry)) walkSourceFiles(full, root, out, walked); }
     else if (SOURCE_EXT.test(name)) out.push({ path: relative(root, full), text: readFileSync(full, "utf8") });
   }
   return out;

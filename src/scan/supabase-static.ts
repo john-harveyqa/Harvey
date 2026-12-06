@@ -21,7 +21,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
-import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
+import { readEntriesSafe, readNamesSafe, WalkedFolders } from "../fs-walk.js";
 import { classifyMigrationSql, type TableDataMapEntry } from "../../tools/pii-classify.mjs";
 import { definerReviewFindings } from "../definer-review.js";
 import type { Finding } from "../findings.js";
@@ -1267,11 +1267,12 @@ const OAUTH_CALL = /\bsignInWithOAuth\b|\bsignInWithIdToken\b|\bsignInWithSSO\b/
 
 function scanSourceAuthSignals(dir: string): { email: boolean; phone: boolean; oauth: boolean } {
   const signals = { email: false, phone: false, oauth: false };
+  const walked = new WalkedFolders(dir);
   const walk = (d: string): void => {
     for (const entry of readEntriesSafe(d).entries) {
       if (AUTH_SKIP_DIRS.has(entry.name)) continue;
       const full = join(d, entry.name);
-      if (entry.isDirectory) walk(full);
+      if (entry.isDirectory) { if (walked.enter(entry)) walk(full); }
       else if (AUTH_SOURCE_EXT.test(entry.name)) {
         const c = readFileSync(full, "utf8");
         if (!signals.email) signals.email = EMAIL_CALL.test(c);
@@ -1335,10 +1336,12 @@ function unreadSqlFiles(target: SqlTarget): string[] {
   }
   const dir = target;
   const out: string[] = [];
+  const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
-    for (const { name: entry, path: full, isDirectory } of readEntriesSafe(current).entries) {
+    for (const item of readEntriesSafe(current).entries) {
+      const { name: entry, path: full, isDirectory } = item;
       if (isDirectory) {
-        if (!SQL_SCOPE_EXCLUDED_DIR.test(entry)) walk(full);
+        if (!SQL_SCOPE_EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
       if (!entry.toLowerCase().endsWith(".sql")) continue;
