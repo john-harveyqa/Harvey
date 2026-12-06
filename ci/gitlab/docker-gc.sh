@@ -40,7 +40,8 @@ epoch() {
   local plain bsd
   plain="$(sed -E 's/\.[0-9]+//' <<<"$1")"
   date -u -d "$plain" +%s 2>/dev/null && return 0
-  bsd="$(sed -E 's/Z$/+0000/; s/([+-][0-9]{2}):([0-9]{2})$/\1\2/' <<<"$plain")"
+  bsd="${plain/%Z/+0000}"
+  bsd="$(sed -E 's/([+-][0-9]{2}):([0-9]{2})$/\1\2/' <<<"$bsd")"
   date -u -j -f '%Y-%m-%dT%H:%M:%S%z' "$bsd" +%s 2>/dev/null
 }
 
