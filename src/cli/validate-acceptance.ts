@@ -200,7 +200,7 @@ function lookup(issue: number, repo?: string): IssueRecord | undefined {
   const key = `${repo ?? ""}#${issue}`;
   if (cache.has(key)) return cache.get(key);
   const where = repo ? ["--repo", repo] : repoArgs;
-  const r = gh(["issue", "view", String(issue), ...where, "--json", "number,state,body,comments,closedByPullRequestsReferences"]);
+  const r = gh(["issue", "view", String(issue), ...where, "--json", "number,state,body,comments,labels,closedByPullRequestsReferences"]);
   if (r.status !== 0) {
     if (issueDoesNotExist(r.stderr)) {
       cache.set(key, undefined);
@@ -208,13 +208,14 @@ function lookup(issue: number, repo?: string): IssueRecord | undefined {
     }
     die(`\`gh issue view ${issue}${repo ? ` --repo ${repo}` : ""}\` failed (exit ${r.status}): ${r.stderr.trim()}\n  A repository that does not RESOLVE is not a repository that does not EXIST — a private repo this token cannot read fails identically — so this stops the run rather than reporting the reference as nonexistent.`);
   }
-  const raw = JSON.parse(r.stdout) as { number: number; state: string; body: string; comments: { body: string; url?: string }[]; closedByPullRequestsReferences?: { number: number; repository?: { name: string; owner: { login: string } } }[] };
+  const raw = JSON.parse(r.stdout) as { number: number; state: string; body: string; comments: { body: string; url?: string }[]; closedByPullRequestsReferences?: { number: number; repository?: { name: string; owner: { login: string } } }[]; labels?: { name: string }[] };
   const record: IssueRecord = {
     number: raw.number,
     state: raw.state === "OPEN" ? "OPEN" : "CLOSED",
     body: raw.body ?? "",
     comments: (raw.comments ?? []).map((c) => ({ body: c.body ?? "", url: c.url })),
     linkedPrs: linkedPrBodies(raw.closedByPullRequestsReferences ?? []),
+    labelNames: (raw.labels ?? []).map((l) => l.name),
   };
   cache.set(key, record);
   return record;
