@@ -124,7 +124,7 @@ describe.each(PLANTED)("detector evidence hides a planted literal $secret (GitLa
   });
 
   it("m8-vacuous-assertion: the fixed operands", () => {
-    const rows = detectM8VacuousAssertionFindings(files({ "src/lib/a.test.ts": `import { expect, it } from "vitest";\nit("fixed", () => {\n  expect("ok").toBe("ok");\n  expect({ k: "${secret}" }).toEqual({ k: "${secret}" });\n});\n` }));
+    const rows = detectM8VacuousAssertionFindings(files({ "src/lib/a.test.ts": `import { expect, it } from "vitest";\nit("fixed", () => {\n  expect("ok").toBe("ok");\n  expect("${secret}").toBe("${secret}");\n});\n` }));
     expect(rows).toHaveLength(2);
     expect(rows.map((f) => f.evidence).join("\n")).toContain(`"ok"`);
     if (recognised) hidden(rows, fragment);
