@@ -69,11 +69,15 @@ Strict JSON only:
 
 Every `follow_ups` entry in the executor report carries an issue number, and the MR description carries a matching `follow-up: #N` line that resolves to an OPEN issue; a title-only entry is an unfiled follow-up and fails the report (GitLab #1048).
 
+**Priority on follow-ups (GitLab #2592).** Every issue the executor filed carries exactly one priority label (`P1`, `P2` or `P3`) and one model-tier label, and a one-line harm; none or two is a `blocking_concern`. This is the second check on a filing agent's P1 on a product defect: re-read its harm line against current main (`.claude/issue-priority-rubric.md`, P1 classes 1-5) and say in your verdict whether it holds or is a P2. Any issue you ask the supervisor to file goes in your verdict with its proposed priority label, tier label and harm line.
+
 **A defect you find that came from a merged change gets a trace (GitLab #1922).** You file nothing, so put it in your verdict for the supervisor to carry into the bug issue: `Introduced-by: !<merge request iid>` (or `Introduced-by: none`) and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none` (`none` means no check existed). Name the introducing MR from `git log` or `git blame`, not from memory. `tools/harvey-tsx src/cli/escape-rate.ts` counts those lines at run time; a bug issue without them is listed as untraced.
 
 ## Workspace
 
 In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.
+
+In any `rm`, name the target as a literal absolute path or `"${VAR:?}"`: Claude Code holds a removal whose target is a plain shell variable for a person's approval, and an unattended run then hangs (2026-12-02; a reviewer sat 65 minutes on one, GitLab #2541). Verdict first, no cleanup: delete nothing, because the supervisor cleans up.
 
 ## Efficiency
 

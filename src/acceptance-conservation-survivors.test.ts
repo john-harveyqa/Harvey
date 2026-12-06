@@ -91,6 +91,7 @@ describe("the self-test corpus the CI negative control scores is discriminating 
     "a remainder pointing at a CLOSED issue": ["open: #9003 is CLOSED", "cross-linked: none of #9001 references #9003"],
     "a remainder pointing at an issue that does not exist": ["exists: #9999 does not exist — the deferral points at nothing"],
     "a follow-up pointing at a live issue": [],
+    "a follow-up pointing at an open issue with no priority label (#2592)": ["priority: #9090 carries no priority label"],
     "a follow-up pointing at a CLOSED issue": ["open: #9003 is CLOSED"],
     "a follow-up pointing at an issue that does not exist": ["exists: #9999 does not exist — the deferral points at nothing"],
     "a `met` whose only sha-shaped evidence is English words spelt in hex letters": ["`met` evidence names none of"],

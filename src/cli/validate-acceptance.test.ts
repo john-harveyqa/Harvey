@@ -796,10 +796,17 @@ describe("validate-acceptance CLI — a declared follow-up must be a filed follo
   }
 
   it("passes a `follow-up:` line that resolves to an OPEN issue", async () => {
-    const r = await cli(["--body-file", bodyFile("Refactors the seeder. refs #700\n\nfollow-up: #700\n"), "--repo", REPO], { "issue-700": ISSUE_700 });
+    const r = await cli(["--body-file", bodyFile("Refactors the seeder. refs #700\n\nfollow-up: #700\n"), "--repo", REPO], { "issue-700": { ...ISSUE_700, labels: [{ name: "P2" }, { name: "sonnet" }] } });
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("✓ follow-up #700");
     expect(r.out).toContain("#700 is OPEN");
+    expect(r.out).toContain("#700 carries P2");
+  });
+
+  it("NEGATIVE CONTROL: fails a `follow-up:` line that resolves to an OPEN issue with no priority label (GitLab #2592)", async () => {
+    const r = await cli(["--body-file", bodyFile("Refactors the seeder. refs #700\n\nfollow-up: #700\n"), "--repo", REPO], { "issue-700": { ...ISSUE_700, labels: [{ name: "sonnet" }] } });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("#700 carries no priority label");
   });
 
   it("NEGATIVE CONTROL: fails a `follow-up:` line that resolves to no issue — reported, never filed", async () => {

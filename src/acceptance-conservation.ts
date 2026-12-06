@@ -80,7 +80,12 @@ export interface IssueRecord {
    * linked PRs was a venue set the close path read and the PR path did not.
    */
   linkedPrs?: { ref: string; body: string }[];
+  /** Label names. Absent when the lookup could not read them: the priority check then reports not-assessed, never pass. */
+  labelNames?: string[];
 }
+
+/** The priority labels (GitLab #2592): a follow-up is filed with exactly one of these. */
+export const PRIORITY_LABELS: readonly string[] = ["P1", "P2", "P3"];
 
 /**
  * A closing reference as the body wrote it. `repo` is set only when the reference names ANOTHER
@@ -824,7 +829,7 @@ interface IssueVerdict {
 type ConditionStatus = "pass" | "fail" | "not-assessed";
 
 interface Condition {
-  name: "exists" | "open" | "cross-linked";
+  name: "exists" | "open" | "cross-linked" | "priority";
   status: ConditionStatus;
   detail: string;
 }
@@ -866,6 +871,7 @@ function checkRemainder(ref: RemainderRef, lookup: IssueLookup, closes: ClosingR
   if (!record) {
     conditions.push({ name: "open", status: "not-assessed", detail: "cannot read the state of an issue that does not exist" });
     conditions.push({ name: "cross-linked", status: "not-assessed", detail: "cannot cross-link to an issue that does not exist" });
+    if (ref.kind === "follow-up") conditions.push({ name: "priority", status: "not-assessed", detail: "cannot read the labels of an issue that does not exist" });
     return { kind: ref.kind, remainder: ref.remainder, original: ref.original, conditions, ok: false };
   }
 
@@ -881,6 +887,13 @@ function checkRemainder(ref: RemainderRef, lookup: IssueLookup, closes: ClosingR
   const originals: ClosingRef[] = ref.original !== undefined ? [{ number: ref.original, ref: `#${ref.original}` }] : closes;
   if (ref.kind === "follow-up") {
     conditions.push({ name: "cross-linked", status: "not-assessed", detail: "a follow-up is new work found en route, not split out of an issue this PR closes, so there is no original it must be discoverable from" });
+    // GitLab #2592: a follow-up is filed with exactly one priority label, so a P1 is never left unrated.
+    const rated = record.labelNames?.filter((l) => PRIORITY_LABELS.includes(l));
+    conditions.push(rated === undefined
+      ? { name: "priority", status: "not-assessed", detail: `the lookup returned no labels for #${ref.remainder}, so its priority was not read` }
+      : rated.length === 1
+        ? { name: "priority", status: "pass", detail: `#${ref.remainder} carries ${rated[0]}` }
+        : { name: "priority", status: "fail", detail: `#${ref.remainder} carries ${rated.length === 0 ? "no priority label" : `${rated.length} priority labels (${rated.join(", ")})`} — a follow-up is filed with exactly one of ${PRIORITY_LABELS.join("/")} and a one-line harm (rubric: .claude/issue-priority-rubric.md)` });
   } else if (originals.length === 0) {
     conditions.push({ name: "cross-linked", status: "not-assessed", detail: "this PR closes no issue, so there is no original to cross-link from" });
   } else {
@@ -1365,7 +1378,8 @@ const SELFTEST_ISSUES: IssueRecord[] = [
     ].join("\n"),
     comments: said("Split the second criterion out to #9002.", "Operator: should the gate read commit messages as well as the PR body?"),
   },
-  { number: 9002, state: "OPEN", body: "Remainder of #9001.", comments: [] },
+  { number: 9002, state: "OPEN", body: "Remainder of #9001.", comments: [], labelNames: ["P2", "sonnet"] },
+  { number: 9090, state: "OPEN", body: "A follow-up filed with no priority label (GitLab #2592).", comments: [], labelNames: ["sonnet"] },
   { number: 9003, state: "CLOSED", body: "A closed issue, for the Gate 2 control.", comments: [] },
   {
     // The section-truncation control. A standalone bold line used to END the acceptance section, so
@@ -1643,6 +1657,7 @@ export function selftestCases(): SelftestCase[] {
     { name: "a remainder pointing at an issue that does not exist", body: seedRemainder(SELFTEST_BODY, 9999), expect: "fail" },
     // #1048: a declared follow-up is held to the same liveness as a remainder, in both directions.
     { name: "a follow-up pointing at a live issue", body: seedFollowUp(SELFTEST_BODY, 9002), expect: "pass" },
+    { name: "a follow-up pointing at an open issue with no priority label (#2592)", body: seedFollowUp(SELFTEST_BODY, 9090), expect: "fail" },
     { name: "a follow-up pointing at a CLOSED issue", body: seedFollowUp(SELFTEST_BODY, 9003), expect: "fail" },
     { name: "a follow-up pointing at an issue that does not exist", body: seedFollowUp(SELFTEST_BODY, 9999), expect: "fail" },
     { name: "a `met` whose only sha-shaped evidence is English words spelt in hex letters", body: SELFTEST_HEX_PROSE_BODY, expect: "fail" },

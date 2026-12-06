@@ -912,11 +912,38 @@ describe("Gate 2 — a declared follow-up must be a filed follow-up (#1048)", ()
   const closing = "Closes #40\n\nACCEPTANCE #40.1 met: src/foo.ts:1\n";
 
   it("passes a `follow-up:` line pointing at a live issue, and does not demand a cross-link from the original", () => {
-    const r = checkAcceptance(seedFollowUp(closing, 42), lookupOf(original, issue({ number: 42 })));
+    const r = checkAcceptance(seedFollowUp(closing, 42), lookupOf(original, issue({ number: 42, labelNames: ["P2", "sonnet"] })));
     expect(r.ok).toBe(true);
     expect(r.remainders).toHaveLength(1);
     expect(r.remainders[0]!.kind).toBe("follow-up");
-    expect(r.remainders[0]!.conditions.map((c) => [c.name, c.status])).toEqual([["exists", "pass"], ["open", "pass"], ["cross-linked", "not-assessed"]]);
+    expect(r.remainders[0]!.conditions.map((c) => [c.name, c.status])).toEqual([["exists", "pass"], ["open", "pass"], ["cross-linked", "not-assessed"], ["priority", "pass"]]);
+  });
+
+  // GitLab #2592: a follow-up is filed with exactly one priority label, so no P1 is left unrated.
+  it("NEGATIVE CONTROL: a `follow-up:` pointing at an open issue with no priority label fails", () => {
+    expect(problems(seedFollowUp(closing, 42), lookupOf(original, issue({ number: 42, labelNames: ["sonnet", "bug"] })))).toEqual([expect.stringContaining("priority: #42 carries no priority label")]);
+  });
+
+  it("NEGATIVE CONTROL: a `follow-up:` carrying two priority labels fails", () => {
+    expect(problems(seedFollowUp(closing, 42), lookupOf(original, issue({ number: 42, labelNames: ["P1", "P3"] })))).toEqual([expect.stringContaining("2 priority labels (P1, P3)")]);
+  });
+
+  it("reports the priority as not-assessed, never passed, when the lookup supplied no labels", () => {
+    const r = checkAcceptance(seedFollowUp(closing, 42), lookupOf(original, issue({ number: 42 })));
+    expect(r.remainders[0]!.conditions.find((c) => c.name === "priority")!.status).toBe("not-assessed");
+  });
+
+  it("holds several follow-ups to their own labels in one run, in either order", () => {
+    const labelled = issue({ number: 42, labelNames: ["P3"] });
+    const bare = issue({ number: 43, labelNames: ["haiku"] });
+    for (const order of [[42, 43], [43, 42]]) {
+      const body = order.reduce((b, n) => seedFollowUp(b, n), closing);
+      expect(problems(body, lookupOf(original, labelled, bare))).toEqual([expect.stringContaining("#43 carries no priority label")]);
+    }
+  });
+
+  it("does not demand a priority of a `remainder:` line", () => {
+    expect(problems(`${closing}\nremainder: #42\n`, lookupOf(issue({ number: 40, body: "## Acceptance\n- one\nsee #42", labelNames: [] }), issue({ number: 42, labelNames: [] }))).filter((p) => p.startsWith("priority"))).toEqual([]);
   });
 
   it("NEGATIVE CONTROL: a `follow-up:` line pointing at an issue that does not exist fails — the reported-but-never-filed shape", () => {

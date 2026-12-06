@@ -54,6 +54,12 @@ The JSON from `defect-reviewer.md`'s **Output** section, with `"pass": "security
 
 In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.
 
+In any `rm`, name the target as a literal absolute path or `"${VAR:?}"`: Claude Code holds a removal whose target is a plain shell variable for a person's approval, and an unattended run then hangs (2026-12-02; a reviewer sat 65 minutes on one, GitLab #2541). Verdict first, no cleanup: delete nothing, because the supervisor cleans up.
+
+## Issues you want filed
+
+You file nothing. For each defect you want tracked, give the supervisor a proposed priority label (`P1`, `P2` or `P3`, per `.claude/issue-priority-rubric.md`; a P1 names its class), a model-tier label and a one-line harm. A P1 you propose is a candidate: the supervisor re-checks it against current main and for duplicates before the label stays.
+
 ## Efficiency
 
 Run probes on single functions, not the suite. Do NOT run `pnpm verify`. Keep at most one test process running at a time. Never end your turn waiting on anything. Nobody resumes you.
