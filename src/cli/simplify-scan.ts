@@ -27,6 +27,8 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "co
 // so one of them does not end the run with an uncaught EACCES; the packet names each as not reviewed. The target itself
 // still throws.
 const unreadable = new Set<string>();
+// GitLab #2597 (479-R2-1): files that are not regular files, kept apart from permission refusals so each is worded as what it is.
+const notRegular = new Set<string>();
 let targetRoot = "";
 function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
@@ -40,13 +42,27 @@ function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] 
 }
 
 // GitLab #2597: the same for a file the process may not read. Only a file the packet will read is probed (after
-// --hotspots scoping, so a file outside the scope is never opened, as before), and never one that is not a regular
-// file: a link to a device or a named pipe is named as not assessed, not opened, because opening one fails or blocks.
-// The probe is named without a trailing `/`; any other read error still ends the run.
+// --hotspots scoping, so a file outside the scope is never opened, as before). A file that is not a regular file (a named
+// pipe, a device, or a link to one) is never opened, because opening one fails or blocks; it is named apart from a
+// permission refusal, since none was refused. A file that vanished between the listing and this probe is not a refusal
+// either: it ends the run, as a read of it does on main. Any other read error also ends the run.
 function readable(file: string): boolean {
-  const regular = readUnlessUnreadable(() => statSafe(file)?.isFile());
-  if (regular === true && readUnlessUnreadable(() => { closeSync(openSync(file, "r")); return true; }) === true) return true;
-  unreadable.add(relative(targetRoot, file).split(sep).join("/"));
+  const named = relative(targetRoot, file).split(sep).join("/");
+  let stat: ReturnType<typeof statSafe>;
+  try {
+    stat = statSafe(file);
+  } catch (error) {
+    if (!isPermissionError(error)) throw error;
+    unreadable.add(named);
+    return false;
+  }
+  if (stat === undefined) throw new Error(`ENOENT: ${named} was listed but is gone or cannot be resolved, so it was not read`);
+  if (!stat.isFile()) {
+    notRegular.add(named);
+    return false;
+  }
+  if (readUnlessUnreadable(() => { closeSync(openSync(file, "r")); return true; }) === true) return true;
+  unreadable.add(named);
   return false;
 }
 
@@ -93,11 +109,11 @@ const allFiles = sourceFiles(targetDir);
 const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 const writeUnreadableList = (): void => {
-  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify([...unreadable].sort())}\n`);
+  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify({ unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort() })}\n`);
 };
 if (!allFiles.length) {
   writeUnreadableList();
-  console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list or read ${[...unreadable].sort().join(", ")}.` : ""}`);
+  console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list or read ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}`);
   process.exit(1);
 }
 
@@ -122,7 +138,7 @@ const manifests = manifestPaths.filter(readable);
 const totalSourceFiles = allFiles.length - (scoped.length - files.length);
 writeUnreadableList();
 if (!files.length) {
-  console.error(`M6: no source files under ${targetDir} could be read — nothing to review. Not assessed: the audit was not permitted to read ${[...unreadable].sort().join(", ")}.`);
+  console.error(`M6: no source files under ${targetDir} could be read — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to read ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}`);
   process.exit(1);
 }
 
@@ -131,7 +147,8 @@ if (!manifests.length) {
 }
 
 if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit was not permitted to list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().join(", ")} (GitLab #2571, #2597); the packet says so.`);
-const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, totalSourceFiles, [...unreadable].sort()));
+if (notRegular.size) console.error(`M6: NOT REVIEWED — ${notRegular.size} file(s) are not regular files (a named pipe or a device), not opened: ${[...notRegular].sort().join(", ")} (GitLab #2597); the packet says so.`);
+const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, totalSourceFiles, [...unreadable].sort(), [...notRegular].sort()));
 if (hotspotsPath) {
   console.error(`M6: scoped packet to ${files.length} file(s) matching ${hotspots.length} M3 hotspot(s) (of ${allFiles.length} source files under the target).`);
 }

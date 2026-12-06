@@ -10,7 +10,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { readNamesSafe } from "./fs-walk.js";
 import type { ReportMeta } from "./findings.js";
 import { renderReport } from "../report-template/render.mjs";
-import { buildPacket, extractM6Brief, renderPacket, parseUnreadableList, scopePacketFiles } from "./simplify-scan.js";
+import { buildPacket, extractM6Brief, notRegularFileFinding, renderPacket, parseUnreadableList, parseUnreadableSidecar, scopePacketFiles } from "./simplify-scan.js";
 
 const BRIEF = `# quality-extras
 
@@ -240,6 +240,34 @@ describe("renderPacket names the folders the audit could not list (GitLab #2571)
   });
 });
 
+describe("parseUnreadableSidecar (479-R2-1)", () => {
+  it("reads the object form", () => {
+    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"] });
+    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [] })).toEqual({ unreadable: [], notRegular: [] });
+  });
+
+  it("reads a sidecar from an older run, a bare array, as unreadable paths with no non-regular files", () => {
+    expect(parseUnreadableSidecar(["locked/", "src/b.ts"])).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [] });
+    expect(parseUnreadableSidecar([])).toEqual({ unreadable: [], notRegular: [] });
+  });
+
+  it("is undefined, never an empty list, for anything else", () => {
+    for (const value of [undefined, null, "x", 3, { unreadable: ["a/"] }, { notRegular: ["a"] }, { unreadable: [1], notRegular: [] }, { unreadable: [], notRegular: "a" }]) {
+      expect(parseUnreadableSidecar(value), JSON.stringify(value)).toBeUndefined();
+    }
+  });
+});
+
+describe("notRegularFileFinding (479-R2-1)", () => {
+  it("says what the files are and that none was opened, with no permission advice", () => {
+    const [row] = notRegularFileFinding(["src/p.ts", "src/t.ts"]);
+    expect(row).toMatchObject({ id: "M6-UNREAD-01", severity: "Info", category: "Coverage" });
+    expect(row!.title).toBe("2 files that are not regular files not assessed");
+    expect(JSON.stringify(row)).not.toMatch(/chmod|not permitted|refused it|Grant/i);
+    expect(notRegularFileFinding([])).toEqual([]);
+  });
+});
+
 describe("parseUnreadableList (467-R1-2)", () => {
   it("takes a JSON array of strings, empty included", () => {
     expect(parseUnreadableList([])).toEqual([]);
@@ -278,7 +306,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  function target(options: { lock?: boolean; lockFile?: boolean; forged?: boolean } = {}): string {
+  function target(options: { lock?: boolean; lockFile?: boolean; pipe?: boolean; device?: boolean; forged?: boolean } = {}): string {
     const repo = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-unreadable-")));
     roots.push(repo);
     // The packet embeds the manifest as text, so the forged line sits on a line of its own after the JSON.
@@ -291,6 +319,8 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       chmodSync(join(repo, "locked"), 0);
       locked.push(join(repo, "locked"));
     }
+    if (options.pipe) expect(spawnSync("mkfifo", [join(repo, "src", "p.ts")]).status).toBe(0);
+    if (options.device) symlinkSync("/dev/tty", join(repo, "src", "t.ts"));
     if (options.lockFile) {
       writeFileSync(join(repo, "src", "b.ts"), "export const b = 2;\n");
       chmodSync(join(repo, "src", "b.ts"), 0);
@@ -300,7 +330,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
   }
 
   // The probe runs the real CLI with the argv it built, so the flag it passes is the flag the CLI honours.
-  async function probe(repo: string, exec?: RunContext["exec"]): Promise<{ reason: string; findings: { id: string; evidence: string }[]; html: string }> {
+  async function probe(repo: string, exec?: RunContext["exec"]): Promise<{ reason: string; findings: { id: string; title: string; evidence: string; impact: string; fix: string }[]; html: string }> {
     const captureDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-capture-")));
     roots.push(captureDir);
     const context: RunContext = {
@@ -331,7 +361,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(out, sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["locked/"]);
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/"], notRegular: [] });
     const packet = readFileSync(out, "utf8");
     expect(packet).toContain("**NOT REVIEWED**");
     expect(packet).toContain("src/a.ts");
@@ -359,7 +389,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(out, sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["src/b.ts"]);
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["src/b.ts"], notRegular: [] });
     const packet = readFileSync(out, "utf8");
     expect(packet).toContain("**NOT REVIEWED**");
     expect(packet).toContain("src/b.ts");
@@ -376,7 +406,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["locked/", "src/b.ts"]);
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [] });
     expect(run.stdout).toContain("list 1 folder or to read 1 file");
   });
 
@@ -459,7 +489,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       const run = await runCapped(["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], 60_000);
       expect(run.timedOut, "a named pipe in the read set must not be opened").toBe(false);
       expect(run.status, run.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["src/p.ts"]);
+      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/p.ts"] });
       expect(readFileSync(out, "utf8")).toContain("### src/a.ts");
     });
 
@@ -471,7 +501,70 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       roots.push(out, sidecar);
       const run = await runCapped(["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], 60_000);
       expect(run.status, run.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["src/t.ts"]);
+      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/t.ts"] });
+    });
+  });
+
+  // 479-R2-1: a pipe or a device is not a permission refusal. Its wording, in the packet, the row and the M6 reason that
+  // reaches the rendered report, says what it is and that it was not opened, and never says permission or chmod.
+  describe("a file that is not a regular file is worded as what it is (479-R2-1)", () => {
+    const FALSE_WORDS = [/not permitted/i, /permission/i, /chmod/, /grant read access/i, /refused/i];
+    // The one place permission is named is the sentence that says none was refused.
+    const without = (text: string): string => text.replace(/No permission was refused[^.]*\./g, "");
+    const rows: [string, { pipe?: boolean; device?: boolean }, string[]][] = [
+      ["a named pipe only", { pipe: true }, ["src/p.ts"]],
+      ["a link to a device only", { device: true }, ["src/t.ts"]],
+      ["a pipe and a device link", { pipe: true, device: true }, ["src/p.ts", "src/t.ts"]],
+    ];
+    for (const [label, options, names] of rows) {
+      it(`${label}: packet note, row and reason`, async () => {
+        const repo = target(options);
+        const out = join(repo, "..", `${repo.split("/").at(-1)}-nr-packet.md`);
+        const sidecar = join(repo, "..", `${repo.split("/").at(-1)}-nr-unreadable.json`);
+        roots.push(out, sidecar);
+        const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
+        expect(run.status, run.stderr).toBe(0);
+        const packet = readFileSync(out, "utf8");
+        const note = packet.split("\n").find((line) => line.startsWith("**NOT REVIEWED**")) ?? "";
+        const many = names.length > 1;
+        expect(note).toContain(`${names.length} file${many ? "s" : ""} under the target (${names.join(", ")}) ${many ? "are" : "is"} not regular (a named pipe, a device, or a link to one)`);
+        expect(note).toContain("No permission was refused");
+        for (const word of FALSE_WORDS) expect(without(note), String(word)).not.toMatch(word);
+
+        const { reason, findings, html } = await probe(repo);
+        const row = findings.find((finding) => finding.id === "M6-UNREAD-01");
+        expect(row?.title).toBe(`${names.length} file${many ? "s" : ""} that ${many ? "are" : "is"} not regular files not assessed`);
+        expect(row?.evidence).toContain(names.join("; "));
+        expect(findings.some((finding) => finding.id === "M6-UNREAD-00")).toBe(false);
+        expect(reason).toContain(`${names.length} file${many ? "s" : ""} (${names.join(", ")}) ${many ? "are" : "is"} not ${many ? "regular files" : "a regular file"} (a named pipe or a device), so the audit did not open ${many ? "them" : "it"}`);
+        for (const text of [row?.evidence ?? "", row?.impact ?? "", row?.fix ?? "", reason.split("Not assessed:").slice(1).join("")]) {
+          for (const word of FALSE_WORDS) expect(without(text), String(word)).not.toMatch(word);
+        }
+        for (const name of names) expect(html).toContain(name);
+        expect(html).toContain("not regular");
+        expect(html).not.toContain(repo);
+      });
+    }
+
+    it.skipIf(canListMode000)("reads correctly with a locked file, a pipe and a locked folder together, with each count", async () => {
+      const repo = target({ lock: true, lockFile: true, pipe: true });
+      const { reason, findings } = await probe(repo);
+      expect(reason).toContain("not permitted to list 1 folder and read 1 file (locked/, src/b.ts), so the source files beneath that folder and that file were not in the packet (M6-UNREAD-00)");
+      expect(reason).toContain("1 file (src/p.ts) is not a regular file (a named pipe or a device), so the audit did not open it and it was not in the packet (M6-UNREAD-01)");
+      const refused = findings.find((finding) => finding.id === "M6-UNREAD-00");
+      expect(refused?.title).toContain("2 files or directories the audit was not permitted to read");
+      expect(refused?.evidence).not.toContain("src/p.ts");
+      const special = findings.find((finding) => finding.id === "M6-UNREAD-01");
+      expect(special?.evidence).toContain("src/p.ts");
+      expect(special?.evidence).not.toContain("locked/");
+      const out = join(repo, "..", `${repo.split("/").at(-1)}-mixed-packet.md`);
+      roots.push(out);
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out], { cwd: REPO_ROOT, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
+      expect(run.status, run.stderr).toBe(0);
+      const notes = readFileSync(out, "utf8").split("\n").filter((line) => line.startsWith("**NOT REVIEWED**"));
+      expect(notes).toHaveLength(2);
+      expect(notes[0]).toContain("list 1 folder or to read 1 file");
+      expect(notes[1]).toContain("1 file under the target (src/p.ts) is not regular");
     });
   });
 
