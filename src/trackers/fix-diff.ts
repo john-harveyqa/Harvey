@@ -45,6 +45,8 @@ const defaultRunner: Runner = (file, args, input, cwd) => file === "git"
       if (!err) return resolve({ ok: true, output: stdout });
       resolve({ ok: false, output: stderr || stdout || err.message || "" });
     });
+    // The effect command never reads its stdin; one that exits first makes end() an unhandled EPIPE (GitLab #2423).
+    child.stdin?.on("error", () => {});
     child.stdin?.end(input ?? "");
   });
 

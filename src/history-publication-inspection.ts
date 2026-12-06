@@ -98,6 +98,7 @@ function readObjects(repo: string, oids: readonly string[], onObject: (oid: stri
     let parts: Buffer[] = [];
     let buffered = 0;
     let want: { oid: string; type: string; size: number } | null = null;
+    let answered = 0;
     const flat = (): Buffer => { if (parts.length !== 1) parts = [Buffer.concat(parts)]; return parts[0]!; };
     child.stdout.on("data", (chunk: Buffer) => {
       parts.push(chunk);
@@ -110,11 +111,12 @@ function readObjects(repo: string, oids: readonly string[], onObject: (oid: stri
           const header = pending.subarray(0, end).toString("utf8").split(" ");
           parts = [pending.subarray(end + 1)];
           buffered = parts[0]!.length;
-          if (header[1] === "missing") { onObject(header[0]!, "missing", null); continue; }
+          if (header[1] === "missing") { answered++; onObject(header[0]!, "missing", null); continue; }
           want = { oid: header[0]!, type: header[1]!, size: Number(header[2]) };
         }
         if (buffered < want.size + 1) return;
         const pending = flat();
+        answered++;
         onObject(want.oid, want.type, want.type === "blob" ? Buffer.from(pending.subarray(0, want.size)) : null);
         parts = [pending.subarray(want.size + 1)];
         buffered = parts[0]!.length;
@@ -122,7 +124,9 @@ function readObjects(repo: string, oids: readonly string[], onObject: (oid: stri
       }
     });
     child.once("error", reject);
-    child.once("close", (code) => (code === 0 && want === null && buffered === 0 ? resolve() : reject(new Error(`git cat-file --batch exited ${code} with an incomplete object stream`))));
+    child.once("close", (code) => (code === 0 && want === null && buffered === 0 && answered === oids.length ? resolve() : reject(new Error(`git cat-file --batch exited ${code} with an incomplete object stream`))));
+    // A git that dies before reading every id makes the write an unhandled EPIPE; the close status decides (GitLab #2423).
+    child.stdin.on("error", () => {});
     child.stdin.end(oids.map((oid) => `${oid}\n`).join(""));
   });
 }

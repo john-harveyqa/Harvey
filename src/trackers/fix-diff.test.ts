@@ -2,11 +2,29 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Writable } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloneClientRepository } from "../client-git.js";
 import type { Finding, SuggestedFix } from "../findings.js";
 import { findingToTicket } from "./findings-to-tickets.js";
 import { renderFixSection, verifySuggestedFix } from "./fix-diff.js";
+
+// GitLab #2423: execFile always opens a stdin pipe, and a fast-exiting effect command closes it before Harvey writes. The
+// real race needs hundreds of concurrent children to show, so this stand-in child fails the write the way the pipe does.
+// Only the named effect command is replaced; every git step still runs the real execFile.
+const EPIPE_COMMAND = "harvey-effect-that-exits-before-reading";
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  const pipeBroken = (): Error => Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+  const execFile = ((file: string, ...rest: unknown[]) => {
+    if (file !== EPIPE_COMMAND) return (real.execFile as (...args: unknown[]) => unknown)(file, ...rest);
+    const done = rest.find((arg) => typeof arg === "function") as (err: Error | null, stdout: string, stderr: string) => void;
+    const stdin = new Writable({ write: (_chunk, _encoding, cb) => cb(pipeBroken()), final: (cb) => cb(pipeBroken()) });
+    setImmediate(() => done(Object.assign(new Error("exited"), { code: 3 }), "", "no-input"));
+    return { stdin };
+  }) as typeof real.execFile;
+  return { ...real, execFile };
+});
 
 // A real git repo under tmp so the verification runs against actual `git apply` + a real effect
 // command — the mechanical ground truth #825 asks for, not a mock of it. The scenario mirrors M8:
@@ -88,6 +106,12 @@ describe("verifySuggestedFix", () => {
     const res = await verifySuggestedFix(CORRECT_DIFF, { targetDir: dir, effectCommand: EFFECT });
     expect(res.verified).toBe(true);
     expect(res.detail).toContain("effect confirmed");
+  });
+
+  it("survives an effect command that exits before its stdin is written; its exit status decides", async () => {
+    const res = await verifySuggestedFix(CORRECT_DIFF, { targetDir: dir, effectCommand: [EPIPE_COMMAND] });
+    expect(res.verified).toBe(false);
+    expect(res.detail).toContain("effect check failed");
   });
 
   it("leaves the target untouched after the effect check (diff reverted)", async () => {
