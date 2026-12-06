@@ -121,6 +121,7 @@ import { relativizeRunPaths } from "../terminal-text.js";
 import { checkRunFolder, childFileRefusal, findOnPath, installCopyModules, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
+import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { isPermissionError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
@@ -237,6 +238,17 @@ function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSaf
     if (!isPermissionError(error) || !recordUnreadable(root, dir, true)) throw error;
     return [];
   }
+}
+
+// GitLab #2597: the same for one file this process may not read (mode 000, or a file in a folder it may list but not
+// search). The read yields `undefined` and the file is named, without a trailing `/`, as the folders are; the file
+// is then left out of whatever population the caller was building. Any other read error still ends the run.
+function readOrNameUnreadable<T>(root: string, absolute: string, read: () => T): T | undefined {
+  const value = readUnlessUnreadable(read);
+  // The target itself, or a path outside the walk, is not a file inside the project: `recordUnreadable` declines it and
+  // the refusal ends the run, as it does for a folder.
+  if (value === undefined && !recordUnreadable(root, absolute, false)) return read();
+  return value;
 }
 
 function withUnreadable<T extends Record<string, unknown>>(output: T): T {
@@ -566,7 +578,11 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
   return paths;
 }
 
-const readRel = (root: string, rel: string): { path: string; text: string } => ({ path: rel, text: readFileSync(join(root, ...rel.split("/")), "utf8") });
+const readRel = (root: string, rel: string): { path: string; text: string } | undefined => {
+  const absolute = join(root, ...rel.split("/"));
+  const text = readOrNameUnreadable(root, absolute, () => readFileSync(absolute, "utf8"));
+  return text === undefined ? undefined : { path: rel, text };
+};
 
 // Every disposable-copy rung uses the same source boundary as discovery, including exact emitted
 // files inside a retained mixed source/output directory. Source aliases resolve within the copy.
@@ -762,7 +778,9 @@ function snapshotTreePaths(root: string): Map<string, string> {
       const st = statSafe(full);
       if (!st) continue; // a link that resolved during readEntriesSafe but not now
       const rel = relative(root, full).split(sep).join("/");
-      paths.set(rel, st.isDirectory() ? "dir" : `${st.size}:${st.mtimeMs}:${createHash("sha256").update(readFileSync(full)).digest("hex")}`);
+      // An unreadable file keeps a stamp from its size and time, so one added or removed beside it still shows as drift.
+      const bytes = st.isDirectory() ? undefined : readOrNameUnreadable(root, full, () => readFileSync(full));
+      paths.set(rel, st.isDirectory() ? "dir" : `${st.size}:${st.mtimeMs}:${bytes === undefined ? "unreadable" : createHash("sha256").update(bytes).digest("hex")}`);
       if (st.isDirectory() && !PRISTINE_WALK_EXCLUDED_DIR.test(name)) walk(full);
     }
   };
@@ -785,7 +803,8 @@ function snapshotPristine(root: string, sources: SourceInput[], protectedPaths: 
     const displayPath = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
       ? rel.split(sep).join("/")
       : absolute;
-    return [{ absolutePath: absolute, displayPath, text: readFileSync(absolute, "utf8") }];
+    const text = readOrNameUnreadable(root, absolute, () => readFileSync(absolute, "utf8"));
+    return text === undefined ? [] : [{ absolutePath: absolute, displayPath, text }];
   });
   return { root, paths: snapshotTreePaths(root), sources, protectedFiles };
 }
@@ -819,7 +838,7 @@ function assertTreePristine(before: PristineSnapshot, issueRef: string): void {
 // definition rather than three identical local regexes (#1285 needed a third).
 const SOURCE_PATH = /\.([cm]?[jt]s|[jt]sx)$/;
 
-const loadSourceFiles = (root: string): SourceInput[] => walkRelPaths(root).filter((p) => SOURCE_PATH.test(p)).map((rel) => readRel(root, rel));
+const loadSourceFiles = (root: string): SourceInput[] => walkRelPaths(root).filter((p) => SOURCE_PATH.test(p)).flatMap((rel) => readRel(root, rel) ?? []);
 
 // Retained captures belong beside the engagement output when it is outside the client
 // checkout. Without --out, retain a named temporary capture and print its location.
@@ -907,7 +926,7 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
 function collectTestFiles(root: string): { path: string; text: string }[] {
   return walkRelPaths(root)
     .filter((p) => TEST_FILE.test(p.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(p) && /\.[cm]?[jt]sx?$/.test(p)))
-    .map((rel) => readRel(root, rel));
+    .flatMap((rel) => readRel(root, rel) ?? []);
 }
 
 // #503: the files a target can declare its test env in, ordered most-authoritative-first for
@@ -917,10 +936,10 @@ const RUNNER_CONFIG_FILE = /^(vitest|jest)\.(config|setup|workspace)\.[cm]?[jt]s
 
 function collectEnvSourceFiles(root: string): { path: string; text: string }[] {
   const all = walkRelPaths(root);
-  const runnerConfigs = all.filter((p) => RUNNER_CONFIG_FILE.test(p.split("/").at(-1)!)).map((rel) => readRel(root, rel));
+  const runnerConfigs = all.filter((p) => RUNNER_CONFIG_FILE.test(p.split("/").at(-1)!)).flatMap((rel) => readRel(root, rel) ?? []);
   const scripts = readTargetPackageJson()?.scripts;
   const pkgScripts = scripts ? [{ path: "package.json (scripts)", text: JSON.stringify(scripts) }] : [];
-  const workflows = all.filter((p) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p)).map((rel) => readRel(root, rel));
+  const workflows = all.filter((p) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p)).flatMap((rel) => readRel(root, rel) ?? []);
   return [...runnerConfigs, ...pkgScripts, ...workflows];
 }
 
@@ -1672,7 +1691,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   // including test selection, concurrency and timeout policy, stays in the comparison identity.
   for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
-    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readFileSync(resolve(cwd, path)))]))),
+    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readFileSync(resolve(cwd, path))) ?? "unreadable")]))),
     selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental, timeout: "no-parent-timeout" })),
     toolchainSha256: sha256Text(JSON.stringify({ node: process.version, stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest"), executableSha256: existsSync(strykerBin) ? sha256Text(readFileSync(strykerBin)) : null })),
   };

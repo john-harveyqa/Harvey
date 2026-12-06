@@ -11,10 +11,11 @@
 // deterministic and offline. Feed the packet to a reviewer, then triage the writeup by hand.
 
 import "./sync-stdio.js";
-import { readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { isPermissionError, readEntriesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
+import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { buildPacket, renderPacket, scopePacketFiles } from "../simplify-scan.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -38,12 +39,20 @@ function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] 
   }
 }
 
+// GitLab #2597: the same for a file the process may not read. It is probed when the walk reaches it, so the packet and
+// its counts never hold it, and it is named without a trailing `/`. Any other read error still ends the run.
+function readable(file: string): boolean {
+  if (readUnlessUnreadable(() => { closeSync(openSync(file, "r")); return true; }) === true) return true;
+  unreadable.add(relative(targetRoot, file).split(sep).join("/"));
+  return false;
+}
+
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];
   for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
     if (SKIP_DIRS.has(entry)) continue;
     if (isDirectory) out.push(...sourceFiles(full));
-    else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry)) out.push(full);
+    else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry) && readable(full)) out.push(full);
   }
   return out;
 }
@@ -55,7 +64,7 @@ function manifestFiles(dir: string): string[] {
   for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
     if (SKIP_DIRS.has(entry)) continue;
     if (isDirectory) out.push(...manifestFiles(full));
-    else if (entry === "package.json") out.push(full);
+    else if (entry === "package.json" && readable(full)) out.push(full);
   }
   return out;
 }
@@ -82,7 +91,7 @@ const manifests = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify([...unreadable].sort())}\n`);
 if (!allFiles.length) {
-  console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list ${[...unreadable].sort().join(", ")}.` : ""}`);
+  console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list or read ${[...unreadable].sort().join(", ")}.` : ""}`);
   process.exit(1);
 }
 
@@ -103,7 +112,7 @@ if (!manifests.length) {
   console.error(`M6: no package.json found under ${targetDir} — the packet will say the dependency-tree class is unverifiable.`);
 }
 
-if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit was not permitted to list ${unreadable.size} folder(s): ${[...unreadable].sort().join(", ")} (GitLab #2571); the packet says so.`);
+if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit was not permitted to list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().join(", ")} (GitLab #2571, #2597); the packet says so.`);
 const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, allFiles.length, [...unreadable].sort()));
 if (hotspotsPath) {
   console.error(`M6: scoped packet to ${files.length} file(s) matching ${hotspots.length} M3 hotspot(s) (of ${allFiles.length} source files under the target).`);

@@ -1895,21 +1895,21 @@ export function unreadableFolderName(target: string, root: string, absolute: str
   return inRoot === undefined || inRoot === "" ? undefined : { path: `${inRoot}${trail}`, outside: true };
 }
 
-const M8_UNREAD_IMPACT = "No source file or test beneath these folders was counted, mutated or checked, so an absence of M8 findings in them is not assessed, not clean. mutation-scan read every other folder it could list.";
+const M8_UNREAD_IMPACT = "No source file or test beneath these folders, and none of these files, was counted, mutated or checked, so an absence of M8 findings in them is not assessed, not clean. mutation-scan read every other folder it could list and file it could read.";
 
 /**
- * The M8 disclosure for the folders this scan could not list: the `M8-UNREAD-00` row and the sentence for the module
+ * The M8 disclosure for the folders this scan could not list and the files it could not read (GitLab #2597): the `M8-UNREAD-00` row and the sentence for the module
  * record. In-target paths render as every module's rows do. Folders beside the target in the same checkout are named
  * in plain words and only their paths are encoded (467-R2-1).
  */
 export function unreadableDisclosure(inTarget: readonly string[], outside: readonly string[]): { row: Finding; note: string } | undefined {
   if (inTarget.length + outside.length === 0) return undefined;
   const inRow = checkUnreadablePaths(inTarget, "M8-UNREAD-00", {
-    evidenceLead: "mutation-scan reads the target in place. The operating system refused it permission to list these folders, so it did not read the source files or tests beneath them:",
+    evidenceLead: "mutation-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so it did not read the source files or tests beneath them or the files named:",
     impact: M8_UNREAD_IMPACT,
   })[0];
   const outRow = checkUnreadablePaths(outside, "M8-UNREAD-00", {
-    evidenceLead: `${inRow ? "The same checkout holds more folders beside the target that it was refused too" : "mutation-scan reads the target in place, and the checkout holds folders beside the target that the operating system refused it permission to list"} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them:`,
+    evidenceLead: `${inRow ? "The same checkout holds more folders or files beside the target that it was refused too" : "mutation-scan reads the target in place, and the checkout holds folders or files beside the target that the operating system refused it permission to list or read"} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them or the files named:`,
     impact: M8_UNREAD_IMPACT,
   })[0];
   const everything = checkUnreadablePaths([...inTarget, ...outside], "M8-UNREAD-00", { evidenceLead: "", impact: M8_UNREAD_IMPACT })[0]!;
@@ -1920,6 +1920,10 @@ export function unreadableDisclosure(inTarget: readonly string[], outside: reado
     inTarget.length ? `${listed(inTarget)}` : undefined,
     outside.length ? `beside the target in the same checkout, with paths relative to the workspace root: ${listed(outside)}` : undefined,
   ].filter(Boolean).join("; ");
-  const note = `Not assessed: ${count} folder${count === 1 ? "" : "s"} the audit was not permitted to list (${parts}), so the source files and tests beneath ${count === 1 ? "it were" : "them were"} not examined by mutation testing (M8-UNREAD-00).`;
+  const all = [...inTarget, ...outside];
+  const folders = all.filter((path) => path.endsWith("/")).length;
+  const files = count - folders;
+  const what = [folders ? `${folders} folder${folders === 1 ? "" : "s"}` : undefined, files ? `${files} file${files === 1 ? "" : "s"}` : undefined].filter(Boolean).join(" and ");
+  const note = `Not assessed: ${what} the audit was not permitted to ${files ? (folders ? "list or read" : "read") : "list"} (${parts}), so ${files ? (folders ? "the source files and tests beneath them, and the files named, were" : count === 1 ? "that file was" : "those files were") : `the source files and tests beneath ${count === 1 ? "it were" : "them were"}`} not examined by mutation testing (M8-UNREAD-00).`;
   return { row, note };
 }

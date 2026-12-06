@@ -1623,8 +1623,8 @@ const m5: ModuleRunner = { module: "M5", typed: true, producers: [...forModule(Q
 
 // GitLab #2571: simplify-scan reads the target in place and builds the packet from what it could list.
 const M6_UNREAD_WORDS = {
-  evidenceLead: "simplify-scan reads the target in place. The operating system refused it permission to list these folders, so no source file beneath them is in the review packet:",
-  impact: "No file beneath these folders was put before the M6 reviewers, so an absence of M6 flags in them is not assessed, not clean. simplify-scan packaged every other folder it could list.",
+  evidenceLead: "simplify-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so no source file beneath them, and none of the files named, is in the review packet:",
+  impact: "No file beneath these folders, and none of these files, was put before the M6 reviewers, so an absence of M6 flags in them is not assessed, not clean. simplify-scan packaged every other folder it could list and file it could read.",
 };
 
 // M6's free indicator layer (src/detectors/handrolled.ts, taxonomy `M6 — Indicator: …`) runs INSIDE

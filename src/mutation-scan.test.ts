@@ -1843,6 +1843,18 @@ describe("unreadableFolderName and unreadableDisclosure (467-R1-3, 467-R2-1)", (
     expect(inside.note).not.toContain("beside the target");
   });
 
+  // GitLab #2597: a file is named without a trailing slash and is not called a folder.
+  it("words a file as a file, a folder as a folder, and both as both", () => {
+    const file = unreadableDisclosure(["src/b.ts"], [])!;
+    expect(file.note).toContain("1 file the audit was not permitted to read (src/b.ts), so that file was not examined");
+    expect(file.note).not.toContain("folder");
+    expect(file.row.title).toBe("1 file the audit was not permitted to read not assessed");
+    const both = unreadableDisclosure(["locked/", "src/b.ts"], [])!;
+    expect(both.note).toContain("1 folder and 1 file the audit was not permitted to list or read (locked/, src/b.ts)");
+    expect(both.row.evidence).toContain("locked/");
+    expect(both.row.evidence).toContain("src/b.ts");
+  });
+
   it("is undefined when nothing was unreadable", () => {
     expect(unreadableDisclosure([], [])).toBeUndefined();
   });

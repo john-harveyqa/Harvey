@@ -227,6 +227,14 @@ describe("renderPacket names the folders the audit could not list (GitLab #2571)
     expect(packet).toContain("locked/, a/b/");
   });
 
+  it("names a file the audit could not read as a file, not as a folder", () => {
+    const packet = empty(["src/b.ts"]);
+    expect(packet).toContain("**NOT REVIEWED**");
+    expect(packet).toContain("read 1 file under the target (src/b.ts)");
+    const note = packet.split("\n").find((line) => line.startsWith("**NOT REVIEWED**")) ?? "";
+    expect(note).not.toContain("folder");
+  });
+
   it("adds no note when every folder was listed", () => {
     expect(empty([])).not.toContain("NOT REVIEWED");
   });
@@ -263,12 +271,14 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
   const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const roots: string[] = [];
   const locked: string[] = [];
+  const lockedFiles: string[] = [];
   afterEach(() => {
     for (const dir of locked.splice(0)) chmodSync(dir, 0o755);
+    for (const file of lockedFiles.splice(0)) chmodSync(file, 0o644);
     for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  function target(options: { lock?: boolean; forged?: boolean } = {}): string {
+  function target(options: { lock?: boolean; lockFile?: boolean; forged?: boolean } = {}): string {
     const repo = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-unreadable-")));
     roots.push(repo);
     // The packet embeds the manifest as text, so the forged line sits on a line of its own after the JSON.
@@ -280,6 +290,11 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       writeFileSync(join(repo, "locked", "inner", "b.ts"), "export const b = 2;\n");
       chmodSync(join(repo, "locked"), 0);
       locked.push(join(repo, "locked"));
+    }
+    if (options.lockFile) {
+      writeFileSync(join(repo, "src", "b.ts"), "export const b = 2;\n");
+      chmodSync(join(repo, "src", "b.ts"), 0);
+      lockedFiles.push(join(repo, "src", "b.ts"));
     }
     return repo;
   }
@@ -330,6 +345,46 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     expect(reason).toContain("locked/");
     expect(findings.some((finding) => finding.id === "M6-UNREAD-00" && finding.evidence.includes("locked/"))).toBe(true);
     expect(html).toContain("locked/");
+    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).not.toContain(repo);
+  });
+
+  // GitLab #2597: one file at mode 000 beside a readable one ended the run with an uncaught EACCES and no packet.
+  it.skipIf(canListMode000)("completes on one unreadable file, leaves it out, and names it in the sidecar, the packet and stderr", () => {
+    const repo = target({ lockFile: true });
+    const out = join(repo, "..", `${repo.split("/").at(-1)}-packet.md`);
+    const sidecar = join(repo, "..", `${repo.split("/").at(-1)}-unreadable.json`);
+    roots.push(out, sidecar);
+    const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["src/b.ts"]);
+    const packet = readFileSync(out, "utf8");
+    expect(packet).toContain("**NOT REVIEWED**");
+    expect(packet).toContain("src/b.ts");
+    expect(packet).not.toContain("export const b = 2");
+    expect(packet).toContain("### src/a.ts");
+    // the unreadable file is not counted as a source file left out by hotspot scoping
+    expect(packet).not.toContain("SCOPED REVIEW");
+    expect(run.stderr).toContain("src/b.ts");
+  });
+
+  it.skipIf(canListMode000)("names an unreadable file and an unreadable folder together, each as what it is", () => {
+    const repo = target({ lock: true, lockFile: true });
+    const sidecar = join(repo, "..", `${repo.split("/").at(-1)}-unreadable.json`);
+    roots.push(sidecar);
+    const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual(["locked/", "src/b.ts"]);
+    expect(run.stdout).toContain("list 1 folder or to read 1 file");
+  });
+
+  it.skipIf(canListMode000)("reaches the M6 row, a not-assessed finding and the rendered report for an unreadable file, with no machine path", async () => {
+    const repo = target({ lockFile: true });
+    const { reason, findings, html } = await probe(repo);
+    expect(reason).toContain("src/b.ts");
+    const row = findings.find((finding) => finding.id === "M6-UNREAD-00");
+    expect(row?.evidence).toContain("src/b.ts");
+    expect(html).toContain("src/b.ts");
     expect(html).toContain("the audit was not permitted to read not assessed");
     expect(html).not.toContain(repo);
   });

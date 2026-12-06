@@ -59,7 +59,8 @@ interface SimplifyPacket {
   // so renderPacket can disclose IN THE ARTIFACT when this packet is a subset. Previously this
   // was only logged to stderr (src/cli/simplify-scan.ts), which does not travel with --out.
   totalSourceFiles: number;
-  // GitLab #2571: folders (trailing `/`) the audit was not permitted to list, so no file beneath them is in this packet.
+  // GitLab #2571: folders (trailing `/`) the audit was not permitted to list, so no file beneath them is in this packet;
+  // GitLab #2597: files (no trailing `/`) it was not permitted to read, left out of it.
   unreadable: string[];
 }
 
@@ -124,8 +125,11 @@ export function renderPacket(packet: SimplifyPacket): string {
     : "";
   // GitLab #2571: a folder the audit could not list is a population this pass never saw; the packet says so in the
   // artifact, as the scoped-review note does, rather than reading as a review of the whole tree.
+  const folders = packet.unreadable.filter((path) => path.endsWith("/"));
+  const unreadableFiles = packet.unreadable.filter((path) => !path.endsWith("/"));
+  const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
   const unreadableNote = packet.unreadable.length
-    ? `\n**NOT REVIEWED**: the audit was not permitted to list ${packet.unreadable.length} folder${packet.unreadable.length === 1 ? "" : "s"} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so no source file beneath ${packet.unreadable.length === 1 ? "it is" : "them is"} in this packet and none was reviewed by this pass: not assessed, not clean. Grant read access (for example \`chmod u+rx\`) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
+    ? `\n**NOT REVIEWED**: the audit was not permitted to ${[folders.length ? `list ${plural(folders.length, "folder")}` : undefined, unreadableFiles.length ? `read ${plural(unreadableFiles.length, "file")}` : undefined].filter(Boolean).join(" or to ")} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so ${[folders.length ? `the source files beneath ${folders.length === 1 ? "the folder" : "those folders"}` : undefined, unreadableFiles.length ? `${unreadableFiles.length === 1 ? "the file" : "the files"} named` : undefined].filter(Boolean).join(" and ")} ${folders.length || unreadableFiles.length > 1 ? "are" : "is"} left out of this packet and not reviewed by this pass: not assessed, not clean. Grant read access (for example ${[folders.length ? "`chmod u+rx` on a folder" : undefined, unreadableFiles.length ? "`chmod u+r` on a file" : undefined].filter(Boolean).join(", ")}) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
     : "";
   return `# M6 — simplification / reuse review pass
 
