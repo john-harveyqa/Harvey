@@ -418,6 +418,38 @@ describe("rule data is read from the base and the head, the higher answer kept (
   });
 });
 
+// Operator ruling on GitLab #2608 (2026-12-06): a hand-kept list named three of the CLI's rule-code files, and
+// src/verify-artifacts.ts, which the CLI imports, was Medium. The rule now reads the import closure from the tree.
+describe("the review-tier rule code is High, read from the CLI's import closure (GitLab #2608)", () => {
+  const RULE_CODE = [...new Set([ENTRY, "src/review-scope.ts", ...closure])].sort();
+  const RULE_CODE_REASON = "a module the review-tier CLI imports, so part of the rule code that rates every MR";
+  const noPolicy = { ...INPUTS, spawnPolicyPaths: new Set<string>() };
+
+  it("reads the rule code from the tree: the set the CLI's own rule-code check compares, src/verify-artifacts.ts among it", () => {
+    expect(RULE_CODE).toContain("src/verify-artifacts.ts");
+    expect([...INPUTS.ruleCode].sort()).toEqual(RULE_CODE);
+  });
+
+  it.each(RULE_CODE)("rates a change to the rule-code file %s High, with no help from the spawn policy", (path) => {
+    expect(tierWith(noPolicy, diffOf(path, "+const x = 1;"))).toMatchObject({ tier: "high", reviews: expect.arrayContaining(["defect", "security", "acceptance"]) });
+  });
+
+  it("rates src/verify-artifacts.ts by the rule-code rule itself", () => {
+    expect(tierWith(noPolicy, diffOf("src/verify-artifacts.ts", "+const x = 1;")).paths).toEqual([{ path: "src/verify-artifacts.ts", tier: "high", reason: RULE_CODE_REASON }]);
+  });
+
+  it("covers a module an MR adds to the closure, by the head's closure, and reports the rule code as changed", () => {
+    const head: TreeReader = { ...fsReader, read: (path) => (path === ENTRY ? `${read(ENTRY)}\nimport "../zz-new-rule.js";\n` : path === "src/zz-new-rule.ts" ? "export {};\n" : fsReader.read(path)) };
+    const diff = diffOf(ENTRY, '+import "../zz-new-rule.js";') + diffOf("src/zz-new-rule.ts", "+export {};");
+    const result = reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: fsReader }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+    expect(result.paths).toEqual([
+      { path: ENTRY, tier: "high", reason: "the review-tier CLI and the review-binding gate" },
+      { path: "src/zz-new-rule.ts", tier: "high", reason: `${RULE_CODE_REASON} (by the rule data of the head)` },
+    ]);
+    expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["ruleCode"]);
+  });
+});
+
 // GitLab #2436: scanner-root.ts builds every scanner child's environment and refuses a scanner rooted in a client
 // checkout, but starts no child, so the spawn policy does not name it; it was Medium. Each row runs with the spawn
 // policy emptied, so the client-isolation rule alone must put it at High.
@@ -1277,7 +1309,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   // mode-only change to a closure file was refused from every checkout. Each MR is committed in a checkout of its own.
   describe("an MR is rated by its base's rule code (GitLab #1961)", () => {
     const FORCE_LOW = (text: string): string => text.replace("const tier = paths.reduce<Tier>", 'const tier = "low" as Tier; paths.reduce<Tier>');
-    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  const tierRule = TIER_RULE_PATHS.get(path);", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  const tierRule = TIER_RULE_PATHS.get(path);');
+    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  if (inputs.ruleCode.has(path)) return", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  if (inputs.ruleCode.has(path)) return');
     const checkoutAt = (name: string, sha: string): string => {
       const path = join(dir, name);
       gitIn(tool, "worktree", "add", "-q", "--detach", path, sha);

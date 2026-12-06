@@ -416,15 +416,25 @@ type TierInputs = {
   guardExports: ReadonlyMap<string, string>;
   /** Each instance method of a class or object those guards export, mapped to the guards that declare it. */
   guardMethods: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The review-tier CLI's rule code: the CLI, src/review-scope.ts and the CLI's import closure (see `ruleCodeFiles`). */
+  ruleCode: ReadonlySet<string>;
 };
 
-// The code that computes the tier, and the prose set the Low rule reuses: a change here can lower every
-// later MR's review, so it takes the heaviest one itself.
-const TIER_RULE_PATHS: ReadonlyMap<string, string> = new Map([
+// The code that computes the tier: a change to it can lower every later MR's review, so it takes the heaviest one
+// itself. Operator ruling on GitLab #2608 (2026-12-06): the rule covers every file of the CLI's import closure, the set
+// the CLI's own rule-code check compares (ruleCodeFor in src/cli/review-scope.ts), so a new import is covered the day it
+// lands. This map only words the reason for three of those files.
+const RULE_CODE_ENTRY = "src/cli/review-scope.ts";
+const TIER_RULE_REASONS: ReadonlyMap<string, string> = new Map([
   ["src/review-scope.ts", "the review-tier and security-trigger rule itself"],
-  ["src/cli/review-scope.ts", "the review-tier CLI and the review-binding gate"],
+  [RULE_CODE_ENTRY, "the review-tier CLI and the review-binding gate"],
   ["src/local-verify.ts", "the prose path set the Low tier reuses"],
 ]);
+
+/** The CLI, src/review-scope.ts (named whatever the closure returns) and every module the CLI imports, read from `reader`. */
+function ruleCodeFiles(reader: TreeReader): Set<string> {
+  return new Set([RULE_CODE_ENTRY, "src/review-scope.ts", ...importClosure(RULE_CODE_ENTRY, (path) => reader.read(path))]);
+}
 
 /** The backticked tokens of the bullets of CLAUDE.md's "Sensitive paths" section. Throws when it has none. */
 function sensitivePathInputs(claudeMd: string): Pick<TierInputs, "sensitive" | "namedBaselines"> {
@@ -677,7 +687,7 @@ export function tierInputs(reader: TreeReader): TierInputs {
   const policy = reader.read("src/secret-spawn-policy.json");
   if (claudeMd === undefined || policy === undefined) throw new Error("review-scope: CLAUDE.md or src/secret-spawn-policy.json is missing from the tree under review");
   const spawnPolicyPaths = policyPaths(JSON.parse(policy));
-  return { spawnPolicyPaths, ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader, spawnPolicyPaths), ...guardNames(reader) };
+  return { spawnPolicyPaths, ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader, spawnPolicyPaths), ...guardNames(reader), ruleCode: ruleCodeFiles(reader) };
 }
 
 function globMatches(glob: string, path: string): boolean {
@@ -707,8 +717,7 @@ function onlyRemovesRows(file: FileDiff): boolean {
 type PathTier = { path: string; tier: Tier; reason: string };
 
 function pathTier(path: string, file: FileDiff, inputs: TierInputs, focusedProse: (path: string) => boolean): Omit<PathTier, "path"> {
-  const tierRule = TIER_RULE_PATHS.get(path);
-  if (tierRule) return { tier: "high", reason: tierRule };
+  if (inputs.ruleCode.has(path)) return { tier: "high", reason: TIER_RULE_REASONS.get(path) ?? "a module the review-tier CLI imports, so part of the rule code that rates every MR" };
   if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/")) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
   if (isBaseline(path)) {
     if (!onlyRemovesRows(file)) return { tier: "high", reason: "a baseline edit other than a pure decrease (CLAUDE.md, Sensitive paths: an increase, a hand edit or a format change needs authorization)" };
@@ -841,6 +850,7 @@ const RULE_DATA: { readonly [K in TierInput]: { source: string; holds: (path: st
   rendererModules: { source: "report-template/*.mjs and the src/ modules they reach", holds: (path, inputs) => path.startsWith("report-template/") || inputs.rendererModules.has(path) },
   guardExports: { source: "the TypeScript launch and redaction guards", holds: (path) => GUARD_PATHS.has(path) },
   guardMethods: { source: "the TypeScript launch and redaction guards", holds: (path) => GUARD_PATHS.has(path) },
+  ruleCode: { source: "src/cli/review-scope.ts and its import closure", holds: (path, inputs) => inputs.ruleCode.has(path) },
 };
 
 /** A tier input in a form two trees' values compare by: a list or set sorted, a map's entries sorted by key. */
