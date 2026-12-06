@@ -28,7 +28,7 @@ import {
 } from "./journey-run-schema.js";
 import type { JourneyInventoryV1 } from "./journey-schema.js";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { redactSecrets } from "./secret-redact.js";
+import { redactSecrets, redactSecretsThen } from "./secret-redact.js";
 
 interface JourneyRunOptions {
   inventory: JourneyInventoryV1;
@@ -272,7 +272,7 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
     } catch (error) {
       tasks.push({
         ...base, execution: null, health: "crashed",
-        healthReason: { reasonCode: "runner-error", reason: `Harvey's runner failed for this task: ${redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`, falsifier: "Rerun the task; the runner must settle with a receipt on success and failure alike." },
+        healthReason: { reasonCode: "runner-error", reason: `Harvey's runner failed for this task: ${redactSecretsThen(admission.secrets.redact(error instanceof Error ? error.message : String(error)), [], (redacted) => redacted.slice(0, 300))}`, falsifier: "Rerun the task; the runner must settle with a receipt on success and failure alike." },
       });
     } finally {
       // The framework wrote its raw output into Harvey's own folder (GitLab #2497). collectArtifacts kept a copy of each file

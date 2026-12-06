@@ -10,7 +10,7 @@
 
 import { SNIPPET_LINE_LIMIT, TRACE_TEXT_LIMIT, type Finding, type SourceSnippet, type TaintTraceStep } from "../findings.js";
 import { isAbsolute, relative, sep } from "node:path";
-import { redactSecrets } from "../secret-redact.js";
+import { hideQuotedValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
 import { relativizeScanScope } from "./scan-scope.js";
 
 const SNIPPET_CONTEXT = 2;
@@ -21,9 +21,10 @@ export const SOURCE_BYTES = 2_000_000;
 export const WITHHELD_LINE = "[withheld: this line carries a credential reported as its own finding]";
 
 /** One line of evidence text: trailing space trimmed, secrets redacted, bounded. */
+// GitLab #2495 (461-S2-1's rule): the cut is made on main's redaction (the quoted-value pass off); the quoted values the
+// clipped line holds are hidden on top of it.
 export function clip(text: string): string {
-  const redacted = redactSecrets(text.trimEnd());
-  return redacted.length > TRACE_TEXT_LIMIT ? `${redacted.slice(0, TRACE_TEXT_LIMIT - 1)}…` : redacted;
+  return redactSecretsThen(text.trimEnd(), [], (redacted) => (redacted.length > TRACE_TEXT_LIMIT ? `${redacted.slice(0, TRACE_TEXT_LIMIT - 1)}…` : redacted));
 }
 
 // The END label must be the BEGIN label (306-S1-2): a block cut short by a foreign END is left to the
@@ -39,10 +40,22 @@ const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END \1-----/g;
  */
 export function redactedLines(text: string): string[] | undefined {
   const lines = text.split("\n");
-  const redacted = redactSecrets(text).split("\n");
-  if (redacted.length === lines.length) return redacted;
-  const blanked = redactSecrets(text.replace(PEM_BLOCK, (block) => block.split("\n").map(() => "[REDACTED]").join("\n"))).split("\n");
-  return blanked.length === lines.length ? blanked : undefined;
+  // GitLab #2495 (461-S2-1's rule): the line count is judged on main's redaction (the quoted-value pass off); the quoted
+  // values are then hidden on top of each line, read in the whole text (a value can open on the line before).
+  const quoted = (redacted: string[], source: string): string[] => {
+    let at = 0;
+    return redacted.map((line, i) => {
+      const raw = lines[i]!;
+      const out = hideQuotedValues(line, raw, source, at);
+      at += raw.length + 1;
+      return out;
+    });
+  };
+  const redacted = redactSecretsWithoutQuotedValues(text).split("\n");
+  if (redacted.length === lines.length) return quoted(redacted, text);
+  const pemBlanked = text.replace(PEM_BLOCK, (block) => block.split("\n").map(() => "[REDACTED]").join("\n"));
+  const blanked = redactSecretsWithoutQuotedValues(pemBlanked).split("\n");
+  return blanked.length === lines.length ? quoted(blanked, pemBlanked) : undefined;
 }
 
 export function snippetFor(lines: readonly string[], line: number): SourceSnippet | undefined {

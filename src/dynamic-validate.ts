@@ -27,7 +27,7 @@ import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, 
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
-import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecrets, redactSecretsThen } from "./secret-redact.js";
 import { reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
@@ -654,7 +654,7 @@ export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: str
     module: "M2",
     target: opts.targetDir,
     generatedAt: opts.now(),
-    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${childOutputExcerpt(redactChildOutput(opts.reason, opts.credentialValues ?? []), 1500, opts.targetDir)}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(redacted, 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
     falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out ${opts.artifactsDir}\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });

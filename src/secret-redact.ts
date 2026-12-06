@@ -405,7 +405,8 @@ function credentialShaped(raw: string): boolean {
   return value.length >= MIN_BARE_SECRET && !/^[a-z]+(?:[-_.+ ][a-z]+)*$/.test(value) && !/^[A-Za-z]{1,15}$/.test(value) && !/^\d+(?:[-_.:/ ]\d+)*$/.test(value);
 }
 
-const patternHidden = (value: string): boolean => redactSecrets(value) !== value;
+// GitLab #2495 (461-S2-1's rule): main's answer, or this tree's where it hides more.
+const patternHidden = (value: string): boolean => redactSecretsWithoutQuotedValues(value) !== value || redactSecrets(value) !== value;
 
 function addUrlSecrets(values: Set<string>, v: string): void {
   const m = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/is.exec(v);
@@ -574,6 +575,11 @@ function ordinaryHidden(text: string, soft: Uint8Array, isOwnName: (name: string
  * keep their cover (GitLab #2411).
  */
 export function redactSecretsKeepingNames(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
+  // GitLab #2495 (461-S2-1's rule): which runs are put back is decided on main's redaction; the quoted values are hidden
+  // on top of the result.
+  return withExtraHidden(withoutQuotedPass(() => keepingNamesAsMain(text, configuredSecrets, isOwnName)), text, quotedValueRanges(text));
+}
+function keepingNamesAsMain(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
   const full = redactSecrets(text, configuredSecrets);
   const ordinary = new Set(configuredSecrets.filter((secret) => isOrdinaryHeld(secret)));
   const soft = ordinary.size > 0 ? coveredBy(text, [...ordinary]) : undefined;
@@ -1015,7 +1021,29 @@ export function redactSecretsWithoutQuotedValues(text: string, configuredSecrets
   return withoutQuotedPass(() => redactSecrets(text, configuredSecrets));
 }
 
+/**
+ * GitLab #2495 (461-S2-1's rule): for a caller that builds its output from redactSecretsWithoutQuotedValues (main's
+ * redaction, every split and check made on it), `rendered` (a redaction of `text`) with the quoted values `text` holds
+ * hidden on top. `context` is the text the quoted values are read in, of which `text` starts at `at` (a value can open
+ * before `text` starts).
+ */
+export function hideQuotedValues(rendered: string, text: string, context = text, at = 0): string {
+  return withExtraHidden(rendered, text, readQuotedValues(context).map(([from, to]) => [from - at, to - at]));
+}
+
+/**
+ * GitLab #2495 (461-S2-1's rule): `shape` (a length cut, an excerpt) applied to main's redaction of `text`, so where the
+ * text is cut is decided as main decides it, and the quoted values the result holds hidden on top of it. For a caller
+ * that cuts redacted text: a cut made on this tree's redaction, shorter or longer than main's, let in text main's cut left
+ * out.
+ */
+export function redactSecretsThen(text: string, configuredSecrets: readonly string[], shape: (redacted: string) => string): string {
+  const shown = shape(redactSecretsWithoutQuotedValues(text, configuredSecrets));
+  return hideQuotedValues(shown, shown);
+}
+
 // `run` with quotedValueRanges off, the switch put back to the value it had.
+export const withMainRedaction = <T>(run: () => T): T => withoutQuotedPass(run);
 function withoutQuotedPass<T>(run: () => T): T {
   const was = quotedPass.read;
   quotedPass.read = false;
@@ -1038,10 +1066,15 @@ function withoutQuotedPass<T>(run: () => T): T {
 // that a held value covers, or that the held-first output hid, hidden as well: it hides at least what each of the two
 // orders hid, and every held value whole.
 function redactCarrying(text: string, configuredSecrets: readonly string[], carried: readonly string[]): string {
-  const after = [...carried, ...afterPassValues(text)];
+  // GitLab #2495 (461-S2-1's rule): the after-pass values, and whether their total passes the cover budget, are main's
+  // (the quoted-value pass off); the quoted values a scheme tail holds are hidden by value on top.
+  const after = [...carried, ...withoutQuotedPass(() => afterPassValues(text))];
+  const afterSet = new Set(after);
+  const quotedAfter = quotedPass.read ? schemeCredentialValues(text).filter((value) => !afterSet.has(value)) : [];
   const rules = (held: readonly string[]): string => {
     const out = redactSecretsWith(text, held, true);
-    return after.length === 0 ? out : redactConfiguredSecrets(out, after);
+    const asMain = after.length === 0 ? out : redactConfiguredSecrets(out, after);
+    return quotedAfter.length === 0 ? asMain : redactConfiguredSecrets(asMain, quotedAfter);
   };
   const patterns = rules([]);
   const held = coveredBy(text, configuredSecrets);
@@ -1195,7 +1228,7 @@ function* schemeCredentialStream(text: string, work?: SchemeTailWork): Generator
     if (work !== undefined) {
       work.spent += tail.length;
       if (work.spent > work.limit) return;
-      const first = CREDENTIAL_VALUE_AHEAD.exec(tail);
+      const first = valueAhead().exec(tail);
       if (first === null) continue;
       let start = first.index;
       while (start > 0 && /[A-Za-z0-9_]/.test(tail[start - 1]!)) start--;
@@ -1204,7 +1237,7 @@ function* schemeCredentialStream(text: string, work?: SchemeTailWork): Generator
       work.read.add(tail);
       work.spent += SCHEME_TAIL_PASSES * tail.length;
       if (work.spent > work.limit) return;
-    } else if (!CREDENTIAL_VALUE_AHEAD.test(tail)) {
+    } else if (!valueAhead().test(tail)) {
       continue;
     }
     for (const [start, end] of [...credentialRanges(tail), ...insideRanges(tail), ...quotedValueRanges(tail)]) if (end - start >= MIN_BARE_SECRET) yield tail.slice(start, end);
@@ -1213,8 +1246,11 @@ function* schemeCredentialStream(text: string, work?: SchemeTailWork): Generator
 const schemeCredentialValues = (text: string): string[] => [...schemeCredentialStream(text)];
 const SCHEME_TAIL = 512;
 const SCHEME_TAIL_PASSES = 7;
-// The second form is quotedValueRanges' (GitLab #2495): separators that end in a quote, then 8 characters of the line.
-const CREDENTIAL_VALUE_AHEAD = new RegExp(CREDENTIAL_WORD + String.raw`(?:["'\s:=]+(?=[^\s"']{8})|(?:["'\s:=]|\\["'])*\\?["'](?=[^\n]{8}))`, "i");
+const CREDENTIAL_VALUE_AHEAD = new RegExp(CREDENTIAL_WORD + String.raw`["'\s:=]+(?=[^\s"']{8})`, "i");
+// With quotedValueRanges' form too (GitLab #2495): separators that end in a quote, then 8 characters of the line. Main's
+// form alone while the pass is off, so a tail is read, and its work counted, as main reads it.
+const QUOTED_VALUE_AHEAD = new RegExp(CREDENTIAL_WORD + String.raw`(?:["'\s:=]+(?=[^\s"']{8})|(?:["'\s:=]|\\["'])*\\?["'](?=[^\n]{8}))`, "i");
+const valueAhead = (): RegExp => (quotedPass.read ? QUOTED_VALUE_AHEAD : CREDENTIAL_VALUE_AHEAD);
 
 // `readInside: false` is redactSecrets without the GitLab #2090 passes, for the line redactor to see which label the
 // redaction before them would have held.
@@ -1449,7 +1485,9 @@ interface CredentialReport {
 function redactCredentialWords(text: string, asMain: string, readInside: boolean, report?: (path: CredentialReport) => void, failClosedAll = false): string {
   const ranges = credentialRanges(text);
   const inside = readInside ? insideRanges(text) : [];
-  // GitLab #2495: hidden by place on every path, and kept out of `ranges`, whose values decide what main hid that was lost.
+  // GitLab #2495 (461-S2-1's rule): every choice below (what main hid that was lost, carried or failed closed) is made on
+  // main's ranges alone; the quoted ranges are hidden on top of whichever output the choice gives, so it hides at least
+  // what main's output hides on the same text.
   const quoted = quotedValueRanges(text);
   const withInside = (redacted: string): string => carryInsideValues(redacted, text, ranges, inside);
   const mainRanges = mainCredentialRanges(asMain);
@@ -1462,7 +1500,7 @@ function redactCredentialWords(text: string, asMain: string, readInside: boolean
     tell(false, true, []);
     return withInside(failClosed(asMain, mainRanges));
   }
-  const out = hideRanges(text, [...ranges, ...quoted]);
+  const out = hideRanges(text, ranges);
   // A value main hid more times than these passes did, counting each place once (the passes overlap).
   const found = new Map<string, number>();
   for (const key of new Set(ranges.map(([start, end]) => `${start}:${end}`))) {
@@ -1497,7 +1535,7 @@ function redactCredentialWords(text: string, asMain: string, readInside: boolean
   const mainOutput = hideRanges(asMain, mainRanges);
   if (pieces.some((piece) => mainOutput.includes(piece))) return failing();
   tell(true, false, pieces);
-  return withInside(redactConfiguredSecrets(out, pieces));
+  return withExtraHidden(withInside(redactConfiguredSecrets(out, pieces)), text, quoted);
 }
 const CARRIED_BY_TEXT = 64;
 
@@ -1641,7 +1679,7 @@ export function heldCredentials(): string[] {
 // The held values join what the pattern rules hide on the same text (GitLab #2411, redactCarrying): a held value that
 // is a credential's anchor leaves the secret after it hidden, and one that holds a part the rules hide is hidden whole.
 export function safeNativeDiagnostic(value: string): string {
-  return redactSecrets(value, heldCredentials()).slice(0, 4_096);
+  return redactSecretsThen(value, heldCredentials(), (redacted) => redacted.slice(0, 4_096));
 }
 
 export function redactJsonStrings(value: unknown, configuredSecrets: readonly string[]): unknown {
@@ -1832,12 +1870,36 @@ export function redactSecretsTail(text: string, lines: number, configuredSecrets
   if (carried === "cover") return "[REDACTED]";
   if (carried === "work") return TAIL_WITHHELD;
   const replay = open === undefined ? "" : `-----BEGIN ${open}-----\n`;
-  return lastLines(redactCarrying(replay + text.slice(start), configuredSecrets, carried));
+  const window = replay + text.slice(start);
+  // GitLab #2495 (461-S2-1's rule): the window starts where main's does. A quoted value it starts inside opened before it,
+  // so the value is read on its whole line and hidden on top of the window's redaction.
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+  const lineEnd = text.indexOf("\n", start);
+  const opened = quotedValueRanges(text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd))
+    .map(([from, to]): [number, number] => [from + lineStart - start + replay.length, to + lineStart - start + replay.length]);
+  return lastLines(withExtraHidden(redactCarrying(window, configuredSecrets, carried), window, opened.map(([from, to]) => [Math.max(from, replay.length), to])));
 }
 
 // The distinct after-pass values of `prefix`; "cover" once their length passes COVER_BUDGET (the cover would hide the
 // whole text), "work" once the scheme tails' read passes TAIL_PREPASS_WORK.
+// GitLab #2495 (461-S2-1's rule): whether the tail is hidden whole is decided as main decides it, with the quoted pass off;
+// the quoted values the scheme tails hold join the carried values on top, read under a budget of their own past which
+// they are left out (the window still hides each one it reads itself).
 function carriedByValue(prefix: string): string[] | "cover" | "work" {
+  const asMain = withoutQuotedPass(() => carriedByValueAsMain(prefix));
+  if (typeof asMain === "string" || !quotedPass.read || !/["']/.test(prefix)) return asMain;
+  const values = new Set(asMain);
+  const work: SchemeTailWork = { spent: 0, limit: TAIL_PREPASS_WORK, read: new Set() };
+  let extra = 0;
+  for (const value of schemeCredentialStream(prefix, work)) {
+    if (values.has(value)) continue;
+    extra += value.length;
+    if (extra > COVER_BUDGET) break;
+    values.add(value);
+  }
+  return [...values];
+}
+function carriedByValueAsMain(prefix: string): string[] | "cover" | "work" {
   const values = new Set<string>();
   let total = 0;
   const work: SchemeTailWork = { spent: 0, limit: TAIL_PREPASS_WORK, read: new Set() };
@@ -1868,31 +1930,10 @@ function safeWindowStart(text: string, from: number, configuredSecrets: readonly
   const marker = /-----(?:BEGIN|END) [A-Z0-9 ]*/g;
   marker.lastIndex = Math.max(0, labelRunStart(text, from) - 5);
   let inMarker = marker.exec(text);
-  // GitLab #2495: a quoted credential value runs across spaces to its closing quote or its line's end
-  // (quotedValueRanges), so no candidate inside one is taken. A line's values are read once, when the scan reaches it.
-  let line = { start: 0, end: -1, covered: new Uint8Array(0) };
-  const inQuotedValue = (at: number): boolean => {
-    if (text[at - 1] === "\n") return false;
-    if (at > line.end) {
-      const start = text.lastIndexOf("\n", at - 1) + 1;
-      const next = text.indexOf("\n", at);
-      const end = next < 0 ? text.length : next;
-      const depth = new Int32Array(end - start + 1);
-      for (const [from, to] of quotedValueRanges(text.slice(start, end))) {
-        depth[from] = depth[from]! + 1;
-        depth[to] = depth[to]! - 1;
-      }
-      const covered = new Uint8Array(end - start);
-      for (let i = 0, open = 0; i < covered.length; i++) covered[i] = (open += depth[i]!) > 0 ? 1 : 0;
-      line = { start, end, covered };
-    }
-    return line.covered[at - 1 - line.start] === 1 && line.covered[at - line.start] === 1;
-  };
   for (let found = runStart.exec(text); found; found = runStart.exec(text)) {
     const at = found.index;
     while (inMarker && inMarker.index + inMarker[0].length < at) inMarker = marker.exec(text);
     if (inMarker && inMarker.index < at) continue;
-    if (inQuotedValue(at)) continue;
     let word = at;
     while (word > at - TAIL_LOOKBACK && word > 0 && CREDENTIAL_SEPARATOR.test(text[word - 1]!)) word--;
     let wordStart = word;

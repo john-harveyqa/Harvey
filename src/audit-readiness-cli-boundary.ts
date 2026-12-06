@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { environmentCredentialValues, redactAdjacentHexTokens, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { environmentCredentialValues, hideQuotedValues, redactAdjacentHexTokens, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 
 interface CapturedReadinessAuthorization {
@@ -46,8 +46,8 @@ function redactCliText(text: string, values: readonly string[]): string {
 // process is redacted wherever it appears in an exception message. The readiness values are not hidden before
 // redactSecrets reads the text: it hides them with the pattern rules' matches on the same text (GitLab #2411), and
 // hidden first, one that is a credential's anchor (`password`, `Bearer `) let the secret after it print.
-function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>, redactor = redactSecrets): string {
-  return redactAdjacentHexTokens(redactor(text, [...redactionValues, ...environmentCredentialValues(environment)]));
+function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
+  return redactAdjacentHexTokens(redactSecretsWithoutQuotedValues(text, [...redactionValues, ...environmentCredentialValues(environment)]));
 }
 
 // A field that ends inside a connection string's userinfo (`postgres://admin:pw`) is the first half of one.
@@ -67,6 +67,10 @@ export function describeBoundaryFailure(
   redactionValues: readonly string[],
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
+  // GitLab #2495, 461-S2-1: the split at the join and the span check below are made on main's redaction (the quoted-value
+  // pass off). With the pass on, a quoted value that opened in the code and closed in the message swallowed the join, the
+  // check was skipped and the message printed a value main hid. The quoted values are hidden on top of each part, read
+  // across the join (`quoted`).
   const redact = (text: string): string => boundaryRedact(text, redactionValues, environment);
   const name = error instanceof Error ? error.name : typeof error;
   const rawCode = (error as { code?: unknown } | null)?.code;
@@ -82,18 +86,22 @@ export function describeBoundaryFailure(
   // spans the join and both runs are hidden.
   const codeRun = /\S*$/.exec(rawCodeText)![0];
   const messageRun = /^\S*/.exec(raw)![0];
-  // GitLab #2495: asked of the redaction before its quoted-value pass too, so the runs are hidden wherever they were.
-  const spans = (hide: (text: string) => string): boolean => hide(`${codeRun}${messageRun}`) !== `${hide(codeRun)}${hide(messageRun)}`;
-  const asBefore = (text: string): string => boundaryRedact(text, redactionValues, environment, redactSecretsWithoutQuotedValues);
-  if (joined.length === 2 && codeRun && messageRun && (spans(redact) || spans(asBefore))) {
+  if (joined.length === 2 && codeRun && messageRun && redact(`${codeRun}${messageRun}`) !== `${redact(codeRun)}${redact(messageRun)}`) {
     codeText = codeText.replace(/\S*$/, "[REDACTED]");
     messageText = messageText.replace(/^\S*/, "[REDACTED]");
+  }
+  const whole = `${rawCodeText}${FIELD_JOIN}${raw}`;
+  if (joined.length === 2) {
+    codeText = hideQuotedValues(codeText, rawCodeText, whole);
+    messageText = hideQuotedValues(messageText, raw, whole, rawCodeText.length + FIELD_JOIN.length);
+  } else {
+    messageText = hideQuotedValues(messageText, whole);
   }
   const clean = (text: string): string => text.replace(UNFINISHED_USERINFO, "$1[REDACTED]").replace(/\s+/g, " ").trim();
   const code = typeof rawCode === "string" && clean(codeText) ? ` [${clean(codeText)}]` : "";
   const message = clean(messageText);
   const shown = message.length > 600 ? `${message.slice(0, 600)}…` : message;
-  return `AUDIT FAIL — ${redact(name)}${code} during ${phase}${shown ? `: ${shown}` : ""}`;
+  return `AUDIT FAIL — ${hideQuotedValues(redact(name), name)}${code} during ${phase}${shown ? `: ${shown}` : ""}`;
 }
 
 /** The CLI is the public terminal boundary; downstream findings/artifacts remain byte-for-byte unchanged. */

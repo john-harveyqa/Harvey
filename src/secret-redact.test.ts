@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsTail, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsTail, routeCredentialSecrets, safeNativeDiagnostic, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -2140,6 +2140,17 @@ describe("a quoted credential value is hidden to its closing quote, spaces inclu
       expect(out).not.toMatch(/REALTOKEN|REALSECRET|hunter2/);
       expect(out.split("\n").length).toBe(text.split("\n").length);
     }
+  });
+
+  // 461-S2-1's rule: a cut is made on main's redaction. Hiding a long quoted value shortens the text, so a cut made after
+  // it kept text the same cut on main's redaction left out (MEASURED: 3,831 of 20,000 cuts, x-2495/cut-fuzz.mts).
+  it("cuts a native diagnostic where main's redaction is cut, then hides the quoted value", () => {
+    const value = Array.from({ length: 150 }, (_, i) => `w${i}x`).join(" ");
+    const text = `password="ab ${value}" ${"y ".repeat(1_750)}SHORT77z tail`;
+    const shown = safeNativeDiagnostic(text);
+    expect(shown).not.toContain("SHORT77z");
+    expect(shown).not.toMatch(/w\d+x/);
+    expect(shown.startsWith('password="[REDACTED]"')).toBe(true);
   });
 
   // redactSecretsTail starts its window after a space that no credential value runs across; a quoted value does, so a

@@ -202,4 +202,20 @@ describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
   it("describes a non-Error rejection by type", () => {
     expect(describeBoundaryFailure("plain string reason", "modules", [])).toBe("AUDIT FAIL — string during modules: plain string reason");
   });
+
+  // GitLab #2495, 461-S2-1: a quoted value that opened in the code and closed in the message swallowed the join, so the
+  // line skipped the split-credential check and printed a value main hid. The split and the check are main's; the quoted
+  // values are hidden on top of each part. Made-up values.
+  it.each([
+    [`password="ab cd p`, `assword="REALSECRET123 x"`, "REALSECRET123"],
+    [`ERR "password": "SEC450678x\\" p`, `assword="SEC280958y SEC100776w"`, "SEC280958y"],
+  ])("keeps the split-credential check when a quoted value runs across the join: %s | %s", (code, message, value) => {
+    const line = describeBoundaryFailure(Object.assign(new Error(message), { code }), "phase", [], {});
+    expect(line).not.toContain(value);
+    expect(line).toMatch(/^AUDIT FAIL — Error \[.*\] during phase: \[REDACTED\]/);
+  });
+
+  it("hides a quoted value of several words in the message", () => {
+    expect(describeBoundaryFailure(Object.assign(new Error(`password="ab Qz7 lettersonly" failed`), { code: "E1" }), "phase", [], {})).toBe(`AUDIT FAIL — Error [E1] during phase: password="[REDACTED]" failed`);
+  });
 });

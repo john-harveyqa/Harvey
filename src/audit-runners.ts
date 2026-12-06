@@ -41,7 +41,7 @@ import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { environmentCredentialValues, heldCredentials, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames } from "./secret-redact.js";
+import { environmentCredentialValues, heldCredentials, hideQuotedValues, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
@@ -630,7 +630,13 @@ export function redactHeldKeepingNames(text: string, targetDir: string): string 
 // name is vouched for by resolving it inside the target, so the marker is put back for the rule and written again by the
 // rewrite that wrote it. Undefined for a text whose root did not come out whole (a root part a held value or a pattern
 // hid), or where the marker sits where the rewrite would not write it back: the caller hides every held value instead.
+// GitLab #2495 (461-S2-1's rule): whether the root came out whole is judged on main's redaction (the quoted-value pass off);
+// the quoted values the result holds are hidden on top of it.
 export function redactHeldKeepingNamesMarked(text: string, targetDir: string): string | undefined {
+  const marked = withMainRedaction(() => keepingNamesMarkedAsMain(text, targetDir));
+  return marked === undefined ? undefined : hideQuotedValues(marked, marked);
+}
+function keepingNamesMarkedAsMain(text: string, targetDir: string): string | undefined {
   if (!text.includes("<target>")) return redactHeldKeepingNames(text, targetDir);
   const expanded = text.replaceAll("<target>", () => targetDir);
   const hidden = redactHeldKeepingNames(expanded, targetDir);
@@ -643,14 +649,22 @@ export function redactHeldKeepingNamesMarked(text: string, targetDir: string): s
 // excerpt is then judged again on its own, the way the audit context judges the reason it is quoted in: a name kept
 // because a file cited before the cut holds it is hidden once the citation is cut away, so the coverage table, the
 // Scope limitation lines and the Module observations Reason column read the same. This pass only hides.
+// GitLab #2495 (461-S2-1's rule): the cut and the choice of redactor are made on main's redaction; the quoted values the
+// excerpt holds are hidden on top of it.
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => {
-  const excerpt = childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
-  return redactHeldKeepingNamesMarked(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials());
+  const shown = withMainRedaction(() => {
+    const excerpt = childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
+    return keepingNamesMarkedAsMain(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials());
+  });
+  return hideQuotedValues(shown, shown);
 };
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
-const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(redactHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir);
+const recordedReason = (ctx: ExcerptContext, reason: string): string => {
+  const shown = withMainRedaction(() => relativizeRunPaths(redactHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir));
+  return hideQuotedValues(shown, shown);
+};
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was

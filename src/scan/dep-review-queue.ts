@@ -18,7 +18,7 @@
 // rendered report; it changes no CVE row and grades nothing.
 
 import ts from "typescript";
-import { redactSecrets } from "../secret-redact.js";
+import { redactSecretsThen } from "../secret-redact.js";
 import { parse as parseYaml } from "yaml";
 import { FUNCTION_DATA_SOURCES, type DependencyReviewQueueEvidence, type Finding, type FunctionDataSource } from "../findings.js";
 import type { SourceFile } from "./dep-reachability.js";
@@ -484,7 +484,7 @@ function mitigationState(call: ts.CallExpression, spec: TriggerSpec, fn: ts.Func
 // credential literal, so it is masked once here and every reason that interpolates it inherits the masking. Redaction
 // runs on the whole text before the cut, so a token is never left half-masked by the 120-character bound.
 function callExcerpt(node: ts.Node, sf: ts.SourceFile): string {
-  return redactSecrets(node.getText(sf).replace(/\s+/g, " ")).slice(0, 120);
+  return redactSecretsThen(node.getText(sf).replace(/\s+/g, " "), [], (redacted) => redacted.slice(0, 120));
 }
 
 function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {

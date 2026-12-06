@@ -113,10 +113,9 @@ export function beginFreshAuditContext(options: {
   const safeKeepingNames = (value: string): string => {
     const held = new Set(heldCredentials());
     const extra = secretValues.filter((secret) => !held.has(secret));
-    // GitLab #2495: asked of the redaction before its quoted-value pass too, so a value the pass hides inside a quoted
-    // credential still takes the plain redactor, as it did.
-    const shows = (redact: typeof redactSecrets): boolean => redact(value, extra) !== redact(value, []);
-    return extra.length > 0 && (shows(redactSecrets) || shows(redactSecretsWithoutQuotedValues)) ? safe(value) : keepingNames(value);
+    // GitLab #2495: asked of main's redaction (the quoted-value pass off), so a value that pass hides inside a quoted
+    // credential still takes the plain redactor, as it did; each redactor hides the quoted values on top of its output.
+    return extra.length > 0 && redactSecretsWithoutQuotedValues(value, extra) !== redactSecretsWithoutQuotedValues(value, []) ? safe(value) : keepingNames(value);
   };
   const retainedBindingSha256 = options.retainedBinding ? auditContextDigest(options.retainedBinding) : undefined;
   return {
