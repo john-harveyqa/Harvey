@@ -1022,27 +1022,72 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     expect(redactSecretsTail(text, 50)).toBe(scrubSecrets(text).split("\n").slice(-50).join("\n"));
   });
 
-  // Criterion 2: a 32 MiB capture of distinct Authorization lines, the shape that took seconds whole. Timed in-process,
-  // the redaction alone.
-  it("redacts a 32 MiB credential-dense capture's tail in under 2 s", () => {
-    const lines = Array.from({ length: 900_000 }, (_, i) => `Authorization: Bearer Zq9${i.toString(36).padStart(4, "0")}MadeUpTok`);
-    const text = lines.join("\n");
+  // Criterion 2: a 32 MiB capture of distinct Authorization lines, the shape that took seconds whole. GitLab #2598: the
+  // bound was `under 2 s` of elapsed time, which failed on the macOS runner at 7883 ms under agent load (job 18689485091,
+  // load 11.5) and measured the host as well as the read. It is counted work now (GitLab #2234, #2275: the model is
+  // `scannedBy` in src/pentest/report.test.ts): every regular-expression execution and string search is charged the
+  // characters it scanned. MEASURED 2026-12-06 at load 5, on this tree: 4.5 to 5.6 characters scanned per input character
+  // for the capture below and the three request logs at 32 MiB, against 37 for the whole-capture scrub of a 2 MiB piece.
+  // The bound sits between them; the row after this one shows the count tells the two apart.
+  const SCANNED_PER_CHARACTER_BOUND = 12;
+  const scannedBy = (run: () => void): number => {
+    const { exec } = RegExp.prototype;
+    const { indexOf, lastIndexOf } = String.prototype;
+    let scanned = 0;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const from = this.global || this.sticky ? this.lastIndex : 0;
+      const match = exec.call(this, text);
+      scanned += 1 + (match ? match.index + match[0].length - from : this.sticky ? 0 : text.length - from);
+      return match;
+    };
+    String.prototype.indexOf = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, position ?? 0);
+      const at = indexOf.call(this, search, position);
+      scanned += 1 + (at >= 0 ? at + search.length - from : this.length - from);
+      return at;
+    };
+    String.prototype.lastIndexOf = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, Math.min(position ?? this.length, this.length));
+      const at = lastIndexOf.call(this, search, position);
+      scanned += 1 + (at >= 0 ? from - at : from);
+      return at;
+    };
+    try {
+      run();
+    } finally {
+      RegExp.prototype.exec = exec;
+      String.prototype.indexOf = indexOf;
+      String.prototype.lastIndexOf = lastIndexOf;
+    }
+    return scanned;
+  };
+  const DENSE = (n: number): string => Array.from({ length: n }, (_, i) => `Authorization: Bearer Zq9${i.toString(36).padStart(4, "0")}MadeUpTok`).join("\n");
+
+  it("reads a bounded amount of a 32 MiB credential-dense capture to print its tail, counted in characters scanned", () => {
+    const text = DENSE(900_000);
     expect(text.length).toBeGreaterThan(32 * 1024 * 1024);
-    const started = performance.now();
-    const tail = redactSecretsTail(text, 50, environmentCredentialValues(process.env));
-    const took = performance.now() - started;
-    expect(took, `${took.toFixed(0)} ms`).toBeLessThan(2_000);
+    let tail = "";
+    const scanned = scannedBy(() => { tail = redactSecretsTail(text, 50, environmentCredentialValues(process.env)); });
+    expect(scanned / text.length, `${scanned} characters scanned in ${text.length}`).toBeLessThan(SCANNED_PER_CHARACTER_BOUND);
     expect(tail.split("\n")).toHaveLength(50);
     expect(tail.split("\n").every((line) => line === "Authorization: Bearer [REDACTED]")).toBe(true);
-    // GitLab #2241 and #2250: the request logs above, at 32 MiB, inside the same budget.
-    for (const [shape, line] of REQUEST_LOGS) {
-      const log = requestLog(line, 32 * MiB);
-      const began = performance.now();
-      const logTail = redactSecretsTail(log, 50, environmentCredentialValues(process.env));
-      const spent = performance.now() - began;
-      expect(spent, `${shape}: ${spent.toFixed(0)} ms`).toBeLessThan(2_000);
-      expect(logTail.endsWith("[harvey] stopped waiting after 900000ms"), shape).toBe(true);
-    }
+  });
+
+  // GitLab #2241 and #2250: the request logs above, at 32 MiB, inside the same bound; one row each, so the three reads
+  // do not share a timeout.
+  it.each(REQUEST_LOGS)("reads a bounded amount of a 32 MiB %s request log to print its tail, counted in characters scanned", (shape, line) => {
+    const log = requestLog(line, 32 * MiB);
+    let tail = "";
+    const scanned = scannedBy(() => { tail = redactSecretsTail(log, 50, environmentCredentialValues(process.env)); });
+    expect(scanned / log.length, `${shape}: ${scanned} characters scanned in ${log.length}`).toBeLessThan(SCANNED_PER_CHARACTER_BOUND);
+    expect(tail.endsWith("[harvey] stopped waiting after 900000ms"), shape).toBe(true);
+  });
+
+  // The instrument's own failing direction: the whole-capture scrub, the read this window replaced, is over the bound.
+  it("counts the whole-capture scrub of the same shape as over that bound", () => {
+    const piece = DENSE(60_000);
+    const scanned = scannedBy(() => { scrubSecrets(piece); });
+    expect(scanned / piece.length, `${scanned} characters scanned in ${piece.length}`).toBeGreaterThan(SCANNED_PER_CHARACTER_BOUND);
   });
 
   // The seam: a real child prints the key block of the row above; the BEGIN line is more than 1 MiB before the end.

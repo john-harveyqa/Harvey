@@ -507,31 +507,49 @@ function local() {
     }
   }
 
-  it("reads the checkout and the toolchain, writes only the run folder, has no network and sees no other process", async () => {
+  // GitLab #2598: one probe is a Node child that starts npm and git, scans every process id and tries the network, and the
+  // three probes ran in one row under the suite's one timeout. MEASURED on the macOS runner (main c602c08b3, job 18687298193):
+  // the row took 17778 ms of the 30000 ms; under agent load (main f8826a12a, jobs 18689172343 and 18689485091) it timed out
+  // twice. Each probe is its own row now, with its own fixture and its own process outside the sandbox, so none shares a
+  // budget with another, and each makes every assertion it made before.
+  type ProbeContext = { base: string; checkout: string; sandbox: ClientSandbox; git: string; closed: Record<string, string> };
+  async function withProbeFixture(body: (context: ProbeContext) => Promise<void>): Promise<void> {
     const { base, checkout } = await fixture();
     const outside = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", ARGV_MARKER], { stdio: "ignore" });
     try {
-      const sandbox = clientSandbox();
       // /usr/bin/git is a stub for the developer tools, which the profile opens where they are installed.
-      const GIT = spawnSync("git", ["--version"]).status === 0 ? "ok" : "error";
+      const git = spawnSync("git", ["--version"]).status === 0 ? "ok" : "error";
       const closed = { otherEngagement: "EPERM", otherEngagementStat: "EPERM", manifestAbove: "EPERM", home: "EPERM", writeOutside: "EPERM", processes: "refused unlisted found=", otherHost: "EPERM" };
+      await body({ base, checkout, sandbox: clientSandbox(), git, closed });
+    } finally {
+      outside.kill("SIGKILL");
+    }
+  }
+
+  it("reads the checkout and the toolchain, writes only the run folder, has no network and sees no other process", () =>
+    withProbeFixture(async ({ base, checkout, sandbox, git, closed }) => {
       expect(await probe(sandbox, checkout, { checkoutIsRunCopy: false, network: "none" })).toEqual({
-        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "EPERM", writeTmp: "ok", writeHome: "ok", npm: "ok", git: GIT, token: "absent", listen: "EPERM", loopback: "EPERM",
+        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "EPERM", writeTmp: "ok", writeHome: "ok", npm: "ok", git, token: "absent", listen: "EPERM", loopback: "EPERM",
       });
       expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
-      // A copy Harvey made for the run may be written, and a step that needs it gets the loopback interface, no more.
+    }));
+
+  // A copy Harvey made for the run may be written, and a step that needs it gets the loopback interface, no more.
+  it("writes a run copy and reaches the loopback interface when asked, and still sees no other process or host", () =>
+    withProbeFixture(async ({ checkout, sandbox, git, closed }) => {
       expect(await probe(sandbox, checkout, { checkoutIsRunCopy: true, network: "loopback" })).toEqual({
-        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "ok", writeTmp: "ok", writeHome: "ok", npm: "ok", git: GIT, token: "absent", listen: "ok", loopback: "ok",
+        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "ok", writeTmp: "ok", writeHome: "ok", npm: "ok", git, token: "absent", listen: "ok", loopback: "ok",
       });
-      // The same child with no sandbox reaches each of them: every denial above is the profile's.
+    }));
+
+  // The same child with no sandbox reaches each of them: every denial above is the profile's.
+  it("reaches every one of them with no sandbox, so each denial above is the profile's", () =>
+    withProbeFixture(async ({ checkout }) => {
       const open = await probe(NONE, checkout, { checkoutIsRunCopy: false, network: "none" });
       expect(open).toMatchObject({ otherEngagement: "ok", otherEngagementStat: "ok", manifestAbove: "ok", home: "ok", writeOutside: "ok", writeCheckout: "ok", listen: "ok", loopback: "ok", token: "absent" });
       expect(open.processes).toBe("none-refused listed found=yes");
       expect(open.otherHost).not.toBe("EPERM");
-    } finally {
-      outside.kill("SIGKILL");
-    }
-  });
+    }));
 
   it("deletes the run folder, with whatever the child wrote there, on cleanup", () => {
     const checkout = fresh("harvey-client-sandbox-run-");
@@ -712,12 +730,16 @@ s.on("data", () => { s.destroy(); report("ok"); }); s.on("error", (e) => report(
     return { line, outsideWritten: existsSync(join(base, "prisma-wrote-outside.txt")) || existsSync(join(checkout, "prisma-wrote.txt")) };
   }
 
+  // GitLab #2598: each of the two runs is its own row, so two pii-classify children do not share one timeout.
   it("runs the target's Prisma CLI with no read outside the project or of its .git and .env, no write and no network, and says so in M10's source line", async () => {
     const sandboxed = await classifyThroughMarkerPrisma({});
     expect(sandboxed.line).toContain("zq-probe read=EPERM gitConfig=EPERM env=EPERM writeProject=EPERM writeOutside=EPERM net=EPERM");
     expect(sandboxed.line).toContain("It also runs under the client-code sandbox (GitLab #2523)");
     expect(sandboxed.outsideWritten).toBe(false);
-    // The same CLI with no sandbox reaches each of them: every denial above is the profile's.
+  });
+
+  // The same CLI with no sandbox reaches each of them: every denial above is the profile's.
+  it("reaches the same reads, writes and connection from M10's Prisma CLI with no sandbox, so each denial above is the profile's", async () => {
     const open = await classifyThroughMarkerPrisma({ HARVEY_CLIENT_SANDBOX: "unavailable" });
     expect(open.line).toContain("zq-probe read=ok gitConfig=ok env=ok writeProject=ok writeOutside=ok net=ok");
     expect(open.line).not.toContain("GitLab #2523");
@@ -727,7 +749,9 @@ s.on("data", () => { s.destroy(); report("ok"); }); s.on("error", (e) => report(
   // 450-S1-1: what the CLI prints becomes the data map, its findings and the M10 source line. A stand-in that copies a
   // clone token from the project's .git/config and a value from its .env into column names (plain, and hex-encoded so
   // no redaction rule knows it) gets neither under the sandbox, in a run that succeeds and in one that fails.
-  it("keeps a token planted in the project's .git/config and .env out of the data map, the findings and M10's source line", async () => {
+  // GitLab #2598: one row per outcome of the CLI, each with its sandboxed run and its open control, so four pii-classify
+  // children (8302 ms on a passing hosted run, 20459 ms on a loaded one) do not share one timeout.
+  it.each([["succeeding", false], ["failing", true]] as const)("keeps a token planted in the project's .git/config and .env out of the data map, the findings and M10's source line, with the CLI %s", async (_outcome, fail) => {
     const token = ["glpat", "ZQ450plantedProbe0123ab"].join("-");
     const envValue = "zq450-env-planted-value-77";
     const hex = (text: string): string => Buffer.from(text).toString("hex");
@@ -750,13 +774,11 @@ ${fail ? 'process.stderr.write("token=" + tok + " hex=" + hex(tok) + " env=" + v
       return [result.stdout, sourceLine(result.stderr) ?? "", read(join(out, "findings.json")), read(join(out, "map.json"))].join("\n");
     };
     const secrets = [token, hex(token), envValue, hex(envValue)];
-    for (const fail of [false, true]) {
-      const sandboxed = await run({}, fail);
-      for (const secret of secrets) expect(sandboxed, `${secret} with the CLI ${fail ? "failing" : "succeeding"}`).not.toContain(secret);
-      // The same run with no sandbox carries the hex-encoded token out: the case can see a leak when there is one.
-      const open = await run({ HARVEY_CLIENT_SANDBOX: "unavailable" }, fail);
-      expect(open).toContain(hex(token));
-    }
+    const sandboxed = await run({}, fail);
+    for (const secret of secrets) expect(sandboxed, `${secret} with the CLI ${fail ? "failing" : "succeeding"}`).not.toContain(secret);
+    // The same run with no sandbox carries the hex-encoded token out: the case can see a leak when there is one.
+    const open = await run({ HARVEY_CLIENT_SANDBOX: "unavailable" }, fail);
+    expect(open).toContain(hex(token));
   });
 });
 
