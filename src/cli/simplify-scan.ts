@@ -79,7 +79,7 @@ const targetDir = resolve(targetArg);
 targetRoot = targetDir;
 const allFiles = sourceFiles(targetDir);
 const manifests = manifestFiles(targetDir);
-// 467-R1-2: the list the M6 probe reads, on a channel the client's files cannot write; written even when empty.
+// 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify([...unreadable].sort())}\n`);
 if (!allFiles.length) {
   console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list ${[...unreadable].sort().join(", ")}.` : ""}`);

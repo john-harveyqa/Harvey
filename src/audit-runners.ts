@@ -1718,14 +1718,14 @@ const m6: ModuleRunner = {
       try { unreadableFolders = parseUnreadableList(ctx.readArtifact?.(unreadableOut)); } catch { /* unparsable: unknown, said below */ }
     }
     const unreadableUnknown = unreadableFolders === undefined
-      ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder is missing from the packet is not known (GitLab #2571).`
+      ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder is missing from the packet is not known.`
       : "";
     return {
       kind: "examined",
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders?.length ? ` Not assessed: the audit was not permitted to list ${unreadableFolders.map(encodedTargetPath).join(", ")}, so no source beneath ${unreadableFolders.length === 1 ? "it was" : "them was"} in the packet (GitLab #2571; M6-UNREAD-00).` : "") + unreadableUnknown, pass.reason),
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders?.length ? ` Not assessed: the audit was not permitted to list ${unreadableFolders.map(encodedTargetPath).join(", ")}, so no source beneath ${unreadableFolders.length === 1 ? "it was" : "them was"} in the packet (M6-UNREAD-00).` : "") + unreadableUnknown, pass.reason),
       findings: [...indicatorFindings, ...checkUnreadablePaths(unreadableFolders ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS)],
     };
   },

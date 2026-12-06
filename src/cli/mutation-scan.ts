@@ -122,8 +122,6 @@ import { checkRunFolder, childFileRefusal, findOnPath, installCopyModules, makeR
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { isPermissionError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
-import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
-import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -194,6 +192,7 @@ import {
   type NativeMutationComparison,
   type PackageJsonForTestDetection,
   type StrykerReport,
+  unreadableDisclosure,
   unreadableFolderName,
 } from "../mutation-scan.js";
 import { parseJsonObject } from "../workspaces.js";
@@ -222,11 +221,13 @@ const targetDir = resolve(targetArg);
 // (`M8-UNREAD-00`, and a partial moduleRecord the M8 probe turns into the row's reason): the source files and tests
 // beneath it were not examined. Every name comes from unreadableFolderName, so a folder reached twice is one name;
 // one outside the target (a walk rooted above it, #655) says so; the target itself still throws.
+// Folders under the target, and (`unreadableOutside`) folders beside it that a walk rooted above it reached (#655).
 const unreadablePaths = new Set<string>();
+const unreadableOutside = new Set<string>();
 function recordUnreadable(root: string, absolute: string, directory: boolean): boolean {
   const named = unreadableFolderName(targetDir, root, absolute, directory);
   if (named === undefined) return false;
-  unreadablePaths.add(named);
+  (named.outside ? unreadableOutside : unreadablePaths).add(named.path);
   return true;
 }
 function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
@@ -239,18 +240,14 @@ function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSaf
 }
 
 function withUnreadable<T extends Record<string, unknown>>(output: T): T {
-  if (unreadablePaths.size === 0) return output;
-  const paths = [...unreadablePaths].sort();
-  const row = checkUnreadablePaths(paths, "M8-UNREAD-00", {
-    evidenceLead: "mutation-scan reads the target in place. The operating system refused it permission to list these folders, so it did not read the source files or tests beneath them:",
-    impact: "No source file or test beneath these folders was counted, mutated or checked, so an absence of M8 findings in them is not assessed, not clean. mutation-scan read every other folder it could list.",
-  });
-  const note = `Not assessed: ${paths.length} folder${paths.length === 1 ? "" : "s"} the audit was not permitted to list (${paths.slice(0, 5).map(encodedTargetPath).join(", ")}${paths.length > 5 ? `, and ${paths.length - 5} more` : ""}), so the source files and tests beneath ${paths.length === 1 ? "it were" : "them were"} not examined by mutation testing (GitLab #2571; M8-UNREAD-00).`;
+  const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
+  if (disclosure === undefined) return output;
+  const { row, note } = disclosure;
   const record = output.moduleRecord as { note?: unknown } | undefined;
   // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
   const moduleRecord = { ...(record ?? {}), noSuite: undefined, status: "partial", note: typeof record?.note === "string" ? `${record.note.replace(/\.?\s*$/, ".")} ${note}` : note };
   const existing = Array.isArray(output.findings) ? output.findings as unknown[] : output.finding ? [output.finding] : [];
-  return { ...output, findings: [...existing, ...row], moduleRecord, unreadablePaths: paths };
+  return { ...output, findings: [...existing, row], moduleRecord, unreadablePaths: [...unreadablePaths].sort(), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort() } : {}) };
 }
 // GitLab #2449 (438-R5-1, quality-scan's --checkout-root): the client checkout that holds the target when the target is one
 // app of it. --install's copy is of the target's install root, never above this folder, or above the target when it is
@@ -1345,7 +1342,7 @@ if (!reportPath) {
 
   if (detectOnly) {
     console.error(`✓ ${targetDir}: test suite detected — mutation scoring skipped (--detect-only; a real run needs a provisioned Stryker install)`);
-    const json = unreadablePaths.size === 0 ? "[]" : JSON.stringify(withUnreadable<Record<string, unknown>>({}).findings, null, 2);
+    const json = unreadablePaths.size + unreadableOutside.size === 0 ? "[]" : JSON.stringify(withUnreadable<Record<string, unknown>>({}).findings, null, 2);
     if (outPath) writeResultFile(outPath, json + "\n");
     else console.log(json);
     emitDetectOnlyScope();

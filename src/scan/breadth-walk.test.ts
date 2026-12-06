@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readNamesSafe } from "../fs-walk.js";
 import { walkBreadthTree } from "./breadth-walk.js";
 
-// A runner that can list a mode-000 folder (root) cannot show the defect, so the locked rows say so and stand down.
+// A runner that lists a mode-000 folder anyway (root) shows no defect, so the locked rows skip with a warning that says so.
 const canListMode000 = (() => {
   const probe = mkdtempSync(join(tmpdir(), "harvey-breadth-mode000-probe-"));
   try {

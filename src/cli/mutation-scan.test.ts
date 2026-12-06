@@ -3637,7 +3637,7 @@ if (args[0] === 'list') {
 
 // GitLab #2571: the walks over the real target (the env, test and source census, the pristine snapshot, the copies)
 // ended the whole run with an uncaught EACCES on a folder at mode 000, and wrote no artifact. A runner that can list a
-// mode-000 folder (root) cannot show the defect, so these say so and stand down.
+// mode-000 folder (root) shows no defect, so these skip with a warning that says so.
 const canListMode000 = (() => {
   const probe = mkdtempSync(join(tmpdir(), "harvey-m8-mode000-probe-"));
   try {

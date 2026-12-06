@@ -243,7 +243,7 @@ describe("parseUnreadableList (467-R1-2)", () => {
   });
 });
 
-// A runner that can list a mode-000 folder (root) cannot show the defect, so these say so and stand down.
+// A runner that lists a mode-000 folder anyway (root) shows no defect, so these skip with a warning that says so.
 const canListMode000 = (() => {
   const probe = mkdtempSync(join(tmpdir(), "harvey-m6-mode000-probe-"));
   try {
