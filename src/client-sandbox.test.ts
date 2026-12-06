@@ -507,31 +507,49 @@ function local() {
     }
   }
 
-  it("reads the checkout and the toolchain, writes only the run folder, has no network and sees no other process", async () => {
+  // GitLab #2598: one probe is a Node child that starts npm and git, scans every process id and tries the network, and the
+  // three probes ran in one row under the suite's one timeout. MEASURED on the macOS runner (main c602c08b3, job 18687298193):
+  // the row took 17778 ms of the 30000 ms; under agent load (main f8826a12a, jobs 18689172343 and 18689485091) it timed out
+  // twice. Each probe is its own row now, with its own fixture and its own process outside the sandbox, so none shares a
+  // budget with another, and each makes every assertion it made before.
+  type ProbeContext = { base: string; checkout: string; sandbox: ClientSandbox; git: string; closed: Record<string, string> };
+  async function withProbeFixture(body: (context: ProbeContext) => Promise<void>): Promise<void> {
     const { base, checkout } = await fixture();
     const outside = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", ARGV_MARKER], { stdio: "ignore" });
     try {
-      const sandbox = clientSandbox();
       // /usr/bin/git is a stub for the developer tools, which the profile opens where they are installed.
-      const GIT = spawnSync("git", ["--version"]).status === 0 ? "ok" : "error";
+      const git = spawnSync("git", ["--version"]).status === 0 ? "ok" : "error";
       const closed = { otherEngagement: "EPERM", otherEngagementStat: "EPERM", manifestAbove: "EPERM", home: "EPERM", writeOutside: "EPERM", processes: "refused unlisted found=", otherHost: "EPERM" };
+      await body({ base, checkout, sandbox: clientSandbox(), git, closed });
+    } finally {
+      outside.kill("SIGKILL");
+    }
+  }
+
+  it("reads the checkout and the toolchain, writes only the run folder, has no network and sees no other process", () =>
+    withProbeFixture(async ({ base, checkout, sandbox, git, closed }) => {
       expect(await probe(sandbox, checkout, { checkoutIsRunCopy: false, network: "none" })).toEqual({
-        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "EPERM", writeTmp: "ok", writeHome: "ok", npm: "ok", git: GIT, token: "absent", listen: "EPERM", loopback: "EPERM",
+        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "EPERM", writeTmp: "ok", writeHome: "ok", npm: "ok", git, token: "absent", listen: "EPERM", loopback: "EPERM",
       });
       expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
-      // A copy Harvey made for the run may be written, and a step that needs it gets the loopback interface, no more.
+    }));
+
+  // A copy Harvey made for the run may be written, and a step that needs it gets the loopback interface, no more.
+  it("writes a run copy and reaches the loopback interface when asked, and still sees no other process or host", () =>
+    withProbeFixture(async ({ checkout, sandbox, git, closed }) => {
       expect(await probe(sandbox, checkout, { checkoutIsRunCopy: true, network: "loopback" })).toEqual({
-        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "ok", writeTmp: "ok", writeHome: "ok", npm: "ok", git: GIT, token: "absent", listen: "ok", loopback: "ok",
+        ...closed, ownRead: "ok", gitConfig: "ok", modulesState: "ok", writeCheckout: "ok", writeTmp: "ok", writeHome: "ok", npm: "ok", git, token: "absent", listen: "ok", loopback: "ok",
       });
-      // The same child with no sandbox reaches each of them: every denial above is the profile's.
+    }));
+
+  // The same child with no sandbox reaches each of them: every denial above is the profile's.
+  it("reaches every one of them with no sandbox, so each denial above is the profile's", () =>
+    withProbeFixture(async ({ checkout }) => {
       const open = await probe(NONE, checkout, { checkoutIsRunCopy: false, network: "none" });
       expect(open).toMatchObject({ otherEngagement: "ok", otherEngagementStat: "ok", manifestAbove: "ok", home: "ok", writeOutside: "ok", writeCheckout: "ok", listen: "ok", loopback: "ok", token: "absent" });
       expect(open.processes).toBe("none-refused listed found=yes");
       expect(open.otherHost).not.toBe("EPERM");
-    } finally {
-      outside.kill("SIGKILL");
-    }
-  });
+    }));
 
   it("deletes the run folder, with whatever the child wrote there, on cleanup", () => {
     const checkout = fresh("harvey-client-sandbox-run-");
