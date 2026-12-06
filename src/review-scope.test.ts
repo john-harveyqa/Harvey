@@ -601,7 +601,8 @@ describe("a local binding of a guard call (GitLab #1934)", () => {
     expect(read(path)).toMatch(/const safe = \(value: string\): string => redactSecrets\(/);
     expect(tierWith(noGuards, diff, checkoutSource)).toMatchObject({ tier: "medium" });
     expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, checkoutSource)).toEqual([]);
-    expect(tierWith(INPUTS, diff, checkoutSource)).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a use of `safeKeepingNames`, a local binding of a call to `redactSecrets`") }] });
+    // The rule names the first guard call in what the binding returns; since GitLab #2495 that is the comparison's call.
+    expect(tierWith(INPUTS, diff, checkoutSource)).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a use of `safeKeepingNames`, a local binding of a call to `redactSecretsWithoutQuotedValues`") }] });
     expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, checkoutSource, INPUTS)).toEqual([{ path, reason: expect.stringMatching(ALIAS_REASON) }]);
   });
 
@@ -624,6 +625,7 @@ describe("a local binding of a guard call (GitLab #1934)", () => {
   // trimOut reaches redactSecrets through redactHeldKeepingNames (GitLab #2433), so that one hop is a stand-in here, named
   // so that the redactor-declaration rule does not find the file by itself (the real name matches it, GitLab #2466).
   // GitLab #2502: trimOut is a block that also calls redactHeldKeepingNamesMarked and heldCredentials, each a stand-in too.
+  // GitLab #2495: trimOut now returns hideQuotedValues(...) of that text, so the binding is found through that call.
   it("puts the removal of a trimOut(...) wrapper, copied from audit-runners.ts into a file outside every list, in the security pass", () => {
     const lines = read("src/audit-runners.ts").split("\n");
     const start = lines.findIndex((l) => l.startsWith("const trimOut = "));
@@ -637,7 +639,7 @@ describe("a local binding of a guard call (GitLab #1934)", () => {
     const diff = diffOf(path, "-export const excerpt = (output: string) => trimOut(output, 400);", "+export const excerpt = (output: string) => output;");
     expect(POLICY.has(path) || INPUTS.rendererModules.has(path)).toBe(false);
     expect(tierWith(noGuards, diff, () => source).tier).toBe("medium");
-    expect(tierWith(INPUTS, diff, () => source)).toMatchObject({ tier: "high", paths: [{ path, reason: expect.stringContaining("security pass: changes a use of `trimOut`, a local binding of a call to `redactSecrets`") }] });
+    expect(tierWith(INPUTS, diff, () => source)).toMatchObject({ tier: "high", paths: [{ path, reason: expect.stringContaining("security pass: changes a use of `trimOut`, a local binding of a call to `hideQuotedValues`") }] });
     expect(scopeWith(INPUTS, diff, source)).toEqual([{ path, reason: expect.stringMatching(ALIAS_REASON) }]);
   });
 
