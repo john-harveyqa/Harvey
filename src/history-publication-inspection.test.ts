@@ -143,7 +143,10 @@ describe("history publication inspection (GitLab #1378)", () => {
 const argv = process.argv.slice(2);
 if (argv.includes("cat-file")) process.exit(${status});
 if (argv.includes("rev-list")) {
-  process.stdout.write(Array.from({ length: 40000 }, (_, i) => i.toString(16).padStart(40, "a")).join("\\n") + "\\n");
+  // writeSync, not stdout.write: a pipe write is asynchronous on macOS, so exiting right after it cut the list at 64 KiB.
+  const fs = require("node:fs");
+  const list = Buffer.from(Array.from({ length: 40000 }, (_, i) => i.toString(16).padStart(40, "a")).join("\\n") + "\\n");
+  for (let at = 0; at < list.length;) at += fs.writeSync(1, list, at);
   process.exit(0);
 }
 const run = require("node:child_process").spawnSync(${JSON.stringify(realGit)}, argv, { stdio: "inherit" });
