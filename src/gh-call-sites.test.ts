@@ -48,10 +48,10 @@ const SITES: Readonly<Record<string, readonly Site[]>> = {
   "src/cli/validate-acceptance.ts": [
     {
       shape: 2,
-      reads: "`gh` wrapper for PR bodies, closing-issue references, issue bodies/comments, and the `--act` close mutation.",
-      population: "GitHub PRs and their closing references (no PR records survive in the archive) become GitLab MR descriptions and closes_issues relations over 47 merged MRs, with autoclose disabled and old #N meaning GitHub numbers (github-issue-map.csv). GitLab starts no pipeline on a description edit, so a ported gate must re-read the description at merge time (#1345's forward requirement)",
+      reads: "`gh` wrapper, reached only under `--forge github`: PR bodies, closing-issue references, issue bodies/comments, and the `--act` close mutation. Since GitLab #1385 `--forge gitlab` reads the same questions through `glab api` (src/acceptance-gitlab.ts, the `glab` spawn beside this one); `--act` stays here, GitHub-only.",
+      population: "re-founded under --forge gitlab: merged and open GitLab MR descriptions, where an MR is the change for issue N when its description carries an `ACCEPTANCE #N` line or a closing keyword (closes_issues is [] and closed_by mostly [] with autoclose off, MEASURED 2026-12-06), and a #N in an MR description is a GitLab iid of the project. The GitHub PR population (none archived) is what this line still reads. GitLab starts no pipeline on a description edit, so `--mr` re-reads the description after scoring and is run at merge time (#1345's forward requirement)",
     },
-    { shape: 1, reads: "`gh repo view --json nameWithOwner`: the current repository's identity, used only to normalise owner/repo#N." },
+    { shape: 1, reads: "`gh repo view --json nameWithOwner`: the current repository's identity, used only to normalise owner/repo#N, under `--forge github`. Under `--forge gitlab` the project comes from `glab api projects/:id`." },
   ],
   "src/cli/validate-alert-paths.ts": [{
     shape: 1,

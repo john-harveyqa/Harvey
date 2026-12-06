@@ -185,7 +185,13 @@ function localEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+// The CLI names its tracker explicitly since GitLab #1385. The suites below were written against the stub
+// `gh`, so they run on `--forge github` unless a test names a forge itself.
 function run(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; out: string; stdout: string; stderr: string }> {
+  return spawnCli(args.includes("--forge") ? args : ["--forge", "github", ...args], env);
+}
+
+function spawnCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; out: string; stdout: string; stderr: string }> {
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(process.execPath, ["--import", join(REPO_ROOT, "node_modules/tsx/dist/loader.mjs"), CLI, ...args], {
       cwd: REPO_ROOT,
@@ -830,5 +836,127 @@ describe("validate-acceptance CLI — a declared follow-up must be a filed follo
     expect(seeded.code, seeded.out).toBe(1);
     expect(seeded.out).toContain("SEEDED VIOLATION: appended `follow-up: #701`");
     expect(seeded.out).toContain("#701 does not exist");
+  });
+});
+
+// GitLab #1385 — the shipping `--forge gitlab` line, driven as a child process against a stub `glab` on PATH,
+// so the flag parse, the project resolution, the MR read and the exit codes are watched, not only the reader.
+// The stub serves `glab api <path>` from one fixture map keyed by the path without its query, answers [] past
+// page 1, records every call, and answers anything unlisted with GitLab's exact not-found.
+const FAKE_GLAB = `#!${process.execPath}
+const fs = require("node:fs");
+const [verb, path] = process.argv.slice(2);
+if (process.env.HARVEY_GLAB_LOG) fs.appendFileSync(process.env.HARVEY_GLAB_LOG, process.argv.slice(2).join(" ") + "\\n");
+if (verb !== "api" || process.argv.length !== 4) { console.error("stub glab: unexpected invocation"); process.exit(1); }
+const fixtures = JSON.parse(fs.readFileSync(process.env.HARVEY_GLAB_FIXTURES, "utf8"));
+const [route, query = ""] = path.split("?");
+const page = Number((/(?:^|&)page=(\\d+)/.exec(query) || [])[1] || "1");
+if (!(route in fixtures)) { process.stdout.write('{"message":"404 Not found"}'); console.error("glab: 404 Not found (HTTP 404)"); process.exit(1); }
+const value = fixtures[route];
+if (value && value.$status !== undefined) { process.stdout.write(value.$stdout); console.error(value.$stderr); process.exit(value.$status); }
+process.stdout.write(JSON.stringify(Array.isArray(value) && page > 1 ? [] : value));
+`;
+
+describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
+  const SHA = "4".repeat(40);
+  const project = { id: 42, path_with_namespace: "acme/widgets" };
+  const issue = (iid: number, extra: Record<string, unknown> = {}) => ({ iid, state: "opened", description: ISSUE_700.body, labels: ["P2"], web_url: `https://gitlab.example/acme/widgets/-/issues/${iid}`, ...extra });
+  const mr = (description: string) => ({ "projects/42/merge_requests/7": { iid: 7, sha: SHA, description } });
+  const issueAt = (iid: number, extra: Record<string, unknown> = {}, related: unknown[] = []) => ({
+    [`projects/42/issues/${iid}`]: issue(iid, extra), [`projects/42/issues/${iid}/notes`]: [], [`projects/42/issues/${iid}/related_merge_requests`]: related,
+  });
+
+  async function gitlab(args: string[], fixtures: Record<string, unknown>): Promise<{ code: number; out: string; calls: string[] }> {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-glab-"));
+    dirs.push(dir);
+    const stub = join(dir, "glab");
+    writeFileSync(stub, FAKE_GLAB);
+    chmodSync(stub, 0o755);
+    writeFileSync(join(dir, "fixtures.json"), JSON.stringify({ "projects/:id": project, ...fixtures }));
+    const log = join(dir, "calls.log");
+    writeFileSync(log, "");
+    const r = await spawnCli(args, { ...localEnv(), PATH: `${dir}:${process.env.PATH ?? ""}`, HARVEY_GLAB_FIXTURES: join(dir, "fixtures.json"), HARVEY_GLAB_LOG: log });
+    return { code: r.code, out: r.out, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+  }
+
+  it("exits 2 naming both forges when --forge is absent, before reading anything", async () => {
+    const r = await gitlab(["--mr", "7"], mr(""));
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("--forge gitlab");
+    expect(r.calls).toEqual([]);
+  });
+
+  it("refuses --act on GitLab with exit 2 before any read, so nothing is written there", async () => {
+    const r = await gitlab(["--forge", "gitlab", "--closed-issue", "700", "--act"], issueAt(700));
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("--act (comment, label, re-open) is GitHub-only");
+    expect(r.calls).toEqual([]);
+  });
+
+  it("passes an MR whose ACCEPTANCE lines map every criterion, and fails the same MR with one dropped", async () => {
+    const pass = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700) });
+    expect(pass.code, pass.out).toBe(0);
+    expect(pass.out).toContain("GitLab project acme/widgets (id 42)");
+    expect(pass.out).toContain("1 closing reference(s) — #700");
+    expect(pass.calls).toContain("api projects/42/merge_requests/7");
+    const dropped = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 1)}\n`), ...issueAt(700) });
+    expect(dropped.code, dropped.out).toBe(1);
+    expect(dropped.out).toContain("UNMAPPED");
+  });
+
+  it("green no-ops an MR that only refers to an issue, and says so", async () => {
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr("Does a thing. refs #700\n"), ...issueAt(700) });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("NO-OP");
+  });
+
+  it.each([
+    ["a rate limit on the issue", { "projects/42/issues/700": { $status: 1, $stdout: '{"message":"429 Too Many Requests"}', $stderr: "glab: 429 Too Many Requests (HTTP 429)" } }],
+    ["an empty answer for the MR", { "projects/42/merge_requests/7": { $status: 0, $stdout: "", $stderr: "" } }],
+    ["a missing project", { "projects/:id": { $status: 1, $stdout: '{"message":"404 Project Not Found"}', $stderr: "glab: 404 Project Not Found (HTTP 404)" } }],
+  ])("exits 2, could not run, on %s", async (_name, broken) => {
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700), ...broken });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).not.toContain("✓ every acceptance bullet");
+  });
+
+  it("fails a follow-up that is missing, closed or unrated, each by name", async () => {
+    const body = `refs #700\n\n${disposition(700, 2)}\nfollow-up: #701\nfollow-up: #702\nfollow-up: #703\n`;
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(body), ...issueAt(700), ...issueAt(702, { state: "closed" }), ...issueAt(703, { labels: ["sonnet"] }) });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("#701 does not exist");
+    expect(r.out).toContain("#702 is CLOSED");
+    expect(r.out).toContain("#703 carries no priority label");
+  });
+
+  it("--closed-issue reads the merged MR that dispositions the issue, and fails a bare close", async () => {
+    const related = [{ iid: 7, project_id: 42, state: "merged", description: `refs #700\n\n${disposition(700, 2)}\n` }];
+    const done = await gitlab(["--forge", "gitlab", "--closed-issue", "700"], issueAt(700, { state: "closed" }, related));
+    expect(done.code, done.out).toBe(0);
+    expect(done.out).toContain("linked PR !7");
+    const bare = await gitlab(["--forge", "gitlab", "--closed-issue", "700"], issueAt(700, { state: "closed" }));
+    expect(bare.code, bare.out).toBe(1);
+    expect(bare.out).toContain("UNMAPPED");
+  });
+
+  // !478 round 1, 478-S1-1: the shipping line passes `localOnly`, so a reference into another project is
+  // disclosed and never requested.
+  it("never requests another project named in the MR description, and discloses it", async () => {
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`Closes victim-group/secret#7\nrefs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700) });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("NOT ASSESSED  closing reference `victim-group/secret#7` names an issue in another project");
+    expect(r.calls.filter((c) => c !== "api projects/:id" && !c.startsWith("api projects/42/"))).toEqual([]);
+  });
+
+  // 478-R1-1: the shipping line orders the MR under test by its merge time against the slice MR merged before it.
+  it("passes a merged completing MR over an earlier slice MR's lines for the same criteria", async () => {
+    const slice = { iid: 3, project_id: 42, state: "merged", merged_at: "2026-12-03T10:00:00Z", description: `refs #700\n\n${disposition(700, 1)}\nACCEPTANCE #700.2 split: remainder #701.\nfollow-up: #701\n` };
+    const done = `refs #700\n\n${disposition(700, 2)}\n`;
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], {
+      "projects/42/merge_requests/7": { iid: 7, sha: SHA, description: done, state: "merged", merged_at: "2026-12-05T10:00:00Z" },
+      ...issueAt(700, {}, [slice, { iid: 7, project_id: 42, state: "merged", merged_at: "2026-12-05T10:00:00Z", description: done }]),
+    });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("LATER MR SUPERSEDES (GitLab #1385)");
   });
 });

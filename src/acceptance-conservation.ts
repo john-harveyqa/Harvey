@@ -79,9 +79,24 @@ export interface IssueRecord {
    * broke on the comments (#1562) and then again on this field (#1581), where an issue with TWO
    * linked PRs was a venue set the close path read and the PR path did not.
    */
-  linkedPrs?: { ref: string; body: string }[];
+  linkedPrs?: LinkedChange[];
   /** Label names. Absent when the lookup could not read them: the priority check then reports not-assessed, never pass. */
   labelNames?: string[];
+}
+
+/**
+ * A change linked to an issue: a GitHub closing PR, or a GitLab merged MR that dispositions the issue.
+ * The two optional fields are set by the GitLab reader only (GitLab #1385), so a GitHub run is unchanged:
+ * `order` is the merge time, which lets a later MR's terminal disposition retire an earlier MR's line
+ * (478-R1-1); `dispositionsOnly` limits the venue to its disposition and no-stated-criteria lines for
+ * this issue and the remainders of its `split` lines for this issue (478-R1-2, 478-R2-1): its follow-ups and
+ * other issues' splits were held when it merged and may since have closed.
+ */
+export interface LinkedChange {
+  ref: string;
+  body: string;
+  order?: number;
+  dispositionsOnly?: boolean;
 }
 
 /** The priority labels (GitLab #2592): a follow-up is filed with exactly one of these. */
@@ -104,6 +119,10 @@ export interface ClosingRef {
 interface Venue {
   label: string;
   text: string;
+  /** See LinkedChange. Absent on every GitHub venue and on issue comments. */
+  order?: number;
+  /** The issue whose dispositions alone this venue contributes (LinkedChange.dispositionsOnly). */
+  onlyIssue?: number;
 }
 
 const PR_BODY = "the PR body";
@@ -133,6 +152,8 @@ interface DispositionLine {
   line: number;
   /** Which surface it was read from. A line number alone leaves the reader guessing which of two venues holds a duplicate. */
   venue: string;
+  /** The merge time of the venue, when the reader supplied one (GitLab only; see LinkedChange). */
+  order?: number;
   /**
    * The next line, when it reads as prose continuing this one (#1565). The parser is line-by-line
    * and does NOT join it, so evidence that wraps is judged on its first line alone — the rejection
@@ -732,7 +753,8 @@ const EVIDENCE_SHAPES: { name: string; re: RegExp }[] = [
   // an identifier) or contain a character English prose does not use. `pnpm verify` is two plain
   // words and no longer matches HERE — it matches the command shape below, which is what it is.
   { name: "a backticked command, path or identifier", re: /`(?=[^`]{4,}`)(?:[^`\s]+|[^`]*[^`A-Za-z\s][^`]*)`/ },
-  { name: "a command", re: /\b(?:pnpm|npm|npx|node|tsx|vitest|git|gh|semgrep|docker|make|curl|psql)\s+\S/ },
+  // `glab` since GitLab #1385 (478-R1-3): the gate scores GitLab records, where the tracker command is glab.
+  { name: "a command", re: /\b(?:pnpm|npm|npx|node|tsx|vitest|git|gh|glab|semgrep|docker|make|curl|psql)\s+\S/ },
   // Same source as FILE_PATH, so the shape check and the truth check can never disagree about what
   // a path is — this line carried its OWN hand-copied alternation, still in the pre-#1266 order.
   { name: "a file path", re: new RegExp(FILE_PATH_SOURCE) },
@@ -804,6 +826,8 @@ interface CriterionVerdict {
     /** The terminal disposition that retired it. */
     by: { venue: string; line: number; disposition: Exclude<Disposition, "relayed">; detail: string };
   };
+  /** GitLab #1385 (478-R1-1): the earlier merged MRs' lines a later merged MR's terminal disposition retired, oldest first. */
+  retiredByLaterMr?: { venue: string; line: number; disposition: Disposition; detail: string }[];
   problems: string[];
 }
 
@@ -846,6 +870,8 @@ interface AcceptanceReport {
   closes: ClosingRef[];
   /** Closing references this gate could not resolve to an issue. Reported, and not counted as a close. */
   unresolvedCloses: string[];
+  /** Present only with AcceptanceExtras.localOnly: closes naming another project, not read and not counted as a close. */
+  foreignCloses?: string[];
   /** False when no EvidenceWorld was supplied — the run checked shape only, and says so. */
   evidenceVerified: boolean;
   /** The venues that supplied at least one disposition line, in the order they were read. */
@@ -855,6 +881,8 @@ interface AcceptanceReport {
   parseErrors: string[];
   /** `split` dispositions, read from every venue, that yield no remainder issue: none names one, or the rule refuses the row. */
   splitsWithoutRemainder: number;
+  /** GitLab only, and only when non-zero: `split` lines a later MR retired, whose remainders were therefore not held live. */
+  retiredSplits?: number;
   /** True when the PR carries no closing keyword, no remainder and no follow-up — the gate's green no-op. */
   noop: boolean;
   ok: boolean;
@@ -973,12 +1001,26 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
     // completion.
     const relays = matched.filter((m) => m.disposition === "relayed");
     const superseding = matched.length === 2 && relays.length === 1 ? matched.find((m) => m.disposition !== "relayed") : undefined;
-    if (matched.length > 1 && superseding === undefined) {
+    // GitLab #1385 (478-R1-1): GitLab gives merged MRs a merge time, so the comparable timestamps the
+    // type-only rule above lacked exist there. When EVERY line sits in a venue with a merge time and no two
+    // share one (two lines in one venue share it), the latest MR's terminal disposition is the record and
+    // the earlier MRs' lines are retired: a slice MR records `split`/`met` and the completing MR records
+    // `met`. A line in an issue comment carries no order, so any set that includes one is judged as before.
+    const laterMr = matched.length > 1 && superseding === undefined && matched.every((m) => m.order !== undefined)
+      && new Set(matched.map((m) => m.order)).size === matched.length
+      ? [...matched].sort((a, b) => a.order! - b.order!)
+      : undefined;
+    const latest = laterMr?.[laterMr.length - 1];
+    const byLaterMr = latest !== undefined && latest.disposition !== "relayed" ? latest : undefined;
+    if (matched.length > 1 && superseding === undefined && byLaterMr === undefined) {
       const where = matched.map((m) => `${m.venue}, line ${m.line}`).join("; ");
       return { ...c, problems: [`#${issue}.${c.index} is mapped ${matched.length} times — ${where} — and a criterion takes exactly one disposition. Every venue is read CUMULATIVELY (this body, every linked PR body, and every comment on #${issue}), so keep ONE copy and neutralise the other before merging. (The one exception: a COMPLETED RELAY or terminally ruled relay — one \`met\`/\`split\`/\`ruled-unmet\` recorded over one \`relayed\` — supersedes that relay automatically, #1753/#1791. This set is not that pair)`] };
     }
-    const d = superseding ?? matched[0]!;
+    const d = byLaterMr ?? superseding ?? matched[0]!;
     const verdict: CriterionVerdict = { ...c, disposition: d.disposition, detail: d.detail, problems: [] };
+    if (byLaterMr !== undefined) {
+      verdict.retiredByLaterMr = laterMr!.slice(0, -1).map((m) => ({ venue: m.venue, line: m.line, disposition: m.disposition, detail: m.detail }));
+    }
     if (superseding !== undefined) {
       const r = relays[0]!;
       verdict.superseded = {
@@ -1045,6 +1087,10 @@ interface AcceptanceExtras {
    * venue gap, reached by a different route.
    */
   linkedCloses?: ClosingRef[];
+  /** GitLab #1385 (478-R1-1): the merge time of the body under test (now, for an unmerged MR), ordered against LinkedChange.order. */
+  bodyOrder?: number;
+  /** GitLab #1385 (478-S1-1): read only the tracker's own project; an `owner/repo#N` close is disclosed, never looked up. */
+  localOnly?: boolean;
 }
 
 /**
@@ -1057,19 +1103,39 @@ function venuesOf(c: ClosingRef, lookup: IssueLookup, selfPr?: string): Venue[] 
   return [
     ...(record.linkedPrs ?? [])
       .filter((pr) => pr.ref !== selfPr)
-      .map((pr) => ({ label: `linked PR ${pr.ref}`, text: pr.body })),
+      .map((pr): Venue => ({
+        label: `linked PR ${pr.ref}`, text: pr.body,
+        ...(pr.order !== undefined ? { order: pr.order } : {}),
+        ...(pr.dispositionsOnly === true ? { onlyIssue: c.number } : {}),
+      })),
     ...record.comments.map((cm, i) => ({ label: `${c.ref} comment ${i + 1}`, text: cm.body })),
   ];
 }
 
 export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: string, world?: EvidenceWorld, extras?: AcceptanceExtras): AcceptanceReport {
   const parsed = parseBody(prBody, repo);
+  const bodyOrder = extras?.bodyOrder;
+  if (bodyOrder !== undefined) for (const d of parsed.dispositions) d.order = bodyOrder;
   const byRef = new Map([...parsed.closes, ...(extras?.linkedCloses ?? [])].map((c) => [`${c.repo?.toLowerCase() ?? ""}#${c.number}`, c]));
-  const closes = [...byRef.values()];
+  // GitLab #1385 (478-S1-1): with `localOnly`, a reference into another project is never looked up (the
+  // body's author would choose what the operator's token reads); it is disclosed as not assessed instead.
+  const foreignCloses = extras?.localOnly === true ? [...byRef.values()].filter((c) => c.repo !== undefined).map((c) => c.ref) : [];
+  const closes = [...byRef.values()].filter((c) => !(extras?.localOnly === true && c.repo !== undefined));
 
   const absorb = (v: Venue): void => {
     const p = parseBody(v.text, repo, v.label);
-    parsed.dispositions.push(...p.dispositions);
+    const ordered = (d: DispositionLine): DispositionLine => (v.order === undefined ? d : { ...d, order: v.order });
+    // GitLab #1385 (478-R1-2): an earlier merged MR is a venue for its dispositions of THIS issue only. Its
+    // follow-ups and its splits of other issues were held when it merged; re-checking them fails a later,
+    // unrelated close. Its splits of THIS issue stay (478-R2-1): while one is the disposition of record, its
+    // remainder is held live below, and a split a later MR retired is dropped there.
+    if (v.onlyIssue !== undefined) {
+      parsed.dispositions.push(...p.dispositions.filter((d) => d.issue === v.onlyIssue).map(ordered));
+      parsed.noCriteria.push(...p.noCriteria.filter((n) => n.issue === v.onlyIssue));
+      parsed.remainders.push(...p.remainders.filter((r) => r.kind === "remainder" && r.original === v.onlyIssue));
+      return;
+    }
+    parsed.dispositions.push(...p.dispositions.map(ordered));
     parsed.noCriteria.push(...p.noCriteria);
     parsed.remainders.push(...p.remainders);
     parsed.parseErrors.push(...p.parseErrors);
@@ -1083,13 +1149,17 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
 
   // Two venues repeating one deferral is one deferral, not two — the duplicate DISPOSITION is what
   // fails, and a second identical remainder row underneath it just says the same thing twice.
-  const seen = new Set<string>();
-  parsed.remainders = parsed.remainders.filter((r) => {
-    const key = `${r.kind}:${r.original ?? ""}#${r.remainder}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const dedupe = (refs: RemainderRef[]): RemainderRef[] => {
+    const seen = new Set<string>();
+    return refs.filter((r) => {
+      const key = `${r.kind}:${r.original ?? ""}#${r.remainder}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  const allRemainders = parsed.remainders;
+  parsed.remainders = dedupe(allRemainders);
 
   const venuesContributing = [...new Set([...parsed.dispositions, ...parsed.noCriteria, ...parsed.remainders].map((x) => x.venue))];
   // An unresolvable closing reference keeps the run OUT of the green no-op: a body carrying one is
@@ -1105,11 +1175,22 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
     if (numbers.length === 0) splitsWithoutRemainder++;
     if (problem && !closedHere.has(d.issue)) parsed.parseErrors.push(`${d.venue}, line ${d.line}: ACCEPTANCE #${d.issue}.${d.index} ${problem}`);
   }
-  const noop = closes.length === 0 && parsed.remainders.length === 0 && parsed.unresolvedCloses.length === 0 && parsed.parseErrors.length === 0;
+  const noop = closes.length === 0 && parsed.remainders.length === 0 && parsed.unresolvedCloses.length === 0 && foreignCloses.length === 0 && parsed.parseErrors.length === 0;
   const issues = closes.map((c) => checkIssue(c, parsed, lookup, world));
-  const remainders = parsed.remainders.map((r) => checkRemainder(r, lookup, closes));
+  // GitLab #1385 (478-R2-1): a `split` a later MR's terminal disposition retired is no longer the record, so its
+  // remainder is not held live. Only the GitLab reader orders venues, so on GitHub nothing is retired here.
+  const retired = new Set(issues.flatMap((i) => i.criteria.flatMap((c) => (c.retiredByLaterMr ?? [])
+    .filter((r) => r.disposition === "split").map((r) => `${i.issue}\u0000${r.venue}\u0000${r.line}`))));
+  const held = retired.size === 0
+    ? parsed.remainders
+    : dedupe(allRemainders.filter((r) => r.original === undefined || !retired.has(`${r.original}\u0000${r.venue}\u0000${r.line}`)));
+  const remainders = held.map((r) => checkRemainder(r, lookup, closes));
   const ok = parsed.parseErrors.length === 0 && issues.every((i) => i.ok) && remainders.every((r) => r.ok);
-  return { closes, unresolvedCloses: parsed.unresolvedCloses, evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, splitsWithoutRemainder, noop, ok };
+  return {
+    closes, unresolvedCloses: parsed.unresolvedCloses, ...(extras?.localOnly === true ? { foreignCloses } : {}),
+    evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, splitsWithoutRemainder,
+    ...(retired.size > 0 ? { retiredSplits: retired.size } : {}), noop, ok,
+  };
 }
 
 export function formatAcceptance(report: AcceptanceReport): string {
@@ -1124,19 +1205,23 @@ export function formatAcceptance(report: AcceptanceReport): string {
   const numberlessSplits = report.splitsWithoutRemainder;
   const gate2Noop = numberlessSplits > 0
     ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${numberlessSplits} \`split\` disposition(s) yield no remainder issue (none names one, or the rule in the error below refuses the row), so there is no remainder whose liveness could be checked. The error below fails them.`
-    : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.";
+    : (report.retiredSplits ?? 0) > 0
+      ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${report.retiredSplits} \`split\` line(s) were retired by a later MR's disposition (LATER MR SUPERSEDES below), so their remainders are not held live, and no other \`remainder:\`, \`follow-up:\` or \`split\` line defers work to another issue.`
+      : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.";
+  // GitLab #1385 (478-R2-1): a header that lists the held remainders also says which splits were not held.
+  const retiredNote = (report.retiredSplits ?? 0) > 0 ? ` ${report.retiredSplits} retired \`split\` line(s) are not held live (LATER MR SUPERSEDES below).` : "";
   // "no closing keyword" would be FALSE when one was found and could not be read. A green with the
   // wrong reason attached is the unexplained green wearing a sentence.
   const gate1Head = gate1Refs.length > 0
     ? `● Gate 1 (acceptance criteria, #1315): ${gate1Refs.length} closing reference(s) — ${gate1Refs.join(", ")}.`
-    : report.unresolvedCloses.length > 0
-      ? `● Gate 1 (acceptance criteria, #1315): ${report.unresolvedCloses.length} closing reference(s), none of which resolve to an issue this gate can read — see the NOT ASSESSED row(s) below.`
+    : report.unresolvedCloses.length + (report.foreignCloses?.length ?? 0) > 0
+      ? `● Gate 1 (acceptance criteria, #1315): ${report.unresolvedCloses.length + (report.foreignCloses?.length ?? 0)} closing reference(s), none of which resolve to an issue this gate can read — see the NOT ASSESSED row(s) below.`
       : "○ Gate 1 (acceptance criteria, #1315): NO-OP — this PR body carries no closing keyword, so no issue closes on merge and there are no criteria to conserve.";
   const out: string[] = [
     gate1Head,
     report.remainders.length === 0
       ? gate2Noop
-      : `● Gate 2 (remainder liveness, #1316): ${report.remainders.length} deferral reference(s) — ${report.remainders.map((r) => `${r.kind} #${r.remainder}`).join(", ")}.`,
+      : `● Gate 2 (remainder liveness, #1316): ${report.remainders.length} deferral reference(s) — ${report.remainders.map((r) => `${r.kind} #${r.remainder}`).join(", ")}.${retiredNote}`,
     "",
   ];
   if (report.noop) return `${out.join("\n")}✓ nothing for either gate to assert on this PR.`;
@@ -1158,6 +1243,9 @@ export function formatAcceptance(report: AcceptanceReport): string {
 
   for (const ref of report.unresolvedCloses) {
     out.push(`ℹ NOT ASSESSED  closing reference \`${ref}\` resolves to neither \`#N\`, \`owner/repo#N\` nor \`https://<host>/<owner>/<repo>/issues/N\`, so this gate could not read the issue it names and its acceptance criteria were NOT checked. GitHub's own closing parser does not act on this shape either, so nothing closes on merge — but that is a claim about GitHub, not a check this gate ran.`);
+  }
+  for (const ref of report.foreignCloses ?? []) {
+    out.push(`ℹ NOT ASSESSED  closing reference \`${ref}\` names an issue in another project. This gate reads only the project it was pinned to (GitLab #1385), so it did NOT read that issue and its acceptance criteria were NOT checked. A reference in the text under test does not choose what the operator's token reads.`);
   }
 
   for (const issue of report.issues) {
@@ -1186,6 +1274,9 @@ export function formatAcceptance(report: AcceptanceReport): string {
           : `        ℹ RELAY COMPLETED (#1753): this \`${c.disposition}\` supersedes the \`relayed\` line at ${c.superseded.venue}, line ${c.superseded.line} ("${c.superseded.detail.slice(0, 70)}") — the older line is retired, not a duplicate, and this is the disposition of record`);
       } else if (c.disposition === "ruled-unmet") {
         out.push("        ℹ OPERATOR-RULED UNMET (#1791): dispositioned for conservation, explicitly NOT DELIVERED and never counted as `met`");
+      }
+      for (const r of c.retiredByLaterMr ?? []) {
+        out.push(`        ℹ LATER MR SUPERSEDES (GitLab #1385): this \`${c.disposition}\`, from the latest MR (an unmerged MR under test counts as latest), retires the \`${r.disposition}\` line at ${r.venue}, line ${r.line} ("${r.detail.slice(0, 70)}") — an earlier merged MR's line, not a duplicate; the latest MR's line is the disposition of record`);
       }
       for (const p of c.problems) out.push(`        ✗ ${p}`);
     }
