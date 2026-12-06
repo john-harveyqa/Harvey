@@ -32,12 +32,14 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
   path: string;
   isDirectory: boolean;
+  /** Set only on a link that resolves to a folder: the entry the walkers below must not descend without WalkedFolders. */
+  isLink?: true;
 }
 
 interface SafeLstatDirEntry extends SafeDirEntry {
@@ -233,7 +235,7 @@ export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; danglin
     } catch (error) {
       if (!isPermissionError(error)) throw error;
     }
-    if (st) entries.push({ name: e.name, path, isDirectory: st.isDirectory() });
+    if (st) entries.push({ name: e.name, path, isDirectory: st.isDirectory(), ...(st.isDirectory() ? { isLink: true as const } : {}) });
     else dangling.push(e.name);
   }
   return { entries, dangling };
@@ -248,13 +250,63 @@ export function readNamesSafe(dir: string): string[] {
   return readEntriesSafe(dir).entries.map((e) => e.name);
 }
 
+// GitLab #2470: the lister above returns every entry it always did, because most callers only list a folder and must
+// see each of its links (a pnpm node_modules holds `app -> ..` on purpose). A link back to a folder the walk is already
+// inside of is the one thing that makes a WALK repeat itself without end: the folder behind it resolves, so it looks
+// like any other directory, and each descent finds the link again. A walk asks WalkedFolders before descending:
+//   - it declines a link ONLY when the link's real folder is one of the folders on the current descent chain (`up -> ..`,
+//     `self -> .`, a two-step loop, an absolute link to an ancestor, a spelling in another case);
+//   - everything else is descended exactly as before, including a second link to a folder walked elsewhere, because a
+//     path that maps to meaning (a route `/api/v2/users` under `app/api/v2 -> v1`) is not a duplicate;
+//   - the answer depends on the chain, not on listing order, and no file is lost by it: the declined link leads to a
+//     folder the walk is already inside, whose files it reaches by their own path.
+// A declined link is named in `aliases` (walk-relative, `/`-separated); the inventory discloses it as a source alias.
+export class WalkedFolders {
+  readonly aliases: string[] = [];
+  private readonly root: string;
+  private readonly keys = new Map<string, string>();
+
+  constructor(root: string) {
+    this.root = resolve(root);
+    this.keys.set(this.root, realOrSelfPath(this.root));
+  }
+
+  /** Whether the walk descends `entry` (a directory the lister returned); false names it in `aliases`. */
+  enter(entry: SafeDirEntry): boolean {
+    const logical = resolve(entry.path);
+    const parentKey = this.keys.get(dirname(logical));
+    const key = entry.isLink || parentKey === undefined ? realOrSelfPath(logical) : join(parentKey, entry.name);
+    if (entry.isLink) {
+      for (let folder = dirname(logical); ; folder = dirname(folder)) {
+        if (this.keys.get(folder) === key) {
+          this.aliases.push(relative(this.root, logical).split(sep).join("/"));
+          return false;
+        }
+        if (dirname(folder) === folder) break;
+      }
+    }
+    this.keys.set(logical, key);
+    return true;
+  }
+}
+
+// `native`: on a case-insensitive disk it returns the case the folder was created with, so a link spelled `../abc` to a
+// folder listed as `Abc` is the folder the walk is already in.
+function realOrSelfPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
 // Replaces `readdirSync(dir, { recursive: true })`. Deliberately re-implemented on readEntriesSafe
 // rather than filtering node's recursive listing afterwards: filtering would stat every entry, and
 // this way an unresolvable link costs nothing extra and a directory below one is simply not
 // descended into. Paths come back relative to `dir`, matching what the recursive flag returns.
 // `onUnreadable`, when given, receives a directory the process may not list (its relative path with a trailing `/`)
 // and the walk goes on; without it that EACCES/EPERM throws, as before (GitLab #2152).
-export function readRecursiveSafe(dir: string, onUnreadable?: (relativePath: string) => void): string[] {
+export function readRecursiveSafe(dir: string, onUnreadable?: (relativePath: string) => void, walked: WalkedFolders = new WalkedFolders(dir)): string[] {
   const out: string[] = [];
   const walk = (current: string, prefix: string): void => {
     let listing: ReturnType<typeof readEntriesSafe>;
@@ -265,10 +317,10 @@ export function readRecursiveSafe(dir: string, onUnreadable?: (relativePath: str
       onUnreadable(`${prefix}/`);
       return;
     }
-    for (const { name, path, isDirectory } of listing.entries) {
-      const rel = prefix ? `${prefix}/${name}` : name;
+    for (const entry of listing.entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       out.push(rel);
-      if (isDirectory) walk(path, rel);
+      if (entry.isDirectory && walked.enter(entry)) walk(entry.path, rel);
     }
   };
   walk(dir, "");

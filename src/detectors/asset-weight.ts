@@ -8,7 +8,7 @@
 // auditor the worst offenders to check.
 
 import { relative, sep } from "node:path";
-import { readEntriesSafe, statSafe } from "../fs-walk.js";
+import { readEntriesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|svg)$/i;
@@ -27,10 +27,11 @@ interface FatAsset {
   bytes: number;
 }
 
-function walk(root: string, dir: string, out: { images: FatAsset[]; media: FatAsset[] }, opts: Required<AssetWeightOptions>): void {
-  for (const { name: entry, path: full, isDirectory } of readEntriesSafe(dir).entries) {
+function walk(root: string, dir: string, out: { images: FatAsset[]; media: FatAsset[] }, opts: Required<AssetWeightOptions>, walked: WalkedFolders = new WalkedFolders(dir)): void {
+  for (const item of readEntriesSafe(dir).entries) {
+    const { name: entry, path: full, isDirectory } = item;
     if (isDirectory) {
-      if (!EXCLUDED_DIR.test(entry)) walk(root, full, out, opts);
+      if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(root, full, out, opts, walked);
       continue;
     }
     const size = statSafe(full)?.size ?? 0;

@@ -20,7 +20,7 @@
 // TOUCHES: src/detectors/load-sources.ts
 
 import { extname, relative, sep } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 
@@ -46,10 +46,12 @@ interface SfcHits {
 function scan(dir: string): { sfc: Map<string, SfcHits>; analysedCount: number } {
   const sfc = new Map<string, SfcHits>();
   let analysedCount = 0;
+  const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
-    for (const { name: entry, path: full, isDirectory } of readEntriesSafe(current).entries) {
+    for (const item of readEntriesSafe(current).entries) {
+      const { name: entry, path: full, isDirectory } = item;
       if (isDirectory) {
-        if (!EXCLUDED_DIR.test(entry)) walk(full);
+        if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
       const language = SFC_LANGUAGES[extname(entry)];

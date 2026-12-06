@@ -22,7 +22,7 @@
 // says so rather than letting a small-LOC regulated app read as a settled Small quote.
 
 import { relative, sep } from "node:path";
-import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError } from "../fs-walk.js";
+import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, type ProductSourceInventory } from "../source-inventory.js";
 
@@ -72,6 +72,7 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
   // `packages/prisma/.env` — all three crashed the 2026-07-28 breadth sweep here). This walker runs
   // near the END of quick-scan, so the throw discarded a completed M1 pass: 118–235 s of semgrep,
   // secrets and dependency work, and every finding it produced, on 3 of 15 wild repos.
+  const walked = new WalkedFolders(root);
   const walk = (dir: string, excluded: boolean): void => {
     let listing: ReturnType<typeof readEntriesSafe>;
     try {
@@ -80,7 +81,8 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
       if (disclosed(`${relative(root, dir).split(sep).join("/")}/`, error)) return;
       throw error;
     }
-    for (const { name: entry, path: full, isDirectory: isDir } of listing.entries) {
+    for (const item of listing.entries) {
+      const { name: entry, path: full, isDirectory: isDir } = item;
       const rel = relative(root, full).split(sep).join("/");
       const inventoryExclusions = inventory.exclusionsFor(rel);
       // VCS metadata and installed node_modules can be skipped without opening them: they are
@@ -92,7 +94,7 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
         || inventoryExclusions.length > 0
         || (!isDir && JSCPD_IGNORE_GLOBS.some((glob) => matchesGlob(glob, rel)));
       if (isDir) {
-        walk(full, skip);
+        if (walked.enter(item)) walk(full, skip);
       } else if (SOURCE_FILE.test(entry)) {
         if (skip) excludedFiles += 1;
         else {

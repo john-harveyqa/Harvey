@@ -21,7 +21,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { devToolingModules } from "../detectors/perf-code.js";
-import { readEntriesSafe } from "../fs-walk.js";
+import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { mechanicalFinding, walkSourceFiles } from "./common.js";
 import { unwalkableReason, type UnwalkableSource } from "./walk-depth.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -116,10 +116,11 @@ const PRISMA_SCHEMA_PATHS = ["schema.prisma", join("prisma", "schema.prisma")];
 
 // package.json manifests across the tree, as SourceInput[] — the dev-tooling gate's script arm
 // needs them and walkSourceFiles is deliberately source-only.
-function loadManifests(dir: string, root: string = dir, out: SourceInput[] = []): SourceInput[] {
-  for (const { name, path: full, isDirectory } of readEntriesSafe(dir).entries) {
+function loadManifests(dir: string, root: string = dir, out: SourceInput[] = [], walked: WalkedFolders = new WalkedFolders(dir)): SourceInput[] {
+  for (const item of readEntriesSafe(dir).entries) {
+    const { name, path: full, isDirectory } = item;
     if (MANIFEST_SKIP_DIRS.has(name)) continue;
-    if (isDirectory) loadManifests(full, root, out);
+    if (isDirectory) { if (walked.enter(item)) loadManifests(full, root, out, walked); }
     else if (name === "package.json") out.push({ path: relative(root, full).split(sep).join("/"), text: readFileSync(full, "utf8") });
   }
   return out;

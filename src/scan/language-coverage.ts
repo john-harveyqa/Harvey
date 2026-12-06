@@ -13,7 +13,7 @@
 // what this row says, rather than the broader (and false) "not scanned at all".
 
 import { extname, relative, sep } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 
 // Server-side languages a second service in a multi-tenant repo is plausibly written in. Extension
@@ -41,10 +41,12 @@ interface LanguageHits {
 
 function countUnanalysedLanguages(dir: string): Map<string, LanguageHits> {
   const byLanguage = new Map<string, LanguageHits>();
+  const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
-    for (const { name: entry, path: full, isDirectory } of readEntriesSafe(current).entries) {
+    for (const item of readEntriesSafe(current).entries) {
+      const { name: entry, path: full, isDirectory } = item;
       if (isDirectory) {
-        if (!EXCLUDED_DIR.test(entry)) walk(full);
+        if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
       const language = LANGUAGES[extname(entry)];

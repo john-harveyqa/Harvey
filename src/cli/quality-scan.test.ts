@@ -3882,3 +3882,58 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
     expect(findings.some((finding) => finding.id === "M4-UNREAD-00")).toBe(false);
   }, 240_000);
 });
+
+// GitLab #2470: a folder link that leads back to a folder the walk is already inside of made jscpd's listing and knip's
+// walk (each follows directory links) repeat the tree through every nested copy, and one more such link multiplied it
+// again, so quality-scan was still running after 120 s on a target of a few files. The spawn is bounded by the
+// harness's own deadline (it kills the process group), so a restored loop fails this file instead of leaving a run.
+describe("quality-scan CLI: a directory link that loops finishes and is named (#2470)", () => {
+  function loopFixture(linkNames: readonly [string, string] = ["up", "back"]): string {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-loop-"));
+    dirs.push(repo);
+    const write = (rel: string, text: string) => {
+      mkdirSync(dirname(join(repo, rel)), { recursive: true });
+      writeFileSync(join(repo, rel), text);
+    };
+    // vitest in the manifest turns on a knip plugin whose entry patterns walk the whole tree: a negated `project`
+    // pattern ended the plain walk and left that one running (MEASURED 2026-12-06), so the fixture keeps it.
+    write("package.json", JSON.stringify({ name: "loop-fixture", version: "1.0.0", type: "module", devDependencies: { vitest: "^2.0.0" } }));
+    write("src/order.ts", CLONED_BLOCK);
+    write("src/invoice.ts", CLONED_BLOCK);
+    // Two links to the tree's own root: one is slow, two are past any limit. A two-step loop sits in an ignored folder.
+    for (const name of linkNames) symlinkSync("..", join(repo, "src", name));
+    write(".gitignore", "ignored/\n");
+    mkdirSync(join(repo, "ignored"));
+    mkdirSync(join(repo, "linked"));
+    symlinkSync(".", join(repo, "ignored", "self"));
+    symlinkSync("../linked", join(repo, "ignored", "loop"));
+    symlinkSync("../ignored", join(repo, "linked", "back"));
+    return repo;
+  }
+
+  it("finds the clone, names every looping link in M4-99 and M5-00, and puts no path of this machine in any row", async () => {
+    const repo = loopFixture();
+    const findings = await runCli(repo);
+    expect(findings.some((f) => f.taxonomy.startsWith("M4 —") && f.location.includes("src/order.ts") && f.location.includes("src/invoice.ts"))).toBe(true);
+    for (const id of ["M4-99", "M5-00"]) {
+      const row = JSON.stringify(findings.find((f) => f.id === id));
+      for (const link of ["src/up", "src/back", "ignored/self", "linked/back"]) expect(row, `${id} names ${link}`).toContain(link);
+      expect(row).toContain("forms a cycle");
+    }
+    const everything = JSON.stringify(findings);
+    expect(everything).not.toContain(repo);
+    expect(everything).not.toContain(realpathSync(repo));
+  }, 120_000);
+
+  // A link's name is the client's to choose, and neither tool's pruning may depend on how it is spelled: knip drops an
+  // ignoreWorkspaces value that ends in `!`, and a backslash is both a glob escape and part of a legal name.
+  it.each([["up!", "back!"], ["a\\b", "c[d]"], ["e{f,g}", "-h i"], ["j(k)", "*"]] as const)("finishes, finds the clone and names both links when they are called %j and %j", async (first, second) => {
+    const repo = loopFixture([first, second]);
+    const findings = await runCli(repo);
+    expect(findings.some((f) => f.taxonomy.startsWith("M4 —") && f.location.includes("src/order.ts") && f.location.includes("src/invoice.ts"))).toBe(true);
+    for (const id of ["M4-99", "M5-00"]) {
+      const row = JSON.stringify(findings.find((f) => f.id === id));
+      expect(row).toContain("forms a cycle");
+    }
+  }, 120_000);
+});

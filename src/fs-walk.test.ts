@@ -5,11 +5,13 @@
 // client directory to is called against a tree containing the exact shapes found in the wild.
 
 import { execFileSync } from "node:child_process";
-import { Dir, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { Dir, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, readNamesVolatile, statSafe } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, readNamesSafe, readNamesVolatile, readRecursiveSafe, statSafe, WalkedFolders } from "./fs-walk.js";
+import { mirrorNodeModules } from "./stub-worktree.js";
+import { productSourceInventoryForTarget } from "./source-inventory.js";
 import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
 import { buildResidualScopeInventory } from "./residual-scope.js";
 import { planMutationWorkspaces } from "./mutation-workspace.js";
@@ -95,6 +97,129 @@ describe("statSafe / readEntriesSafe (#1451)", () => {
     symlinkSync("src", join(dir, "linked"));
     const { entries } = readEntriesSafe(dir);
     expect(entries.find((e) => e.name === "linked")?.isDirectory).toBe(true);
+  });
+});
+
+// GitLab #2470. The lister returns every entry it always did: most callers only list a folder and must see each of its
+// links, and pnpm writes links back into the tree on purpose (`"app": "link:."` gives node_modules/app -> ..). Only a WALK
+// repeats itself, so only a walk asks WalkedFolders before it descends. The exponential case is two such links, which
+// the quality-scan CLI test in src/cli/quality-scan.test.ts runs under a deadline. A mesh of folders that link to each
+// other is not bounded by this rule (it is no worse than before); see the follow-up named in the merge request.
+describe("a walk declines only a link back to a folder it is inside of; the lister lists every link (#2470)", () => {
+  function loopTree(): string {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-loop-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "a"));
+    mkdirSync(join(dir, "b"));
+    mkdirSync(join(dir, "c"));
+    writeFileSync(join(dir, "a", "one.ts"), "export const one = 1;\n");
+    writeFileSync(join(dir, "b", "two.ts"), "export const two = 2;\n");
+    writeFileSync(join(dir, "c", "three.ts"), "export const three = 3;\n");
+    symlinkSync(".", join(dir, "a", "self"));
+    symlinkSync("..", join(dir, "a", "up"));
+    // A two-step loop: a/x leads to b, and b/y leads back to a.
+    symlinkSync("../b", join(dir, "a", "x"));
+    symlinkSync("../a", join(dir, "b", "y"));
+    symlinkSync("../c", join(dir, "a", "to-c"));
+    return dir;
+  }
+
+  it("lists every link in a folder, flagging a link to a folder, so a caller that only lists loses nothing", () => {
+    const dir = loopTree();
+    const { entries, dangling } = readEntriesSafe(join(dir, "a"));
+    expect(dangling).toEqual([]);
+    expect(entries.map((e) => e.name).sort()).toEqual(["one.ts", "self", "to-c", "up", "x"]);
+    expect(entries.filter((e) => e.isLink).map((e) => e.name).sort()).toEqual(["self", "to-c", "up", "x"]);
+    expect(entries.find((e) => e.name === "one.ts")).toEqual({ name: "one.ts", path: join(dir, "a", "one.ts"), isDirectory: false });
+  });
+
+  it("mirrors a node_modules whose links lead back into the project, as pnpm writes them (x -> .., root -> ../../..)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-nm-"));
+    dirs.push(dir);
+    const copy = mkdtempSync(join(tmpdir(), "harvey-nm-copy-"));
+    dirs.push(copy);
+    mkdirSync(join(dir, "packages", "m", "node_modules"), { recursive: true });
+    mkdirSync(join(dir, "node_modules", ".pnpm"), { recursive: true });
+    symlinkSync("..", join(dir, "node_modules", "x"));
+    mkdirSync(join(dir, "node_modules", "@s"));
+    symlinkSync("../..", join(dir, "node_modules", "@s", "root"));
+    expect(readNamesSafe(join(dir, "node_modules")).sort()).toEqual([".pnpm", "@s", "x"]);
+    expect(readNamesSafe(join(dir, "node_modules", "@s"))).toEqual(["root"]);
+    mirrorNodeModules(dir, copy);
+    expect(lstatSync(join(copy, "node_modules", "x")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(copy, "node_modules", "@s", "root")).isSymbolicLink()).toBe(true);
+  });
+
+  // The walk declines a link only when its folder is one the walk is already inside of, so the answer does not depend on
+  // the order the disk lists names in (APFS sorts them, other file systems do not): every assertion below holds for any order.
+  it("ends on every loop shape, reaches every real file, and names each link back to a folder it is inside of", () => {
+    const dir = loopTree();
+    const walked = new WalkedFolders(dir);
+    const found = readRecursiveSafe(dir, undefined, walked);
+    for (const file of ["a/one.ts", "b/two.ts", "c/three.ts"]) expect(found).toContain(file);
+    // b/y leads to a from b, a folder that walk is not inside of, so it is descended; the links inside it that lead
+    // back to b/y, to b and to the root are the loops.
+    expect([...found].sort()).toEqual([
+      "a", "a/one.ts", "a/self", "a/to-c", "a/to-c/three.ts", "a/up", "a/x", "a/x/two.ts", "a/x/y",
+      "b", "b/two.ts", "b/y", "b/y/one.ts", "b/y/self", "b/y/to-c", "b/y/to-c/three.ts", "b/y/up", "b/y/x",
+      "c", "c/three.ts",
+    ]);
+    expect([...walked.aliases].sort()).toEqual(["a/self", "a/up", "a/x/y", "b/y/self", "b/y/up", "b/y/x"]);
+  });
+
+  it.each([["a", "z"], ["z", "a"]])("walks a second link to a folder walked elsewhere, as ever (folder %s, link inside %s)", (real, holder) => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-twice-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, real));
+    mkdirSync(join(dir, holder));
+    writeFileSync(join(dir, real, "real.ts"), "export {};\n");
+    symlinkSync(`../${real}`, join(dir, holder, "again"));
+    const walked = new WalkedFolders(dir);
+    expect([...readRecursiveSafe(dir, undefined, walked)].sort()).toEqual([holder, `${holder}/again`, `${holder}/again/real.ts`, real, `${real}/real.ts`].sort());
+    expect(walked.aliases).toEqual([]);
+  });
+
+  it("returns what the walk returned before for a tree with no link back to a folder it is inside of", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-chain-"));
+    dirs.push(dir);
+    for (let i = 0; i < 6; i++) {
+      mkdirSync(join(dir, `d${i}`));
+      writeFileSync(join(dir, `d${i}`, "f.ts"), "export {};\n");
+    }
+    for (let i = 0; i < 5; i++) symlinkSync(`../d${i + 1}`, join(dir, `d${i}`, "next"));
+    // Each link leads down the chain, never back to a folder the walk is in: d0 holds d1..d5 through links, d1 holds
+    // d2..d5, and so on, as on main (6 folders, 6 files, 5 links, then 15 more files and links and folders below them).
+    const found = readRecursiveSafe(dir);
+    expect(found).toContain("d0/next/next/next/next/next/f.ts");
+    expect(found.filter((path) => path.endsWith("/f.ts") || path === "d0/f.ts").length).toBe(6 + 5 + 4 + 3 + 2 + 1);
+  });
+
+  // A client could otherwise move product code out of the product population: real code under `__tests__` (not product),
+  // reached from `src/app` by a link. Main reads it under both paths whatever order they sort in, so product counts it.
+  it.each([["__tests__", "src"], ["zz-real", "src"]])("keeps product code reachable through a link to a folder elsewhere (real folder %s)", (holder, linkIn) => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-hidden-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "hidden-fixture", version: "1.0.0" }));
+    mkdirSync(join(dir, holder, "app"), { recursive: true });
+    mkdirSync(join(dir, linkIn));
+    writeFileSync(join(dir, holder, "app", "handler.ts"), "export const handler = () => 1;\n");
+    symlinkSync(`../${holder}/app`, join(dir, linkIn, "app"));
+    expect(loadSources(dir).map((file) => file.path)).toContain("src/app/handler.ts");
+    expect(productSourceInventoryForTarget(dir).unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
+  });
+
+  it("does not report a link to a folder elsewhere in the project as a source alias (M8 stops on one)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-assets-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "assets-fixture", version: "1.0.0" }));
+    mkdirSync(join(dir, "assets"));
+    mkdirSync(join(dir, "public"));
+    writeFileSync(join(dir, "assets", "logo.ts"), "export const logo = 1;\n");
+    symlinkSync("../assets", join(dir, "public", "assets"));
+    expect(productSourceInventoryForTarget(dir).unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
+    // A link back to a folder it is in is one, and is named.
+    symlinkSync("..", join(dir, "public", "up"));
+    expect(productSourceInventoryForTarget(dir).unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path)).toEqual(["public/up"]);
   });
 });
 

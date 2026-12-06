@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runClientGit } from "../client-git.js";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
@@ -52,6 +52,19 @@ export function literalIgnoreGlobs(paths: readonly string[]): string[] {
 function anchoredIgnore(targetDir: string, pattern: string): string {
   if (isAbsolute(pattern) || pattern.startsWith("**/")) return pattern;
   return `${literalGlob(targetDir)}/${pattern}`;
+}
+
+// GitLab #2470: fast-glob prunes a directory it has not entered only for an ignore entry written relative to its cwd; an
+// absolute entry (the anchored form above) filters the files it lists afterwards and still walks the directory. For a
+// link that forms a cycle that is the difference between one pass and a walk through every nested copy of the tree (two
+// links to the tree's root took jscpd past its 120 s limit, MEASURED 2026-12-06). So each context entry also goes in
+// config-relative form, which jscpd resolves back to a path relative to the scan directory. The escaped literal is kept
+// as it is, backslashes and all: ignoreRelativeToTemporaryConfig turns every backslash into a slash, which is why this
+// does not use it, and a link named `up!` or `a\b` is pruned like any other (the names are the client's, so no
+// character of one may decide whether the entry is written).
+function pruningIgnore(configDir: string, targetDir: string, glob: string): string | undefined {
+  if (isAbsolute(glob) || glob.startsWith("**/") || glob.startsWith("!")) return undefined;
+  return posix.join(relative(configDir, targetDir).split(sep).join("/"), glob);
 }
 
 // A client's own .jscpd.json entry is a path as the client wrote it, not one of Harvey's escaped literals, so it keeps
@@ -626,9 +639,11 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
       ...JSCPD_IGNORE_GLOBS.map((glob) => anchoredIgnore(scanDir, glob)),
     ];
     const contextIgnore = (opts.ignoreGlobs ?? []).map((glob) => anchoredIgnore(scanDir, glob));
+    const contextPruning = (opts.ignoreGlobs ?? []).flatMap((glob) => pruningIgnore(outDir, scanDir, glob) ?? []);
     const ignoreEntries = [...new Set([
       ...clientAndHarveyIgnore,
       ...contextIgnore,
+      ...contextPruning,
       ...targetRules.map((glob) => ruleThroughConfig(outDir, scanDir, glob)),
     ])];
     writeFileSync(configPath, JSON.stringify({

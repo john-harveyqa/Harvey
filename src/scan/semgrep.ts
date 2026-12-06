@@ -24,7 +24,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe } from "../fs-walk.js";
+import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, TaintTrace } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
@@ -1009,11 +1009,11 @@ const PUBLIC_SENSITIVE = [
   /\.(env|secrets?)\.(json|ya?ml)$/i,
 ];
 
-function walkFiles(dir: string): string[] {
+function walkFiles(dir: string, walked: WalkedFolders = new WalkedFolders(dir)): string[] {
   const out: string[] = [];
   for (const entry of readEntriesSafe(dir).entries) {
     const full = join(dir, entry.name);
-    if (entry.isDirectory) out.push(...walkFiles(full));
+    if (entry.isDirectory) { if (walked.enter(entry)) out.push(...walkFiles(full, walked)); }
     else out.push(full);
   }
   return out;
@@ -2419,11 +2419,11 @@ const SCOPE_SKIP_DIR = /^(node_modules|\.git)$/;
 const VITE_CONFIG_EXPLICIT = /^vite\.config.*\.[mc]ts$/;
 const VITE_CONFIG_RULE = "harvey-vite-config-env-exposure";
 
-function analysableFiles(dir: string): string[] {
+function analysableFiles(dir: string, walked: WalkedFolders = new WalkedFolders(dir)): string[] {
   const out: string[] = [];
   for (const entry of readEntriesSafe(dir).entries) {
     if (entry.isDirectory) {
-      if (!SCOPE_SKIP_DIR.test(entry.name)) out.push(...analysableFiles(join(dir, entry.name)));
+      if (!SCOPE_SKIP_DIR.test(entry.name) && walked.enter(entry)) out.push(...analysableFiles(join(dir, entry.name), walked));
     } else if (SEMGREP_ANALYSABLE.test(entry.name) || VITE_CONFIG_EXPLICIT.test(entry.name)) {
       out.push(join(dir, entry.name));
     }

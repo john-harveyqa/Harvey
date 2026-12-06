@@ -4,7 +4,7 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError } from "../fs-walk.js";
+import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { productSourceInventoryForTarget, type ProductSourceInventory } from "../source-inventory.js";
 import type { SourceInput } from "./common.js";
 import { jsonNestingReason } from "../json-nesting.js";
@@ -171,6 +171,7 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
     throw new Error(`Source inventory belongs to a different scope: ${scope.root}; requested ${root}`);
   }
   const inventory = scope?.inventory ?? productSourceInventoryForTarget(root);
+  const walked = new WalkedFolders(root);
   const walk = (dir: string) => {
     let listing: ReturnType<typeof readEntriesSafe>;
     try {
@@ -179,10 +180,11 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       if (disclosed(`${relative(root, dir).split(sep).join("/")}/`, error)) return;
       throw error;
     }
-    for (const { name: entry, path: full, isDirectory } of listing.entries) {
+    for (const item of listing.entries) {
+      const { name: entry, path: full, isDirectory } = item;
       const path = relative(root, full).split(sep).join("/");
       if (isDirectory) {
-        if (!inventory.excludedDirectoryFor(path)) walk(full);
+        if (!inventory.excludedDirectoryFor(path) && walked.enter(item)) walk(full);
       } else if (include(entry)) {
         if (inventory.excludedDirectoryFor(path)) continue;
         let text: string;
