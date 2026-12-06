@@ -19,6 +19,17 @@
 // So: `assertKnownFlags` fails loud on any unrecognized `--flag`, and `targetDir` accepts `--target`
 // as an alias for `--dir` rather than punishing a caller for guessing the other CLI's spelling.
 
+import { credentialSecretsFromUrl, redactSecrets } from "../secret-redact.js";
+
+/**
+ * A token the CLI refuses, made safe to print. A refused token is by definition one nobody
+ * validated, so a connection string typed as a positional or as `--flag=<url>` would otherwise land
+ * in a CI log with its password (GitLab #2407).
+ */
+function printable(token: string): string {
+  return redactSecrets(token, credentialSecretsFromUrl(token));
+}
+
 /** Value of `flag`, or undefined when absent. */
 export function arg(flag: string, argv: string[] = process.argv): string | undefined {
   const i = argv.indexOf(flag);
@@ -110,7 +121,7 @@ export function assertKnownFlags(known: readonly string[], argv: string[] = proc
   const accepted = `Accepted: ${[...known].sort().join(" ")}`;
   if (unknown.length > 0) {
     console.error(
-      `Unrecognized ${unknown.length === 1 ? "flag" : "flags"}: ${unknown.join(", ")}\n${accepted}\n` +
+      `Unrecognized ${unknown.length === 1 ? "flag" : "flags"}: ${unknown.map(printable).join(", ")}\n${accepted}\n` +
         `Refusing to run — an ignored flag would silently scan the wrong directory.`,
     );
     process.exit(2);
@@ -127,7 +138,7 @@ export function assertKnownFlags(known: readonly string[], argv: string[] = proc
   if (extra.length > 0) {
     const targetFlag = ["--dir", "--target", "--root", "--repo"].find((flag) => known.includes(flag));
     console.error(
-      `Unexpected positional argument${extra.length === 1 ? "" : "s"}: ${extra.join(", ")}\n${accepted}\n` +
+      `Unexpected positional argument${extra.length === 1 ? "" : "s"}: ${extra.map(printable).join(", ")}\n${accepted}\n` +
         `${targetFlag ? `Pass the target as ${targetFlag} <path>; ` : ""}refusing to run on a default target instead.`,
     );
     process.exit(2);
@@ -143,7 +154,7 @@ export function targetDir(argv: string[] = process.argv): string {
   const dir = arg("--dir", argv);
   const target = arg("--target", argv);
   if (dir !== undefined && target !== undefined && dir !== target) {
-    console.error(`--dir (${dir}) and --target (${target}) disagree; pass one.`);
+    console.error(`--dir (${printable(dir)}) and --target (${printable(target)}) disagree; pass one.`);
     process.exit(2);
   }
   return dir ?? target ?? process.cwd();
