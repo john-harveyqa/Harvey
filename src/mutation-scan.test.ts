@@ -11,6 +11,7 @@ import {
   compareMutationRuns,
   detectDryRunFailure,
   detectNoTestSuite,
+  testCensusGapModuleRecord,
   detectRootWorkspaceTestSuite,
   detectTestEnv,
   detectTestRunner,
@@ -784,6 +785,56 @@ describe("detectNoTestSuite", () => {
   it("is not missing when a Stryker config already exists, even with no test script/dep detected", () => {
     const result = detectNoTestSuite(undefined, true);
     expect(result.missing).toBe(false);
+  });
+});
+
+// GitLab #2597 (479-R1-1): the census's zero-or-one-placeholder verdicts are claims about the whole tree, so a census that
+// could not read paths that may hold tests gives a gap, never suite-absent. Rows with and without a gap, in both orders.
+describe("detectNoTestSuite — a census with unreadable paths (#2597)", () => {
+  const pkg = { scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } };
+  const placeholder = { path: "src/smoke.test.ts", text: "import { it } from 'vitest';\nit('a', () => {});\n" };
+  const real = { path: "src/real.test.ts", text: "import { expect, it } from 'vitest';\nimport { a } from './a';\nit('a', () => { expect(a).toBe(1); });\n" };
+
+  const rows: [string, readonly { path: string; text: string }[], boolean, boolean][] = [
+    // label, census, unreadable paths present, expected gap
+    ["zero tests, nothing unreadable", [], false, false],
+    ["zero tests, a path unreadable", [], true, true],
+    ["one placeholder, nothing unreadable", [placeholder], false, false],
+    ["one placeholder, a path unreadable", [placeholder], true, true],
+    ["one real test, a path unreadable", [real], true, false],
+  ];
+  for (const [direction, order] of [["forward", rows], ["reversed", [...rows].reverse()]] as const) {
+    for (const [label, census, gap, expectGap] of order) {
+      it(`${label} (${direction})`, () => {
+        const result = detectNoTestSuite(pkg, false, census, undefined, gap ? ["tests/"] : []);
+        if (expectGap) {
+          expect(result).toMatchObject({ missing: false, censusIncomplete: true });
+          expect(result.reason).toContain("not assessed, not absent");
+        } else if (census.length === 1 && census[0] === real) {
+          expect(result).toEqual({ missing: false });
+        } else {
+          expect(result.missing).toBe(true);
+          expect(result.censusIncomplete).toBeUndefined();
+        }
+      });
+    }
+  }
+
+  it("gives a gap for an unreadable manifest, no tests read and an unreadable path", () => {
+    const result = detectNoTestSuite(undefined, false, [], "could not be read", ["src/a.test.ts"]);
+    expect(result).toMatchObject({ missing: false, censusIncomplete: true });
+  });
+
+  it("keeps a verdict that does not depend on the census: no runner at all is still suite-absent", () => {
+    const result = detectNoTestSuite({ name: "x" }, false, [], undefined, ["tests/"]);
+    expect(result.missing).toBe(true);
+    expect(result.reason).toContain("no known test-runner dependency");
+  });
+
+  it("words the module record as not assessed, not absent, with no M8-00", () => {
+    const record = testCensusGapModuleRecord("the census found none");
+    expect(record).toEqual({ status: "partial", note: expect.stringContaining("Not assessed, not absent: the census found none") });
+    expect(Object.keys(record)).not.toContain("noSuite");
   });
 });
 

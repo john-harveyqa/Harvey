@@ -769,17 +769,27 @@ export function isPlaceholderSpec(text: string): { placeholder: boolean; why?: s
 // `testFiles` is the census of the target's actual test files (paths matching *.test.*/*.spec.*
 // or living under __tests__/). Omit it to get the pre-#252 harness-only detection (used by unit
 // tests that only exercise the package.json rules); the CLI always passes it.
+function censusGapReason(unreadable: number): string {
+  return `the test census found no test source file it could read that makes a suite (none, or only a placeholder), but it could not read ${unreadable} path${unreadable === 1 ? "" : "s"} that may hold tests, so whether this tree has an automated test suite is not assessed, not absent`;
+}
+
 export function detectNoTestSuite(
   pkg: PackageJsonForTestDetection | undefined,
   hasStrykerConfig: boolean,
   testFiles?: readonly { path: string; text: string }[],
   manifestUnreadable?: string,
-): { missing: boolean; reason?: string } {
+  unreadableTestPaths: readonly string[] = [],
+): { missing: boolean; reason?: string; censusIncomplete?: boolean } {
   const testScript = pkg?.scripts?.test;
   const hasRealTestScript = !!testScript && !PLACEHOLDER_TEST_SCRIPT.test(testScript);
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const hasRunnerDep = KNOWN_TEST_RUNNER_DEPS.some((d) => d in deps) || (testScript?.includes("--test") ?? false);
+  // GitLab #2597 (479-R1-1): "ZERO test files" and "the ONLY test file is a placeholder" are claims about the whole tree.
+  // When the census could not read paths that may hold tests (a test-named file, or a folder), it did not see the whole
+  // tree, so the verdict is a measurement gap (the caller emits no M8-00), not suite-absent.
+  const censusGap = unreadableTestPaths.length > 0;
   if (!pkg && manifestUnreadable && !hasStrykerConfig && testFiles?.length === 0) {
+    if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
     return { missing: true, reason: `package.json ${manifestUnreadable}, so its test script and dependencies were not read; the tree also contains ZERO test source files, which makes the suite absent whatever the manifest declares` };
   }
   if (!hasRealTestScript && !hasRunnerDep && !hasStrykerConfig) {
@@ -794,12 +804,14 @@ export function detectNoTestSuite(
   // #252: harness present — now check it has a meaningful suite behind it.
   if (testFiles) {
     if (testFiles.length === 0) {
+      if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
       return { missing: true, reason: "a test harness is configured (test script / runner dependency / stryker config) but the tree contains ZERO test files — a runner with nothing to run counts as suite absent (#252)" };
     }
     if (testFiles.length === 1) {
       const only = testFiles[0]!;
       const verdict = isPlaceholderSpec(only.text);
       if (verdict.placeholder) {
+        if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
         return { missing: true, reason: `the harness's ONLY test file (${only.path}) is a placeholder/smoke spec: ${verdict.why} — a single placeholder counts as suite absent (#252)` };
       }
     }
@@ -834,6 +846,15 @@ export function invalidManifestModuleRecord(manifestUnreadable: string, testFile
     status: "partial",
     note: `package.json ${manifestUnreadable}; ${testFileCount} test source file(s) exist but their runner could not be determined, so M8 here is a measurement GAP, not suite-absent (#1681). Repair package.json and re-run M8.`,
   };
+}
+
+/**
+ * GitLab #2597 (479-R1-1): the module record for a tree whose test census could not read paths that may hold tests and found
+ * no suite in the rest. There is no M8-00 beside it: the paths are named by the `M8-UNREAD-00` row, and the note says the
+ * suite is not assessed, not absent.
+ */
+export function testCensusGapModuleRecord(reason: string): { status: "partial"; note: string } {
+  return { status: "partial", note: `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised on a census this incomplete.` };
 }
 
 export function noTestSuiteFinding(reason: string): Finding {

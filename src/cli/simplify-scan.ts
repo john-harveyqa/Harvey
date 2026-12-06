@@ -11,7 +11,7 @@
 // deterministic and offline. Feed the packet to a reviewer, then triage the writeup by hand.
 
 import "./sync-stdio.js";
-import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { isPermissionError, readEntriesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
@@ -39,10 +39,13 @@ function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] 
   }
 }
 
-// GitLab #2597: the same for a file the process may not read. It is probed when the walk reaches it, so the packet and
-// its counts never hold it, and it is named without a trailing `/`. Any other read error still ends the run.
+// GitLab #2597: the same for a file the process may not read. Only a file the packet will read is probed (after
+// --hotspots scoping, so a file outside the scope is never opened, as before), and never one that is not a regular
+// file: a link to a device or a named pipe is named as not assessed, not opened, because opening one fails or blocks.
+// The probe is named without a trailing `/`; any other read error still ends the run.
 function readable(file: string): boolean {
-  if (readUnlessUnreadable(() => { closeSync(openSync(file, "r")); return true; }) === true) return true;
+  const regular = readUnlessUnreadable(() => statSync(file).isFile());
+  if (regular === true && readUnlessUnreadable(() => { closeSync(openSync(file, "r")); return true; }) === true) return true;
   unreadable.add(relative(targetRoot, file).split(sep).join("/"));
   return false;
 }
@@ -52,7 +55,7 @@ function sourceFiles(dir: string): string[] {
   for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
     if (SKIP_DIRS.has(entry)) continue;
     if (isDirectory) out.push(...sourceFiles(full));
-    else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry) && readable(full)) out.push(full);
+    else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry)) out.push(full);
   }
   return out;
 }
@@ -64,7 +67,7 @@ function manifestFiles(dir: string): string[] {
   for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
     if (SKIP_DIRS.has(entry)) continue;
     if (isDirectory) out.push(...manifestFiles(full));
-    else if (entry === "package.json" && readable(full)) out.push(full);
+    else if (entry === "package.json") out.push(full);
   }
   return out;
 }
@@ -87,10 +90,13 @@ if (!targetArg) {
 const targetDir = resolve(targetArg);
 targetRoot = targetDir;
 const allFiles = sourceFiles(targetDir);
-const manifests = manifestFiles(targetDir);
+const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
-if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify([...unreadable].sort())}\n`);
+const writeUnreadableList = (): void => {
+  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify([...unreadable].sort())}\n`);
+};
 if (!allFiles.length) {
+  writeUnreadableList();
   console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list or read ${[...unreadable].sort().join(", ")}.` : ""}`);
   process.exit(1);
 }
@@ -100,11 +106,23 @@ const hotspots = hotspotsPath
   : [];
 
 // #621: with --hotspots the packet body is scoped to the matched hotspot files, not the full tree.
-const files = scopePacketFiles(allFiles, targetDir, hotspots);
-if (hotspotsPath && !files.length) {
+const scoped = scopePacketFiles(allFiles, targetDir, hotspots);
+if (hotspotsPath && !scoped.length) {
+  writeUnreadableList();
   console.error(
     `M6: --hotspots was given but none of its ${hotspots.length} entr${hotspots.length === 1 ? "y" : "ies"} matched a source file under ${targetDir} — refusing to fall back to the full ${allFiles.length}-file tree. Check the hotspot paths are relative to the target root.`,
   );
+  process.exit(1);
+}
+
+// Only what the packet reads is probed. A file left out here is named, not counted among the source files, so the
+// SCOPED REVIEW note does not report it as left out by scoping as well.
+const files = scoped.filter(readable);
+const manifests = manifestPaths.filter(readable);
+const totalSourceFiles = allFiles.length - (scoped.length - files.length);
+writeUnreadableList();
+if (!files.length) {
+  console.error(`M6: no source files under ${targetDir} could be read — nothing to review. Not assessed: the audit was not permitted to read ${[...unreadable].sort().join(", ")}.`);
   process.exit(1);
 }
 
@@ -113,7 +131,7 @@ if (!manifests.length) {
 }
 
 if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit was not permitted to list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().join(", ")} (GitLab #2571, #2597); the packet says so.`);
-const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, allFiles.length, [...unreadable].sort()));
+const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, totalSourceFiles, [...unreadable].sort()));
 if (hotspotsPath) {
   console.error(`M6: scoped packet to ${files.length} file(s) matching ${hotspots.length} M3 hotspot(s) (of ${allFiles.length} source files under the target).`);
 }

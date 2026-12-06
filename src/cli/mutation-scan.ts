@@ -154,6 +154,7 @@ import {
   stagedDryRunModuleRecord,
   invalidManifestFinding,
   invalidManifestModuleRecord,
+  testCensusGapModuleRecord,
   isIncompatibleTypeScript7,
   mutationNotRunModuleRecord,
   mutationRunnerValidityReason,
@@ -923,6 +924,13 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   return { cfgPath: redirectedPath, scratchRoot: root };
 }
 
+// A path the census could not read may hold tests when it is a folder (tests may lie beneath it) or a file the census
+// would have counted as one.
+function couldHoldTests(path: string): boolean {
+  if (path.endsWith("/")) return true;
+  return TEST_FILE.test(path.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(path) && /\.[cm]?[jt]sx?$/.test(path));
+}
+
 function collectTestFiles(root: string): { path: string; text: string }[] {
   return walkRelPaths(root)
     .filter((p) => TEST_FILE.test(p.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(p) && /\.[cm]?[jt]sx?$/.test(p)))
@@ -1234,7 +1242,7 @@ if (!reportPath) {
   let ancestorWorkspaceSuite: string | null = null;
   let childWorkspaceSuites: string[] = [];
   const emitDetectOnlyScope = (zeroTestDisposition?: {
-    status: "no-suite" | "not-applicable";
+    status: "no-suite" | "not-applicable" | "not-assessed";
     reason: string;
     provenance: string;
     falsifier: string;
@@ -1274,7 +1282,27 @@ if (!reportPath) {
     if (detectOnly) emitDetectOnlyScope();
     process.exit(0);
   }
-  const { missing, reason } = detectNoTestSuite(targetPackageManifest, hasStrykerConfig, detectOnlyTestFiles, manifestUnreadable);
+  // GitLab #2597 (479-R1-1): paths the census could not read that may hold tests. With any, "no tests" is not asserted.
+  const unreadableTestPaths = [...unreadablePaths].filter(couldHoldTests);
+  const { missing, reason, censusIncomplete } = detectNoTestSuite(targetPackageManifest, hasStrykerConfig, detectOnlyTestFiles, manifestUnreadable, unreadableTestPaths);
+  if (censusIncomplete) {
+    const why = reason ?? "the test census was incomplete";
+    console.error(`✗ ${targetDir}: ${why} — measurement gap, not 'no test suite'.`);
+    const json = JSON.stringify(withUnreadable({ moduleRecord: testCensusGapModuleRecord(why) }), null, 2);
+    if (outPath) {
+      writeResultFile(outPath, json + "\n");
+      console.error(`wrote M8 finding to ${outPath}`);
+    } else {
+      console.log(json);
+    }
+    if (detectOnly) emitDetectOnlyScope({
+      status: "not-assessed",
+      reason: why,
+      provenance: "mutation-scan's test census could not read every path that may hold tests; the unreadable paths are named in M8-UNREAD-00",
+      falsifier: "Granting the audit read access to the named paths and re-running either finds a test source (a suite is present) or finds none (then the no-suite verdict applies)",
+    });
+    process.exit(0);
+  }
   if (missing) {
     // #623: before declaring suite-absent, check whether the target is an app whose tests live at
     // a monorepo root — a false "no test suite" on a well-tested app reads as zero coverage.

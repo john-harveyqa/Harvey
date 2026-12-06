@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readUnlessUnreadable } from "./unreadable-read.js";
+import { readUnlessUnreadable, unreadableClause } from "./unreadable-read.js";
 
 describe("readUnlessUnreadable (GitLab #2597)", () => {
   const withFile = (mode: number, body: (file: string) => void): void => {
@@ -44,5 +44,15 @@ describe("readUnlessUnreadable (GitLab #2597)", () => {
       expect(() => readUnlessUnreadable(() => { throw Object.assign(new Error("failed"), { code }); }), code).toThrow("failed");
     }
     expect(() => readUnlessUnreadable(() => readFileSync(join(tmpdir(), "harvey-unreadable-read-no-such-file")))).toThrow(/ENOENT/);
+  });
+});
+
+describe("unreadableClause (GitLab #2597)", () => {
+  it("words folders as listed and files as read, each counted, in either order", () => {
+    expect(unreadableClause(["locked/"]).clause).toBe("list 1 folder");
+    expect(unreadableClause(["src/b.ts"]).clause).toBe("read 1 file");
+    expect(unreadableClause(["a/", "b/", "c.ts"]).clause).toBe("list 2 folders and read 1 file");
+    expect(unreadableClause(["c.ts", "a/", "d.ts"])).toEqual({ folders: 1, files: 2, clause: "list 1 folder and read 2 files" });
+    expect(unreadableClause([])).toEqual({ folders: 0, files: 0, clause: "" });
   });
 });

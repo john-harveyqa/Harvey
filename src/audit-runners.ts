@@ -38,6 +38,7 @@ import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./sc
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { parseUnreadableList } from "./simplify-scan.js";
+import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
@@ -1647,6 +1648,14 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // coverage, never `ran` (that stays gated on a reviewed verdict, #351) and never a silent
 // requires-live-run when it demonstrably executed. Derived from detect-static's file count
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
+// The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
+// M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.
+function unreadableReason(paths: readonly string[]): string {
+  const { folders, files, clause } = unreadableClause(paths);
+  const left = [folders ? `the source files beneath ${folders === 1 ? "that folder" : "those folders"}` : undefined, files ? `${files === 1 ? "that file" : "those files"}` : undefined].filter(Boolean).join(" and ");
+  return ` Not assessed: the audit was not permitted to ${clause} (${paths.map(encodedTargetPath).join(", ")}), so ${left} ${files === 1 && folders === 0 ? "was" : "were"} not in the packet (M6-UNREAD-00).`;
+}
+
 const m6: ModuleRunner = {
   module: "M6",
   typed: true,
@@ -1718,14 +1727,14 @@ const m6: ModuleRunner = {
       try { unreadableFolders = parseUnreadableList(ctx.readArtifact?.(unreadableOut)); } catch { /* unparsable: unknown, said below */ }
     }
     const unreadableUnknown = unreadableFolders === undefined
-      ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder is missing from the packet is not known.`
+      ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list or the files it could not read${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder or file is missing from the packet is not known.`
       : "";
     return {
       kind: "examined",
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders?.length ? ` Not assessed: the audit was not permitted to list ${unreadableFolders.map(encodedTargetPath).join(", ")}, so no source beneath ${unreadableFolders.length === 1 ? "it was" : "them was"} in the packet (M6-UNREAD-00).` : "") + unreadableUnknown, pass.reason),
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders?.length ? unreadableReason(unreadableFolders) : "") + unreadableUnknown, pass.reason),
       findings: [...indicatorFindings, ...checkUnreadablePaths(unreadableFolders ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS)],
     };
   },
