@@ -10,7 +10,7 @@ import type { Finding } from "../findings.js";
 import { parseFresh } from "../detectors/common.js";
 import { detectCacheTenantScopeFindings } from "./cache-tenant-scope.js";
 import { detectEmitterUnhandledErrorFindings } from "./emitter-error.js";
-import { EVIDENCE_PLACEHOLDER, redactedSourceLine, redactedSourceText, stringLiteralsIn } from "./evidence-label.js";
+import { EVIDENCE_PLACEHOLDER, ownLiterals, redactedSourceLine, redactedSourceText } from "./evidence-label.js";
 import { detectIdempotencyFindings } from "./idempotency.js";
 import { detectMiddlewareSoleAuthzFindings } from "./mw-sole-authz.js";
 import { detectRawBodyNoLimitFindings } from "./raw-body-limit.js";
@@ -45,7 +45,31 @@ describe("redactedSourceText (GitLab #2063)", () => {
     expect(redactedSourceText(plain!, sf, 200, new Set([plain!.arguments[0]!]))).toBe(`cookies().get("session", ${EVIDENCE_PLACEHOLDER})`);
     expect(redactedSourceText(shaped!, sf, 200, new Set([shaped!.arguments[0]!]))).toBe(`cookies().get(${EVIDENCE_PLACEHOLDER})`);
     expect(redactedSourceText(spaced!, sf, 200, new Set([spaced!.arguments[0]!]))).toBe(`cookies().get(${EVIDENCE_PLACEHOLDER})`);
-    expect(redactedSourceText(plain!, sf, 200, stringLiteralsIn(plain!))).toBe(`cookies().get("session", ${EVIDENCE_PLACEHOLDER})`);
+    expect(redactedSourceText(plain!, sf, 200, ownLiterals(...plain!.arguments))).toBe(`cookies().get("session", ${EVIDENCE_PLACEHOLDER})`);
+    expect(ownLiterals(plain!).size).toBe(0);
+  });
+
+  it("prints a name only as the plain name in quotes, and reads joined names again (GitLab #1959, 475-S1-2)", () => {
+    const quote = (source: string): string => {
+      const sf = parseFresh("a.ts", `${source};\n`);
+      const expression = (sf.statements[0] as ts.ExpressionStatement).expression;
+      const literals = new Set<ts.Node>();
+      const visit = (node: ts.Node): void => {
+        if (ts.isStringLiteral(node)) literals.add(node);
+        ts.forEachChild(node, visit);
+      };
+      visit(expression);
+      return redactedSourceText(expression, sf, 200, literals);
+    };
+    expect(quote(`k("orders", "dev")`)).toBe(`k("orders", "dev")`);
+    expect(quote(`k("\\x73k_live_PLANTED0000aaaaBBBBccccDDDD")`)).toBe(`k(${EVIDENCE_PLACEHOLDER})`);
+    expect(quote(`k("sk_live_PLANTED0000aaaaBBBBccccDDDD")`)).toBe(`k(${EVIDENCE_PLACEHOLDER})`);
+    expect(quote(`k("sk_live_" + "PLANTED0000aaaaBBBBccccDDDD")`)).toBe(`k(${EVIDENCE_PLACEHOLDER} + ${EVIDENCE_PLACEHOLDER})`);
+    expect(quote(`k("ghp_" + "PLANTED0000aaaaBBBBccccDDDDeeeeFFFF11")`)).toBe(`k(${EVIDENCE_PLACEHOLDER} + ${EVIDENCE_PLACEHOLDER})`);
+    expect(quote(`k("orders" + "dev")`)).toBe(`k("orders" + "dev")`);
+    // A plain name written with an escape prints as the placeholder too: only the written form prints.
+    expect(quote(`k("sessi\\x6fn")`)).toBe(`k(${EVIDENCE_PLACEHOLDER})`);
+    expect(quote(`k('session')`)).toBe(`k('session')`);
   });
 
   it("redactedSourceLine prints the tokens that start on one line, by the same rule (GitLab #1959)", () => {

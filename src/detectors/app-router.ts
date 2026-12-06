@@ -29,7 +29,7 @@ import type { BoundaryAdapter, M9Check, ServerMutation } from "./boundary-model.
 import { notAssessedCheckNote } from "./boundary-model.js";
 import { returnedRawRow, returnExpressions } from "./boundary-leak.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
-import { redactedSourceText, stringLiteralsIn } from "../scan/evidence-label.js";
+import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import {
   AUTH_PATTERN,
   bindingNames,
@@ -3880,11 +3880,11 @@ function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: 
         .map((a) => a.getText(sf))
         .join(" ");
       if (PER_USER_KEY_TOKEN.test(identity)) continue;
-      // GitLab #1959: the key and tags print through the shared redaction step; a key part that is a
-      // plain name ("orders") prints as written, any other literal as the placeholder.
+      // GitLab #1959: the key and tags print through the shared redaction step. Only the key array's own
+      // string elements are names ("orders" prints); every other literal, tags included, is the placeholder.
       const shownIdentity = call.arguments
         .slice(1)
-        .map((a) => redactedSourceText(a, sf, 200, stringLiteralsIn(a)))
+        .map((a) => redactedSourceText(a, sf, 200, ts.isArrayLiteralExpression(a) ? ownLiterals(...a.elements) : new Set()))
         .join(" ");
 
       findings.push(

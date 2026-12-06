@@ -23,7 +23,7 @@
 import { posix } from "node:path";
 import ts from "typescript";
 import type { Finding } from "../findings.js";
-import { redactedSourceText, stringLiteralsIn } from "../scan/evidence-label.js";
+import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
 import { parse, type NextId, type SourceInput } from "./common.js";
 
@@ -88,7 +88,17 @@ const TEST_MODS = new Set(["only", "each", "for", "concurrent", "sequential", "f
 const DESCRIBE_MODS = new Set(["only", "each", "for", "concurrent", "sequential", "shuffle", "runIf", "skipIf"]);
 const TEST_HEADS = new Set(["it", "test"]);
 
+// GitLab #1959 (475-R1-1): classification (TENANT_CLAIM, DENIAL_NAME) reads the title as written;
+// only the printed title goes through the shared redaction step, so redaction never changes which
+// findings fire.
 function titleOf(node: ts.CallExpression, sf: ts.SourceFile): string {
+  const arg = node.arguments[0];
+  if (!arg) return "";
+  if (ts.isStringLiteralLike(arg)) return arg.text;
+  return arg.getText(sf);
+}
+
+function shownTitleOf(node: ts.CallExpression, sf: ts.SourceFile): string {
   const arg = node.arguments[0];
   if (!arg) return "";
   if (ts.isStringLiteralLike(arg)) return arg.text;
@@ -103,8 +113,10 @@ function callbackOf(node: ts.CallExpression): ts.FunctionLikeDeclaration | undef
 }
 
 interface TestBlock {
-  title: string;
-  fullName: string; // enclosing describe titles + own title
+  name: string; // the title as written, for classification only
+  fullName: string; // enclosing describe titles + own title, as written, for classification only
+  shownName: string; // the title as the report prints it
+  shownFullName: string;
   node: ts.CallExpression;
   fn: ts.FunctionLikeDeclaration;
   assertions: Assertion[];
@@ -184,6 +196,7 @@ function collectAssertions(scope: ts.Node): Assertion[] {
 function collectTestBlocks(sf: ts.SourceFile): TestBlock[] {
   const blocks: TestBlock[] = [];
   const describeStack: string[] = [];
+  const shownDescribeStack: string[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node)) {
       const head = callHead(node);
@@ -195,18 +208,23 @@ function collectTestBlocks(sf: ts.SourceFile): TestBlock[] {
           const fn = callbackOf(node);
           if (fn && fn.body) {
             describeStack.push(titleOf(node, sf));
+            shownDescribeStack.push(shownTitleOf(node, sf));
             visit(fn.body);
             describeStack.pop();
+            shownDescribeStack.pop();
             return;
           }
         }
         if (isTest && (head.mod === undefined || TEST_MODS.has(head.mod))) {
           const fn = callbackOf(node);
           if (fn && fn.body) {
-            const title = titleOf(node, sf);
+            const name = titleOf(node, sf);
+            const shownName = shownTitleOf(node, sf);
             blocks.push({
-              title,
-              fullName: [...describeStack, title].filter(Boolean).join(" "),
+              name,
+              fullName: [...describeStack, name].filter(Boolean).join(" "),
+              shownName,
+              shownFullName: [...shownDescribeStack, shownName].filter(Boolean).join(" "),
               node,
               fn,
               assertions: collectAssertions(fn.body),
@@ -438,7 +456,7 @@ function detectAssertionFree(ctx: TestFileContext, nextId: NextId): Finding[] {
     if (calls.some((c) => helpers.has(c.lastName) || ASSERTION_HELPER_NAME.test(c.lastName))) continue;
     findings.push(
       makeFinding(nextId, {
-        title: `Assertion-free test: "${block.title || "(unnamed)"}"`,
+        title: `Assertion-free test: "${block.shownName || "(unnamed)"}"`,
         severity: "Medium",
         confidence: "Likely",
         taxonomy: "M8 — Assertion-free test",
@@ -480,7 +498,7 @@ function detectTautological(ctx: TestFileContext, nextId: NextId): Finding[] {
       if (a.kind !== "expect" || !a.matcher || !EQUALITY_MATCHERS.has(a.matcher) || a.chain.includes("not")) continue;
       if (!isStableReference(a.expectArg) || !isStableReference(a.matcherArg)) continue;
       if (a.expectArg!.getText(ctx.sf) !== a.matcherArg!.getText(ctx.sf)) continue;
-      const actual = redactedSourceText(a.expectArg!, ctx.sf, 120, stringLiteralsIn(a.expectArg!));
+      const actual = redactedSourceText(a.expectArg!, ctx.sf, 120, ownLiterals(a.expectArg));
       findings.push(
         makeFinding(nextId, {
           title: `Tautological assertion: \`expect(${actual}).${a.matcher}(${actual})\``,
@@ -516,7 +534,7 @@ function detectOnlyClass(
     if (!substantive.every((a) => a.kind === "expect" && !!a.matcher && matchers.has(a.matcher))) continue;
     findings.push(
       makeFinding(nextId, {
-        title: meta.title(block.title || "(unnamed)"),
+        title: meta.title(block.shownName || "(unnamed)"),
         severity: meta.severity,
         confidence: "Review",
         taxonomy: meta.taxonomy,
@@ -586,12 +604,12 @@ function detectRlsMockedDb(ctx: TestFileContext, byPath: ReadonlyMap<string, Sou
     if (!TENANT_CLAIM.test(block.fullName)) continue;
     findings.push(
       makeFinding(nextId, {
-        title: `Tenant-isolation test cannot observe RLS: "${block.title || "(unnamed)"}"`,
+        title: `Tenant-isolation test cannot observe RLS: "${block.shownName || "(unnamed)"}"`,
         severity: "High",
         confidence: "Likely",
         taxonomy: "M8 — Tenant-isolation test mocks the DB client",
         location: `${ctx.file.path}:${lineOf(ctx.sf, block.node)}`,
-        evidence: `"${block.fullName}" claims tenant-isolation/RLS coverage, but this file mocks ${dbMock} — no query ever reaches Postgres, where RLS is enforced.`,
+        evidence: `"${block.shownFullName}" claims tenant-isolation/RLS coverage, but this file mocks ${dbMock} — no query ever reaches Postgres, where RLS is enforced.`,
         impact: "Provably false confidence by construction: an RLS policy regression (or its outright removal) passes this test unchanged, on the highest-stakes path a multi-tenant app has.",
         fix: "Run the test against a real local stack (`supabase start`, two seeded tenants) with anon/second-tenant credentials, and assert the cross-tenant query returns nothing.",
         value: 5,
@@ -691,7 +709,7 @@ function detectShapeOnlyAssertions(ctx: TestFileContext, nextId: NextId): Findin
     const shapes = [...new Set(kinds)].join(" + ");
     findings.push(
       makeFinding(nextId, {
-        title: `Asserts response shape, not business values: "${block.title || "(unnamed)"}"`,
+        title: `Asserts response shape, not business values: "${block.shownName || "(unnamed)"}"`,
         severity: "Medium",
         confidence: "Review",
         taxonomy: "M8 — Asserts response shape, not business values",

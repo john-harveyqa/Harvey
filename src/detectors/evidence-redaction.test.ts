@@ -14,6 +14,7 @@ import { detectM5TypeEscapeFindings } from "./m5-type-escape.js";
 import { detectM8VacuousAssertionFindings } from "./m8-vacuous-assertion.js";
 import { detectPerfCodeFindings } from "./perf-code.js";
 import { detectSlopFindings } from "./slop.js";
+import { detectTestIntentFindings } from "./test-intent.js";
 
 // Two shapes, each with the part of it no finding text may carry: one the shared credential patterns
 // recognise, and one with no recognisable shape. In a code span both print as the placeholder. In a name
@@ -122,6 +123,52 @@ describe.each(PLANTED)("detector evidence hides a planted literal $secret (GitLa
     expect(detectPerfCodeFindings(panel("/api/orders")).map((f) => f.evidence).join("\n")).toContain(`fetch("/api/orders")`);
   });
 
+  // 475-S1-1 / 475-R1-2: only the literal a finding is about is a name. A key in a header value, a body
+  // field, a filter argument, another attribute, a nested call or a tag is the placeholder whatever its shape.
+  it("perf-code: a fetch keeps its path and hides a key in a header value or a body field", () => {
+    const panel = (init: string) => files({ "components/panel.tsx": `"use client";\nimport { useEffect, useState } from "react";\nexport function Panel() {\n  const [rows, setRows] = useState([]);\n  useEffect(() => {\n    fetch("/api/orders", ${init}).then((r) => r.json()).then(setRows);\n  }, []);\n  return <ul>{rows.length}</ul>;\n}\n` });
+    expectHidden(detectPerfCodeFindings(panel(`{ headers: { "x-api-key": "${secret}" } }`)), "M7 — Client fetch in useEffect", `fetch("/api/orders", { headers: { [`);
+    expectHidden(detectPerfCodeFindings(panel(`{ method: "POST", body: JSON.stringify({ token: "${secret}" }) }`)), "M7 — Client fetch in useEffect", `fetch("/api/orders", { method: [`);
+  });
+
+  it("perf-code: a middleware fetch keeps its URL and hides an authorization value", () => {
+    const mw = `import { NextResponse, type NextRequest } from "next/server";\nexport async function middleware(req: NextRequest) {\n  const res = await fetch("https://auth.example.com/introspect", { headers: { authorization: "${secret}" } });\n  if (!res.ok) return NextResponse.redirect(new URL("/login", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: "/((?!_next/static).*)" };\n`;
+    expectHidden(detectPerfCodeFindings(files({ "middleware.ts": mw })), "M7 — Fetch in middleware hot path", `fetch("https://auth.example.com/introspect"`);
+  });
+
+  it("perf-code: an unbounded select keeps its table and hides a filter value", () => {
+    const lib = `import { supabase } from "./db";\nexport async function listMessages() {\n  const { data } = await supabase.from("messages").select("*").eq("api_key", "${secret}");\n  return data ?? [];\n}\n`;
+    expectHidden(detectPerfCodeFindings(files({ "lib/messages.ts": lib })), "M7 — Unbounded select", `supabase.from("messages")`);
+  });
+
+  it("perf-code: a raw <img> keeps its src and hides another attribute", () => {
+    const page = `export default function HomePage() {\n  return (\n    <main>\n      <img src="/hero.png" data-key="${secret}" />\n    </main>\n  );\n}\n`;
+    expectHidden(detectPerfCodeFindings(files({ "app/page.tsx": page })), "M7 — Raw <img> instead of next/image", `src="/hero.png"`);
+  });
+
+  it("app-router: the shared cache key hides a key inside a nested call and in the tags", () => {
+    const page = `import { unstable_cache } from "next/cache";\nimport { auth } from "../auth";\nexport default async function Page() {\n  const load = unstable_cache(async () => { const s = await auth(); return db.orders.findMany({ where: { userId: s.user.id } }); }, ["orders", sign("${secret}")], { tags: ["${secret}"] });\n  return <div>{(await load()).length}</div>;\n}\n`;
+    const rows = detectAppRouterFindings(files({ "app/page.tsx": page })).filter((f) => f.title === "Per-user data cached under a shared cache key");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain(`"orders"`);
+    hidden(rows, fragment);
+  });
+
+  it("m8-vacuous-assertion: a literal inside a fixed operand is not a name", () => {
+    const rows = detectM8VacuousAssertionFindings(files({ "src/lib/b.test.ts": `import { expect, it } from "vitest";\nit("fixed", () => {\n  expect("ok" + "${secret}").toBe("ok" + "${secret}");\n});\n` }));
+    expect(rows).toHaveLength(1);
+    hidden(rows, fragment);
+  });
+
+  it("test-intent: a literal inside a tautological operand is not a name", () => {
+    const lib = { path: "src/lib/cfg.ts", text: `export const cfg = (k: string) => ({ v: k });\n` };
+    const spec = { path: "src/lib/cfg.test.ts", text: `import { it, expect } from "vitest";\nimport { cfg } from "./cfg";\nit("reads config", () => {\n  expect(cfg("${secret}").v).toBe(cfg("${secret}").v);\n});\n` };
+    const rows = detectTestIntentFindings([lib, spec]).filter((f) => f.taxonomy === "M8 — Tautological assertion");
+    expect(rows).toHaveLength(1);
+    hidden(rows, fragment);
+    expect(rows[0]!.title).toContain("cfg(");
+  });
+
   it("slop: the unreachable branch keeps a plain constant and hides a credential-shaped one", () => {
     const rows = detectSlopFindings(files({ "src/lib/dead.ts": `export function f() {\n  if ("${secret}" === "dev") return 1;\n  return 2;\n}\n` })).filter((f) => f.taxonomy === "M5 — Unreachable branch");
     expect(rows).toHaveLength(1);
@@ -136,5 +183,48 @@ describe.each(PLANTED)("detector evidence hides a planted literal $secret (GitLa
     expect(rows.map((f) => f.evidence).join("\n")).toContain(`"ok"`);
     if (recognised) hidden(rows, fragment);
     else expect(rows.map((f) => f.evidence).join("\n")).toContain(`"${secret}"`);
+  });
+});
+
+// 475-S1-2: a name prints only when its source text is the plain name in quotes, and the names a quote
+// prints are read again by the shared credential patterns, alone and joined across a `+`.
+describe("a name written with an escape or split across a + is not printed (GitLab #1959)", () => {
+  const cached = (key: string) => detectAppRouterFindings(files({ "app/page.tsx": `import { unstable_cache } from "next/cache";\nimport { auth } from "../auth";\nexport default async function Page() {\n  const load = unstable_cache(async () => { const s = await auth(); return db.orders.findMany({ where: { userId: s.user.id } }); }, ["orders", ${key}]);\n  return <div>{(await load()).length}</div>;\n}\n` })).filter((f) => f.title === "Per-user data cached under a shared cache key");
+  it.each([
+    ["a hex escape", `"\\x73k_live_PLANTED0000aaaaBBBBccccDDDD"`],
+    ["a unicode escape", `"\\u0073k_live_PLANTED0000aaaaBBBBccccDDDD"`],
+    ["a plain recognised key", `"sk_live_PLANTED0000aaaaBBBBccccDDDD"`],
+    ["a split Stripe key", `"sk_live_" + "PLANTED0000aaaaBBBBccccDDDD"`],
+    ["a split GitHub token", `"ghp_" + "PLANTED0000aaaaBBBBccccDDDDeeeeFFFF11"`],
+  ])("in a cache key: %s", (_label, key) => {
+    const rows = cached(key);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain(`"orders"`);
+    hidden(rows, "PLANTED0000");
+  });
+
+  it("in a compared constant", () => {
+    const rows = detectSlopFindings(files({ "src/lib/dead.ts": `export function f() {\n  if ("\\x73k_live_PLANTED0000aaaaBBBBccccDDDD" === "dev") return 1;\n  return 2;\n}\n` })).filter((f) => f.taxonomy === "M5 — Unreachable branch");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain(`"dev"`);
+    hidden(rows, "PLANTED0000");
+  });
+});
+
+// 475-R1-1: redaction is for printing only. Template titles still classify the tests as written: a file
+// that mocks the database client and has a tenant-isolation test and a denial test, both with template
+// titles, draws one High tenant-isolation row per tenant test and no happy-path-only row (the findings
+// main c76f6a070 gives; head 76c6ae0b5 gave one false happy-path-only row instead).
+describe("test-intent classifies a template title as written (GitLab #1959)", () => {
+  const lib = { path: "src/lib/tenant-auth.ts", text: `export function canRead(user: { tenant: string }, row: { tenant: string }) { return user.tenant === row.tenant; }\n` };
+  const spec = { path: "src/lib/tenant-auth.test.ts", text: `import { vi, it, expect } from "vitest";\nimport { canRead } from "./tenant-auth";\nvi.mock("@supabase/supabase-js");\nfor (const role of ["admin", "member"]) {\n  it(\`enforces tenant isolation for \${role}\`, () => {\n    expect(canRead({ tenant: "a" }, { tenant: "a" })).toBe(true);\n  });\n  it(\`rejects \${role} from another tenant\`, () => {\n    expect(canRead({ tenant: "a" }, { tenant: "a" })).toBe(true);\n  });\n}\n` };
+
+  it("draws the High tenant-isolation rows and no happy-path-only row", () => {
+    const rows = detectTestIntentFindings([lib, spec]);
+    expect(rows.map((f) => `${f.taxonomy} | ${f.severity}`).sort()).toEqual([
+      "M8 — Tenant-isolation test mocks the DB client | High",
+      "M8 — Tenant-isolation test mocks the DB client | High",
+    ]);
+    expect(rows.map((f) => f.title).join("\n")).toContain(`${EVIDENCE_PLACEHOLDER}role${EVIDENCE_PLACEHOLDER}`);
   });
 });

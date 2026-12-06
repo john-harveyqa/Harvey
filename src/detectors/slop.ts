@@ -21,7 +21,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { collectPathAliases, resolveImport } from "./app-router.js";
 import { parse, type NextId, type SourceInput } from "./common.js";
-import { redactedSourceText, stringLiteralsIn } from "../scan/evidence-label.js";
+import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import { SOURCE_FILE } from "./load-sources.js";
 
 function makeFinding(
@@ -1177,7 +1177,7 @@ function detectUnreachableBranch(sf: ts.SourceFile, path: string, nextId: NextId
         confidence: "Likely",
         taxonomy: "M5 — Unreachable branch",
         location: `${path}:${lineOf(sf, node)}`,
-        evidence: `\`${redactedSourceText(node, sf, 70, stringLiteralsIn(condition))}\` — the condition is a constant, so this branch never runs.`,
+        evidence: `\`${redactedSourceText(node, sf, 70, ts.isBinaryExpression(condition) ? ownLiterals(condition.left, condition.right) : ownLiterals(condition))}\` — the condition is a constant, so this branch never runs.`,
         impact: "Dead branch that reads as live logic; the D-091 catalog's own example (an always-false `else if`) shipped as a real bug this shape would have caught.",
         fix: "Delete the unreachable branch, or fix the condition if it was meant to be reachable.",
         value: 3,

@@ -5,7 +5,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
-import { redactedSourceText, stringLiteralsIn } from "../scan/evidence-label.js";
+import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import { parse, type SourceInput } from "./common.js";
 import { inWalkOrder } from "./load-sources.js";
 import { lineRest } from "../line-rest.js";
@@ -161,10 +161,10 @@ function equalityPass(actual: Constant, expected: Constant): boolean {
   return actual.known && expected.known && Object.is(actual.value, expected.value);
 }
 
-// A fixed operand as the evidence quotes it (GitLab #1959): through the shared redaction step, where a
-// string constant prints as written only when it is a plain name.
+// A fixed operand as the evidence quotes it (GitLab #1959): through the shared redaction step. Only an
+// operand that is itself a string constant may print as a name; literals nested in it do not.
 function constantText(node: ts.Node, sf: ts.SourceFile): string {
-  return redactedSourceText(node, sf, 120, stringLiteralsIn(node));
+  return redactedSourceText(node, sf, 120, ownLiterals(node));
 }
 
 function candidate(
