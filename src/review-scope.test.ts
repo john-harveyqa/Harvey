@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { importClosure, parseUnifiedDiff, policyPaths, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TreeReader } from "./review-scope.js";
@@ -25,6 +25,9 @@ const headBlob = (path: string): string => {
 const headDiffOf = (path: string, ...changed: string[]): string =>
   [`diff --git a/${path} b/${path}`, `index 1111111..${headBlob(path).slice(0, 12)} 100644`, `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", ...changed, ""].join("\n");
 const noSource = (): undefined => undefined;
+// The CLI's rule code (GitLab #1961): a fixture repository's base carries it, since the running code must be the base's.
+const ENTRY = "src/cli/review-scope.ts";
+const closure = importClosure(ENTRY, (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
 const cli = (input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "review-scope.ts"), ...args], { cwd: ROOT, input, encoding: "utf8" });
 const scope = (diff: string, policy: ReadonlySet<string> = new Set(), source: (file: FileDiff) => string | undefined = noSource) =>
   securityScope(parseUnifiedDiff(diff), policy, source);
@@ -98,7 +101,7 @@ describe("the credential-name rule (GitLab #1927)", () => {
   });
 
   it("answers the same through the CLI, from the head checkout", () => {
-    const run = cli(headDiffOf(TARGETS, `-${MAPPING}`, `+${UNMAPPED}`));
+    const run = cli(headDiffOf(TARGETS, `-${MAPPING}`, `+${UNMAPPED}`), "--main", "HEAD");
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: TARGETS, reason: CREDENTIAL_NAME }] });
   });
@@ -189,23 +192,21 @@ describe("the review CLI is the trigger the profiles name (GitLab #1920)", () =>
     expect(run.stderr).toContain("Unrecognized flag: --base");
   });
 
-  // src/secret-argv.ts, not src/secret-redact.ts: the CLI imports secret-redact.ts (through args.ts), so a diff of it
-  // changes the rule code this checkout runs and is refused here (GitLab #1961).
   it("reads a diff on stdin and answers with JSON", () => {
-    const run = cli(diffOf("src/secret-argv.ts", "-  return out;", "+  return out.trim();"));
+    const run = cli(diffOf("src/secret-redact.ts", "-  return out;", "+  return out.trim();"), "--main", "HEAD");
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance", "operator"], securityPass: true, matches: [{ path: "src/secret-argv.ts", reason: securityGuardPaths().get("src/secret-argv.ts") }] });
+    expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance", "operator"], securityPass: true, matches: [{ path: "src/secret-redact.ts", reason: securityGuardPaths().get("src/secret-redact.ts") }] });
   });
 
   // The !243 verifier's second case, through the shipping seam: findings.ts declares redactDependencyRange.
   it("discovers a redactor in a changed file it reads from the head checkout", () => {
-    const run = cli(headDiffOf("src/findings.ts", '-        url.password = "";'));
+    const run = cli(headDiffOf("src/findings.ts", '-        url.password = "";'), "--main", "HEAD");
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(run.stdout)).toMatchObject({ securityPass: true, matches: [{ path: "src/findings.ts", reason: expect.stringMatching(/^declares the redactor `\w*redact\w*`$/i) }] });
   });
 
   it("refuses to answer from a checkout that is not the diff's head", () => {
-    const run = cli(diffOf("src/findings.ts", "+x").replace("--- a/", "index 1111111..2222222 100644\n--- a/"));
+    const run = cli(diffOf("src/findings.ts", "+x").replace("--- a/", "index 1111111..2222222 100644\n--- a/"), "--main", "HEAD");
     expect(run.status).toBe(1);
     expect(run.stdout).toBe("");
     expect(run.stderr).toContain("this checkout is not the diff's head; differing: src/findings.ts");
@@ -677,7 +678,7 @@ describe("a local binding of a guard call (GitLab #1934)", () => {
   });
 
   it("answers the same through the CLI, from the head commit, for audit-context.ts", () => {
-    const run = cli(headDiffOf("src/audit-context.ts", "-        reason: safe(report.reason)", "+        reason: report.reason"));
+    const run = cli(headDiffOf("src/audit-context.ts", "-        reason: safe(report.reason)", "+        reason: report.reason"), "--main", "HEAD");
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: "src/audit-context.ts", reason: expect.stringMatching(ALIAS_REASON) }] });
   });
@@ -708,7 +709,7 @@ describe("operator sign-off (GitLab #1929, option 2)", () => {
     const path = "src/symlinked-modules-guard.ts";
     const want = { tier: "high", reviews: ["defect", "security", "acceptance", "operator"], operatorSignoff: "required", operatorSignoffReasons: [{ path, reason: `a launch or redaction guard: ${securityGuardPaths().get(path)}` }] };
     expect(tierOf(diffOf(path, "-  return null;", "+  return undefined;"))).toMatchObject(want);
-    const run = cli(diffOf(path, "-  return null;", "+  return undefined;"));
+    const run = cli(diffOf(path, "-  return null;", "+  return undefined;"), "--main", "HEAD");
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(run.stdout)).toMatchObject(want);
   });
@@ -797,7 +798,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   };
   // What the tier rule reads: CLAUDE.md, the spawn policy, the guards and the renderer.
   git("init", "-q", "-b", "main");
-  for (const path of ["CLAUDE.md", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)]) put(path, read(path));
+  for (const path of new Set(["CLAUDE.md", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closure, ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)])) put(path, read(path));
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
@@ -913,10 +914,10 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     const diff = `${git("diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${base}...${named}`)}\n`;
     try {
       git("checkout", "-q", "--detach", named);
-      const clean = cli(diff, "--repo", repo);
+      const clean = cli(diff, "--repo", repo, "--main", base);
       expect(clean.status, clean.stderr).toBe(0);
       writeFileSync(policy, committed.replaceAll('"src/lighthouse.ts"', '"src/not-lighthouse.ts"'));
-      const dirty = cli(diff, "--repo", repo);
+      const dirty = cli(diff, "--repo", repo, "--main", base);
       expect(dirty.status, dirty.stderr).toBe(0);
       expect(JSON.parse(dirty.stdout)).toEqual(JSON.parse(clean.stdout));
       expect(JSON.parse(dirty.stdout)).toMatchObject({ tier: "high", paths: [{ path: "src/lighthouse.ts", tier: "high", reason: "security pass: an input of an audited child-process policy row" }] });
@@ -932,7 +933,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     git("checkout", "-q", "--detach", other);
     writeFileSync(join(repo, "src/zz-head.ts"), "export const x = 1;\n");
     try {
-      const run = cli(diff, "--repo", repo);
+      const run = cli(diff, "--repo", repo, "--main", base);
       expect(run.status).toBe(1);
       expect(run.stdout).toBe("");
       expect(run.stderr).toContain("this checkout is not the diff's head; differing: src/zz-head.ts");
@@ -955,7 +956,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     const gated = cli("", "gate", "--repo", repo, "--head", dropped, "--main", withGuard, "--closes", "none");
     expect(gated.status).toBe(1);
     expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", reviews_required: ["defect", "security", "acceptance"], securityPass: true, paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a ") }], matches: [{ path, reason }] });
-    const tier = cli(`${git("diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${withGuard}...${dropped}`)}\n`, "--repo", repo);
+    const tier = cli(`${git("diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${withGuard}...${dropped}`)}\n`, "--repo", repo, "--main", withGuard);
     expect(tier.status, tier.stderr).toBe(0);
     expect(JSON.parse(tier.stdout)).toMatchObject({ tier: "high", securityPass: true, matches: [{ path, reason }] });
   });
@@ -1018,8 +1019,6 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
 // printed low for a High MR. The tool is copied into a repository of its own (its import closure, found with the
 // function under test, plus the data it reads) so the test can edit "its" working tree and run it from there.
 describe("the tool's own rule code must be the commit it reports on (254-R1-1)", () => {
-  const ENTRY = "src/cli/review-scope.ts";
-  const closure = importClosure(ENTRY, (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
   const dir = mkdtempSync(join(tmpdir(), "review-own-code-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const tool = join(dir, "tool");
@@ -1053,7 +1052,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   const head = gitIn(tool, "rev-parse", "HEAD");
   const base = gitIn(tool, "rev-parse", "HEAD~1");
   const run = (cwd: string, input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input, encoding: "utf8" });
-  const tier = (...args: string[]) => run(tool, diff, ...args);
+  const tier = (...args: string[]) => run(tool, diff, "--main", base, ...args);
   const gate = (...args: string[]) => run(tool, "", "gate", "--head", head, "--main", base, "--closes", "none", ...args);
   const edit = (path: string, change: (text: string) => string): (() => void) => {
     const before = readFileSync(join(tool, path), "utf8");
@@ -1082,7 +1081,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   it("answers from a clean copy, and names the commit whose rule code answered", () => {
     for (const run of [tier(), gate()]) {
       expect(run.stderr).not.toContain("rule code");
-      expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (the head itself, ${closure.length} files): this diff changes none of them` });
+      expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (the MR's head, ${closure.length} files): the same as the MR's base ${base}` });
     }
   });
 
@@ -1160,12 +1159,13 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       gitIn(other, "commit", "-qm", "an MR head with a spawn");
       return `${gitIn(other, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", "HEAD~1...HEAD")}\n`;
     })();
-    const answered = run(tool, otherDiff, "--repo", other);
+    const otherBase = gitIn(other, "rev-parse", "HEAD~1");
+    const answered = run(tool, otherDiff, "--repo", other, "--main", otherBase);
     expect(answered.status, answered.stderr).toBe(0);
-    expect(JSON.parse(answered.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (${realpathSync(tool)}, ${closure.length} files): this diff changes none of them` });
+    expect(JSON.parse(answered.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (${realpathSync(tool)}, ${closure.length} files): the same as the MR's base ${otherBase}` });
     const restore = edit("src/review-scope.ts", (text) => `${text}\n// edited\n`);
     try {
-      const edited = run(tool, otherDiff, "--repo", other);
+      const edited = run(tool, otherDiff, "--repo", other, "--main", otherBase);
       expect({ status: edited.status, stdout: edited.stdout }).toEqual({ status: 1, stdout: "" });
       expect(edited.stderr).toContain("the rule code this tool runs is not HEAD's; differing: src/review-scope.ts");
     } finally {
@@ -1173,57 +1173,96 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     }
   });
 
-  // GitLab #1961 (from !254 security review 254-S1-1): the rules that rate an MR were the rules the MR ships. One
-  // committed line forcing `low` printed tier low, no reviews and a passing gate from the head checkout, while main's
-  // copy rated the same diff High. Each row commits a rule-code edit on top of `head` (main, here). The head's own copy
-  // refuses to answer, run from the head or from a second checkout of it; main's copy, run from a checkout of main
-  // with --repo naming the head, rates the change High in tier mode and in the gate, and `ruleCode` names main's sha.
-  const FORCE_LOW = (text: string): string => text.replace("const tier = paths.reduce<Tier>", 'const tier = "low" as Tier; paths.reduce<Tier>');
-  const checkoutAt = (name: string, sha: string): string => {
-    const path = join(dir, name);
-    gitIn(tool, "worktree", "add", "-q", "--detach", path, sha);
-    symlinkSync(join(ROOT, "node_modules"), join(path, "node_modules"));
-    return path;
-  };
-  const mainSide = checkoutAt("main-side", head);
-  it.each([
-    ["a tier forced to low", { "src/review-scope.ts": FORCE_LOW }, {}, ["src/review-scope.ts"]],
-    ["the forced low with importClosure returning nothing", { "src/review-scope.ts": (text: string) => FORCE_LOW(text).replace("return [...seen].sort();", "return [];") }, {}, ["src/review-scope.ts"]],
-    ["a new module added to the closure beside a forced low", { [ENTRY]: (text: string) => `${text}\nimport "../zz-new-rule.js";\n`, "src/review-scope.ts": FORCE_LOW }, { "src/zz-new-rule.ts": "export {};\n" }, [ENTRY, "src/review-scope.ts", "src/zz-new-rule.ts"]],
-    ["a forced low in a module the CLI imports, src/local-verify.ts", { "src/local-verify.ts": (text: string) => `${text}\n// the head's copy\n`, "src/review-scope.ts": FORCE_LOW }, {}, ["src/local-verify.ts", "src/review-scope.ts"]],
-  ] as const)("rates an MR that commits %s with rule code it does not control (GitLab #1961)", (_label, edits, added, refused) => {
-    gitIn(tool, "checkout", "-q", "--detach", head);
-    try {
-      for (const [path, change] of Object.entries(edits)) writeFileSync(join(tool, path), change(readFileSync(join(tool, path), "utf8")));
-      for (const [path, text] of Object.entries(added)) writeFileSync(join(tool, path), text);
-      expect(readFileSync(join(tool, "src/review-scope.ts"), "utf8")).toContain('const tier = "low" as Tier;');
-      gitIn(tool, "add", ".");
-      gitIn(tool, "commit", "-qm", "the MR edits the rule code that rates it");
-      const lowered = gitIn(tool, "rev-parse", "HEAD");
-      const mrDiff = `${gitIn(tool, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${head}...${lowered}`)}\n`;
-      const headSide = checkoutAt(`head-side-${lowered.slice(0, 8)}`, lowered);
-      const mrGate = (cwd: string, ...args: string[]) => run(cwd, "", "gate", ...args, "--head", lowered, "--main", head, "--closes", "none");
-      const refusals: (readonly [string, ReturnType<typeof run>])[] = [["the head", run(tool, mrDiff)], ["the head, gate", mrGate(tool)], ["a second checkout of the head", run(headSide, mrDiff, "--repo", tool)], ["a second checkout of the head, gate", mrGate(headSide, "--repo", tool)]];
-      // A later commit holding the head's rule code is another sha, so only the blob comparison sees the head's copy.
-      writeFileSync(join(headSide, "zz-later.md"), "a later commit\n");
-      gitIn(headSide, "add", "zz-later.md");
-      gitIn(headSide, "commit", "-qm", "a later commit with the head's rule code");
-      refusals.push(["a later commit with the head's rule code", run(headSide, mrDiff, "--repo", tool)], ["a later commit with the head's rule code, gate", mrGate(headSide, "--repo", tool)]);
-      for (const [where, refusal] of refusals) {
-        expect({ where, status: refusal.status, stdout: refusal.stdout }).toEqual({ where, status: 1, stdout: "" });
-        expect(refusal.stderr, where).toContain(`this diff changes the rule code that rates it (${refused.join(", ")}), and the copy this tool runs is the head's`);
+  // GitLab #1961 (from !254 security review 254-S1-1, and !472 reviews 472-R1-1 and 472-R1-2): the rules that rate an
+  // MR must be its base's. One committed line forcing `low` printed tier low, no reviews and a passing gate from the
+  // head checkout; a main checkout one merge behind the base rated an MR with rules the base had replaced; and a
+  // mode-only change to a closure file was refused from every checkout. Each MR is committed in a checkout of its own.
+  describe("an MR is rated by its base's rule code (GitLab #1961)", () => {
+    const FORCE_LOW = (text: string): string => text.replace("const tier = paths.reduce<Tier>", 'const tier = "low" as Tier; paths.reduce<Tier>');
+    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  const tierRule = TIER_RULE_PATHS.get(path);", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  const tierRule = TIER_RULE_PATHS.get(path);');
+    const checkoutAt = (name: string, sha: string): string => {
+      const path = join(dir, name);
+      gitIn(tool, "worktree", "add", "-q", "--detach", path, sha);
+      symlinkSync(join(ROOT, "node_modules"), join(path, "node_modules"));
+      return path;
+    };
+    /** Commit `edits` and `added` on top of `from` in a new checkout; returns it, its head and the MR's diff. */
+    const commitIn = (name: string, from: string, edits: Readonly<Record<string, (text: string) => string>>, added: Readonly<Record<string, string>> = {}, executable: readonly string[] = []) => {
+      const path = checkoutAt(name, from);
+      for (const [file, change] of Object.entries(edits)) {
+        const before = readFileSync(join(path, file), "utf8");
+        expect(change(before), `${name}: ${file}`).not.toBe(before);
+        writeFileSync(join(path, file), change(before));
       }
-      const ruleCode = `rule code at ${head} (${realpathSync(mainSide)}, ${closure.length} files): the running copy of ${refused.filter((path) => closure.includes(path)).join(", ")}, which this diff changes, is not the head's`;
-      const mainTier = run(mainSide, mrDiff, "--repo", tool);
+      for (const [file, text] of Object.entries(added)) writeFileSync(join(path, file), text);
+      for (const file of executable) chmodSync(join(path, file), 0o755);
+      gitIn(path, "add", ".");
+      gitIn(path, "commit", "-qm", name);
+      const sha = gitIn(path, "rev-parse", "HEAD");
+      return { path, sha, diff: `${gitIn(path, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${from}...${sha}`)}\n` };
+    };
+    const gateOf = (cwd: string, mr: { sha: string }, main: string, ...args: string[]) => run(cwd, "", "gate", ...args, "--head", mr.sha, "--main", main, "--closes", "none");
+    const refused = (where: string, result: ReturnType<typeof run>, message: string): void => {
+      expect({ where, status: result.status, stdout: result.stdout }).toEqual({ where, status: 1, stdout: "" });
+      expect(result.stderr, where).toContain(message);
+    };
+    // `head` is main here, checked out once; `current` is a later main whose rule code adds a module and a rule.
+    let mainSide = "";
+    let current = { path: "", sha: "", diff: "" };
+    beforeAll(() => {
+      mainSide = checkoutAt("main-side", head);
+      current = commitIn("current-main", head, { "src/review-scope.ts": ZZ_RULE }, { "src/zz-rule.ts": "export {};\n" });
+    });
+
+    it.each([
+      ["a tier forced to low", { "src/review-scope.ts": FORCE_LOW }, {}, ["src/review-scope.ts"], true],
+      ["the forced low with importClosure returning nothing", { "src/review-scope.ts": (text: string) => FORCE_LOW(text).replace("return [...seen].sort();", "return [];") }, {}, ["src/review-scope.ts"], false],
+      ["a new module added to the closure beside a forced low", { [ENTRY]: (text: string) => `${text}\nimport "../zz-new-rule.js";\n`, "src/review-scope.ts": FORCE_LOW }, { "src/zz-new-rule.ts": "export {};\n" }, [ENTRY, "src/review-scope.ts", "src/zz-new-rule.ts"], false],
+      ["a forced low in a module the CLI imports, src/local-verify.ts", { "src/local-verify.ts": (text: string) => `${text}\n// the head's copy\n`, "src/review-scope.ts": FORCE_LOW }, {}, ["src/local-verify.ts", "src/review-scope.ts"], false],
+    ] as const)("rates an MR that commits %s with rule code it does not control", (label, edits, added, differing, gateToo) => {
+      const mr = commitIn(`mr-${label.replace(/\W+/g, "-")}`, head, edits, added);
+      refused("the head, tier", run(mr.path, mr.diff, "--main", head), `the rule code this tool runs (the MR's head, which changes it) is not the MR's base ${head} in ${differing.join(", ")}`);
+      if (gateToo) refused("the head, gate", gateOf(mr.path, mr, head), `is not the MR's base ${head} in ${differing.join(", ")}`);
+      const ruleCode = `rule code at ${head} (${realpathSync(mainSide)}, ${closure.length} files): the same as the MR's base ${head}`;
+      const mainTier = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
       expect(mainTier.status, mainTier.stderr).toBe(0);
       expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: expect.arrayContaining([expect.objectContaining({ path: "src/review-scope.ts", tier: "high" })]), ruleCode });
-      const mainGate = mrGate(mainSide, "--repo", tool);
+      if (!gateToo) return;
+      const mainGate = gateOf(mainSide, mr, head, "--repo", mr.path);
       expect(mainGate.status, mainGate.stderr).toBe(1);
-      expect(JSON.parse(mainGate.stdout)).toMatchObject({ head_sha: lowered, tier: "high", reviews_required: ["defect", "security", "acceptance"], missing: ["defect", "security", "acceptance"], ok: false, ruleCode });
-    } finally {
-      gitIn(tool, "checkout", "-q", "main");
-    }
-    expect(tier().status).toBe(0);
+      expect(JSON.parse(mainGate.stdout)).toMatchObject({ head_sha: mr.sha, tier: "high", reviews_required: ["defect", "security", "acceptance"], missing: ["defect", "security", "acceptance"], ok: false, ruleCode });
+    });
+
+    // 472-R1-1: a main checkout one merge behind the base answered with the rules the base replaced (the `.zz` rule
+    // missing: Medium, acceptance only, a passing gate); the base's own rule code rates the same MR High.
+    it("refuses a main checkout behind the MR's base, which would rate the MR with older rules", () => {
+      const mr = commitIn("mr-on-current", current.sha, {}, { "notes.zz": "notes\n" });
+      const behind = `is not the MR's base ${current.sha} in src/review-scope.ts, src/zz-rule.ts`;
+      refused("a main checkout behind the base, tier", run(mainSide, mr.diff, "--repo", mr.path, "--main", current.sha), behind);
+      refused("a main checkout behind the base, gate", gateOf(mainSide, mr, current.sha, "--repo", mr.path), behind);
+      const atBase = run(current.path, mr.diff, "--repo", mr.path, "--main", current.sha);
+      expect(atBase.status, atBase.stderr).toBe(0);
+      expect(JSON.parse(atBase.stdout)).toMatchObject({ tier: "high", paths: [{ path: "notes.zz", tier: "high", reason: "the zz rule" }] });
+    });
+
+    it("refuses a main checkout ahead of an MR whose base lacks a rule-code file it runs, and a base with no merge base", () => {
+      const mr = commitIn("mr-on-old-main", head, {}, { "notes.zz": "notes\n" });
+      refused("a main checkout ahead of the base", run(current.path, mr.diff, "--repo", mr.path, "--main", head), `is not the MR's base ${head} in src/review-scope.ts, src/zz-rule.ts`);
+      refused("no merge base", run(mainSide, mr.diff, "--repo", mr.path, "--main", "no-such-main"), `no merge base of no-such-main and ${mr.sha}`);
+    });
+
+    // 472-R1-2: a mode-only change keeps a closure file's blob, so the base's rule code is the running code's and the
+    // MR is answered; it was refused from every checkout, main included.
+    it("answers a mode-only change to a rule-code file from main", () => {
+      const mr = commitIn("mr-mode-only", head, {}, {}, ["src/fs-walk.ts"]);
+      expect(mr.diff).toContain("new mode 100755");
+      const tierRun = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
+      expect(tierRun.status, tierRun.stderr).toBe(0);
+      expect(JSON.parse(tierRun.stdout)).toMatchObject({ tier: "high", paths: [{ path: "src/fs-walk.ts", tier: "high" }] });
+      const gated = gateOf(mainSide, mr, head, "--repo", mr.path);
+      expect(gated.status, gated.stderr).toBe(1);
+      expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", reviews_required: ["defect", "security", "acceptance"], ok: false });
+    });
   });
 });
 
