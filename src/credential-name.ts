@@ -94,10 +94,18 @@ export function credentialPathName(path: string, meter?: { steps: number }): boo
 // GitLab #2488: a dotenv-style JSON file (`.env.json`, `.env.local.json`, `config/.env.production.json`) holds the values a
 // `.env` file would, under a name with no credential word in it. It counts as credential-named for the files jscpd did not
 // compare (src/scan/duplication.ts lists them: over its limits, or kept out only by the target's .gitignore), and only
-// there: the clone rule's own path test (credentialPathName, GitLab #2430) is unchanged. A plain `.env` file has no jscpd
-// format, so jscpd never considers it and neither listing reaches it (see the residual note in src/clone-evidence.ts).
+// there: the clone rule's own path test (credentialPathName, GitLab #2430) is unchanged.
 const DOTENV_JSON = /(?:^|[\\/])\.env(?:\.[^\\/]+)?\.json$/i;
 /** Whether a file jscpd did not compare is read for its values as a credential-named file: credentialPathName, or a dotenv-style JSON file. */
 export function credentialFileName(path: string): boolean {
   return DOTENV_JSON.test(path) || credentialPathName(path);
+}
+
+// GitLab #2498: a plain dotenv file (`.env`, `.env.local`, `config/production.env`). jscpd has no format for it, so it never
+// compares one; the listing of the files only the target's own ignore rules keep from jscpd names it as well
+// (src/scan/duplication.ts), and its values are read like those of a credential-named file there.
+const DOTENV = /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|[^\\/]+\.env)$/i;
+/** Whether a path is a plain dotenv file: `.env`, `.env.<name>` or `<name>.env`, a dotenv-style JSON file not included. */
+export function dotenvFileName(path: string): boolean {
+  return DOTENV.test(path) && !DOTENV_JSON.test(path);
 }

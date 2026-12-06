@@ -1586,7 +1586,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) {
           expect(clonesOf(findings).length).toBe(1);
           expect(clonesOf(findings).some((clone) => clone.evidence.includes(values[0]!))).toBe(prints);
-          expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out is read for its values ("local/secrets.json"; a file that fails to read hides every string, number and comment of the clone previews quoted from its files, and each preview says so)`);
+          expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out was read for its values ("local/secrets.json")`);
           for (const document of documentsOf(findings)) expect(document).toContain(SHORT_LIMIT);
         }
       });
@@ -1636,6 +1636,355 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) {
           expect(clonesOf(findings).length).toBe(1);
           for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+        }
+        expectNoValue(runs);
+      });
+
+      // GitLab #2498: a credential-named file in a format M4 did not read (YAML, JSON5, a dotenv file) was listed, skipped, and
+      // named in no report row, so the values two compared files copy from it printed. Each row printed on main 6a4060816.
+      const yamlOf = (tag: string): string => `production:\n${Array.from({ length: 12 }, (_, i) => `  k${i}: ${MARKER}${tag}${i}`).join("\n")}`;
+      const json5Of = (tag: string): string => `// keys\n{\n${Array.from({ length: 12 }, (_, i) => `  k${i}: '${MARKER}${tag}${i}',`).join("\n")}\n}`;
+      const jsoncOf = (tag: string): string => `// keys\n{\n${Array.from({ length: 12 }, (_, i) => `  "k${i}": "${MARKER}${tag}${i}",`).join("\n")}\n}`;
+      const dotenvOf = (tag: string): string => `# local\n${Array.from({ length: 12 }, (_, i) => `K${i}=${i % 2 === 0 ? `"${MARKER}${tag}${i}"` : `${MARKER}${tag}${i}`}`).join("\n")}`;
+      const longYaml = `${yamlOf("")}\n${Array.from({ length: 1100 }, (_, i) => `z${i}: ${i}`).join("\n")}`;
+      // The sentence up to the file's name, which a document writes with its quote marks escaped, and the sentence with it.
+      const readLead = (how: "ignored" | "skipped"): string => how === "ignored"
+        ? "One credential-named file that only the project's .gitignore or .git/info/exclude leaves out was read for its values ("
+        : "One credential-named file that the duplication engine left out for its size or line limits was read for its values (";
+      const readSaid = (name: string, how: "ignored" | "skipped"): string => `${readLead(how)}${JSON.stringify(name)})`;
+      it.each<[string, Array<[string, string]>, "ignored" | "skipped"]>([
+        ["a gitignored secrets.yml", [[".gitignore", "local/"], ["local/secrets.yml", yamlOf("")]], "ignored"],
+        ["a gitignored config/credentials.yaml in .git/info/exclude", [[".git/info/exclude", "config/credentials.yaml"], ["config/credentials.yaml", yamlOf("")]], "ignored"],
+        ["a gitignored secrets.json5", [[".gitignore", "local/"], ["local/secrets.json5", json5Of("")]], "ignored"],
+        // 453-R5-2: jscpd has no format for JSONC, so at 68bf78d11 the file was never listed and its values printed.
+        ["a gitignored secrets.jsonc", [[".gitignore", "local/"], ["local/secrets.jsonc", jsoncOf("")]], "ignored"],
+        ["a gitignored .env", [[".gitignore", ".env"], [".env", dotenvOf("")]], "ignored"],
+        ["a gitignored config/production.env", [[".gitignore", "*.env"], ["config/production.env", dotenvOf("")]], "ignored"],
+        ["a secrets.yml over jscpd's 1,000-line limit", [["secrets.yml", longYaml]], "skipped"],
+      ])("hides the values two compared .ts files copy from %s, and says in every document that it was read", (_what, held, how) => {
+        // 453-R4-1, 453-R6-1: git confirms a gitignored dotenv or JSONC file only in a checkout; without one it is named apart.
+        const { report, runs } = scanWith([...held, ...pair("")], /\.env$|\.jsonc$/.test(held[held.length - 1]![0]) ? (target) => { execFileSync("git", ["init", "-q", target]); } : undefined);
+        const name = held[held.length - 1]![0];
+        if (how === "ignored") expect(report.credentialFilesIgnoredByTarget?.files).toEqual([name]);
+        else expect(report.credentialFilesInTarget).toEqual([name]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(1);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+          expect(credRow(findings)?.evidence).toContain(readSaid(name, how));
+          for (const document of documentsOf(findings)) expect(document).toContain(readLead(how));
+        }
+        expectNoValue(runs);
+      });
+
+      // 453-S1-1: a dotenv-shaped name that jscpd reads as source (`secrets/.env.ts`) is a credential-named source file, as on
+      // main. At 9100db1cc the skipped one was dropped from the list and the gitignored one parsed as dotenv: both printed.
+      const bulk = Array.from({ length: 1100 }, (_, i) => `export const z${i} = ${i};`).join("\n");
+      it.each<[string, "skipped" | "ignored"]>([["aa", "skipped"], ["zz", "skipped"], ["aa", "ignored"], ["zz", "ignored"]])(
+        "hides the values two compared .ts files copy from %s/secrets/.env.ts when it is %s, as on main", (dir, how) => {
+          const name = `${dir}/secrets/.env.ts`;
+          const held: Array<[string, string]> = how === "skipped" ? [[name, `${keysOf("")}\n${bulk}`]] : [[".gitignore", name], [name, keysOf("")]];
+          const { report, runs } = scanWith([...held, ...pair("")]);
+          if (how === "skipped") expect(report.credentialFilesInTarget).toEqual([name]);
+          else expect(report.credentialFilesIgnoredByTarget?.files).toEqual([name]);
+          for (const findings of runs) {
+            expect(clonesOf(findings).length).toBe(1);
+            for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+            expect(credRow(findings)?.evidence).toContain(`was read for its values (${JSON.stringify(name)})`);
+          }
+          expectNoValue(runs);
+        });
+
+      // The controls: a dotenv-shaped source file whose path names no credential is no credential-named file on main either.
+      it.each<[string, Array<[string, string]>]>([
+        ["skipped src/.env.ts", [["src/.env.ts", `${keysOf("")}\n${bulk}`]]],
+        ["gitignored src/.env.ts", [[".gitignore", "src/.env.ts"], ["src/.env.ts", keysOf("")]]],
+      ])("lists no %s and prints the values as main does", (_what, held) => {
+        const { report, runs } = scanWith([...held, ...pair("")]);
+        expect(report.credentialFilesInTarget).toEqual([]);
+        expect(report.credentialFilesIgnoredByTarget?.files ?? []).toEqual([]);
+        for (const findings of runs) expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+      });
+
+      // 453-R2-1, 453-R3-1, 453-S3-2: a plain dotenv file is read as a gitignored secret file exactly when git, asked in the
+      // checkout, leaves it out as an ignored untracked file; each row also takes git's own verdict (`git status --ignored`).
+      // At 91c4be901 a converted-glob rule decided instead: it read files git keeps (a nested .gitignore's negation, a
+      // .gitignore negation over an exclude line, a tracked file: carbon's shape) and skipped files git ignores (an excluded
+      // parent folder, a negation ending in `/`, an anchored negation, an exclude negation that .gitignore overrides).
+      const gitIgnoredDotenv = (target: string): string[] =>
+        execFileSync("git", ["-C", target, "status", "--porcelain", "--ignored", "--untracked-files=all", "-z"], { encoding: "utf8" })
+          .split("\0").filter((entry) => entry.startsWith("!! ")).map((entry) => entry.slice(3)).filter((path) => /(^|\/)\.env/.test(path)).sort();
+      it.each<[string, Array<[string, string]>, { exclude?: string; tracked?: string[] }, string[]]>([
+        ["a .env* rule", [[".gitignore", ".env*"], [".env.production", dotenvOf("")]], {}, [".env.production"]],
+        ["a .gitignore negation of the template", [[".gitignore", ".env*\n!.env.example"], [".env", dotenvOf("")], [".env.example", dotenvOf("")]], {}, [".env"]],
+        ["a negation ignored again by a later line", [[".gitignore", ".env*\n!.env.example\n.env.example"], [".env", dotenvOf("")], [".env.example", dotenvOf("")]], {}, [".env", ".env.example"]],
+        ["a negation under an excluded parent folder", [[".gitignore", "config/\n!config/.env.production"], ["config/.env.production", dotenvOf("")]], {}, ["config/.env.production"]],
+        ["an excluded parent folder alone", [[".gitignore", "config/"], ["config/.env.production", dotenvOf("")]], {}, ["config/.env.production"]],
+        ["a negation ending in /", [[".gitignore", ".env*\n!.env.production/"], [".env.production", dotenvOf("")]], {}, [".env.production"]],
+        ["an anchored negation", [[".gitignore", ".env*\n!config/.env"], ["config/.env", dotenvOf("")], ["packages/x/config/.env", dotenvOf("")]], {}, ["packages/x/config/.env"]],
+        ["a .env* rule over a nested file", [[".gitignore", ".env*"], ["packages/x/config/.env", dotenvOf("")]], {}, ["packages/x/config/.env"]],
+        ["an exclude negation that .gitignore overrides", [[".gitignore", ".env*"], [".env.production", dotenvOf("")]], { exclude: "!.env.production" }, [".env.production"]],
+        ["a nested .gitignore negation", [[".gitignore", ".env*"], ["sub/.gitignore", "!.env.example"], ["sub/.env", dotenvOf("")], ["sub/.env.example", dotenvOf("")]], {}, ["sub/.env"]],
+        ["a .gitignore negation over an exclude rule", [[".gitignore", "!.env.example"], [".env", dotenvOf("")], [".env.example", dotenvOf("")]], { exclude: ".env*" }, [".env"]],
+        ["carbon's shape, a nested !.env over a tracked file", [[".gitignore", ".env"], [".env", dotenvOf("")], ["sub/.gitignore", "!.env"], ["sub/.env", dotenvOf("")]], { tracked: ["sub/.env"] }, [".env"]],
+      ])("reads exactly the dotenv files git leaves out under %s", (_what, files, how, ignoredByGit) => {
+        const dotenv = files.map(([path]) => path).filter((path) => /(^|\/)\.env/.test(path)).sort();
+        let verdict: string[] = [];
+        const { report, runs } = scanWith([...files, ...pair("")], (target) => {
+          execFileSync("git", ["init", "-q", target]);
+          if (how.exclude !== undefined) writeFileSync(join(target, ".git", "info", "exclude"), `${how.exclude}\n`);
+          if (how.tracked !== undefined) execFileSync("git", ["-C", target, "add", "--", ...how.tracked]);
+          verdict = gitIgnoredDotenv(target);
+        });
+        expect(verdict).toEqual(ignoredByGit);
+        expect((report.credentialFilesIgnoredByTarget?.files ?? []).filter((path) => dotenv.includes(path)).sort()).toEqual(verdict);
+        expect(report.credentialFilesIgnoredByTarget?.unconfirmed).toBeUndefined();
+        for (const findings of runs) {
+          for (const name of dotenv) {
+            if (verdict.includes(name)) expect(credRow(findings)?.evidence).toContain(JSON.stringify(name));
+            else expect(credRow(findings)?.evidence ?? "").not.toContain(JSON.stringify(name));
+          }
+        }
+        expectNoValue(runs);
+      });
+
+      // 453-R4-1: with no checkout to ask git in, every listed dotenv file is still read, as at 06b5f9409, but it is named as
+      // one git did not confirm, never as a file "that only the project's .gitignore ... leaves out": with `.env*` then
+      // `!.env.example` that would be false of the template. At 50afb5d7c the row said it.
+      const UNCONFIRMED = "git did not confirm which files it leaves out on this scan";
+      it.each<[string, Array<[string, string]>, string[]]>([
+        ["a template the root .gitignore takes back", [[".gitignore", ".env*\n!.env.example"], [".env.example", dotenvOf("")]], [".env.example"]],
+        ["carbon's shape, a nested !.env", [[".gitignore", ".env"], [".env", dotenvOf("")], ["sub/.gitignore", "!.env"], ["sub/.env", dotenvOf("")]], [".env", "sub/.env"]],
+      ])("reads, and names as not confirmed by git, the dotenv files listed under %s when the target is no git checkout", (_what, files, listed) => {
+        const { report, runs } = scanWith([...files, ...pair("")]);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual(listed);
+        expect(report.credentialFilesIgnoredByTarget?.unconfirmed).toEqual(listed);
+        for (const findings of runs) {
+          const evidence = credRow(findings)!.evidence;
+          expect(evidence).toContain(UNCONFIRMED);
+          expect(evidence).toContain(`read for ${listed.length === 1 ? "its" : "their"} values (${listed.map((name) => JSON.stringify(name)).join(", ")}) as the project's`);
+          expect(evidence).not.toContain(`that only the project's .gitignore or .git/info/exclude leaves out ${listed.length === 1 ? "was" : "were"} read for`);
+        }
+        expectNoValue(runs);
+      });
+
+      // 453-R5-1: git answers from the checkout it finds, a parent's included. Under a parent checkout that ignores the folder
+      // holding the target, git called every file ignored, and at 68bf78d11 the row said the project's .gitignore leaves out
+      // the template the project's own `!.env.example` keeps. Only a scanned folder that is the top of its checkout takes
+      // git's answer now. A monorepo sub-folder is not that top either: its files are named as not confirmed by git, which
+      // is true there too, as rules above the sub-folder may decide.
+      it.each<[string, string | undefined]>([
+        ["a parent checkout that ignores the folder holding the target", "work/"],
+        ["a monorepo whose sub-folder is the target", undefined],
+      ])("names the dotenv files as not confirmed by git under %s", (_what, parentRule) => {
+        const parent = mkdtempSync(join(tmpdir(), "harvey-m4-parent-"));
+        try {
+          execFileSync("git", ["init", "-q", parent]);
+          if (parentRule !== undefined) writeFileSync(join(parent, ".gitignore"), `${parentRule}\n`);
+          const target = join(parent, "work", "target");
+          for (const [path, text] of [[".gitignore", ".env*\n!.env.example"], [".env.example", dotenvOf("")], ...pair("")] as Array<[string, string]>) {
+            mkdirSync(dirname(join(target, path)), { recursive: true });
+            writeFileSync(join(target, path), `${text}\n`);
+          }
+          const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => 3 });
+          expect(report.credentialFilesIgnoredByTarget?.files).toEqual([".env.example"]);
+          expect(report.credentialFilesIgnoredByTarget?.unconfirmed).toEqual([".env.example"]);
+          const runs = [jscpdToFindings(report, cloneSourceIn(target)), jscpdToFindings({ ...report, duplicates: [...report.duplicates].reverse() }, cloneSourceIn(target))];
+          for (const findings of runs) {
+            const evidence = credRow(findings)!.evidence;
+            expect(evidence).toContain(UNCONFIRMED);
+            expect(evidence).toContain("the scanned folder is not the top of a git checkout");
+            expect(evidence).not.toContain("that only the project's .gitignore or .git/info/exclude leaves out was read for");
+          }
+          expectNoValue(runs);
+        } finally {
+          rmSync(parent, { recursive: true, force: true });
+        }
+      });
+
+      // 453-S4-2: git prints a name in NFC where macOS git precomposes Unicode, and the folder listing gives the spelling on
+      // disk (NFD here), so a gitignored `.env.café` was taken for a file git keeps and its values printed at 50afb5d7c. Both
+      // sides are compared in NFC now. Where git does not precompose, both sides are NFD and the row holds either way.
+      it("reads a gitignored dotenv file whose name git spells in another Unicode form", () => {
+        const name = ".env.café";
+        let verdict: string[] = [];
+        const { report, runs } = scanWith([[".gitignore", ".env*"], [name, dotenvOf("")], ...pair("")], (target) => {
+          execFileSync("git", ["init", "-q", target]);
+          verdict = gitIgnoredDotenv(target).map((path) => path.normalize("NFC"));
+        });
+        expect(verdict).toEqual([name.normalize("NFC")]);
+        expect((report.credentialFilesIgnoredByTarget?.files ?? []).map((path) => path.normalize("NFC"))).toEqual(verdict);
+        expect(report.credentialFilesIgnoredByTarget?.unconfirmed).toBeUndefined();
+        expectNoValue(runs);
+      });
+
+      // The control: a template git keeps, with nothing else to hide the copy, prints as on main and is named nowhere.
+      it("prints the values of a dotenv template git keeps, as main does", () => {
+        let verdict: string[] = [];
+        const { report, runs } = scanWith([[".gitignore", ".env*\n!.env.example"], [".env.example", dotenvOf("")], ...pair("")], (target) => {
+          execFileSync("git", ["init", "-q", target]);
+          verdict = gitIgnoredDotenv(target);
+        });
+        expect(verdict).toEqual([]);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+          expect(credRow(findings)).toBeUndefined();
+        }
+      });
+
+      // A value on a dotenv line that is no NAME=value assignment prints, as on main, and M4-CRED-00 says that line was not
+      // checked instead of calling the file read for its values.
+      // 453-S5-1: a line that is no NAME=value assignment is read by the plain line reading too (round 2 named it as unchecked
+      // and its value printed; dotenv 17.4.2 reads `KEY: value` as an assignment).
+      it("hides a value on a dotenv line that is no NAME=value assignment", () => {
+        const env = `OTHER_SETTING=plainvalue12345\nWAREHOUSE_KEY: ${MARKER}0`;
+        const { runs } = scanWith([[".gitignore", "secrets/.env"], ["secrets/.env", env], ...pair("")], (target) => { execFileSync("git", ["init", "-q", target]); });
+        for (const findings of runs) expect(credRow(findings)?.evidence).toContain(readSaid("secrets/.env", "ignored"));
+        expectNoValue(runs);
+      });
+
+      // 453-R6-1: jscpd never compares a JSONC file either, so whether git leaves it out decides template or secret, as for a
+      // dotenv file. At de33255e7 a template the project's .gitignore takes back was read and named as left out by it.
+      it("reads no JSONC template the project's .gitignore takes back, and names it nowhere", () => {
+        let verdict = "";
+        const { report, runs } = scanWith([[".gitignore", "local/*\n!local/secrets.example.jsonc"], ["local/secrets.example.jsonc", jsoncOf("")], ...pair("")], (target) => {
+          execFileSync("git", ["init", "-q", target]);
+          verdict = execFileSync("git", ["-C", target, "status", "--porcelain", "--ignored", "--untracked-files=all"], { encoding: "utf8" });
+        });
+        expect(verdict).toContain("?? local/secrets.example.jsonc");
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+          expect(credRow(findings)?.evidence ?? "").not.toContain("secrets.example.jsonc");
+        }
+      });
+
+      // 453-S5-1: forms a format's parser read here without one of the values its own reader gives. At de33255e7 each file
+      // was named as read for its values and every value printed in findings JSON, HTML and SARIF.
+      const lines12 = (f: (i: number) => string): string => Array.from({ length: 12 }, (_, i) => f(i)).join("\n");
+      it.each<[string, string, string]>([
+        ["a YAML `|` block", "local/secrets.yml", `prod:\n${lines12((i) => `  k${i}: |\n    ${MARKER}${i}`)}\n`],
+        ["a YAML `>` block", "local/secrets.yml", `prod:\n${lines12((i) => `  k${i}: >\n    ${MARKER}${i}`)}\n`],
+        ["a YAML !!binary value whose bytes are the value", "local/secrets.yml", `prod:\n${lines12((i) => `  k${i}: !!binary ${Buffer.from(`${MARKER}${i}`).toString("base64")}`)}\n`],
+        ["a dotenv file with lone-CR line ends", ".env", `${lines12((i) => `K${i}=${MARKER}${i}`).replace(/\n/g, "\r")}\r`],
+        ["a dotenv value followed by #note", ".env", `${lines12((i) => `K${i}=${MARKER}${i}#note`)}\n`],
+      ])("hides the values of %s and names the file as read", (_what, name, text) => {
+        const ignore = name === ".env" ? ".env" : "local/";
+        const { runs } = scanWith([[".gitignore", ignore], [name, text], ...pair("")], (target) => { execFileSync("git", ["init", "-q", target]); });
+        for (const findings of runs) expect(credRow(findings)?.evidence).toContain(readSaid(name, "ignored"));
+        expectNoValue(runs);
+      });
+
+      // 453-S5-1 (b): a YAML file jscpd left out for its line limit, holding `|` blocks. At de33255e7 its values printed and
+      // M4-CRED-00 said "Nothing to do for the clone previews"; that sentence is gone, whatever was read.
+      it("hides the values of a skipped YAML file with `|` blocks and gives no all-clear", () => {
+        const text = `prod:\n${lines12((i) => `  k${i}: |\n    ${MARKER}${i}`)}\n${Array.from({ length: 1100 }, (_, i) => `z${i}: ${i}`).join("\n")}\n`;
+        const { runs } = scanWith([["secrets.yml", text], ...pair("")]);
+        for (const findings of runs) {
+          expect(credRow(findings)?.evidence).toContain(readSaid("secrets.yml", "skipped"));
+          expect(JSON.stringify(credRow(findings))).not.toContain("Nothing to do");
+        }
+        expectNoValue(runs);
+      });
+
+      // 453-S5-2: yaml's uniqueKeys check is quadratic in keys (80,000 keys took 27 s through runJscpd at de33255e7). With it
+      // off a key that comes twice is no parse error: both values are read. Past YAML_READ_LIMIT a file is not read at all.
+      it("reads both values of a YAML key that comes twice", () => {
+        const text = `${lines12((i) => `k${i}: ${MARKER}${i}`)}\n${lines12((i) => `k${i}: other${MARKER}${i}`)}\n`;
+        const { runs } = scanWith([[".gitignore", "local/"], ["local/secrets.yml", text], ...pair(""), ["lib/c.ts", `// three\n${keysOf("").replaceAll(MARKER, `other${MARKER}`)}`], ["lib/d.ts", `// four\nexport const lead = 2;\n${keysOf("").replaceAll(MARKER, `other${MARKER}`)}`]]);
+        for (const findings of runs) {
+          expect(credRow(findings)?.evidence).toContain(readSaid("local/secrets.yml", "ignored"));
+          expect(credRow(findings)?.evidence).not.toContain("could not be parsed");
+        }
+        expectNoValue(runs);
+      });
+      it("names a YAML file over the read limit as not read, and hides every literal", () => {
+        const text = `${lines12((i) => `k${i}: ${MARKER}${i}`)}\n${Array.from({ length: 50_000 }, (_, i) => `z${i}: v${i}`).join("\n")}\n`;
+        const { runs } = scanWith([[".gitignore", "local/"], ["local/secrets.yml", text], ...pair("")]);
+        for (const findings of runs) expect(credRow(findings)?.evidence).toContain(`("local/secrets.yml": over the size this report reads)`);
+        expectNoValue(runs);
+      });
+
+      // A dotenv file the target does not ignore is a template jscpd never compares (`.env.example`): not read, as on main.
+      it("leaves the quote as written when only a .env.example the target does not ignore holds the values", () => {
+        const { report, runs } = scanWith([[".gitignore", ".env"], [".env.example", dotenvOf("")], ...pair("")]);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([]);
+        expect(report.credentialFilesInTarget).toEqual([]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+          expect(credRow(findings)).toBeUndefined();
+        }
+      });
+
+      // Several units in one run: a gitignored YAML file, a gitignored .env and a skipped YAML file, each holding the values of
+      // its own clone, with the files' folders in both orders and the report's clones in both orders.
+      it.each([["aa", "zz"], ["zz", "aa"]])("hides each clone's values when a gitignored YAML file, a gitignored .env and a skipped YAML file share the run (%s/, %s/)", (first, second) => {
+        const files: Array<[string, string]> = [
+          [".gitignore", `${first}/\n${second}/.env`],
+          [`${first}/secrets.yml`, yamlOf("A")],
+          [`${second}/.env`, dotenvOf("B")],
+          ["mid/credentials.yml", `${yamlOf("C")}\n${Array.from({ length: 1100 }, (_, i) => `z${i}: ${i}`).join("\n")}`],
+          ...pair("A"), ...pair("B"), ...pair("C"),
+        ];
+        const { report, runs } = scanWith(files, (target) => { execFileSync("git", ["init", "-q", target]); });
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual([`${first}/secrets.yml`, `${second}/.env`].sort());
+        expect(report.credentialFilesInTarget).toEqual(["mid/credentials.yml"]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(3);
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain(FROM_FILE);
+          expect(credRow(findings)?.evidence).toContain(`2 credential-named files that only the project's .gitignore or .git/info/exclude leaves out were read for their values (${[`${first}/secrets.yml`, `${second}/.env`].sort().map((name) => JSON.stringify(name)).join(", ")})`);
+          expect(credRow(findings)?.evidence).toContain(readSaid("mid/credentials.yml", "skipped"));
+        }
+        expectNoValue(runs);
+      });
+
+      // A YAML value under a credential key is a value at any length, as a JSON one is (GitLab #2493).
+      it("hides a 7-character value of a gitignored YAML file when its key names a credential", () => {
+        const yaml = `production:\n${SEVEN.map((value, i) => `  apiToken${i}: "${value}"`).join("\n")}`;
+        const { runs } = scanWith([[".gitignore", "local/"], ["local/secrets.yml", yaml], ["lib/a.ts", `// one\nexport const lead = 1;\n${sevenCopied}`], ["lib/b.ts", `// two\n${sevenCopied}`]]);
+        for (const findings of runs) for (const document of documentsOf(findings)) for (const value of SEVEN) expect(document).not.toContain(value);
+      });
+
+      // A listed file in a format that is not read prints as on main, and the report names it (it was named nowhere on main).
+      it("names a gitignored secrets.toml as not read for values, in every document, and its values print as on main", () => {
+        const toml = Array.from({ length: 12 }, (_, i) => `k${i} = "${MARKER}${i}"`).join("\n");
+        const { report, runs } = scanWith([[".gitignore", "local/"], ["local/secrets.toml", toml], ...pair("")]);
+        expect(report.credentialFilesIgnoredByTarget?.files).toEqual(["local/secrets.toml"]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+          expect(credRow(findings)?.evidence).toContain(`One credential-named file left out of the duplication comparison is in a format this report does not read for values ("local/secrets.toml"), so none of its values was checked against the clones: a credential value`);
+          expect(credRow(findings)?.evidence).not.toContain(`read for its values ("local/secrets.toml")`);
+          for (const document of documentsOf(findings)) expect(document).toContain("is in a format this report does not read for values (");
+        }
+      });
+
+      // A file in a format that is read but that could not be read hides every literal and is named with why; it is never
+      // said to have been read (criterion 3: invalid JSON, too large, past the file cap).
+      const NONE_CHECKED = "so none of its values was checked against the clones: every string, number and comment of every clone preview read from its two files is hidden in this report";
+      it.each<[string, Array<[string, string]>, string]>([
+        ["a gitignored secrets.json that is not valid JSON", [[".gitignore", "local/"], ["local/secrets.json", `${jsonOf("")}, broken`]], `("local/secrets.json": could not be parsed)`],
+        ["a gitignored secrets.yml that is not valid YAML", [[".gitignore", "local/"], ["local/secrets.yml", `${yamlOf("")}\n  - [unclosed`]], `("local/secrets.yml": could not be parsed)`],
+        ["a skipped secrets.ts too large to read", [["zz/secrets.ts", `export const big = "${MARKER}${"x".repeat(1_000_100)}";`]], `("zz/secrets.ts": over the size this report reads)`],
+      ])("hides every literal, and names the file as not read, for %s", (_what, held, said) => {
+        const { runs } = scanWith([...held, ...pair("")]);
+        const name = held[held.length - 1]![0];
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(1);
+          expect(credRow(findings)?.evidence).toContain(`One credential-named file left out of the duplication comparison was not read for its values ${said}, ${NONE_CHECKED}`);
+          expect(credRow(findings)?.evidence).not.toContain(`read for its values (${JSON.stringify(name)})`);
+          for (const document of documentsOf(findings)) expect(document).toContain(`${said.split('"').at(-1)}, ${NONE_CHECKED}`);
+        }
+        expectNoValue(runs);
+      });
+
+      it("names the files past the cap as not read, and none of them as read", () => {
+        const many: Array<[string, string]> = Array.from({ length: 101 }, (_, i) => [`local/k${String(i).padStart(3, "0")}/secrets.json`, `{"v": "${MARKER}${i}"}`]);
+        const { report, runs } = scanWith([[".gitignore", "local/"], ...many, ...pair("")]);
+        expect(report.credentialFilesIgnoredByTarget?.files?.length).toBe(101);
+        for (const findings of runs) {
+          const row = credRow(findings)!;
+          expect(row.evidence).toContain(`100 credential-named files that only the project's .gitignore or .git/info/exclude leaves out were read for their values`);
+          expect(row.evidence).toContain(`One credential-named file left out of the duplication comparison was not read for its values ("local/k100/secrets.json": past the most such files this report reads)`);
         }
         expectNoValue(runs);
       });
@@ -1810,6 +2159,29 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           for (const text of [row.evidence, row.impact, row.fix]) expect(text).not.toMatch(/can be shown|can appear/);
           expect(row.impact).toContain("show no strings, numbers or comments");
         }
+      });
+
+      // GitLab #2589 criterion 2: the unlistable-folder sentence is a hide-all case, never one of the cases after which a value
+      // can still be shown (on !453 before its rebase over !457 it was one, worded "...were not read for their values: a
+      // credential value ... can appear"). With every other sentence the row can write present in the tree, the row says
+      // only the hide-all sentence and never that a file was read or checked: a gitignored YAML file, a dotenv file git
+      // did not confirm, a listing stopped at its limit and a jscpd exclude.
+      it.skipIf(process.getuid?.() === 0)("names an unlistable folder only as a hide-all case, with every other M4-CRED-00 case present", () => {
+        const { report, runs } = scanWith(
+          [[".gitignore", "aaa/\nprivate/\nlocal/\n.env"], ["aaa/1.ts", "export const a = 1;"], ["aaa/2.ts", "export const b = 2;"], ["private/x/note.ts", "export const n = 1;"],
+            ["local/secrets.yml", `production:\n${Array.from({ length: 12 }, (_, i) => `  k${i}: ${MARKER}${i}`).join("\n")}`], [".env", `K0=${MARKER}0`], ...pair("")],
+          (target) => chmodSync(join(target, "private", "x"), 0o000),
+          { ignoredListingLimits: { entries: 1, milliseconds: 5_000 } },
+          { cleanup: (target) => chmodSync(join(target, "private", "x"), 0o755), edit: (r) => withUnlistableFolders({ ...r, credentialCheckClientExcludes: ["ignore"] }, ["private/x/"]) },
+        );
+        expect(report.credentialFilesIgnoredByTarget?.unreadable).toEqual(["private/x/"]);
+        for (const findings of runs) {
+          const row = credRow(findings)!;
+          expect(row.evidence).toBe('One folder of the project could not be listed by this scan ("private/x/"), so Harvey cannot tell which values in the files inside it are credentials: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown.');
+          expect(row.title).toBe("Clone previews: credential values in some files left out of the comparison were not checked");
+          for (const text of [row.evidence, row.impact, row.fix]) expect(text).not.toMatch(/can be shown|can appear|would print|were read for|was read for/);
+        }
+        expectNoValue(runs);
       });
     });
   });

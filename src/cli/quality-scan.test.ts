@@ -193,6 +193,55 @@ describe("quality-scan CLI — the M4 gap reason a client reads (#2253, #2265)",
   }, 60_000);
 });
 
+// GitLab #2513: the CLI's own M4 pass takes runJscpd's default program (src/scan/jscpd-primed.mjs, GitLab #2474), which
+// applies a client ignorePattern to every file whatever order jscpd reads them in. Three Java texts in each rotation over
+// the same three names, so each text is the first file jscpd reads in one rotation: every rotation must give the same
+// clone findings. MEASURED 2026-12-03 on main a44741df2 through runJscpd with jscpd's own bin: two of the three rotations
+// split the X-Y clone at `trace(1) +` as well, so a CLI that passed `node_modules/.bin/jscpd` again would fail here.
+describe("quality-scan CLI — a client ignorePattern gives one clone list whatever the file order (#2513)", () => {
+  const rows = (n: number, row: (i: number) => string): string => Array.from({ length: n }, (_, i) => row(i)).join("\n");
+  const shared = (gap: string): string => [
+    rows(8, (i) => `    int r${i} = alpha(${i}, "a${i}") + beta(${i});`), "    int site = trace(1) + gamma(7);",
+    rows(8, (i) => `    int s${i} = delta(${i}, "d${i}") - eps(${i});`), `    int t = trace(2)${gap}+ g(8);`,
+    rows(8, (i) => `    int u${i} = zeta(${i}, "z${i}") / eta(${i});`),
+  ].join("\n");
+  const other = rows(14, (i) => `    long q${i} = other(${i}, "o${i}") * more(${i});`);
+  const own = (tag: string): string => rows(14, (i) => `    String ${tag}${i} = "${tag}-${i}-unique-${i * 7}" + ${tag}x(${i});`);
+  const TEXTS: Record<string, string> = {
+    X: `class X { void f() {\n${shared(" ")}\n${other}\n} }\n`,
+    Y: `class Y { void f() {\n${shared("  ")}\n${own("yy")}\n} }\n`,
+    Z: `class Z { void f() {\n${own("zz")}\n${other}\n} }\n`,
+  };
+  const NAMES = ["a.java", "b.java", "c.java"];
+
+  /** The CLI's M4 clone findings for one rotation, each file named by the text it holds. */
+  async function cloneFindings(rotation: string[], config: object): Promise<string[]> {
+    const fixture = mkdtempSync(join(tmpdir(), "harvey-quality-2513-"));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "ignore-pattern-order", private: true }));
+    rotation.forEach((label, i) => writeFileSync(join(repo, NAMES[i]!), TEXTS[label]!));
+    writeFileSync(join(repo, ".jscpd.json"), JSON.stringify(config));
+    const output = join(fixture, "findings.json");
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, TRUSTED, "--out", output], REPO_ROOT);
+    const label = (name: string): string => rotation[NAMES.indexOf(name)]!;
+    return (JSON.parse(readFileSync(output, "utf8")) as Finding[])
+      .filter((finding) => finding.title.startsWith("Duplicated code"))
+      .map((finding) => finding.location.split(" ↔ ").map((side) => side.replace(/^([^:]+)/, (name) => label(name))).sort().join(" <-> ")).sort();
+  }
+
+  it("gives every rotation the same clone findings under a pattern that matches, and the pattern splits a clone", async () => {
+    const config = { ignorePattern: ["trace\\(\\d\\)\\s*\\+"] };
+    const runs: string[][] = [];
+    for (const rotation of [["X", "Y", "Z"], ["Y", "Z", "X"], ["Z", "X", "Y"]]) runs.push(await cloneFindings(rotation, config));
+    for (const run of runs.slice(1)) expect(run).toEqual(runs[0]);
+    expect(runs[0]).toEqual(["X:1-19 <-> Y:1-19", "X:19-28 <-> Y:19-28", "X:27-42 <-> Z:15-30"]);
+    // Without the pattern the X-Y block is one clone: the split above is the pattern's.
+    expect(await cloneFindings(["X", "Y", "Z"], {})).toEqual(["X:1-28 <-> Y:1-28", "X:27-42 <-> Z:15-30"]);
+  }, 120_000);
+});
+
 // GitLab #2316: a client `pattern` made jscpd read the operator's sibling folder, and its paths and code reached the client's
 // M4 findings (MEASURED on main: M4-01 named ../operator-sibling/secret/one.ts and quoted its code). The marker is made up.
 describe("quality-scan CLI — a client jscpd setting cannot reach outside the target (#2316)", () => {
