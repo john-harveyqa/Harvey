@@ -17,6 +17,8 @@ const GITLAB_VENUES = [
   // #1872: the container's own memory figures, printed after light:site-build.
   "ci/gitlab/cgroup-memory-readout.sh",
   "ci/gitlab/deploy-production.sh",
+  // #1873: daily Docker garbage collection inside the CI VMs.
+  "ci/gitlab/docker-gc.sh",
   "ci/gitlab/empty-store-install-falsifier.sh",
   "ci/gitlab/expect-failure.sh",
   // #1809: retry, cache and checksum rules for every pinned release asset the installers download.

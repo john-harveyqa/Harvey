@@ -490,6 +490,49 @@ documentation:
   https://docs.gitlab.com/ci/jobs/job_control/
   https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/
 
+Docker garbage collection and the disk floor (GitLab #1873)
+-----------------------------------------------------------
+
+On 2026-11-10 main's light:verify died on "No space left on device" and the test-deps manifest did not
+publish, because nothing cleaned dead build containers, unreferenced image layers or stale cache volumes
+inside the two Colima VMs (gitlab-ci, gitlab-light). ci/gitlab/docker-gc.sh is the clean-up. It runs inside
+a VM, daily, and by hand; it needs only the docker CLI, df and date.
+
+Policy (each threshold is a variable at the top of the script, so a run can override it):
+  - containers: exited or dead, finished more than GC_CONTAINER_MAX_AGE_HOURS ago (72). Running and
+    created containers are never selected.
+  - images: dangling (untagged), created more than GC_IMAGE_MAX_AGE_HOURS ago (72). A tagged image is
+    never removed; the tagged job images stay. Created time is when the image was built, not when it
+    became dangling, so an image is kept at least as long as the limit says.
+  - volumes: referenced by no container (running, stopped or created), created more than
+    GC_VOLUME_MAX_AGE_DAYS ago (7). Docker keeps no last-used time for a volume, so the script measures
+    age since creation plus "attached to nothing"; a volume used yesterday and one unused for a week
+    look the same to it. That is safe for the runner's cache volumes: a volume any container still references
+    is never removed, and one that is removed only costs the next job a cold cache. The trade is speed,
+    not correctness.
+  - GC_DISK_PATH (/var/lib/docker) is where it reads free bytes. The script prints `docker system df` and
+    free bytes before and after, and the bytes reclaimed. --dry-run lists what it would remove and removes
+    nothing. It exits 1 on any docker error (a failed removal does not stop the rest, and still ends the
+    run with exit 1) and 2 on a bad argument.
+
+Install, once per VM, as root inside the VM (a supervisor action; the repository does not do it). Open the
+VM with `colima ssh --profile gitlab-ci` (then the same with gitlab-light), and in it:
+  sudo install -m 0755 ci/gitlab/docker-gc.sh /usr/local/sbin/harvey-docker-gc
+  echo '17 4 * * * root /usr/local/sbin/harvey-docker-gc >> /var/log/harvey-docker-gc.log 2>&1' \
+    | sudo tee /etc/cron.d/harvey-docker-gc
+  sudo /usr/local/sbin/harvey-docker-gc --dry-run     # read the list, then run it without --dry-run once
+The VM must run cron (check `systemctl status cron`); without it, a systemd timer calling the same path daily
+does the same. The VMs come back stopped after a reboot (colima start gitlab-ci; colima start gitlab-light),
+and the installed copy lives on the VM disk, so copy the script in again after a VM is recreated.
+
+Disk-space preflight: ci/gitlab/run-unprivileged.sh checks free space before it runs the wrapped command, as
+the unprivileged user. It runs inside the job container, whose /tmp and checkout are on the VM's Docker
+filesystem, so the figure is the VM's free space (a job container does not see /var/lib/docker itself, so that
+path is not the one checked). It checks every path in HARVEY_DISK_CHECK_PATHS (default "/tmp" and the working
+directory) and fails with "Disk full: <path> has <N> bytes free, below the floor of <F> bytes" when
+one is under HARVEY_DISK_FLOOR_BYTES (default 5368709120, 5 GiB). Above the floor it changes nothing.
+src/ci-docker-gc.test.ts runs both scripts against a stub docker and a planted floor.
+
 Known gaps
 ----------
 
