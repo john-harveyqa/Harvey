@@ -65,9 +65,9 @@ describe("process-group CPU meter (#1497)", () => {
     const hasGnuTime = existsSync(GNU_TIME);
 
     // Each child reports its own process.cpuUsage() from its exit handler, so startup is in the figure too.
-    async function measure(children: number, spinMs: number): Promise<{ meter: number; reported: number; time?: number }> {
+    async function measure(children: number, spinMs: number): Promise<{ meter: number; reported: number; kernel: number; time?: number }> {
       const child = `const t=process.cpuUsage();while(process.cpuUsage(t).user+process.cpuUsage(t).system<${spinMs * 1000}){}process.on('exit',()=>{const u=process.cpuUsage();require('fs').writeSync(1,String((u.user+u.system)/1000))})`;
-      const leader = `const {execFileSync}=require('child_process');let ms=0;for(let i=0;i<${children};i++)ms+=Number(execFileSync(process.execPath,['-e',${JSON.stringify(child)}],{encoding:'utf8'}));const u=process.cpuUsage();process.stdout.write('done '+(ms+(u.user+u.system)/1000)+'\\n');process.stdin.resume()`;
+      const leader = `const {execFileSync}=require('child_process');let ms=0;for(let i=0;i<${children};i++)ms+=Number(execFileSync(process.execPath,['-e',${JSON.stringify(child)}],{encoding:'utf8'}));const u=process.cpuUsage();const f=require('fs').readFileSync('/proc/self/stat','utf8');const k=f.slice(f.lastIndexOf(')')+2).split(' ');process.stdout.write('done '+(ms+(u.user+u.system)/1000)+' '+(Number(k[11])+Number(k[12])+Number(k[13])+Number(k[14]))*10+'\\n');process.stdin.resume()`;
       const argv = ["-e", leader];
       // GNU time is the group's parent and reports the leader's own plus waited-for children CPU when the leader exits.
       const proc = hasGnuTime
@@ -83,12 +83,14 @@ describe("process-group CPU meter (#1497)", () => {
         while (!output.includes("\n")) { await meter.advance(); await new Promise((done) => setTimeout(done, SAMPLE_MS)); }
         await meter.advance();
         const metered = meter.total;
-        const reported = Number(output.split(" ")[1]);
-        if (!hasGnuTime) return { meter: metered, reported };
+        const [, reportedText, kernelText] = output.split(/[ \n]/);
+        const reported = Number(reportedText);
+        const kernel = Number(kernelText);
+        if (!hasGnuTime) return { meter: metered, reported, kernel };
         proc.stdin!.end();
         await closed;
         const [user, system] = /TIME ([\d.]+) ([\d.]+)/.exec(timeOutput)!.slice(1).map(Number);
-        return { meter: metered, reported, time: (user! + system!) * 1000 };
+        return { meter: metered, reported, kernel, time: (user! + system!) * 1000 };
       } finally {
         await signalOwnedGroup(proc.pid!, "SIGKILL").catch(() => undefined);
       }
@@ -101,9 +103,16 @@ describe("process-group CPU meter (#1497)", () => {
       ["20 children spinning 40 ms each, mostly exiting between samples", 20, 40, 700],
     ])("%s", async (_label, children, spinMs, minimumMs) => {
       const result = await measure(children, spinMs);
-      console.log(`#1537 meter=${result.meter.toFixed(0)}ms reported=${result.reported.toFixed(0)}ms time=${result.time?.toFixed(0) ?? "n/a"}ms`);
+      console.log(`#1537 meter=${result.meter.toFixed(0)}ms reported=${result.reported.toFixed(0)}ms kernel=${result.kernel.toFixed(0)}ms time=${result.time?.toFixed(0) ?? "n/a"}ms`);
       expect(result.reported).toBeGreaterThan(minimumMs);
-      expect(within(result.meter, result.reported)).toBeLessThan(0.1);
+      // GitLab #1914: `reported` is each child's cpuUsage() at its exit event, so it leaves out the CPU a child
+      // spends tearing down after that event, which the meter correctly counts and which grows when the host is
+      // oversubscribed (meter 11% above `reported` at 2.93x cores on the hosted runner, 20 children). It is a
+      // floor, never the figure the meter is held to. The bound is held against `kernel`: the leader's own
+      // /proc/self/stat total of itself plus every child it reaped, which includes that teardown, taken in the
+      // same window. What is left between meter and kernel is the meter's own logic (credit once, keep tails).
+      expect(result.meter).toBeGreaterThanOrEqual(result.reported * 0.9);
+      expect(within(result.meter, result.kernel)).toBeLessThan(0.1);
       // Only meaningful where GNU time is installed. The CI image node:24.19.0-bookworm has no /usr/bin/time,
       // so on CI this comparison is skipped and only the cpuUsage comparison above runs.
       if (result.time !== undefined) expect(within(result.meter, result.time)).toBeLessThan(0.1);
@@ -174,12 +183,20 @@ describe("process-group CPU meter (#1497)", () => {
       const busyMeter = new GroupCpuMeter(busy.pid!);
       const idleMeter = new GroupCpuMeter(idle.pid!);
       await busyMeter.advance(); await idleMeter.advance();
-      // Ends on evidence, not on a timer: the busy group must show progress eventually however
-      // starved this host is, and the idle one is sampled over the same span.
-      while ((await busyMeter.advance()) === 0) await new Promise((done) => setTimeout(done, 50));
+      const busyBase = busyMeter.total;
+      const idleBase = idleMeter.total;
+      // Ends on evidence, not on a timer: the busy group must use a real amount of CPU however starved this
+      // host is, and the idle one is sampled over the same span. GitLab #1914: stopping at the first clock
+      // tick (10 ms) let a loaded runner charge the idle group one tick of its own startup, equal to the
+      // busy group's one tick, in three hosted runs. 300 ms is 30 ticks, so one stray tick cannot tie.
+      while (busyMeter.total - busyBase < 300) {
+        await new Promise((done) => setTimeout(done, 50));
+        await busyMeter.advance();
+      }
       await idleMeter.advance();
-      expect(busyMeter.total).toBeGreaterThan(0);
-      expect(idleMeter.total).toBeLessThan(busyMeter.total);
+      const busyGain = busyMeter.total - busyBase;
+      expect(busyGain).toBeGreaterThanOrEqual(300);
+      expect(idleMeter.total - idleBase).toBeLessThan(busyGain / 2);
     } finally {
       for (const child of [busy, idle]) await signalOwnedGroup(child.pid!, "SIGKILL").catch(() => undefined);
     }
