@@ -72,6 +72,7 @@ import {
   knipUnavailableFinding,
   matchesGlob,
   mergeJscpdReports,
+  withUnlistableFolders,
   mergeKnipReports,
   touchesSecurityPath,
   touchesTenantSupabasePath,
@@ -1423,8 +1424,10 @@ const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied, ig
 const knipSettingsDisclosure = knipSettingsFinding([...knipSettingsNotAppliedNames].sort());
 
 // GitLab #2400: each quoted clone is judged on what its two files show around the copy, read inside the target only.
+// 457-S5-1: the previews fail closed on every folder this scan's own walks failed to list, the ones M4-UNREAD-00 names.
+const previewReport = withUnlistableFolders(jscpdReport, [...unreadablePaths].filter((path) => path.endsWith("/")));
 const findings: Finding[] = [
-  ...jscpdToFindings(jscpdReport, cloneSourceIn(targetDir)),
+  ...jscpdToFindings(previewReport, cloneSourceIn(targetDir)),
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),

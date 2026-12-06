@@ -29,6 +29,7 @@ import {
   touchesSecurityPath,
   touchesTenantSupabasePath,
   unlistedImportNeedsResolvedConfig,
+  withUnlistableFolders,
   type JscpdDuplicate,
   type JscpdGlobMatch,
   type JscpdReport,
@@ -1585,7 +1586,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) {
           expect(clonesOf(findings).length).toBe(1);
           expect(clonesOf(findings).some((clone) => clone.evidence.includes(values[0]!))).toBe(prints);
-          expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out was read for its values ("local/secrets.json")`);
+          expect(credRow(findings)?.evidence).toContain(`One credential-named file that only the project's .gitignore or .git/info/exclude leaves out is read for its values ("local/secrets.json"; a file that fails to read hides every string, number and comment of the clone previews quoted from its files, and each preview says so)`);
           for (const document of documentsOf(findings)) expect(document).toContain(SHORT_LIMIT);
         }
       });
@@ -1746,6 +1747,69 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(credRow(findings)?.evidence).toContain('One folder of the project could not be listed by this scan ("private/"), so Harvey cannot tell which values in the files inside it are credentials');
         }
         expectNoValue(runs);
+      });
+
+      // 457-S5-1 (security round 5): the walk over gitignored files stops at its limit and records no folder after the stop,
+      // and follows no link, so a folder it never reached is only known to the scan's own walk (M4-UNREAD-00). That list
+      // is added (withUnlistableFolders) and the previews hide all. A stop with no folder known to be unlistable keeps the
+      // disclosure of #2455: the walk's rule is "a folder this scan failed to list", not "a listing that stopped".
+      it.skipIf(process.getuid?.() === 0)("hides every preview value when the gitignored walk stopped before a folder the scan's own walk names, and says which", () => {
+        let raw: JscpdReport | undefined;
+        const { report, runs } = scanWith(
+          [[".gitignore", "aaa/\nprivate/"], ["aaa/1.ts", "export const a = 1;"], ["aaa/2.ts", "export const b = 2;"], ["private/x/note.ts", "export const n = 1;"], ["secrets.json", jsonOf("")], ...pair("")],
+          (target) => chmodSync(join(target, "private", "x"), 0o000),
+          { ignoredListingLimits: { entries: 1, milliseconds: 5_000 } },
+          {
+            cleanup: (target) => chmodSync(join(target, "private", "x"), 0o755),
+            edit: (r) => {
+              raw = r;
+              return withUnlistableFolders(r, ["private/x/"]);
+            },
+          },
+        );
+        // The premise: the walk stopped and its own list is empty, so only the scan's list knows the folder.
+        expect(raw?.credentialFilesIgnoredByTarget).toMatchObject({ unlisted: "entries", unreadable: [] });
+        expect(report.credentialFilesIgnoredByTarget?.unreadable).toEqual(["private/x/"]);
+        for (const findings of runs) {
+          for (const clone of clonesOf(findings)) expect(clone.evidence).toContain("did not complete");
+          const evidence = credRow(findings)?.evidence ?? "";
+          expect(evidence).toContain('One folder of the project could not be listed by this scan ("private/x/"), so Harvey cannot tell which values');
+        }
+        expectNoValue(runs);
+      });
+
+      it.skipIf(process.getuid?.() === 0)("keeps the #2455 disclosure, not hide-all, when the walk stopped and no folder is known to be unlistable", () => {
+        const { report, runs } = scanWith([[".gitignore", "aaa/"], ["aaa/1.ts", "export const a = 1;"], ["secrets.json", jsonOf("")], ...pair("")], undefined, { ignoredListingLimits: { entries: 1, milliseconds: 5_000 } });
+        expect(report.credentialFilesIgnoredByTarget).toMatchObject({ unlisted: "entries", unreadable: [] });
+        for (const findings of runs) {
+          expect(credRow(findings)?.evidence).toContain("stopped at its limit of 1 folder entries");
+          expect(credRow(findings)?.impact).toContain("A credential value can be shown in a clone preview");
+        }
+      });
+
+      it("adds the folders, sorted and once each, and returns the same report when it adds none", () => {
+        const base = { duplicates: [], statistics: { total: {}, formats: {} } } as unknown as JscpdReport;
+        expect(withUnlistableFolders(base, [])).toBe(base);
+        const merged = withUnlistableFolders({ ...base, credentialFilesIgnoredByTarget: { files: ["a.json"], unreadable: ["z/"] } }, ["b/", "z/", "b/"]);
+        expect(merged.credentialFilesIgnoredByTarget).toEqual({ files: ["a.json"], unreadable: ["b/", "z/"] });
+        expect(withUnlistableFolders(base, ["q/"]).credentialFilesIgnoredByTarget).toEqual({ unreadable: ["q/"] });
+      });
+
+      // GitLab #2589 (457-R5-1): no field of the row says a value can be shown while every preview value is hidden, and a
+      // file that fails to read is not described as read.
+      it.skipIf(process.getuid?.() === 0)("says in no field that a value can be shown when every preview value is hidden, whatever else the row reports", () => {
+        const { runs } = scanWith(
+          [[".gitignore", "private/"], ["private/x/note.ts", "export const n = 1;"], ...pair("")],
+          (target) => chmodSync(join(target, "private"), 0o000),
+          {},
+          { cleanup: (target) => chmodSync(join(target, "private"), 0o755), edit: (r) => ({ ...r, credentialCheckClientExcludes: ["ignore"] }) },
+        );
+        for (const findings of runs) {
+          const row = credRow(findings)!;
+          expect(row.evidence).toContain("could not be listed by this scan");
+          for (const text of [row.evidence, row.impact, row.fix]) expect(text).not.toMatch(/can be shown|can appear/);
+          expect(row.impact).toContain("show no strings, numbers or comments");
+        }
       });
     });
   });

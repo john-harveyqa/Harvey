@@ -3746,6 +3746,27 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
     expectNoMachinePath(findings, repo);
   }, 240_000);
 
+  // 457-S5-1 (g7): a gitignored link to a folder this scan fails to list. The walk over gitignored files follows no link,
+  // so it never records the folder; the scan's own walk does (M4-UNREAD-00), and the previews must hide all for it.
+  it("hides every value in every clone preview, and names the folder, when a gitignored link leads to a folder that cannot be listed", async () => {
+    const repo = gitignoredSecretFixture(true);
+    const outside = `${repo}-outside`;
+    mkdirSync(join(outside, "inner"), { recursive: true });
+    writeFileSync(join(outside, "inner", "credentials.ts"), `export const key = "${SECRET}";\n`);
+    dirs.push(outside);
+    symlinkSync(outside, join(repo, "private"));
+    writeFileSync(join(repo, ".gitignore"), "secrets/\nprivate\n");
+    chmodSync(outside, 0);
+    locked.push(outside);
+    const findings = await runCli(repo);
+    expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("private/");
+    expect(findings.find((finding) => finding.id === "M4-01")?.evidence).toContain("[REDACTED]");
+    for (const document of [JSON.stringify(findings), buildHtml({ meta: META, findings })]) expect(document).not.toContain(SECRET);
+    const row = findings.find((finding) => finding.id === "M4-CRED-00");
+    expect(row?.evidence).toContain('could not be listed by this scan ("private/")');
+    expect(row?.evidence).toContain("Harvey cannot tell which values in the files inside it are credentials");
+  }, 240_000);
+
   it("behaves as before for the same tree when the gitignored folder can be listed: the credential-named file is read and no folder is named", async () => {
     const repo = gitignoredSecretFixture(true);
     const findings = await runCli(repo);
