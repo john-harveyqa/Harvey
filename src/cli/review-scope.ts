@@ -10,8 +10,9 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
 //
-//   git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts
-//     Run from a checkout of the MR's head. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches }`:
+//   git -C <head checkout> diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts --repo <head checkout>
+//     Run from a clean checkout of main, so the rules are main's (GitLab #1961); without --repo it answers for the
+//     checkout it runs from. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches, ruleCode }`:
 //     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
 //     Also `operatorSignoff` (required or not-required) and the paths that require it. Exit 0 whatever
 //     the tier: the answer is the JSON. Every input (the spawn policy, CLAUDE.md, the guards, the renderer
@@ -25,7 +26,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     whose rule code answered.
 //
 //   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--repo <dir>] [--verdict <file>]...
-//     The check before merge, and the record for the sweep ledger. It computes the MR's diff itself
+//     The check before merge, and the record for the sweep ledger; run it from a clean checkout of main with
+//     --repo naming a checkout of the MR's head, as in tier mode. It computes the MR's diff itself
 //     (`git diff --text --no-ext-diff --no-textconv --unified=0 $(git merge-base <main> <head>)...<head>`)
 //     and refuses a piped diff that differs. --repo gates another checkout (default: this one). `operatorSignoff` says whether the
 //     operator's sign-off is required, and `operatorSignoffReasons` which paths require it. Each --verdict
