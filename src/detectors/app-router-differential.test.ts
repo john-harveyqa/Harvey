@@ -82,7 +82,7 @@ describe("the authorization checks keep main's answer except where the #2281 rul
     expect(createHash("sha256").update(JSON.stringify(probes)).digest("hex"), "probes.json changed: a probe added, removed or edited needs PROBES updated in review").toBe(PROBES.sha256);
     const names = new Set(probes.map((p) => p.name));
     expect([...allowed.keys()].filter((n) => !names.has(n))).toEqual([]);
-    for (const a of allowed.values()) expect(a.reason, a.name).toMatch(/^(unacted|late|unsettled|real check): /);
+    for (const a of allowed.values()) expect(a.reason, a.name).toMatch(/^(unacted|late|unsettled|write verb|real check): /);
   });
 
   it("differs from main only on an allowlisted probe, in the allowlisted direction, and on every allowlisted probe", () => {
@@ -101,9 +101,9 @@ describe("the authorization checks keep main's answer except where the #2281 rul
   });
 
   it("clears no probe main reports except real checks, and reports a new probe only for the ruling's shapes", () => {
-    const counts = { unacted: 0, late: 0, unsettled: 0, "real check": 0 } as Record<string, number>;
+    const counts = { unacted: 0, late: 0, unsettled: 0, "write verb": 0, "real check": 0 } as Record<string, number>;
     for (const a of allowed.values()) counts[a.reason.split(":")[0]!]! += 1;
-    expect(counts).toEqual({ unacted: 79, late: 25, unsettled: 3, "real check": 31 });
+    expect(counts).toEqual({ unacted: 79, late: 25, unsettled: 3, "write verb": 1, "real check": 31 });
     for (const a of allowed.values()) expect(a.head === "clears", a.name).toBe(a.reason.startsWith("real check:"));
   });
 });

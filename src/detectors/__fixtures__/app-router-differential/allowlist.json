@@ -688,5 +688,10 @@
   "name": "defect/c23/app/z06_loopNoDenyWrite.ts",
   "head": "reports",
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c7/app/h05_derivedNoGuardControl.ts",
+  "head": "reports",
+  "reason": "write verb: the action's only write is `db.post.create(…)`, which main did not count as a data write (#2356); with the write counted, the session read that nothing acts on draws the same row an `update` there draws. Read at source: the action reads `session?.user?.id`, never denies, and writes."
  }
 ]
