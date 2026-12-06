@@ -130,6 +130,35 @@ describe("history publication inspection (GitLab #1378)", () => {
     expect(report.candidates.map((candidate) => candidate.blobOid)).toEqual([git(repo, "rev-parse", `${published}:data/seed.json.gz`)]);
   });
 
+  // GitLab #2423: a git that quits before reading the object ids made the write an unhandled EPIPE that killed the process.
+  // The stand-in lists enough object ids to overfill the pipe, answers `cat-file --batch` by exiting at once, and runs the
+  // real git for everything else. Exit 3 is a failure; exit 0 is a git that answered none of the objects it was asked for.
+  it.each([3, 0])("rejects, rather than crashing or publishing, when cat-file exits %i before reading its input", async (status) => {
+    const repo = repository();
+    const oid = commit(repo, { "a.txt": "a" });
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = join(root, `bin-${counter++}`);
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), `#!${process.execPath}
+const argv = process.argv.slice(2);
+if (argv.includes("cat-file")) process.exit(${status});
+if (argv.includes("rev-list")) {
+  process.stdout.write(Array.from({ length: 40000 }, (_, i) => i.toString(16).padStart(40, "a")).join("\\n") + "\\n");
+  process.exit(0);
+}
+const run = require("node:child_process").spawnSync(${JSON.stringify(realGit)}, argv, { stdio: "inherit" });
+process.exit(run.status ?? 1);
+`);
+    chmodSync(join(bin, "git"), 0o755);
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved ?? ""}`;
+    try {
+      await expect(inspect(repo, [{ name: "refs/heads/main", oid }])).rejects.toThrow(/git cat-file --batch exited \d+ with an incomplete object stream/);
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
+
   it("keeps a missing reachable object offline", async () => {
     const repo = repository();
     const oid = commit(repo, { "kept.txt": "kept", "lost.txt": "this blob is deleted from the object store" });
