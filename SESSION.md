@@ -1,6 +1,39 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-07 06:30 CST (12:30Z): the issue sweep is IDLE with no merge request open and no agent running; weekly usage is at 74%, so no new issue was started; this block supersedes the 2026-12-06 one below
+
+The session ran from the operator's "resume" at 2026-12-07 02:46Z to 12:30Z, mostly unattended overnight under three rulings (below). The working ledger `issue-sweep-ledger.json` stays in the primary checkout; every event is in its `supervisor_tasks` and the rulings, word for word, in its `operator_rulings_20261207`. Review verdicts and gate outputs are under `~/.cache/claude-raw-logs/Harvey/review-<iid>/`. Session timers end with the session. `main` is at `8e15deaa5`; its push pipeline 3164103285 was running when this was written, so read it first.
+
+- **Counts, MEASURED from GitLab at 12:27Z (window from 2026-12-07T02:40Z):**
+  - 10 merge requests merged: !483, !484, !471, !482, !480, !486, !485, !487, !481, !488.
+  - 14 issues closed: GitLab #1385, #1873, #1959, #2249, #2589, #2595, #2608, #2609, #2610, #2617, #2629, #2632, #2643, #2656.
+  - 15 issues filed: GitLab #2646 to #2660.
+  - 1 issue reopened: GitLab #2318.
+  - Open merge requests: only the Renovate one, !394.
+- **Operator rulings on 2026-12-07 (all in the ledger):** !471: "the important thing is that we dont lose track of the fact that it was killed" (each excluded heavy run now carries its cause; the four jobs killed at the job limit are named); "You can start agents to keep those moving"; "The 70% is about not starting new work. You should continue to try to close issues unless it's going to take massive effort" (saved to supervisor memory); "482 is approved. No point running the nightly heavy run until it's merged. Delay the run if necessary. 2 close on that reading. 3 sounds good" (sign-off for !482; #1873 closed on the 72-hour-retention reading; merging overnight when the gate passes).
+- **FIRST JOB: GitLab #2318 is reopened (P1).** The nightly heavy run 3162926425 on main `f1c1f55fe` failed in heavy:cli shard 4 (job 18707541434) on one test, "projects one root compiler inventory across real member Knip children", with `[3, 3, 3]` where `[2, 2, 2]` is expected; the same test and values failed the night before. Cause not investigated. The other four shards and both other heavy jobs passed.
+- **GitLab #2047 stays open** for criterion 5: three five-shard heavy runs in a row, all green. Tonight's run is not one of them because of #2318, but the five-shard timings held (846.8, 813.5, 852.5, 916.3 and 870.8 s; the worst is 51% of the limit). The `--of 4` wording in `CLAUDE.md` and `AGENTS.md` is also still owed there (operator-gated).
+- **What landed, in plain terms:**
+  - !482: two jobs run on every merge-request push before `ci:ready`: the whole-tree test files listed in `ci/gitlab/push-time-gates.json`, and the effectiveness inventory digest against its pin (GitLab #2610 closed on the nightly's shards 2 and 3).
+  - !480: the review-tier tool rates a merge request by the base's rule data and treats all of its own rule code as High (GitLab #2609, #2608).
+  - !481: quick-scan finishes on a directory-link loop and discloses it (`M1-LOOP-00` names every link); one folder-identity rule also fixes a false M4 duplication grade on a link spelled in another letter case (GitLab #2617, #2632, #2656).
+  - !485: the acceptance gate does not count a disposition line hidden in an HTML comment; a comment opener outside the one shape it models exactly fails loudly (GitLab #2629).
+  - !487: `escape-rate.ts` reads reasoned trace lines and retries HTTP 429 (GitLab #2249). !486: review-replay cases for the traced escapes. !471: heavy:cli as five shards. !484: the M4 credential row (GitLab #2589). !488: the executor profile points at the push-time list and bounds the wait for hosted results (GitLab #2595).
+- **Process findings from the night, for the operator:**
+  - Since !482 every merge-request push queues two hosted light jobs. With five merge requests open they waited 26 to 46 minutes for a runner, main's post-merge `light:verify` waited about 40 minutes behind them, and the old brief line "no local test while a hosted light job runs" stopped opening at all: three executors pushed with nothing run locally. The supervisor now briefs one test file at a time beside hosted light jobs, and none during a hosted heavy job. GitLab #2644 (measure it) and #2650 (enforce the nightly hold) own the follow-through.
+  - The supervisor wrote two sentences into the executor profile that review found false ("a later push cancels the earlier pipeline"; auto-cancel has been off since 2026-11-29). Fixed in !488 before merge.
+  - GitLab answered HTTP 429 to this project's token while several agents polled the jobs API; briefs now say once a minute at most.
+  - Hand-modelling GitLab's Markdown renderer in !485 took four review rounds; the merged rule is "exact or doubtful", and zero of 3578 archived descriptions and notes fail under it.
+- **Usage:** the weekly figure went from 56% to 74% during the session (it resets about 2026-12-08 22:00Z). Under the operator's rule that 70% stops new work, nothing new was started after about 09:10Z.
+
+**Queue for the next session, in order (nothing is started):** GitLab #2318 (P1, reopened, blocks #2047); #2647 (P1: a branch pipeline may be able to overwrite the test-deps manifest; reproduce first); #2639 (P1, the rest of the review-tool git-read hardening); #2650 (P1, enforce the nightly hold); #2655 (four owed review-replay cases: #2616, #2606, #2586, #2615); #2549 and #2646 (the daily freshness schedule is red for two separate reasons; it failed again at 07:08Z); #2604, #2612, #2596 from the earlier verified list; then one docs merge request, fact-checked first, with the approved #1961 text, the pre-authorized #2592 priority wording and one optional sentence for `CLAUDE.md` "Verification" naming the push-time jobs (verbatim approval needed).
+
+**Waiting on the operator:** GitLab #2613 and #2614 (each needs a decision; questions to be written up); the #1961 runbook wording (verbatim approval); whether #2654 should be P2 or P3 (the acceptance verifier read it as P3).
+
+**Owed:** two more macOS sandbox runs on ONE main sha plus a quiet-host run for GitLab #2598; the closed issues #1924 and #1464 fail today's acceptance gate on main (a relayed question is missing on one, two criteria read unmapped on the other): look at whether the gate or the records are wrong; `.claude/worktrees/` holds this session's executor worktrees, to be cleaned up by the supervisor; the copy of the heavy-shard evidence generator is at `~/.cache/claude-raw-logs/Harvey/2026-12-06-heavy-2047/generator/` until GitLab #2649 moves it into the repo.
+
+
 ## 2026-12-06 19:45 CST (01:45Z on 2026-12-07): the issue sweep is PAUSED at the operator's request ("Let's wrap up this session") with four merge requests open; this is a session pause, NOT the sweep's wrap-up, and this block supersedes the 2026-12-05 one below
 
 The session ran from the 2026-12-06 01:25Z pause through the day. The working ledger `issue-sweep-ledger.json` stays in the primary checkout; every event is in its `supervisor_tasks` and every operator ruling, word for word, in its `operator_rulings_20261205`. No agent is running and session timers end with the session. `main` is at `d0163ee2b`; its push pipeline 3161802220 was still running at the pause, so read it first.
