@@ -18,7 +18,6 @@ import {
   type OsvVulnerability,
   type ResolvedTree,
 } from "./dependencies.js";
-import { ADVISORY_WAIVERS } from "./advisory-waivers.js";
 import type { Finding } from "../findings.js";
 import { ADVISORY_WAIVERS } from "./advisory-waivers.js";
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource, RegistryIntegrityAbort, type RegistryIntegrityInput, type RegistryIntegritySource } from "./registry-integrity.js";
