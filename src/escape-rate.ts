@@ -87,30 +87,59 @@ export function computeRed(rows: readonly PipelineRow[], windowStart: Date, wind
 }
 
 // Trace convention on a bug issue (description or any note), one per line, line-anchored:
-//   Introduced-by: !<merge request iid>    or    Introduced-by: none
+//   Introduced-by: !<merge request iid> | none | unknown        (`not traced` reads as `unknown`)
 //   Should-have-caught: pipeline | acceptance-verifier | defect-review | none
+// Either value may be followed by one parenthesised reason, which is kept (GitLab #2249):
+//   Introduced-by: none (pre-existing)      Introduced-by: !453 (found before merge)
+// `none` says no merged change introduced the defect; `unknown` says nobody traced it. Anything else after the
+// keyword, text after the closing parenthesis included, is reported as malformed, never read as traced.
 // Later text wins over earlier (description first, then notes oldest to newest).
-interface Trace { introducedBy?: number | "none"; shouldHaveCaught?: Check; malformed: string[] }
+interface Trace {
+  introducedBy?: number | "none" | "unknown"; introducedByReason?: string;
+  shouldHaveCaught?: Check; shouldHaveCaughtReason?: string;
+  malformed: string[];
+}
+
+/** `value` is the text after the colon: a keyword, then optionally ` (reason)`. A value whose parentheses do not form one group that ends the line comes back whole, so it matches no keyword. Linear: no regular expression backtracks over the text. */
+function splitReason(value: string): { word: string; reason?: string } {
+  const open = value.indexOf("(");
+  if (open < 0) return { word: value.trim() };
+  const group = value.slice(open);
+  let depth = 0;
+  for (let i = 0; i < group.length; i++) {
+    if (group[i] === "(") depth++;
+    else if (group[i] === ")" && --depth === 0 && i < group.length - 1) return { word: value.trim() };
+  }
+  const reason = group.slice(1, -1).trim();
+  if (depth !== 0 || !group.endsWith(")") || reason === "") return { word: value.trim() };
+  return { word: value.slice(0, open).trim(), reason };
+}
+
+/** A line longer than this is never a trace written by hand; it is matched only for its keyword and reported cut. */
+const MAX_TRACE_LINE = 2000;
+const TRACE_KEY = /^\s*(Introduced-by|Should-have-caught):/i;
 
 export function parseTrace(texts: readonly string[]): Trace {
   const trace: Trace = { malformed: [] };
   for (const text of texts) {
     for (const line of text.split(/\r?\n/)) {
-      const intro = /^\s*Introduced-by:\s*(.*?)\s*$/i.exec(line);
-      if (intro) {
-        const value = intro[1] ?? "";
-        const mr = /^!(\d+)$/.exec(value);
-        if (mr) trace.introducedBy = Number(mr[1]);
-        else if (value.toLowerCase() === "none") trace.introducedBy = "none";
-        else trace.malformed.push(`Introduced-by: ${value}`);
-        continue;
-      }
-      const check = /^\s*Should-have-caught:\s*(.*?)\s*$/i.exec(line);
-      if (check) {
-        const value = (check[1] ?? "").toLowerCase();
-        if ((CHECKS as readonly string[]).includes(value)) trace.shouldHaveCaught = value as Check;
-        else trace.malformed.push(`Should-have-caught: ${check[1] ?? ""}`);
-      }
+      const key = TRACE_KEY.exec(line);
+      if (!key) continue;
+      const introduced = key[1]?.toLowerCase() === "introduced-by";
+      const value = line.slice(key[0].length).trim();
+      if (value.length > MAX_TRACE_LINE) { trace.malformed.push(`${introduced ? "Introduced-by" : "Should-have-caught"}: ${value.slice(0, 80)}... (${value.length} characters)`); continue; }
+      const { word, reason } = splitReason(value);
+      if (introduced) {
+        const lower = word.toLowerCase();
+        const mr = /^!(\d+)$/.exec(word);
+        const origin = mr ? Number(mr[1]) : lower === "none" ? "none" : lower === "unknown" || lower === "not traced" ? "unknown" : undefined;
+        if (origin === undefined) { trace.malformed.push(`Introduced-by: ${value}`); continue; }
+        trace.introducedBy = origin;
+        if (reason !== undefined) trace.introducedByReason = reason; else delete trace.introducedByReason;
+      } else if ((CHECKS as readonly string[]).includes(word.toLowerCase())) {
+        trace.shouldHaveCaught = word.toLowerCase() as Check;
+        if (reason !== undefined) trace.shouldHaveCaughtReason = reason; else delete trace.shouldHaveCaughtReason;
+      } else trace.malformed.push(`Should-have-caught: ${value}`);
     }
   }
   return trace;
@@ -122,18 +151,24 @@ interface BugReport {
   traced: number;
   byCheck: Record<Check | "unrecorded", number>;
   notFromMergedChange: number[];
+  /** `Introduced-by: unknown`: someone looked and could not name the introducing change. Not the same as `untraced`. */
+  unknownOrigin: number[];
   untraced: number[];
+  /** The parenthesised reason on an `Introduced-by` line, for the issues that wrote one. */
+  introducedByReasons: { iid: number; reason: string }[];
   malformed: { iid: number; lines: string[] }[];
   tracedIssues: { iid: number; mr: number; shouldHaveCaught: Check | "unrecorded" }[];
 }
 
 /** `mrMerged(iid)` answers whether that merge request exists and is merged. */
 export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: number) => boolean): BugReport {
-  const report: BugReport = { bugIssues: issues.length, traced: 0, byCheck: { pipeline: 0, "acceptance-verifier": 0, "defect-review": 0, none: 0, unrecorded: 0 }, notFromMergedChange: [], untraced: [], malformed: [], tracedIssues: [] };
+  const report: BugReport = { bugIssues: issues.length, traced: 0, byCheck: { pipeline: 0, "acceptance-verifier": 0, "defect-review": 0, none: 0, unrecorded: 0 }, notFromMergedChange: [], unknownOrigin: [], untraced: [], introducedByReasons: [], malformed: [], tracedIssues: [] };
   for (const issue of issues) {
     const trace = parseTrace(issue.texts);
     if (trace.malformed.length) report.malformed.push({ iid: issue.iid, lines: trace.malformed });
+    if (trace.introducedByReason !== undefined) report.introducedByReasons.push({ iid: issue.iid, reason: trace.introducedByReason });
     if (trace.introducedBy === undefined) { report.untraced.push(issue.iid); continue; }
+    if (trace.introducedBy === "unknown") { report.unknownOrigin.push(issue.iid); continue; }
     if (trace.introducedBy === "none" || !mrMerged(trace.introducedBy)) { report.notFromMergedChange.push(issue.iid); continue; }
     const check = trace.shouldHaveCaught ?? "unrecorded";
     report.traced++;
@@ -190,7 +225,7 @@ export function readBugIssues(src: Pick<EscapeSource, "api">, since: Date, until
   for (const bug of bugs) {
     const iid = parseTrace(bug.texts).introducedBy;
     if (typeof iid !== "number" || merged.has(iid)) continue;
-    try { merged.set(iid, (src.api(`projects/:id/merge_requests/${iid}`) as { state: string }).state === "merged"); } catch (e) { if (!/404/.test(String(e))) throw e; merged.set(iid, false); }
+    try { merged.set(iid, (src.api(`projects/:id/merge_requests/${iid}`) as { state: string }).state === "merged"); } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; merged.set(iid, false); }
   }
   return { bugs, mrMerged: (iid) => merged.get(iid) === true };
 }
@@ -211,10 +246,11 @@ export function formatEscapeReport(r: EscapeReport): string[] {
   for (const i of r.red.intervals) lines.push(`    ${i.start} .. ${i.end} ${i.hours.toFixed(1)} h, first failed pipeline ${i.failedPipelineId}, ${i.recoveredByPipelineId === null ? "STILL RED at window end" : `recovered by pipeline ${i.recoveredByPipelineId}`}`);
   lines.push(`  merges: ${r.mergeCount}`);
   const b = r.bugs;
-  lines.push(`  bug issues created in range: ${b.bugIssues}; traced to a merged change: ${b.traced}; not from a merged change: ${b.notFromMergedChange.length}; untraced (no Introduced-by line): ${b.untraced.length}`);
+  lines.push(`  bug issues created in range: ${b.bugIssues}; traced to a merged change: ${b.traced}; not from a merged change: ${b.notFromMergedChange.length}; not traced (Introduced-by: unknown): ${b.unknownOrigin.length}; untraced (no Introduced-by line): ${b.untraced.length}`);
   lines.push(`  should-have-caught (traced): ${Object.entries(b.byCheck).map(([k, v]) => `${k} ${v}`).join(", ")}`);
   for (const t of b.tracedIssues) lines.push(`    #${t.iid} introduced by !${t.mr}, should have been caught by: ${t.shouldHaveCaught}`);
   for (const m of b.malformed) lines.push(`  MALFORMED trace line on #${m.iid}: ${m.lines.join(" | ")}`);
+  if (b.unknownOrigin.length) lines.push(`  not traced (Introduced-by: unknown): ${b.unknownOrigin.map((n) => `#${n}`).join(" ")}`);
   if (b.untraced.length) lines.push(`  untraced bug issues: ${b.untraced.map((n) => `#${n}`).join(" ")}`);
   return lines;
 }

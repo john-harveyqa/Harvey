@@ -23,10 +23,12 @@ import "./sync-stdio.js";
 // `Should-have-caught: pipeline|acceptance-verifier|defect-review|none`. The MR must exist and be
 // merged to count as traced. Issues with no Introduced-by line are listed as untraced, not guessed.
 //
-// Exit: 0 reported; 2 bad flags; 1 GitLab or git unreachable (nothing is reported from partial data).
+// Exit: 0 reported; 2 bad flags; 1 GitLab or git unreachable, or a rate limit that did not clear within the
+// retries (nothing is reported from partial data).
 import { execFileSync } from "node:child_process";
 import { arg, assertKnownFlags } from "./args.js";
 import { collectEscapeReport, formatEscapeReport } from "../escape-rate.js";
+import { blockingSleep, retryOnRateLimit } from "../rate-limit-retry.js";
 
 const FLAGS = ["--days", "--since", "--until", "--ref", "--json"] as const;
 assertKnownFlags(FLAGS);
@@ -41,6 +43,9 @@ function glab(path: string): unknown {
   return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
 }
 
+// A run reads a few hundred pages, so one HTTP 429 must not end it (GitLab #2249); a limit that does not clear still does.
+const glabWithBackoff = (path: string): unknown => retryOnRateLimit(() => glab(path), path, { sleep: blockingSleep, onRetry: (s) => console.error(`escape-rate: GitLab answered 429 (rate limit); retrying in ${s} s`) });
+
 const now = new Date();
 const until = parseDate("--until", arg("--until") ?? now.toISOString());
 const days = Number(arg("--days") ?? 30);
@@ -51,7 +56,7 @@ const ref = arg("--ref") ?? "origin/main";
 
 try {
   const report = collectEscapeReport({
-    api: glab,
+    api: glabWithBackoff,
     mergeCount: (from, to, r) => Number(execFileSync("git", ["rev-list", "--merges", "--first-parent", "--count", `--since=${from.toISOString()}`, `--until=${to.toISOString()}`, r], { encoding: "utf8" }).trim()),
   }, since, until, now, ref);
   if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));

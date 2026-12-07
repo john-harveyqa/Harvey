@@ -26,6 +26,35 @@ function cli(args: string[]): { code: number | null; stdout: string; stderr: str
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, git: readFileSync(gitCalls, "utf8").split("\n").filter(Boolean) };
 }
 
+// A glab that answers HTTP 429 for its first two calls ("twice"), or for every call with a Retry-After beyond what the run waits ("never-clears").
+function rateLimitedCli(kind: "twice" | "never-clears"): { code: number | null; stdout: string; stderr: string; calls: number } {
+  const dir = mkdtempSync(join(scratch, "limited-"));
+  const count = join(dir, "n");
+  writeFileSync(join(dir, "glab"), kind === "twice"
+    ? `#!/bin/sh\nn=$(cat "${count}" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > "${count}"\nif [ "$n" -le 2 ]; then echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`
+    : `#!/bin/sh\nn=$(cat "${count}" 2>/dev/null || echo 0)\necho $((n+1)) > "${count}"\necho "glab: HTTP 429 Retry-After: 999" >&2\nexit 1\n`);
+  chmodSync(join(dir, "glab"), 0o755);
+  const r = spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/escape-rate.ts"), "--days", "7", "--json"], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000, env: { ...process.env, PATH: `${dir}:${bin}:${process.env.PATH ?? ""}` } });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, calls: Number(readFileSync(count, "utf8").trim()) };
+}
+
+describe("escape-rate CLI against GitLab's rate limit (GitLab #2249)", () => {
+  it("backs off on HTTP 429 and then reports, instead of ending on the first one", () => {
+    const r = rateLimitedCli("twice");
+    expect({ code: r.code, retries: r.stderr.match(/GitLab answered 429 \(rate limit\); retrying in \d+ s/g)?.length }).toEqual({ code: 0, retries: 2 });
+    expect((JSON.parse(r.stdout) as { mergeCount: number }).mergeCount).toBe(7);
+    expect(r.calls).toBeGreaterThan(3);
+  });
+
+  it("exits 1 with nothing reported, naming the request not fetched, when the limit does not clear", () => {
+    const r = rateLimitedCli("never-clears");
+    expect({ code: r.code, stdout: r.stdout, calls: r.calls }).toEqual({ code: 1, stdout: "", calls: 1 });
+    expect(r.stderr).toContain("so nothing is reported");
+    expect(r.stderr).toContain("Retry-After 999 s");
+    expect(r.stderr).toMatch(/projects\/:id\/pipelines\?ref=main.* and everything after it was not fetched/);
+  });
+});
+
 describe("escape-rate CLI (the shipping line)", () => {
   it("counts merges on the first-parent line of origin/main by default", () => {
     const r = cli(["--days", "7", "--json"]);
