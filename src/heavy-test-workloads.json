@@ -1032,7 +1032,7 @@
       "head": "cbb74e2aa0ece0f7b1a07f0cd89a37d6cba8aaac,5f89bd27f04a28f38eb6c96108ba44177ea44608,a9738fd21666a7056b61b9e3747d789a617bfed3,5f9ef44205e7c522b88ef106cdd40dd06af4a7c1,ffbde3f10d914479c6b9ae2136026195dd829438,1fd3c1e7aad8f4c65679c83a1197098f5ce7fa3c,6607aeb3638a29436a4d4d7a7ad4bf5adbebe3a8,24d8cde6d40d557346752079cd4c817cc284e551,751690178b634978c9c6883ce867a22b750680ef,9c16b2d42a6a5fee644cf1bf800238bcc5d9c547",
       "capturedAt": "2026-12-06T06:58:55Z",
       "event": "schedule,api",
-      "method": "Window rule (GitLab #2047): the population is every heavy:cli job that ended success or failed and started between 2026-11-22T00:00Z and 2026-12-06T00:00Z, the 14 scheduled nightlies and every on-demand run on main or a branch in those days, whose .vitest-heavy-shard-N.json artifact could be downloaded (69 of 73 jobs; four jobs ended at the 30-minute limit and left none). A sample is one test file's wall time in one report (endTime minus startTime of its entry), counted only when that file's status is passed: a failed file run is never a sample. quick-scan-inventory counts only reports that list 19 tests, the file after its split (GitLab #2338); reports with 25 or 26 tests ran the unsplit file. A sample above 1.5 times its file's median across the counted samples is a host-load outlier and is left out. Each weight is the ceiling of the largest remaining sample, and its receipt names the job that gave it. These samples are not upper bounds. Every sample left out is listed in excludedSamples (outliers: 14 across 9 files; failedRuns: 18 failed file entries; unsplitInventory: 8), generated from the same sample table as the weights, so none is trimmed by hand. What the rules decide, measured: the failed-run rule alone keeps run-audit's 1124 s sample (job 18283673920) out of its weight, a sample above the 1083 s weight and below the 1.5-times-median cut of 1129 s; counted, shard 1 would plan 1284 s (71.3% of the 1800 s limit). With no outlier cut run-audit's largest sample is 1241 s and shard 1 plans 1401 s (77.8%), over the 75% guard at any shard count from 4 to 6. The cut leaves out 14 samples across 9 files, up to 3 of 14 for effectiveness-registry. The timings are per-file extracts of the job artifacts saved under ~/.cache/claude-raw-logs/Harvey/2026-12-06-heavy-2047/ on the machine that made this change.",
+      "method": "Window rule (GitLab #2047): the population is every heavy:cli job that ended success or failed and started between 2026-11-22T00:00Z and 2026-12-06T00:00Z, the 14 scheduled nightlies and every on-demand run on main or a branch in those days, whose .vitest-heavy-shard-N.json artifact could be downloaded (69 of 73 jobs; 4 ended at the job limit with failure_reason job_execution_timeout and left none: jobs 18421576598, 18421576599, 18448556533, 18479195163, listed with pipeline, ref and date in killedJobs; their files have no timings, so they are neither samples nor outliers). A sample is one test file's wall time in one report (endTime minus startTime of its entry), counted only when that file's status is passed: a failed file run is never a sample. quick-scan-inventory counts only reports that list 19 tests, the file after its split (GitLab #2338); reports with 25 or 26 tests ran the unsplit file. A sample above 1.5 times its file's median across the counted samples is a host-load outlier and is left out. Each weight is the ceiling of the largest remaining sample, and its receipt names the job that gave it. These samples are not upper bounds. Every sample left out is listed in excludedSamples (outliers: 14 across 9 files; failedRuns: 18 failed file entries; unsplitInventory: 8), generated from the same sample table as the weights, so none is trimmed by hand. What the rules decide, measured: the failed-run rule alone keeps run-audit's 1124 s sample (job 18283673920) out of its weight, a sample above the 1083 s weight and below the 1.5-times-median cut of 1129 s; counted, shard 1 would plan 1284 s (71.3% of the 1800 s limit). With no outlier cut run-audit's largest sample is 1241 s and shard 1 plans 1401 s (77.8%), over the 75% guard at any shard count from 4 to 6. The cut leaves out 14 samples across 9 files, up to 3 of 14 for effectiveness-registry. Failed and killed runs are recorded, not forgotten: each failedRuns entry carries a cause read from its report (kind test-failure: 14, child-process-timeout: 2, test-timeout: 2; a test-timeout names the limit read from the test source at the job's commit; unknown would carry its reason), and population reconciles the counts. The timings are per-file extracts of the job artifacts saved under ~/.cache/claude-raw-logs/Harvey/2026-12-06-heavy-2047/ on the machine that made this change.",
       "excludedSamples": {
         "outliers": [
           {
@@ -1110,92 +1110,182 @@
           {
             "file": "src/cli/mutation-scan.test.ts",
             "seconds": 145.113,
-            "jobId": 18448556534
+            "jobId": 18448556534,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"distinguishes assertion kill, completed survivor, no coverage and a zero-test import fa...\": AssertionError: CLI stderr:",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/cli/mutation-scan.test.ts",
             "seconds": 76.841,
-            "jobId": 18640204319
+            "jobId": 18640204319,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"reports M8-03 only when the dry run fails in the checkout itself too, quoting that run ...\": AssertionError: expected '{\"finding\":{\"id\":\"M8-03\",\"status\":\"Op…' not to contain '<tmp>'",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/cli/quality-scan.test.ts",
             "seconds": 372.17,
-            "jobId": 18448556534
+            "jobId": 18448556534,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"projects one root compiler inventory across real member Knip children\": AssertionError: expected [ +0, +0, +0 ] to deeply equal [ 1, 1, 1 ]",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/cli/quality-scan.test.ts",
             "seconds": 212.831,
-            "jobId": 18640204318
+            "jobId": 18640204318,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"delivers the valid adapter outcome and cleans the actual output directory\": Error: ENOENT: no such file or directory, open '<tmp>'",
+              "failedTests": 8
+            }
           },
           {
             "file": "src/cli/quality-scan.test.ts",
             "seconds": 208.831,
-            "jobId": 18675283769
+            "jobId": 18675283769,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"delivers the valid adapter outcome and cleans the actual output directory\": Error: ENOENT: no such file or directory, open '<tmp>'",
+              "failedTests": 8
+            }
           },
           {
             "file": "src/cli/quick-scan-inventory-boundary.test.ts",
             "seconds": 454.255,
-            "jobId": 18640204318
+            "jobId": 18640204318,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"names no path of the operator's machine in M4's reason when jscpd exits non-zero\": AssertionError: expected '\\n    ○\\n    │╲\\n    │ ○\\n    ○ ░\\n  …' to contain 'jscpd\\'s own output: jscpd failed in '",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/cli/quick-scan-inventory-boundary.test.ts",
             "seconds": 447.785,
-            "jobId": 18675283769
+            "jobId": 18675283769,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"names no path of the operator's machine in M4's reason when jscpd exits non-zero\": AssertionError: expected '\\n    ○\\n    │╲\\n    │ ○\\n    ○ ░\\n  …' to contain 'jscpd\\'s own output: jscpd failed in '",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/cli/run-audit.test.ts",
             "seconds": 1123.767,
-            "jobId": 18283673920
+            "jobId": 18283673920,
+            "cause": {
+              "kind": "child-process-timeout",
+              "detail": "a child process the test started was killed (SIGKILL) after 120000 ms: \"does not read unsafe authorization names or replace old files with an unproven safe art...\"",
+              "failedTests": 2
+            }
           },
           {
             "file": "src/cli/run-audit.test.ts",
             "seconds": 1014.056,
-            "jobId": 18388443462
+            "jobId": 18388443462,
+            "cause": {
+              "kind": "child-process-timeout",
+              "detail": "a child process the test started was killed (SIGKILL) after 120000 ms: \"emits readiness from the same app inventory without changing M1-M10 execution\"",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/corpus-scanner-cross-process.test.ts",
             "seconds": 347.132,
-            "jobId": 18421576600
+            "jobId": 18421576600,
+            "cause": {
+              "kind": "test-timeout",
+              "detail": "vitest test timeout of 60000 ms (read from src/corpus-scanner-cross-process.test.ts at f1ded8550); the test ran 64009 ms: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\"",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/corpus-scanner-cross-process.test.ts",
             "seconds": 232.674,
-            "jobId": 18388443465
+            "jobId": 18388443465,
+            "cause": {
+              "kind": "test-timeout",
+              "detail": "vitest test timeout of 60000 ms (read from src/corpus-scanner-cross-process.test.ts at 5f89bd27f); the test ran 61858 ms: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\"",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/corpus-scanner-cross-process.test.ts",
             "seconds": 107.041,
-            "jobId": 18479195162
+            "jobId": 18479195162,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"retains selector environment and canonical store on npm fallback; classifies provisioni...\": AssertionError: expected '9.9.9' to be '10.10.10' // Object.is equality",
+              "failedTests": 3
+            }
           },
           {
             "file": "src/corpus-scanner-cross-process.test.ts",
             "seconds": 58.678,
-            "jobId": 18271554389
+            "jobId": 18271554389,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\": AssertionError: expected { …(3) } to deeply equal { 'detect-static': 'miss', …(2) }",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/corpus-scanner-cross-process.test.ts",
             "seconds": 58.05,
-            "jobId": 18311113045
+            "jobId": 18311113045,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\": AssertionError: expected { …(3) } to deeply equal { 'detect-static': 'miss', …(2) }",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/corpus-scanner-cross-process.test.ts",
             "seconds": 57.842,
-            "jobId": 18283672342
+            "jobId": 18283672342,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\": AssertionError: expected { …(3) } to deeply equal { 'detect-static': 'miss', …(2) }",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/effectiveness-registry.test.ts",
             "seconds": 142.621,
-            "jobId": 18283672342
+            "jobId": 18283672342,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"closes the production registries and preserves the current exact populations\": AssertionError: expected { mechanicalDefinitions: 79, …(18) } to match object { mechanicalDefinitions: 79, …(3) }",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/effectiveness-registry.test.ts",
             "seconds": 141.932,
-            "jobId": 18311113045
+            "jobId": 18311113045,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"closes the production registries and preserves the current exact populations\": AssertionError: expected { mechanicalDefinitions: 79, …(18) } to match object { mechanicalDefinitions: 79, …(3) }",
+              "failedTests": 1
+            }
           },
           {
             "file": "src/effectiveness-registry.test.ts",
             "seconds": 140.687,
-            "jobId": 18271554389
+            "jobId": 18271554389,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"closes the production registries and preserves the current exact populations\": AssertionError: expected { mechanicalDefinitions: 79, …(18) } to match object { mechanicalDefinitions: 79, …(3) }",
+              "failedTests": 1
+            }
           }
         ],
         "unsplitInventory": [
@@ -1240,6 +1330,54 @@
             "jobId": 18271554387
           }
         ]
+      },
+      "killedJobs": [
+        {
+          "jobId": 18421576598,
+          "pipelineId": 3122278936,
+          "ref": "main",
+          "shard": 2,
+          "startedAt": "2026-11-27T08:34:50.783Z",
+          "durationSeconds": 1805,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        },
+        {
+          "jobId": 18421576599,
+          "pipelineId": 3122278936,
+          "ref": "main",
+          "shard": 3,
+          "startedAt": "2026-11-27T09:04:57.779Z",
+          "durationSeconds": 1808,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        },
+        {
+          "jobId": 18448556533,
+          "pipelineId": 3126137760,
+          "ref": "main",
+          "shard": 2,
+          "startedAt": "2026-11-28T08:40:09.165Z",
+          "durationSeconds": 1807,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        },
+        {
+          "jobId": 18479195163,
+          "pipelineId": 3131307563,
+          "ref": "main",
+          "shard": 3,
+          "startedAt": "2026-11-30T08:44:08.311Z",
+          "durationSeconds": 1803,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        }
+      ],
+      "population": {
+        "jobs": 73,
+        "withTimings": 69,
+        "killedAtJobLimit": 4,
+        "failedFileRuns": 18
       }
     }
   }

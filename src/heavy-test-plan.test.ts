@@ -451,6 +451,60 @@ describe("heavy PR impact planner", () => {
     }
   });
 
+  // GitLab #2047: a run that failed or was killed is never a timing sample, so it is also invisible to
+  // the weights. The record is what keeps the fact that it happened: this returns what is missing.
+  function runRecordProblems(candidate: typeof registry, limitSeconds: number): string[] {
+    const provenance = candidate.weightProvenance;
+    const evidence = provenance.workloadEvidence;
+    if (!evidence?.excludedSamples || !evidence.killedJobs || !evidence.population) return ["workloadEvidence lacks excludedSamples, killedJobs or population"];
+    const problems: string[] = [];
+    const { failedRuns } = evidence.excludedSamples;
+    const { population, killedJobs } = evidence;
+    if (failedRuns.length !== population.failedFileRuns) problems.push(`${failedRuns.length} failed file runs are recorded but population counts ${population.failedFileRuns}`);
+    for (const run of failedRuns) {
+      const where = `failed run ${run.file} in job ${run.jobId}`;
+      if (!run.cause || !["child-process-timeout", "test-timeout", "test-failure", "unknown"].includes(run.cause.kind)) problems.push(`${where} has no cause kind`);
+      else if (run.cause.detail.trim() === "") problems.push(`${where} has a cause kind ${run.cause.kind} with no detail (an unknown cause carries its reason)`);
+      if (provenance.workloads.some((receipt) => receipt.jobId === run.jobId && receipt.observedSeconds === run.seconds)) problems.push(`${where} is a weight receipt`);
+    }
+    if (killedJobs.length !== population.killedAtJobLimit) problems.push(`${killedJobs.length} jobs are named as killed at the job limit but population counts ${population.killedAtJobLimit}`);
+    if (population.withTimings + killedJobs.length !== population.jobs) problems.push(`population ${population.jobs} jobs is not ${population.withTimings} with timings plus ${killedJobs.length} killed`);
+    for (const job of killedJobs) {
+      const where = `killed job ${job.jobId}`;
+      if (job.failureReason !== "job_execution_timeout") problems.push(`${where} is not recorded as a job-limit kill (${job.failureReason})`);
+      if (job.durationSeconds < limitSeconds) problems.push(`${where} ran ${job.durationSeconds} s, under the ${limitSeconds} s limit`);
+      if (!Number.isInteger(job.pipelineId) || job.ref === "" || Number.isNaN(Date.parse(job.startedAt))) problems.push(`${where} lacks its pipeline, ref or date`);
+      if (!evidence.method.includes(String(job.jobId))) problems.push(`${where} is not named in workloadEvidence.method`);
+    }
+    return problems;
+  }
+
+  it("records a cause for every failed file run and names every job killed at the job limit", () => {
+    const evidence = registry.weightProvenance.workloadEvidence!;
+    expect(runRecordProblems(registry, HEAVY_CLI_JOB.limitSeconds)).toEqual([]);
+    // run-audit's 1123.767 s run in job 18283673920 is left out of the weights because it failed; the record says why.
+    const runAudit = evidence.excludedSamples!.failedRuns.find((run) => run.jobId === 18283673920)!;
+    expect(runAudit.cause.kind).toBe("child-process-timeout");
+    expect(evidence.killedJobs!.map((job) => job.jobId)).toEqual([18421576598, 18421576599, 18448556533, 18479195163]);
+  });
+
+  it("fails when a failed run loses its cause or its entry, or a job-limit kill is not named", () => {
+    const mutate = (change: (candidate: typeof registry) => void): string[] => {
+      const candidate = structuredClone(registry);
+      change(candidate);
+      return runRecordProblems(candidate, HEAVY_CLI_JOB.limitSeconds);
+    };
+    const evidence = (candidate: typeof registry) => candidate.weightProvenance.workloadEvidence!;
+    expect(mutate((c) => { delete (evidence(c).excludedSamples!.failedRuns[0] as { cause?: unknown }).cause; })).toEqual([expect.stringMatching(/has no cause kind/)]);
+    expect(mutate((c) => { evidence(c).excludedSamples!.failedRuns[0]!.cause.detail = " "; })).toEqual([expect.stringMatching(/no detail/)]);
+    expect(mutate((c) => { evidence(c).excludedSamples!.failedRuns.pop(); })).toEqual([expect.stringMatching(/17 failed file runs are recorded but population counts 18/)]);
+    expect(mutate((c) => { evidence(c).killedJobs!.pop(); })).toEqual([expect.stringMatching(/3 jobs are named as killed/), expect.stringMatching(/is not 69 with timings plus 3 killed/)]);
+    expect(mutate((c) => { evidence(c).method = evidence(c).method.replaceAll("18421576599", "<job>"); })).toEqual([expect.stringMatching(/killed job 18421576599 is not named in workloadEvidence.method/)]);
+    expect(mutate((c) => { evidence(c).killedJobs![0]!.failureReason = "script_failure"; })).toEqual([expect.stringMatching(/not recorded as a job-limit kill/)]);
+    const run = evidence(registry).excludedSamples!.failedRuns[0]!;
+    expect(mutate((c) => { c.weightProvenance.workloads[0] = { ...c.weightProvenance.workloads[0]!, jobId: run.jobId, observedSeconds: run.seconds }; })).toEqual([expect.stringMatching(/is a weight receipt/)]);
+  });
+
   it("rejects a materially underweighted expensive suite", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-heavy-underweight-"));
     const path = join(dir, "registry.json");
