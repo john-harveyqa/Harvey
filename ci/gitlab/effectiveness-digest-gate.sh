@@ -12,7 +12,9 @@ set -euo pipefail
 
 changed_paths=$(mktemp)
 if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
-  git diff --name-only "$CI_MERGE_REQUEST_DIFF_BASE_SHA" "${CI_COMMIT_SHA:-HEAD}" >"$changed_paths"
+  # --no-renames: a rename is otherwise listed only under its new name, so a file moved out of a path the
+  # census reads into a skip-listed directory would look like a change to the new directory alone.
+  git diff --name-only --no-renames "$CI_MERGE_REQUEST_DIFF_BASE_SHA" "${CI_COMMIT_SHA:-HEAD}" >"$changed_paths"
   plan=$(tools/harvey-tsx src/cli/push-time-gates.ts digest-plan "$changed_paths")
 else
   plan=$(tools/harvey-tsx src/cli/push-time-gates.ts digest-plan)

@@ -94,6 +94,13 @@ describe("planFiles", () => {
     expect(planFiles(list(["src/a.test.ts"]), root, []).plan.heavy).toEqual([]);
   });
 
+  it("applies the same path pattern to an optional file as to a required one", () => {
+    const bad = list(["src/a.test.ts"], ["src/opt $(x).test.ts", "tools/b.mjs"]);
+    const problems = planFiles(bad, tree(["src/a.test.ts"])).problems.join("\n");
+    expect(problems).toMatch(/src\/opt \$\(x\)\.test\.ts is not a src\/\*\*\/\*\.test\.ts path/);
+    expect(problems).toMatch(/tools\/b\.mjs is not a src\/\*\*\/\*\.test\.ts path/);
+  });
+
   it("refuses an optional file that gives no reason for being optional", () => {
     const bad: PushTimeGates = { ...list(["src/a.test.ts"]), optionalTestFiles: [{ path: "src/opt.test.ts", guards: "x" }] };
     expect(planFiles(bad, tree(["src/a.test.ts"])).problems.join("\n")).toMatch(/gives no absentBecause reason/);
@@ -127,6 +134,22 @@ describe("decideDigest", () => {
     expect(decideDigest(config, undefined).action).toBe("run");
     expect(decideDigest(config, []).action).toBe("run");
     expect(decideDigest(config, ["", "  "]).action).toBe("run");
+  });
+
+  // GitLab #2595 482-R1-1: git lists a rename only under its new name unless told otherwise, so the source
+  // path (read by the census) never reaches decideDigest. Both names must be in the list the gate builds.
+  it("builds it for a rename whose source is a path the census reads and whose destination is a skipped one", () => {
+    expect(decide("src/scan/rules/semgrep/r.yml", "site/rules/r.yml")).toBe("run");
+    expect(decide("site/rules/r.yml", "src/scan/rules/semgrep/r.yml")).toBe("run");
+    expect(decide("site/rules/r.yml")).toBe("skip");
+  });
+
+  it("lists changed paths without rename detection, so the source of a move reaches the decision", () => {
+    const script = readFileSync(join(ROOT, "ci/gitlab/effectiveness-digest-gate.sh"), "utf8");
+    const listing = script.split("\n").find((line) => /^\s*git diff\b/.test(line));
+    expect(listing, "the gate script no longer lists changed paths with git diff").toBeDefined();
+    expect(listing).toMatch(/--name-only/);
+    expect(listing).toMatch(/--no-renames/);
   });
 
   it("does not treat a path that merely starts like a skipped directory as inside it", () => {

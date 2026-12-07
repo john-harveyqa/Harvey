@@ -64,6 +64,10 @@ export function planFiles(gates: PushTimeGates, root: string, heavyRegistry: rea
     if (seen.has(file.path)) problems.push(`${file.path} is listed twice`);
     seen.add(file.path);
     if (!file.absentBecause) problems.push(`${file.path} is optional but gives no absentBecause reason`);
+    if (!/^src\/[A-Za-z0-9_./-]+\.test\.ts$/.test(file.path)) {
+      problems.push(`${file.path} is not a src/**/*.test.ts path`);
+      continue;
+    }
     if (existsSync(join(root, file.path))) run.push(file.path);
     else absentOptional.push(file);
   }
