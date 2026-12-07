@@ -36,7 +36,13 @@
 //      run, because since !482 every merge-request push queues light jobs almost continuously and a wait
 //      on those would never open for the single-file path executors use. The hold follows the pipeline
 //      that GitLab actually shows (the 08:00Z nightly, a delayed one or one played by hand), never the
-//      clock. The deadline is HARVEY_LOCAL_YIELD_WAIT_MINUTES when set, else 60 minutes (a chosen
+//      clock, with one schedule-derived addition: an active schedule whose HARVEY_SCHEDULE_KIND is heavy
+//      or connected also holds the run from 15 minutes before its next_run_at until its pipeline exists
+//      (GitLab leaves next_run_at at the due time until it creates the pipeline; MEASURED 08:08-08:10Z
+//      for a 08:00Z due time), for at most 30 minutes after it. Both numbers are chosen, not measured
+//      limits. Each check costs at most 10 job-listing calls (100 jobs per page; a cut-off read prints
+//      a warning naming the count), one schedule-list call and one record call per schedule inside that
+//      window. A failed schedule read warns and proceeds. The deadline is HARVEY_LOCAL_YIELD_WAIT_MINUTES when set, else 60 minutes (a chosen
 //      default, not a measured nightly duration); at it the run is refused with exit 75. If both flags
 //      are given, the wider --wait-for-hosted set applies.
 //
@@ -56,6 +62,18 @@ const PROJECT_ID = "87481294";
 /** Statuses in which a job holds, or is about to take, a runner slot. `created` is resolved per pipeline. */
 const ACTIVE = ["running", "preparing", "pending", "waiting_for_resource"];
 const JOBS_PATH = `projects/${PROJECT_ID}/jobs?${[...ACTIVE, "created"].map((s) => `scope[]=${s}`).join("&")}&per_page=100`;
+/** The listing is id-descending and mostly `created` jobs of unplayed merge-request pipelines (MEASURED 2026-12-07: 698 active jobs, 7 pages), so a running heavy job can sit past page 1. */
+const JOBS_PER_PAGE = 100;
+/** At most this many calls per check for the job read (1000 jobs); past it the read is reported truncated. */
+const MAX_JOB_PAGES = 10;
+const SCHEDULES_PATH = `projects/${PROJECT_ID}/pipeline_schedules`;
+const scheduleDetailPath = (id) => `${SCHEDULES_PATH}/${id}`;
+/** Schedule kinds whose pipeline runs heavy:* jobs (.gitlab-ci.yml: `heavy` runs the heavy:cli shards and more, `connected` runs heavy:connected). */
+const HEAVY_SCHEDULE_KINDS = ["heavy", "connected"];
+/** Hold this long before a heavy schedule's next_run_at. A chosen margin: a test run begun any later overlaps the pipeline's first jobs. */
+const SCHEDULE_MARGIN_MS = 15 * 60_000;
+/** Hold this long after next_run_at while the pipeline has not appeared. MEASURED 2026-12-06 and -07: due 08:00Z, pipelines created 08:08-08:10Z; 30 minutes is a chosen allowance of about three times that. */
+const SCHEDULE_GRACE_MS = 30 * 60_000;
 const pipelineManualPath = (pipeline) => `projects/${PROJECT_ID}/pipelines/${pipeline}/jobs?scope[]=manual&per_page=100`;
 const OPT_OUT = "HARVEY_LOCAL_YIELD";
 /** Set on the wrapped command's environment, so the inner links of `pnpm verify` know they are inside it. */
@@ -108,7 +126,7 @@ async function busyJobs(jobs, blockedPipeline, log, isWatched = hostedHeavy) {
 }
 
 /** `glab api <path>` parsed as a JSON array, or the reason it could not be. Exit status only, never output. */
-function glabList(path) {
+function glabList(path, expectArray = true) {
   return new Promise((done) => {
     let stdout = "";
     let child;
@@ -130,7 +148,7 @@ function glabList(path) {
       if (code !== 0) return done({ error: `glab api exited ${code}` });
       try {
         const jobs = JSON.parse(stdout);
-        done(Array.isArray(jobs) ? { jobs } : { error: "glab api returned something other than a job list" });
+        done(Array.isArray(jobs) || !expectArray ? { jobs } : { error: "glab api returned something other than a job list" });
       } catch {
         done({ error: "glab api returned unparseable output" });
       }
@@ -138,7 +156,48 @@ function glabList(path) {
   });
 }
 
-const glabActiveJobs = () => glabList(JOBS_PATH);
+/**
+ * The active-job listing across pages: one call per 100 jobs, at most MAX_JOB_PAGES, stopping at the
+ * first short page. `truncated` is set when the last page allowed was still full.
+ */
+export async function pagedActiveJobs(listPage = glabList, maxPages = MAX_JOB_PAGES) {
+  const jobs = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const read = await listPage(`${JOBS_PATH}&page=${page}`);
+    if (read.error) return page === 1 ? read : { jobs, truncated: true, partialError: read.error };
+    jobs.push(...read.jobs);
+    if (read.jobs.length < JOBS_PER_PAGE) return { jobs, truncated: false };
+  }
+  return { jobs, truncated: true };
+}
+
+/**
+ * Active schedules of a heavy kind whose next_run_at is within the margin ahead or the grace behind
+ * `at`. GitLab leaves next_run_at at the due time until the pipeline is created, then moves it on, so
+ * an overdue value means "due, pipeline not created yet". The list omits variables, so the kind is read
+ * from each candidate's own record (usually none: at most one call per schedule inside the window).
+ */
+export async function dueHeavySchedules(at, listAll = glabList, listRecord = glabRecord) {
+  const read = await listAll(SCHEDULES_PATH);
+  if (read.error) return read;
+  const due = [];
+  for (const schedule of read.jobs) {
+    const dueAt = Date.parse(schedule?.next_run_at);
+    if (schedule?.active !== true || !Number.isFinite(dueAt)) continue;
+    if (dueAt - at > SCHEDULE_MARGIN_MS || at - dueAt > SCHEDULE_GRACE_MS) continue;
+    const record = await listRecord(scheduleDetailPath(schedule.id));
+    if (record.error) return record;
+    const kind = record.value?.variables?.find?.((variable) => variable?.key === "HARVEY_SCHEDULE_KIND")?.value;
+    if (HEAVY_SCHEDULE_KINDS.includes(kind)) due.push({ id: schedule.id, description: schedule.description, dueAt });
+  }
+  return { schedules: due };
+}
+
+/** `glab api <path>` parsed as one JSON object, or the reason it could not be. */
+async function glabRecord(path) {
+  const read = await glabList(path, false);
+  return read.error ? read : { value: read.jobs };
+}
 
 /** A pipeline is blocked when it holds an unplayed manual job that may not fail (`ci:ready`). */
 async function glabBlockedPipeline(pipeline) {
@@ -177,7 +236,10 @@ export async function run(
     env = process.env,
     platform = process.platform,
     log = (line) => process.stderr.write(`${line}\n`),
-    activeJobs = glabActiveJobs,
+    listPage = glabList,
+    activeJobs = () => pagedActiveJobs(listPage),
+    heavySchedules = (at) => dueHeavySchedules(at),
+    wallClock = () => Date.now(),
     blockedPipeline = glabBlockedPipeline,
     sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
     now = () => Date.now(),
@@ -224,7 +286,26 @@ export async function run(
         log(`local-yield: WARNING: could not read hosted CI jobs (${read.error}); proceeding without waiting for them.`);
         break;
       }
-      const busy = await busyJobs(read.jobs, blockedPipeline, log, waitsForHosted ? hostedHeavy : heavyOnly);
+      if (read.truncated) {
+        log(
+          `local-yield: WARNING: the active-job listing was cut off after ${read.jobs.length} jobs (${MAX_JOB_PAGES} pages of ${JOBS_PER_PAGE}` +
+            `${read.partialError ? `, then ${read.partialError}` : ""}); a heavy job past that point is not seen, so this hold may release too early.`,
+        );
+      }
+      const busy = (await busyJobs(read.jobs, blockedPipeline, log, waitsForHosted ? hostedHeavy : heavyOnly)).map(describe);
+      const schedules = await heavySchedules(wallClock());
+      if (schedules.error) {
+        log(`local-yield: WARNING: could not read pipeline schedules (${schedules.error}); not holding for a heavy schedule that is due.`);
+      } else {
+        const at = wallClock();
+        for (const due of schedules.schedules) {
+          const minutes = Math.round(Math.abs(due.dueAt - at) / 60_000);
+          busy.push(
+            `heavy schedule ${due.id}${due.description ? ` (${due.description})` : ""} ${due.dueAt > at ? `due in ${minutes} min` : `due ${minutes} min ago and its pipeline has not appeared`}` +
+              ` (${SCHEDULE_MARGIN_MS / 60_000} min margin before, ${SCHEDULE_GRACE_MS / 60_000} min grace after)`,
+          );
+        }
+      }
       if (busy.length === 0) {
         if (announced) log(`local-yield: ${what} is clear after ${Math.round((now() - began) / 1000)}s; starting.`);
         break;
@@ -232,14 +313,14 @@ export async function run(
       const elapsed = now() - began;
       if (elapsed >= budget) {
         log(
-          `local-yield: REFUSING to start: ${busy.map(describe).join("; ")} still running or queued after ${Math.round(elapsed / 1000)}s,` +
+          `local-yield: REFUSING to start: ${busy.join("; ")} still running, queued or due after ${Math.round(elapsed / 1000)}s,` +
             ` the ${Math.round(budget / 60_000)} min deadline. Run again later, raise ${WAIT_MINUTES}, or set ${OPT_OUT}=off to compete anyway.`,
         );
         return REFUSED;
       }
       if (!announced) {
         log(
-          `local-yield: waiting: ${busy.map(describe).join("; ")} is running or queued on this machine's CI runners, and a local test run beside it` +
+          `local-yield: waiting: ${busy.join("; ")} is running or queued on this machine's CI runners, and a local test run beside it` +
             ` fails or slows hosted checks on load (GitLab #2375, #2650). Polling every ${Math.round(pollMs / 1000)}s until` +
             ` ${new Date(began + budget).toISOString()} (${Math.round(budget / 60_000)} min); set ${OPT_OUT}=off to run now.`,
         );

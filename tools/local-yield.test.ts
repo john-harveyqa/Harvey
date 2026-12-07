@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error: a plain ESM tool with no type declarations, imported for its one export.
-import { run } from "./local-yield.mjs";
+import { dueHeavySchedules, pagedActiveJobs, run } from "./local-yield.mjs";
 
 // GitLab #2375: local test runs yield to the hosted CI that shares this machine.
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -15,10 +15,11 @@ afterEach(() => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
+const WALL_START = Date.parse("2026-12-08T07:50:00Z");
 type Job = { id: number; name: string; status: string; ref?: string; pipeline?: { id: number } };
 type Read = { jobs: Job[] } | { error: string };
 
-function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number; blocked?: Record<number, { blocked: boolean } | { error: string }> } = {}) {
+function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number; blocked?: Record<number, { blocked: boolean } | { error: string }>; scheduleReads?: Array<{ schedules: Array<{ id: number; description?: string; dueAt: number }> } | { error: string }> } = {}) {
   const logs: string[] = [];
   const execs: string[][] = [];
   const envs: Array<Record<string, string | undefined>> = [];
@@ -26,6 +27,7 @@ function harness(options: { env?: Record<string, string>; platform?: string; rea
   let clock = 0;
   let readsMade = 0;
   const pipelineReads: number[] = [];
+  const scheduleReads = [...(options.scheduleReads ?? [])];
   const deps = {
     env: { ...(options.budgetMinutes === undefined ? {} : { HARVEY_LOCAL_YIELD_WAIT_MINUTES: String(options.budgetMinutes) }), ...options.env },
     platform: options.platform ?? "darwin",
@@ -34,6 +36,8 @@ function harness(options: { env?: Record<string, string>; platform?: string; rea
       readsMade++;
       return reads.length > 1 ? reads.shift()! : (reads[0] ?? { jobs: [] });
     },
+    heavySchedules: async () => (scheduleReads.length > 1 ? scheduleReads.shift()! : (scheduleReads[0] ?? { schedules: [] })),
+    wallClock: () => WALL_START + clock,
     blockedPipeline: async (pipeline: number) => {
       pipelineReads.push(pipeline);
       return options.blocked?.[pipeline] ?? { blocked: false };
@@ -147,7 +151,7 @@ describe("local-yield (GitLab #2375)", () => {
     const h = harness({ reads: [{ jobs: [verifyJob] }], budgetMinutes: 2 });
     expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps)).toBe(75);
     expect(h.execs).toEqual([]);
-    expect(h.logs.join("\n")).toMatch(/REFUSING to start: light:verify \(job 101.*still running or queued after 120s, the 2 min deadline\. .*HARVEY_LOCAL_YIELD=off/);
+    expect(h.logs.join("\n")).toMatch(/REFUSING to start: light:verify \(job 101.*still running, queued or due after 120s, the 2 min deadline\. .*HARVEY_LOCAL_YIELD=off/);
   });
 
   it("fails open with a printed warning when GitLab cannot be read", async () => {
@@ -239,6 +243,109 @@ describe("local-yield (GitLab #2375)", () => {
     });
   });
 
+  describe("heavy schedule due within a margin, and the paged job read (GitLab #2650)", () => {
+    const due = (minutesFromStart: number) => ({ id: 4509617, description: "Nightly heavy", dueAt: WALL_START + minutesFromStart * 60_000 });
+
+    it("holds for a heavy schedule that is due, then releases when it is no longer due, naming the margin and grace", async () => {
+      const h = harness({ reads: [{ jobs: [] }], scheduleReads: [{ schedules: [due(10)] }, { schedules: [due(10)] }, { schedules: [] }] });
+      expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(0);
+      const text = h.logs.join("\n");
+      expect(text).toMatch(/waiting: heavy schedule 4509617 \(Nightly heavy\) due in 10 min \(15 min margin before, 30 min grace after\)/);
+      expect(text).toMatch(/hosted heavy CI is clear after 120s; starting/);
+    });
+
+    it("says an overdue schedule's pipeline has not appeared, and refuses at the ceiling", async () => {
+      const h = harness({ reads: [{ jobs: [] }], scheduleReads: [{ schedules: [due(-8)] }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(75);
+      expect(h.logs.join("\n")).toMatch(/heavy schedule 4509617 \(Nightly heavy\) due 8 min ago and its pipeline has not appeared/);
+    });
+
+    it("warns and proceeds when the schedule read fails", async () => {
+      const h = harness({ reads: [{ jobs: [] }], scheduleReads: [{ error: "glab api exited 4" }] });
+      expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(0);
+      expect(h.logs.join("\n")).toMatch(/WARNING: could not read pipeline schedules \(glab api exited 4\)/);
+    });
+
+    const list = [
+      { id: 1, active: true, next_run_at: "2026-12-08T08:00:00.000Z", description: "heavy" },
+      { id: 2, active: true, next_run_at: "2026-12-08T08:05:00.000Z", description: "light kind" },
+      { id: 3, active: false, next_run_at: "2026-12-08T08:00:00.000Z", description: "paused heavy" },
+      { id: 4, active: true, next_run_at: "2026-12-09T08:00:00.000Z", description: "tomorrow" },
+      { id: 5, active: true, next_run_at: "2026-12-08T08:02:00.000Z", description: "connected" },
+    ];
+    const kinds: Record<string, string> = { "projects/87481294/pipeline_schedules/1": "heavy", "projects/87481294/pipeline_schedules/2": "light", "projects/87481294/pipeline_schedules/3": "heavy", "projects/87481294/pipeline_schedules/5": "connected" };
+    const readers = (calls: string[]) => ({
+      all: async () => ({ jobs: list }),
+      record: async (path: string) => {
+        calls.push(path);
+        return { value: { variables: [{ key: "HARVEY_SCHEDULE_KIND", value: kinds[path] }] } };
+      },
+    });
+
+    it("picks active schedules of a heavy kind inside [due - 15 min, due + 30 min], by variable, and fetches only candidates", async () => {
+      const at = (iso: string) => Date.parse(iso);
+      for (const [now, expected] of [
+        ["2026-12-08T07:44:00Z", []],
+        ["2026-12-08T07:46:00Z", [1]],
+        ["2026-12-08T08:08:00Z", [1, 5]],
+        ["2026-12-08T08:31:00Z", [5]],
+        ["2026-12-08T08:33:00Z", []],
+      ] as const) {
+        const calls: string[] = [];
+        const r = readers(calls);
+        const found = await dueHeavySchedules(at(now), r.all, r.record);
+        expect("schedules" in found && found.schedules.map((x: { id: number }) => x.id), now).toEqual(expected);
+        expect(calls.every((path) => !/\/(3|4)$/.test(path)), "inactive and far schedules are never fetched").toBe(true);
+      }
+    });
+
+    it("a schedule read or record failure is reported as an error, not as clear", async () => {
+      expect(await dueHeavySchedules(0, async () => ({ error: "glab api exited 4" }), async () => ({ value: {} }))).toEqual({ error: "glab api exited 4" });
+      const r = readers([]);
+      expect(await dueHeavySchedules(Date.parse("2026-12-08T07:55:00Z"), r.all, async () => ({ error: "glab api exited 7" }))).toEqual({ error: "glab api exited 7" });
+    });
+
+    const jobsOnPage = (page: number, total: number) => Array.from({ length: Math.min(100, total - (page - 1) * 100) }, (_, i) => ({ id: page * 1000 + i, name: "ci:ready", status: "created", pipeline: { id: page } }));
+
+    it("pages through the listing so a heavy job on a later page holds the run", async () => {
+      const pages: Job[][] = [jobsOnPage(1, 250), jobsOnPage(2, 250), [...jobsOnPage(3, 250).slice(0, 49), { id: 9, name: "heavy:cli", status: "running", pipeline: { id: 4242 } }]];
+      const seen: string[] = [];
+      const h = harness({ budgetMinutes: 0 });
+      const deps: Record<string, unknown> = {
+        ...h.deps,
+        listPage: async (path: string) => {
+          seen.push(path);
+          return { jobs: pages[Number(/[?&]page=(\d+)/.exec(path)![1]) - 1] ?? [] };
+        },
+      };
+      delete deps.activeJobs;
+      expect(await run(["--wait-for-heavy", "--", "x"], deps)).toBe(75);
+      expect(seen).toHaveLength(3);
+      expect(h.logs.join("\n")).toMatch(/REFUSING to start: heavy:cli \(job 9, running, pipeline 4242/);
+      expect(h.logs.join("\n")).not.toMatch(/cut off/);
+    });
+
+    it("stops at the page limit and says the read was cut off, naming the count", async () => {
+      let calls = 0;
+      const read = await pagedActiveJobs(async () => {
+        calls++;
+        return { jobs: jobsOnPage(1, 100) };
+      }, 3);
+      expect(calls).toBe(3);
+      expect(read).toMatchObject({ truncated: true });
+      expect((read as { jobs: unknown[] }).jobs).toHaveLength(300);
+      const h = harness({ reads: [{ ...read, jobs: (read as { jobs: Job[] }).jobs, truncated: true } as never] });
+      expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(0);
+      expect(h.logs.join("\n")).toMatch(/WARNING: the active-job listing was cut off after 300 jobs \(10 pages of 100\)/);
+    });
+
+    it("a failure on a later page is a truncated read with the reason, a failure on the first page is an error", async () => {
+      const later = await pagedActiveJobs(async (path: string) => (path.endsWith("page=2") ? { error: "glab api exited 429" } : { jobs: jobsOnPage(1, 100) }));
+      expect(later).toMatchObject({ truncated: true, partialError: "glab api exited 429" });
+      expect(await pagedActiveJobs(async () => ({ error: "glab api exited 4" }))).toEqual({ error: "glab api exited 4" });
+    });
+  });
+
   it("refuses a missing command or an unknown option with exit 2", async () => {
     for (const argv of [[], ["--"], ["vitest"], ["--wait", "--", "vitest"]]) {
       const h = harness();
@@ -277,6 +384,7 @@ describe("local-yield as launched (GitLab #2375)", () => {
       `case "$2" in`,
       `  projects/87481294/pipelines/4/jobs\\?scope\\[\\]=manual*) echo '${manual}' ;;`,
       `  *scope\\[\\]=pending*scope\\[\\]=waiting_for_resource*scope\\[\\]=created*) echo '[{"id":9,"name":"light:verify","status":"created","ref":"refs/merge-requests/7/head","pipeline":{"id":4}}]' ;;`,
+      `  projects/87481294/pipeline_schedules) echo "[]" ;;`,
       `  *) exit 9 ;;`,
       `esac`,
     ].join("\n"));
