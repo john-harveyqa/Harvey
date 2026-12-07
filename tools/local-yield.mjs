@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Make a local test run yield to the hosted CI that shares this machine (GitLab #2375).
 //
-//   node tools/local-yield.mjs [--wait-for-hosted] -- <command> [args...]
+//   node tools/local-yield.mjs [--wait-for-hosted | --wait-for-heavy] -- <command> [args...]
 //
 // WHY. The GitLab runners are Colima VMs on the same Mac that sweep agents run tests on. On
 // 2026-11-28 ten hosted checks failed on load alone, every one in files the change did not touch,
@@ -31,6 +31,15 @@
 //      be read (no glab, no auth, offline, a timeout, unparseable output) it FAILS OPEN with a printed
 //      warning: a local gate that a network outage blocks would be routed around.
 //
+//   3. WAIT FOR HOSTED HEAVY ONLY (--wait-for-heavy, which `pnpm test:file` and `pnpm test` pass; GitLab
+//      #2650). Same read, same queued/created rules and same fail-open, but only a heavy:* job holds the
+//      run, because since !482 every merge-request push queues light jobs almost continuously and a wait
+//      on those would never open for the single-file path executors use. The hold follows the pipeline
+//      that GitLab actually shows (the 08:00Z nightly, a delayed one or one played by hand), never the
+//      clock. The deadline is HARVEY_LOCAL_YIELD_WAIT_MINUTES when set, else 60 minutes (a chosen
+//      default, not a measured nightly duration); at it the run is refused with exit 75. If both flags
+//      are given, the wider --wait-for-hosted set applies.
+//
 // Under CI (CI, GITLAB_CI or GITHUB_ACTIONS set) the command runs exactly as given, with nothing
 // printed: hosted light:verify runs `pnpm verify` too, and must neither wait on itself nor change.
 // HARVEY_LOCAL_YIELD=off skips both mechanisms and prints that it did, so a bypass is never silent.
@@ -54,17 +63,19 @@ const ACTIVE_MARK = "HARVEY_LOCAL_YIELD_ACTIVE";
 const CI_KEYS = ["CI", "GITLAB_CI", "GITHUB_ACTIONS"];
 const WAIT_MINUTES = "HARVEY_LOCAL_YIELD_WAIT_MINUTES";
 const DEFAULT_WAIT_MINUTES = 30;
+const DEFAULT_HEAVY_WAIT_MINUTES = 60;
 const POLL_MS = 60_000;
 const GLAB_TIMEOUT_MS = 20_000;
 /** EX_TEMPFAIL: the gate did not run because the machine was busy, not because anything failed. */
 const REFUSED = 75;
 
 const hostedHeavy = (name) => name === "light:verify" || name === "schedule:coverage-light" || name.startsWith("heavy:");
+const heavyOnly = (name) => name.startsWith("heavy:");
 
-function waitBudgetMs(env) {
+function waitBudgetMs(env, fallback = DEFAULT_WAIT_MINUTES) {
   const raw = env[WAIT_MINUTES];
-  const minutes = raw === undefined || raw === "" ? DEFAULT_WAIT_MINUTES : Number(raw);
-  return (Number.isFinite(minutes) && minutes >= 0 ? minutes : DEFAULT_WAIT_MINUTES) * 60_000;
+  const minutes = raw === undefined || raw === "" ? fallback : Number(raw);
+  return (Number.isFinite(minutes) && minutes >= 0 ? minutes : fallback) * 60_000;
 }
 
 function describe(job) {
@@ -77,8 +88,8 @@ function describe(job) {
  * when its pipeline has no unplayed blocking manual job; a pipeline whose manual jobs cannot be read
  * leaves that job out (fail open, as for GitLab itself) and the warning says so.
  */
-async function busyJobs(jobs, blockedPipeline, log) {
-  const watched = jobs.filter((job) => typeof job?.name === "string" && hostedHeavy(job.name));
+async function busyJobs(jobs, blockedPipeline, log, isWatched = hostedHeavy) {
+  const watched = jobs.filter((job) => typeof job?.name === "string" && isWatched(job.name));
   const busy = watched.filter((job) => ACTIVE.includes(job.status));
   const verdicts = new Map();
   for (const job of watched.filter((candidate) => candidate.status === "created")) {
@@ -190,8 +201,8 @@ export async function run(
   const separator = argv.indexOf("--");
   const options = separator === -1 ? [] : argv.slice(0, separator);
   const command = separator === -1 ? [] : argv.slice(separator + 1);
-  if (command.length === 0 || options.some((option) => option !== "--wait-for-hosted")) {
-    log("local-yield: usage: node tools/local-yield.mjs [--wait-for-hosted] -- <command> [args...]");
+  if (command.length === 0 || options.some((option) => option !== "--wait-for-hosted" && option !== "--wait-for-heavy")) {
+    log("local-yield: usage: node tools/local-yield.mjs [--wait-for-hosted | --wait-for-heavy] -- <command> [args...]");
     return 2;
   }
   if (CI_KEYS.some((key) => env[key])) return exec(command, env);
@@ -201,9 +212,11 @@ export async function run(
     return exec(command, childEnv);
   }
 
-  if (options.includes("--wait-for-hosted")) {
+  const waitsForHosted = options.includes("--wait-for-hosted");
+  if (waitsForHosted || options.includes("--wait-for-heavy")) {
+    const what = waitsForHosted ? "hosted CI" : "hosted heavy CI";
     const began = now();
-    const budget = waitBudgetMs(env);
+    const budget = waitBudgetMs(env, waitsForHosted ? DEFAULT_WAIT_MINUTES : DEFAULT_HEAVY_WAIT_MINUTES);
     let announced = false;
     for (;;) {
       const read = await activeJobs();
@@ -211,9 +224,9 @@ export async function run(
         log(`local-yield: WARNING: could not read hosted CI jobs (${read.error}); proceeding without waiting for them.`);
         break;
       }
-      const busy = await busyJobs(read.jobs, blockedPipeline, log);
+      const busy = await busyJobs(read.jobs, blockedPipeline, log, waitsForHosted ? hostedHeavy : heavyOnly);
       if (busy.length === 0) {
-        if (announced) log(`local-yield: hosted CI is clear after ${Math.round((now() - began) / 1000)}s; starting.`);
+        if (announced) log(`local-yield: ${what} is clear after ${Math.round((now() - began) / 1000)}s; starting.`);
         break;
       }
       const elapsed = now() - began;
@@ -226,8 +239,8 @@ export async function run(
       }
       if (!announced) {
         log(
-          `local-yield: waiting: ${busy.map(describe).join("; ")} is running or queued on this machine's CI runners, and a local gate beside it` +
-            ` fails hosted checks on load (GitLab #2375). Polling every ${Math.round(pollMs / 1000)}s until` +
+          `local-yield: waiting: ${busy.map(describe).join("; ")} is running or queued on this machine's CI runners, and a local test run beside it` +
+            ` fails or slows hosted checks on load (GitLab #2375, #2650). Polling every ${Math.round(pollMs / 1000)}s until` +
             ` ${new Date(began + budget).toISOString()} (${Math.round(budget / 60_000)} min); set ${OPT_OUT}=off to run now.`,
         );
         announced = true;

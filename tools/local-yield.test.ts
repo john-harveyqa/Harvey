@@ -183,6 +183,62 @@ describe("local-yield (GitLab #2375)", () => {
     expect(await run(["--notice", "a", "b"], harness().deps)).toBe(2);
   });
 
+  describe("--wait-for-heavy (GitLab #2650: the single-file path holds for the nightly heavy run, and only for heavy)", () => {
+    const nightly: Job = { id: 900, name: "heavy:cli", status: "running", ref: "main", pipeline: { id: 4242 } };
+
+    it("waits while a heavy job runs, names its pipeline and the deadline, releases when it ends, then runs at background priority", async () => {
+      const h = harness({ reads: [{ jobs: [nightly] }, { jobs: [{ ...nightly, status: "pending" }] }, { jobs: [] }] });
+      expect(await run(["--wait-for-heavy", "--", "vitest", "run", "x.test.ts"], h.deps)).toBe(0);
+      expect(h.readsMade()).toBe(3);
+      const text = h.logs.join("\n");
+      expect(text).toMatch(/waiting: heavy:cli \(job 900, running, pipeline 4242, ref main\) is running or queued/);
+      expect(text).toMatch(/until 1970-01-01T01:00:00\.000Z \(60 min\)/);
+      expect(text).toMatch(/hosted heavy CI is clear after 120s; starting/);
+      expect(h.execs).toEqual([["taskpolicy", "-b", "vitest", "run", "x.test.ts"]]);
+    });
+
+    it("does not wait for light jobs, which are queued almost continuously, nor for the coverage run", async () => {
+      const jobs = ["light:verify", "light:push-gates", "light:push-digest", "schedule:coverage-light"].map((name, id) => ({ id, name, status: "pending", pipeline: { id: 1 } }));
+      const h = harness({ reads: [{ jobs }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(0);
+      expect(h.readsMade()).toBe(1);
+      expect(h.logs.join("\n")).not.toMatch(/waiting|REFUSING/);
+      const wide = harness({ reads: [{ jobs }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-hosted", "--", "x"], wide.deps)).toBe(75);
+    });
+
+    it("refuses with exit 75 at the ceiling, which is 60 minutes unless HARVEY_LOCAL_YIELD_WAIT_MINUTES says otherwise", async () => {
+      const h = harness({ reads: [{ jobs: [nightly] }] });
+      expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(75);
+      expect(h.logs.join("\n")).toMatch(/REFUSING to start: heavy:cli \(job 900, running, pipeline 4242.*after 3600s, the 60 min deadline/);
+      expect(h.execs).toEqual([]);
+      const short = harness({ reads: [{ jobs: [nightly] }], budgetMinutes: 5 });
+      expect(await run(["--wait-for-heavy", "--", "x"], short.deps)).toBe(75);
+      expect(short.logs.join("\n")).toMatch(/after 300s, the 5 min deadline/);
+    });
+
+    it("follows the pipeline, not the clock: a created heavy job counts only when its pipeline can run", async () => {
+      const created: Job = { id: 901, name: "heavy:cli", status: "created", pipeline: { id: 77 } };
+      const runnable = harness({ reads: [{ jobs: [created] }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-heavy", "--", "x"], runnable.deps)).toBe(75);
+      const held = harness({ reads: [{ jobs: [created] }], budgetMinutes: 0, blocked: { 77: { blocked: true } } });
+      expect(await run(["--wait-for-heavy", "--", "x"], held.deps)).toBe(0);
+    });
+
+    it("HARVEY_LOCAL_YIELD=off skips the wait and says so; CI and a GitLab read failure do not hold the run", async () => {
+      const off = harness({ env: { HARVEY_LOCAL_YIELD: "off" }, reads: [{ jobs: [nightly] }] });
+      expect(await run(["--wait-for-heavy", "--", "x"], off.deps)).toBe(0);
+      expect(off.readsMade()).toBe(0);
+      expect(off.logs.join("\n")).toMatch(/HARVEY_LOCAL_YIELD=off is set, so this run neither waits/);
+      const ci = harness({ env: { CI: "true" }, reads: [{ jobs: [nightly] }] });
+      expect(await run(["--wait-for-heavy", "--", "x"], ci.deps)).toBe(0);
+      expect(ci.readsMade()).toBe(0);
+      const broken = harness({ reads: [{ error: "glab api exited 4" }] });
+      expect(await run(["--wait-for-heavy", "--", "x"], broken.deps)).toBe(0);
+      expect(broken.logs.join("\n")).toMatch(/WARNING: could not read hosted CI jobs \(glab api exited 4\)/);
+    });
+  });
+
   it("refuses a missing command or an unknown option with exit 2", async () => {
     for (const argv of [[], ["--"], ["vitest"], ["--wait", "--", "vitest"]]) {
       const h = harness();
@@ -246,6 +302,15 @@ describe("local-yield as launched (GitLab #2375)", () => {
     expect(launch(["--notice", "verify:guarded"], { HARVEY_LOCAL_YIELD_ACTIVE: "1" }).stderr).toBe("");
   });
 
+  it("holds a heavy job through glab and refuses when launched with --wait-for-heavy, and a run with no wait flag never reads GitLab", () => {
+    const bin = fakeGlab(`echo '[{"id":5,"name":"heavy:cli","status":"running","ref":"main","pipeline":{"id":4242}}]'`);
+    const env = { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" };
+    const held = launch(["--wait-for-heavy", "--", process.execPath, "-e", "process.exit(0)"], env);
+    expect(held.status, held.stderr).toBe(75);
+    expect(held.stderr).toMatch(/pipeline 4242/);
+    expect(launch(["--", process.execPath, "-e", "process.exit(0)"], env).status).toBe(0);
+  });
+
   it("fails open, printing only glab's exit status, when glab fails", () => {
     const bin = fakeGlab(`echo 'secret-looking glab output' >&2; echo 'not json'; exit 4`);
     const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
@@ -259,7 +324,7 @@ describe("local-yield as launched (GitLab #2375)", () => {
     expect(scripts.verify).toBe("node tools/local-yield.mjs --wait-for-hosted -- pnpm verify:guarded");
     expect(scripts["verify:guarded"]).toBe("node tools/local-yield.mjs --notice verify:guarded && verify-guard pnpm verify:steps");
     expect(scripts["verify:steps"]).toMatch(/^node tools\/local-yield\.mjs --notice verify:steps && pnpm typecheck:measured && /);
-    expect(scripts.test).toBe("node tools/local-yield.mjs -- vitest run --passWithNoTests");
-    expect(scripts["test:file"]).toBe("node tools/local-yield.mjs -- vitest run");
+    expect(scripts.test).toBe("node tools/local-yield.mjs --wait-for-heavy -- vitest run --passWithNoTests");
+    expect(scripts["test:file"]).toBe("node tools/local-yield.mjs --wait-for-heavy -- vitest run");
   });
 });
