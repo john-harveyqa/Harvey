@@ -1983,7 +1983,10 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(report.credentialFilesIgnoredByTarget?.files?.length).toBe(101);
         for (const findings of runs) {
           const row = credRow(findings)!;
-          expect(row.evidence).toContain(`100 credential-named files that only the project's .gitignore or .git/info/exclude leaves out were read for their values`);
+          // GitLab #2589: the file past the cap hides every preview value, so the sentence on the 100 read files, which ends
+          // in "can appear", is not written.
+          expect(row.evidence).not.toContain("were read for their values");
+          expect(row.evidence).not.toMatch(/can be shown|can appear/);
           expect(row.evidence).toContain(`One credential-named file left out of the duplication comparison was not read for its values ("local/k100/secrets.json": past the most such files this report reads)`);
         }
         expectNoValue(runs);
@@ -2159,6 +2162,24 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           for (const text of [row.evidence, row.impact, row.fix]) expect(text).not.toMatch(/can be shown|can appear/);
           expect(row.impact).toContain("show no strings, numbers or comments");
         }
+      });
+
+      // GitLab #2589 criterion 1, second trigger (457-R6-1): a gitignored credential file that is not read (a trailing
+      // comma, a file too large) hides every preview value just as an unlistable folder does, so with a sentence that
+      // would otherwise say a value can appear (a jscpd exclude) no field says one can be shown.
+      it.each<[string, Array<[string, string]>, string]>([
+        ["a gitignored secrets.json with a trailing comma", [[".gitignore", "local/"], ["local/secrets.json", `${jsonOf("").slice(0, -1)},}`]], `("local/secrets.json": could not be parsed)`],
+        ["a gitignored secrets.json over the size read", [[".gitignore", "local/"], ["local/secrets.json", `{"v": "${MARKER}${"x".repeat(1_000_100)}"}`]], `("local/secrets.json": over the size this report reads)`],
+      ])("says in no field that a value can be shown when %s was not read and hid every preview value", (_what, held, said) => {
+        const { runs } = scanWith([...held, ...pair("")], undefined, {}, { edit: (r) => ({ ...r, credentialCheckClientExcludes: ["ignore"] }) });
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(1);
+          const row = credRow(findings)!;
+          expect(row.evidence).toContain(`One credential-named file left out of the duplication comparison was not read for its values ${said}, ${NONE_CHECKED}`);
+          for (const text of [row.title, row.evidence, row.impact, row.fix]) expect(text).not.toMatch(/can be shown|can appear|would print|were read for|was read for/);
+          expect(row.impact).toContain("show no strings, numbers or comments");
+        }
+        expectNoValue(runs);
       });
 
       // GitLab #2589 criterion 2: the unlistable-folder sentence is a hide-all case, never one of the cases after which a value
