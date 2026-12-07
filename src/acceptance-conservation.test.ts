@@ -1449,3 +1449,244 @@ describe("closeActions — a failed close has one terminal state (#1696)", () =>
     expect(closeActions(true, false)).toEqual({ comment: false, addLabel: false, reopen: false, removeLabel: false });
   });
 });
+
+// GitLab #2629 — the grammar is read from raw Markdown, which holds text no reader of the rendered
+// page sees. Each row states whether its shape is counted and why; the multi-unit rows share one run
+// because a state kept across lines (a comment, a fence) goes wrong only when several shapes meet.
+describe("a disposition a reader cannot see is not a disposition (GitLab #2629)", () => {
+  const ten = lookupOf(issue({ number: 10 }));
+  const first = "ACCEPTANCE #10.1 met: `pnpm verify` — 25 files, 0 failures";
+  const second = "ACCEPTANCE #10.2 met: src/foo.ts:12 now throws";
+  const dispositionLines = (body: string): number[] => parseBody(body).dispositions.map((d) => d.line);
+
+  it("does not count a disposition inside a multi-line HTML comment, and reports where it hid", () => {
+    const body = `Closes #10\n\n${first}\n<!--\n${second}\n-->\n`;
+    expect(parseBody(body).dispositions.map((d) => d.index)).toEqual([1]);
+    expect(problems(body, ten)).toEqual([expect.stringContaining("line 5: hidden by an HTML comment"), expect.stringContaining("UNMAPPED")]);
+  });
+
+  it("does not count a disposition inside a single-line HTML comment", () => {
+    const body = `Closes #10\n\n${first}\n<!-- ${second} -->\n`;
+    expect(checkAcceptance(body, ten).ok).toBe(false);
+    expect(problems(body, ten)).toEqual([expect.stringContaining("line 4: hidden by an HTML comment"), expect.stringContaining("UNMAPPED")]);
+  });
+
+  it("counts the same line once the comment is gone — the failure is the comment, not the line", () => {
+    expect(checkAcceptance(`Closes #10\n\n${first}\n${second}\n`, ten).ok).toBe(true);
+  });
+
+  it("counts a visible disposition that merely ends with a trailing comment", () => {
+    expect(checkAcceptance(`Closes #10\n\n${first}\n${second} <!-- reviewed -->\n`, ten).ok).toBe(true);
+  });
+
+  it("reports an unterminated `<!--` and does not count what follows it, rather than dropping it silently", () => {
+    const body = `Closes #10\n\n${first}\n<!-- draft\n${second}\n`;
+    expect(dispositionLines(body)).toEqual([3]);
+    expect(problems(body, ten)).toEqual([
+      expect.stringContaining("line 5: hidden by an HTML comment"),
+      expect.stringContaining("line 4: a comment opened with `<!--` at the start of a line is never closed"),
+      expect.stringContaining("UNMAPPED"),
+    ]);
+  });
+
+  it("does not let a CLOSED comment swallow the dispositions after it, in either order", () => {
+    const hidden = "<!--\nACCEPTANCE #10.1 met: src/hidden.ts:1 never shown\n-->";
+    const a = `Closes #10\n\n${hidden}\n${first}\n${second}\n`;
+    const b = `Closes #10\n\n${first}\n${hidden}\n${second}\n`;
+    for (const body of [a, b]) {
+      expect(parseBody(body).dispositions.map((d) => d.index)).toEqual([1, 2]);
+      expect(problems(body, ten)).toEqual([expect.stringContaining("hidden by an HTML comment")]);
+    }
+  });
+
+  it("applies the same rule to `remainder:` and `follow-up:` lines", () => {
+    const body = "A body.\n<!--\nremainder: #77\nfollow-up: #78\n-->\n";
+    const parsed = parseBody(body);
+    expect(parsed.remainders).toEqual([]);
+    expect(parsed.parseErrors).toEqual([expect.stringContaining("line 3: hidden"), expect.stringContaining("line 4: hidden")]);
+    expect(parseBody("A body.\nremainder: #77\nfollow-up: #78\n").remainders.map((r) => r.remainder)).toEqual([77, 78]);
+  });
+
+  it("does not count a `relayed` question that is only inside an HTML comment, a fence or inline code", () => {
+    const body = "Closes #30\n\nACCEPTANCE #30.1 relayed: needs an operator ruling\nACCEPTANCE #30.2 met: src/foo.ts:9\n";
+    for (const hiddenQuestion of ["<!-- May I edit the file? -->", "<!--\nMay I edit the file?\n-->", "```\nMay I edit the file?\n```", "Quoting `why?` only"]) {
+      expect(problems(body, lookupOf(issue({ number: 30, comments: [hiddenQuestion] })))).toEqual([expect.stringContaining("carries no comment containing a question")]);
+    }
+    expect(checkAcceptance(body, lookupOf(issue({ number: 30, comments: ["<!-- note -->\nMay I edit the file?"] }))).ok).toBe(true);
+  });
+
+  it("does not count a disposition hidden in an ISSUE COMMENT venue, and counts the visible one beside it", () => {
+    const lookup = lookupOf(issue({ number: 10, comments: [`${first}\n<!--\n${second}\n-->`] }));
+    expect(problems("Closes #10\n", lookup)).toEqual([expect.stringContaining("hidden by an HTML comment"), expect.stringContaining("UNMAPPED")]);
+  });
+
+  it("does not count a quoted example in fenced code, backtick or tilde", () => {
+    for (const quoted of [`\`\`\`\n${second}\n\`\`\``, `~~~\n${second}\n~~~`]) {
+      const body = `Closes #10\n\n${first}\n${quoted}\n`;
+      expect(parseBody(body).dispositions.map((d) => d.index)).toEqual([1]);
+      expect(parseBody(body).parseErrors).toEqual([]);
+    }
+  });
+
+  it("counts a block quote — visible, and `>` is grammar decoration (#1237) — so a reply-quote of a mapped line fails loud as a double mapping", () => {
+    expect(dispositionLines(`> ${second}\n`)).toEqual([1]);
+    expect(problems(`Closes #10\n\n${first}\n${second}\n> ${second}\n`, ten)).toEqual([expect.stringContaining("mapped 2 times")]);
+  });
+
+  it("does not count an example in inline code", () => {
+    expect(dispositionLines(`Closes #10\n\n\`${second}\`\n`)).toEqual([]);
+  });
+
+  it("keeps fence and comment state apart: a marker inside the other block is literal text", () => {
+    // a fence marker inside a comment opens no fence, so the line after the comment still counts
+    expect(dispositionLines(`<!--\n\`\`\`\n-->\n${second}\n`)).toEqual([4]);
+    // a comment opener inside a fence opens no comment, so the line after the fence still counts
+    expect(dispositionLines(`\`\`\`\n<!--\n\`\`\`\n${second}\n`)).toEqual([4]);
+    // a comment opener in a single-backtick span is exempt, so the line after it is counted
+    expect(dispositionLines(`Use \`<!--\` to comment.\n${second}\n`)).toEqual([2]);
+    // a tilde fence is not closed by a backtick fence
+    expect(dispositionLines(`~~~\n\`\`\`\n${second}\n~~~\n${first}\n`)).toEqual([5]);
+  });
+
+  it("counts a disposition inside a collapsed <details> block — a click shows it", () => {
+    const body = `Closes #10\n\n<details>\n<summary>Evidence</summary>\n\n${first}\n${second}\n\n</details>\n`;
+    expect(checkAcceptance(body, ten).ok).toBe(true);
+  });
+
+  it("still ignores the unfilled `#<issue>` template placeholder inside a comment", () => {
+    expect(parseBody("<!--\nACCEPTANCE #<issue>.<n> met: <evidence>\n-->\n").parseErrors).toEqual([]);
+  });
+
+  const PARSE_BOUND_MS = 5000;
+  // 485 fix round 2. The view is EXACT or DOUBTFUL (see visibleView), so every shape below states one of
+  // three outcomes. The GitLab render noted per row is from `glab api markdown -X POST -f gfm=true`
+  // (the reviewers' saved renders); the gate does not claim to model it, only to never count a line the
+  // render may hide.
+  const D = "ACCEPTANCE #7.1 met: `src/x.ts`";
+  type Outcome = "counted" | "hidden" | "doubtful" | "unterminated";
+  const shapes: { name: string; render: string; outcome: Outcome; body: string }[] = [
+    // certainly hidden: opens a top-level line, closer ends a line
+    { name: "line-start comment, multi-line", render: "hidden", outcome: "hidden", body: `<!--\n${D}\n-->` },
+    { name: "line-start comment, closed on its own line", render: "hidden", outcome: "hidden", body: `<!-- x\n${D}\n-->\n` },
+    { name: "line-start comment closed with --!> is not exact (reasoned: an HTML block runs on to a line with -->)", render: "reasoned", outcome: "doubtful", body: `<!-- x\n${D}\n--!>` },
+    { name: "line-start comment interrupting a paragraph", render: "hidden", outcome: "hidden", body: `Some text\n<!-- x\n${D}\n-->` },
+    { name: "line-start comment after three spaces", render: "hidden", outcome: "hidden", body: `   <!-- x\n${D}\n-->` },
+    { name: "line-start comment never closed", render: "hides the rest", outcome: "unterminated", body: `Intro\n<!-- draft\n${D}\n` },
+    // counted: nothing in the text can hide a line
+    { name: "closed whole-line comment, then a visible disposition", render: "visible", outcome: "counted", body: `<!--\nnote\n-->\n${D}\n` },
+    { name: "MR template comment with #<issue> placeholders", render: "hidden placeholder", outcome: "counted", body: `<!--\nACCEPTANCE #<issue>.<n> met: <evidence>\n-->\n${D}\n` },
+    { name: "fenced example holding <!--", render: "literal", outcome: "counted", body: `\`\`\`\n<!--\n\`\`\`\n${D}\n` },
+    { name: "<details> without a comment", render: "visible", outcome: "counted", body: `<details>\n<summary>Evidence</summary>\n\n${D}\n\n</details>\n` },
+    { name: "block quote without a comment", render: "visible", outcome: "counted", body: `> ${D}\n` },
+    { name: "prose with no <!-- at all", render: "visible", outcome: "counted", body: `Intro text.\n\n${D}\n` },
+    // exempt: `<!--` inside a single-backtick span (every condition of the exemption holds)
+    { name: "merged !245 line 6: <id> and <!-- inside one span, bullet lines above", render: "visible", outcome: "counted", body: "- `src/review-threads.ts` (`plan`, `post`).\n- Each thread carries a hidden `<!-- harvey-review-finding: <id> -->` marker; `post` skips an id.\n\n" + D + "\n" },
+    { name: "merged !158 line 11: marker literal in one span", render: "visible", outcome: "counted", body: "- `src/a.test.ts` \"tickets filed before\": seeded with a FROZEN marker literal `<!-- harvey-finding:ac2e6459a8e2 -->` (computed once).\n\n" + D + "\n" },
+    { name: "merged !253 line 22: consecutive backtick lines above, marker in one span", render: "visible", outcome: "counted", body: "Criterion `a` in `b` and `c`\nuses the literal `FROZEN_LEGACY_MARKER` `<!-- harvey-finding:ac2e6459a8e2 -->`; fallback.\n" + D + "\n" },
+    // each condition broken on its own stays doubtful
+    { name: "exemption 1: a double-backtick span", render: "reasoned: a double-backtick span is code, but outside the single-span shape", outcome: "doubtful", body: `Note \`\` <!-- x \`\` here.\n${D}\n` },
+    { name: "exemption 1: a single backtick that never closes", render: "visible", outcome: "doubtful", body: `Note \`<!-- x here.\n${D}\n` },
+    { name: "exemption 2: a backslash on the line (saved render: hidden)", render: "hidden", outcome: "doubtful", body: `Note \\\` \`<!-- x \`\n${D}\n-->` },
+    { name: "exemption 3: a < outside the span, a backtick inside an autolink (saved render: hidden)", render: "hidden", outcome: "doubtful", body: `See <https://example.com/a\`b> \`<!-- x\`\n${D}\n-->` },
+    { name: "exemption 4: the span opened on the previous line (saved render: hidden)", render: "hidden", outcome: "doubtful", body: `A \`x\nb \`<!-- y\` z\n${D}\n-->` },
+    { name: "exemption 5: a <div> line earlier in the body (reasoned: backticks are not code inside a raw HTML block)", render: "reasoned", outcome: "doubtful", body: `<div>\n\nNote \`<!-- x -->\` here.\n${D}\n` },
+    { name: "exemption 5: a <pre> line earlier in the body (reasoned: <pre> ends at its closing tag, not a blank line)", render: "reasoned", outcome: "doubtful", body: `<pre>\n\nNote \`<!-- x -->\` here.\n${D}\n` },
+    // 485 round 3: silent-pass shapes from the exemption and the fence state (each must be doubtful)
+    { name: "link title consumes the first backtick (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `See [a](/u "\`") <!-- \`\n${D}\n-->` },
+    { name: "attribute value left open on the previous line (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `Note <span title="\n\`"> <!-- \`\n${D}\n-->\n` },
+    { name: "processing instruction opened on the previous line (reasoned)", render: "reasoned", outcome: "doubtful", body: `Run <?php\n\`?> <!-- \`\n${D}\n-->\n` },
+    { name: "link title open across lines (reasoned)", render: "reasoned", outcome: "doubtful", body: `See [a](/u "t\n\`") <!-- \`\n${D}\n-->\n` },
+    { name: "span mention after a --!> comment (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `<!-- note --!>\nMention \`<!--\` here.\n${D}\n` },
+    { name: "span mention after a multi-line --!> comment (reasoned)", render: "reasoned", outcome: "doubtful", body: `<!--\nnote\n--!>\nMention \`<!--\` here.\n${D}\n` },
+    { name: "fence after a --!> comment (reasoned)", render: "reasoned", outcome: "doubtful", body: `<!-- n --!>\n\`\`\`\n<!--\n\`\`\`\n${D}\n` },
+    { name: "fence inside a list item that the renderer closes with the item (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `- note\n  \`\`\`\n  x\n<!--\n\`\`\`\n${D}\n` },
+    { name: "fence line inside a <div> block (reasoned)", render: "reasoned", outcome: "doubtful", body: `<div>\n\`\`\`\n<!--\n\`\`\`\n</div>\n\n${D}\n` },
+    { name: "an exact-looking comment inside <style> (rendered: shown as text)", render: "rendered", outcome: "doubtful", body: `<style>\n<!-- x\n${D}\n-->\n</style>\n` },
+    // doubtful: a <!-- with no proof it is shown as text
+    { name: "mid-line <!--, no closer anywhere (R1-1)", render: "visible", outcome: "doubtful", body: `Intro text.\nThe parser now blanks <!-- markers before parsing.\n\n${D}` },
+    { name: "mid-line <!--, closer only in a later paragraph (R1-1)", render: "visible", outcome: "doubtful", body: `Note the <!-- opener here.\n\n${D}\n\nand --> later.` },
+    { name: "<!-- in an indented code block (R1-1)", render: "visible literal", outcome: "doubtful", body: `Para.\n\n    <!-- literal\n\n${D}\n\n    -->` },
+    { name: "mid-line <!--, closer in the same paragraph", render: "hidden", outcome: "doubtful", body: `A <!-- x\n${D}\n--> y` },
+    { name: "<!-- after a quote marker", render: "hidden", outcome: "doubtful", body: `> <!-- note\n${D}\n-->` },
+    { name: "<!-- in a list item", render: "hidden", outcome: "doubtful", body: `- <!-- note\n\n${D}\n-->` },
+    { name: "<!-- in list-item continuation", render: "hidden", outcome: "doubtful", body: `- item\n\n    <!-- x\n${D}\n-->` },
+    { name: "<!-- after an escaped backtick (R1-2)", render: "hidden", outcome: "doubtful", body: `Text \\\`<!-- \`\n${D}\n-->` },
+    { name: "<!-- after a backtick inside an autolink (R1-2)", render: "hidden", outcome: "doubtful", body: `See <https://example.com/a\`b> <!-- note \`\n${D}\n-->` },
+    { name: "4-space fence marker before a real <!-- (R1-2)", render: "hidden", outcome: "hidden", body: `Para.\n\n    \`\`\`\n<!--\n    \`\`\`\n${D}\n-->` },
+    { name: "inside a <div> (R2-1)", render: "hides the rest", outcome: "doubtful", body: `<div>x <!-- note</div>\n\n${D}\n` },
+    { name: "inside <details><summary> (R2-1)", render: "hides the rest", outcome: "doubtful", body: `<details>\n<summary>Notes <!-- draft</summary>\n\n${D}\n\n</details>\n` },
+    { name: "second opener after a comment closed on the same line (R2-1)", render: "hides the rest", outcome: "doubtful", body: `<!-- a --> text <!-- b\n${D}\n` },
+    { name: "second opener on a multi-line comment's closing line (R2-1)", render: "hides the rest", outcome: "doubtful", body: `<!-- a\nb --> c <!-- d\n\n${D}\n` },
+    { name: "quote comment whose closer is after the container (R2-1)", render: "hides the rest", outcome: "doubtful", body: `> <!-- note\n-->\n${D}\n` },
+    { name: "list comment whose closer is after the container (R2-1)", render: "hides the rest", outcome: "doubtful", body: `- <!-- note\n-->\n${D}\n` },
+    { name: "<!-- inside a code span crossing lines (R2-2)", render: "visible", outcome: "doubtful", body: `Use \`foo\nbar <!-- baz\` here.\n${D}\n-->\n` },
+    { name: "<!-- then a thematic break (R2-2)", render: "visible", outcome: "doubtful", body: `Text <!-- a\n***\n${D}\n-->\n` },
+    { name: "<!-- in a table cell (R2-2)", render: "visible", outcome: "doubtful", body: `| a | b |\n|---|---|\n| <!-- x | y |\n${D}\n-->\n` },
+    { name: "<!-- in indented code inside a list (R2-2)", render: "visible", outcome: "doubtful", body: `- a\n\n      <!-- x\n\n${D}\n` },
+    { name: "mid-line <!-- closed with --!> (R2-2)", render: "hidden", outcome: "doubtful", body: `A <!-- x --!>\n${D}\n-->\n` },
+    { name: "a closer followed by a code span holding <!-- (R2-2)", render: "visible", outcome: "doubtful", body: `<!-- a --> \`code <!-- x\` \n${D}\n` },
+  ];
+
+  it.each(shapes)("$name: GitLab renders it $render, so the gate says $outcome", ({ outcome, body }) => {
+    const parsed = parseBody(body);
+    const messages = parsed.parseErrors.join("\n");
+    if (outcome === "counted") {
+      expect(parsed.dispositions).toHaveLength(1);
+      expect(parsed.parseErrors).toEqual([]);
+      return;
+    }
+    expect(parsed.dispositions).toEqual([]);
+    if (outcome === "hidden") expect(messages).toContain("hidden by an HTML comment");
+    if (outcome === "unterminated") expect(messages).toContain("is never closed");
+    if (outcome === "doubtful") {
+      expect(messages).toContain("cannot prove GitLab renders as text");
+      expect(messages).not.toContain("does not render");
+      expect(messages).not.toContain("hidden by");
+    }
+  });
+
+  it("a doubtful `<!--` fails only the grammar lines AFTER it; a disposition above it is counted", () => {
+    const body = `Closes #10\n\n${first}\n${second}\nNote the <!-- opener here.\n`;
+    expect(checkAcceptance(body, ten).ok).toBe(true);
+    const below = `Closes #10\n\n${first}\nNote the <!-- opener here.\n${second}\n`;
+    expect(problems(below, ten)).toEqual([expect.stringContaining("line 5: follows a `<!--` at line 4"), expect.stringContaining("UNMAPPED")]);
+  });
+
+  it("a doubtful zone also fails `remainder:` and `follow-up:` lines, and counts neither", () => {
+    const parsed = parseBody("a <!-- x\nremainder: #77\nfollow-up: #78\n");
+    expect(parsed.remainders).toEqual([]);
+    expect(parsed.parseErrors).toEqual([expect.stringContaining("line 2: follows a `<!--` at line 1"), expect.stringContaining("line 3: follows a `<!--` at line 1")]);
+  });
+
+  it("a doubtful zone keeps fenced examples quiet", () => {
+    expect(parseBody(`a <!-- x\n\`\`\`\n${D}\n\`\`\`\n`).parseErrors).toEqual([]);
+  });
+
+  it("a `<!--` in prose fails no `relayed` question check unless the question follows it", () => {
+    const body = "Closes #30\n\nACCEPTANCE #30.1 relayed: needs an operator ruling\nACCEPTANCE #30.2 met: src/foo.ts:9\n";
+    expect(checkAcceptance(body, lookupOf(issue({ number: 30, comments: ["May I edit the file? (see <!-- x)"] }))).ok).toBe(true);
+    expect(problems(body, lookupOf(issue({ number: 30, comments: ["See <!-- x\nMay I edit the file?"] })))).toEqual([expect.stringContaining("carries no comment containing a question")]);
+  });
+
+  it("parses 1 MB of each hostile shape in linear time", () => {
+    const MB = 1_000_000;
+    const hostile: Record<string, string> = {
+      "backslash-backtick pairs": "\\`".repeat(MB / 2),
+      "mid-line openers, one per line": "a <!--x\n".repeat(MB / 8),
+      "mid-line openers on one line": "a <!--".repeat(MB / 6),
+      "line-start openers, never closed": "<!--x\n".repeat(MB / 6),
+      "unclosed openers inside list items": "- <!--x\n".repeat(MB / 8),
+      "tilde fence lines": "~~~\n".repeat(MB / 4),
+      "backticks": "`".repeat(MB),
+      "angle brackets": "<".repeat(MB),
+    };
+    const started = Date.now();
+    for (const [name, body] of Object.entries(hostile)) {
+      const t = Date.now();
+      parseBody(body, undefined, "MR body");
+      // A quadratic scan took 3-9 s per 100 KB here; a linear pass takes milliseconds.
+      expect(Date.now() - t, name).toBeLessThan(PARSE_BOUND_MS);
+    }
+    expect(Date.now() - started).toBeLessThan(PARSE_BOUND_MS * 2);
+  });
+});

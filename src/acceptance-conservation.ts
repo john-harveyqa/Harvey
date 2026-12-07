@@ -420,7 +420,7 @@ interface SupersedingComment {
 export function supersedingAcceptanceComments(comments: readonly { body: string; url?: string }[]): SupersedingComment[] {
   const found: SupersedingComment[] = [];
   for (const [i, c] of comments.entries()) {
-    const all = lines(c.body);
+    const all = visibleView(c.body).lines;
     if (all.some((l) => DISPOSITION_LINE.test(strip(l)) || NO_CRITERIA_LINE.test(strip(l)))) continue;
     if (CLOSE_GATE_BANNER.test(c.body)) continue;
     const url = c.url ?? `comment ${i + 1}`;
@@ -476,6 +476,197 @@ function closingRef(ref: string, repo?: string): ClosingRef | undefined {
   return owner.toLowerCase() === repo?.toLowerCase() ? { number, ref } : { repo: owner, number, ref };
 }
 
+interface VisibleView {
+  /** One entry per source line, numbering preserved. Hidden, fenced and doubtful-zone text is blanked. */
+  lines: string[];
+  /** Text of a comment the view models exactly, with the 1-based line it sits on. */
+  hidden: { line: number; text: string }[];
+  /** The lines after the first `<!--` the view has no proof GitLab shows as text, outside fences. */
+  doubtful: { line: number; text: string }[];
+  /** 1-based line of that `<!--`. */
+  doubtfulOpener?: number;
+  /** 1-based line of an exact `<!--` that never closes: the rest of the text is hidden. */
+  unterminatedCommentAt?: number;
+}
+
+const LIST_ITEM = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S/;
+const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const leadingWidth = (raw: string): number => {
+  let w = 0;
+  for (const ch of raw) {
+    if (ch === " ") w += 1;
+    else if (ch === "\t") w += 4 - (w % 4);
+    else break;
+  }
+  return w;
+};
+
+/** Where the first `-->` or `--!>` at or after `from` ends, or -1. */
+function closerEnd(raw: string, from: number): number {
+  const plain = raw.indexOf("-->", from);
+  const bang = raw.indexOf("--!>", from);
+  if (plain < 0 && bang < 0) return -1;
+  return bang < 0 || (plain >= 0 && plain < bang) ? plain + 3 : bang + 4;
+}
+
+/** Where the comment opened by the `<!--` at `open` ends on this line, or -1. `<!-->` and `<!--->` are complete comments. */
+function commentEnd(raw: string, open: number): number {
+  const from = open + 4;
+  if (raw[from] === ">") return from + 1;
+  if (raw.startsWith("->", from)) return from + 2;
+  return closerEnd(raw, from);
+}
+
+// A line that starts raw HTML, after any quote or list markers. Once one has started above a line, a
+// backtick on it may not be code, so a `<!--` between backticks can be a real comment opener.
+const HTML_START = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*[ \t]*<[A-Za-z/!?]/;
+
+/**
+ * Whether every `<` on the line sits inside a code span of SINGLE backticks that closes on the same
+ * line, and the line has no backslash and no run of two backticks. Those are the shapes in which a
+ * `<!--` between backticks is code in any reading: an escaped backtick, a double-backtick span or a
+ * backtick inside an autolink or tag all break one of the conditions.
+ */
+function anglesOnlyInSingleSpans(raw: string): boolean {
+  if (raw.includes("\\") || raw.includes("``")) return false;
+  const ticks: number[] = [];
+  for (let k = raw.indexOf("`"); k >= 0; k = raw.indexOf("`", k + 1)) ticks.push(k);
+  let pair = 0;
+  for (let k = raw.indexOf("<"); k >= 0; k = raw.indexOf("<", k + 1)) {
+    while (pair * 2 + 1 < ticks.length && ticks[pair * 2 + 1]! < k) pair++;
+    if (pair * 2 + 1 >= ticks.length || ticks[pair * 2]! > k) return false;
+  }
+  return true;
+}
+
+/** Whether the line's backticks pair off inside the line, so no code span crosses into the next one. */
+function ticksSelfContained(raw: string): boolean {
+  const first = raw.indexOf("`");
+  if (first < 0) return true;
+  let count = 0;
+  for (let k = first; k >= 0; k = raw.indexOf("`", k + 1)) count++;
+  return count % 2 === 0 && anglesOnlyInSingleSpans(raw);
+}
+
+/** Whether the line opens nothing that could swallow a backtick or a comment marker: every `<` and `[` sits inside a closed single-backtick span. */
+function opensNothing(raw: string): boolean {
+  if (raw.indexOf("`") < 0) return !raw.includes("<") && !raw.includes("[");
+  if (!anglesOnlyInSingleSpans(raw)) return false;
+  return anglesOnlyInSingleSpans(raw.replace(/\[/g, "<"));
+}
+
+/**
+ * What a reader of the rendered issue or merge request sees, in three outcomes (GitLab #2629). The
+ * grammar is read from raw Markdown, and raw Markdown holds text the page may not show. Hand-modelling
+ * GitLab's Markdown-plus-HTML pipeline produced a new shape every round, so the view is EXACT or
+ * DOUBTFUL, never a guess, in one linear pass:
+ *   - fenced code (0-3 spaces of indent, closed by its own marker): quotation, not counted, not reported (#1696).
+ *   - CERTAINLY HIDDEN: a comment that opens with `<!--` at the start of a top-level line (0-3 spaces; not
+ *     after a list item) and whose first `-->` or `--!>` ENDS a line. Grammar lines inside are not counted
+ *     and are reported hidden; lines after it are read normally. Such an opener that never closes hides the
+ *     rest of the text, and is reported where it opened.
+ *   - DOUBTFUL: every other `<!--` outside a fence (mid-line, in a quote, list, table, code or beside raw
+ *     HTML, a second opener after a closer, a closer followed by text). From it to the end of the body,
+ *     grammar lines are not counted and fail with a message that claims nothing about the renderer.
+ *     Deliberately stricter than the renderer: prose that mentions `<!--` needs the dispositions above it,
+ *     or the mention in a fence, or in a single-backtick code span under the exemption below.
+ *   - EXEMPT (fail-safe, every condition must hold, else it stays doubtful): a `<!--` whose line has every
+ *     `<` inside single-backtick spans closed on that line, no backslash and no run of two backticks;
+ *     every earlier line of the same paragraph pairs its own backticks (so no code span crosses into this line); no line above (outside a fence, not counting a
+ *     comment the view read exactly) starts raw HTML; the line is not indented code. It is then visible text.
+ *   - everything else, including block quotes and `<details>`, is counted.
+ */
+function visibleView(text: string): VisibleView {
+  const src = lines(text);
+  const out: string[] = src.map(() => "");
+  const hidden: VisibleView["hidden"] = [];
+  const doubtful: VisibleView["doubtful"] = [];
+  let doubtfulOpener: number | undefined;
+  let unterminatedCommentAt: number | undefined;
+  let fence: { char: string; length: number; shield: boolean } | undefined;
+  let inList = false;
+  let prevBlank = true;
+  let paragraphTick = false;
+  let htmlAbove = false;
+
+  const hide = (line: number, seg: string): void => {
+    hidden.push({ line, text: seg.replace(/^\s*<!--(?:-?>)?/, "").replace(/(?:--!?>|-->)\s*$/, "").trim() });
+  };
+
+  for (let i = 0; i < src.length; i++) {
+    const raw = src[i]!;
+    const blank = raw.trim() === "";
+    const w = leadingWidth(raw);
+    const f = FENCE_LINE.exec(raw);
+    const fenceOk = f !== null && w <= 3;
+    if (fence === undefined) {
+      if (fenceOk && !(f![1]![0] === "`" && f![2]!.includes("`"))) {
+        fence = { char: f![1]![0]!, length: f![1]!.length, shield: !inList && !htmlAbove };
+        prevBlank = false;
+        paragraphTick = true;
+        continue;
+      }
+    } else {
+      if (!fence.shield && doubtfulOpener === undefined && raw.includes("<!--")) doubtfulOpener = i + 1;
+      if (fenceOk && f![1]![0] === fence.char && f![1]!.length >= fence.length && f![2]!.trim() === "") fence = undefined;
+      prevBlank = false;
+      paragraphTick = true;
+      continue;
+    }
+    if (LIST_ITEM.test(raw)) inList = true;
+    else if (!blank && w === 0 && prevBlank) inList = false;
+    prevBlank = blank;
+
+    if (doubtfulOpener !== undefined) {
+      doubtful.push({ line: i + 1, text: raw });
+      continue;
+    }
+    const exactOpener = !inList && !htmlAbove && /^ {0,3}<!--/.test(raw);
+    const tickAbove = paragraphTick;
+    const htmlBefore = htmlAbove;
+    paragraphTick = blank ? false : paragraphTick || !ticksSelfContained(raw) || !opensNothing(raw);
+    if (!exactOpener && HTML_START.test(raw)) htmlAbove = true;
+    const at = raw.indexOf("<!--");
+    if (at < 0) {
+      out[i] = raw;
+      continue;
+    }
+    if (exactOpener) {
+      let j = i;
+      let end = commentEnd(raw, at);
+      while (end < 0 && j + 1 < src.length) end = closerEnd(src[++j]!, 0);
+      if (end < 0) {
+        hide(i + 1, raw.slice(at));
+        for (let m = i + 1; m < src.length; m++) hide(m + 1, src[m]!);
+        unterminatedCommentAt = i + 1;
+        break;
+      }
+      if (src[j]!.slice(end).trim() === "" && !src[j]!.slice(0, end).endsWith("--!>")) {
+        if (j === i) hide(i + 1, raw.slice(at, end));
+        else {
+          hide(i + 1, raw.slice(at));
+          for (let m = i + 1; m < j; m++) hide(m + 1, src[m]!);
+          hide(j + 1, src[j]!.slice(0, end));
+        }
+        out[i] = raw.slice(0, at);
+        i = j;
+        prevBlank = false;
+        paragraphTick = false;
+        continue;
+      }
+    }
+    if (!exactOpener && w < 4 && !tickAbove && !htmlBefore && opensNothing(raw)) {
+      out[i] = raw;
+      continue;
+    }
+    out[i] = raw.slice(0, at);
+    doubtfulOpener = i + 1;
+  }
+  return { lines: out, hidden, doubtful, ...(doubtfulOpener === undefined ? {} : { doubtfulOpener }), ...(unterminatedCommentAt === undefined ? {} : { unterminatedCommentAt }) };
+}
+
+const GRAMMAR_ATTEMPT = /^ACCEPTANCE\s+#\d/i;
+
 export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY): ParsedBody {
   const closes: ClosingRef[] = [];
   const unresolvedCloses: string[] = [];
@@ -491,20 +682,34 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
   const remainders: RemainderRef[] = [];
   const parseErrors: string[] = [];
 
-  const all = lines(prBody);
-  // A fenced code block is QUOTATION, not assertion (#1696). The comment that REPORTS a malformed
-  // disposition quotes the offending line verbatim — read live, that quote poisons its venue
-  // permanently, so the issue documenting a malformation could never again close green. The same
-  // reading would let a well-formed line quoted as an example silently map a criterion. Fence
-  // state is local to each venue: parseBody runs once per body/comment, so a fence left open in
-  // one venue has no effect on the next.
-  let inFence = false;
-  all.forEach((raw, i) => {
-    if (/^\s*(?:```|~~~)/.test(raw)) {
-      inFence = !inFence;
-      return;
+  // Fenced code and HTML comments are not read as assertion; see visibleView. Fence
+  // state is local to each venue: parseBody runs once per body/comment, so a fence left open in one
+  // venue has no effect on the next. A fenced line is quotation (#1696: the comment that
+  // REPORTS a malformed disposition quotes it verbatim, and read live that quote would poison its
+  // venue for good). A line hidden by an HTML comment is different: it is not quotation, it is text
+  // the author wrote and no reader sees, so it is reported (GitLab #2629) as well as not counted.
+  const view = visibleView(prBody);
+  const all = view.lines;
+  const grammarShaped = (t: string): boolean => GRAMMAR_ATTEMPT.test(t) || REMAINDER_LINE.test(t) || FOLLOW_UP_LINE.test(t);
+  for (const h of view.hidden) {
+    const t = strip(h.text).trim();
+    if (grammarShaped(t)) {
+      parseErrors.push(`${venue}, line ${h.line}: hidden by an HTML comment — GitLab does not render it, so it is NOT counted: ${t}. Move it out of the \`<!-- -->\` or delete it`);
     }
-    if (inFence) return;
+  }
+  if (view.unterminatedCommentAt !== undefined) {
+    parseErrors.push(`${venue}, line ${view.unterminatedCommentAt}: a comment opened with \`<!--\` at the start of a line is never closed, so everything after it is hidden and none of it is counted. Close it with \`-->\` or remove it`);
+  }
+  // The doubtful zone (see visibleView): the gate has no proof the renderer shows a `<!--` as text, so
+  // a grammar line after it is not counted and fails with what is actually known. It says nothing
+  // about what GitLab does, and it is deliberately stricter than the renderer.
+  for (const d of view.doubtful) {
+    const t = strip(d.text).trim();
+    if (grammarShaped(t)) {
+      parseErrors.push(`${venue}, line ${d.line}: follows a \`<!--\` at line ${view.doubtfulOpener} that this gate cannot prove GitLab renders as text, so the line is NOT counted: ${t}. Move it above that \`<!--\`, or put the comment on its own lines (\`<!--\` alone at the start of a line, \`-->\` ending a line)`);
+    }
+  }
+  all.forEach((raw, i) => {
     const line = strip(raw).trim();
     const d = DISPOSITION_LINE.exec(line);
     if (d) {
@@ -1054,7 +1259,8 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
       // The question has to be ON THE ISSUE, not in the PR body: a PR body is archived at merge and
       // the operator does not read it, so a question recorded only there is a question nobody was
       // asked. Mechanically this proves a question was recorded, not that it is the RIGHT one.
-      const asked = record.comments.some((c) => c.body.includes("?"));
+      // Only a question a reader can see counts (GitLab #2629): not one inside an HTML comment, a fenced block or inline code.
+      const asked = record.comments.some((c) => visibleView(c.body).lines.some((l) => l.replace(/(`+)[\s\S]*?\1/g, "").includes("?")));
       if (!asked) verdict.problems.push(`\`relayed\` but #${issue} carries no comment containing a question — record the question ON THE ISSUE, where the operator reads it, not in this PR body`);
     }
     if (d.disposition === "ruled-unmet") {
