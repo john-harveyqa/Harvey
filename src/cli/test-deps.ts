@@ -16,7 +16,9 @@ import "./sync-stdio.js";
 // uploads it as an artifact for review) and publishes it, gzipped, to the project's generic package
 // registry as test-deps-manifest/<version>/test-deps-manifest.json.gz. A selecting run with no
 // manifest on disk fetches it from there by job token (CI_JOB_TOKEN) or private token
-// (GITLAB_TOKEN); locally, `pnpm test-deps:fetch` does the same through glab. The registry, not a
+// (GITLAB_TOKEN); locally, `pnpm test-deps:fetch` does the same with glab's token. A fetched manifest
+// is used only when GitLab records its exact bytes as published by a pipeline on the default branch
+// at the commit the manifest names, and lists that commit on the default branch (GitLab #2647). The registry, not a
 // job artifact, because artifact download by job token is a Premium feature (MEASURED 2026-10-31:
 // HTTP 401 from a merge-request pipeline on the by-ref raw endpoint; GitLab docs list `job_token`
 // there as Premium and Ultimate only) and the project drops to Free on 2026-11-10, while the
@@ -27,6 +29,7 @@ import "./sync-stdio.js";
 // tree the receipts describe, so the diff is exactly what changed since the trace), else
 // HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -34,7 +37,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   buildManifest, checkManifest, classifyTrace, formatSelection, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedPublication, type ChangedPath, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
 import { VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
@@ -120,15 +123,71 @@ function isSuiteTestIn(suite: readonly string[]): (path: string) => boolean {
  * `~/.cache/claude-raw-logs/Harvey/2026-10-31-sweep-1688-registry-probe-local.log`), so a selecting
  * run always reads main's latest and lets the receipts decide whether that tree is close enough.
  */
-function registrySource(env: NodeJS.ProcessEnv): { url: string; headers: Record<string, string> } | { reason: string } {
+function registrySource(env: NodeJS.ProcessEnv): { url: string; project: string; version: string; headers: Record<string, string> } | { reason: string } {
   const api = env.CI_API_V4_URL ?? "https://gitlab.com/api/v4";
-  const project = env.CI_PROJECT_ID ?? env.HARVEY_GITLAB_PROJECT_ID;
-  if (!project) return { reason: "no project id (CI_PROJECT_ID or HARVEY_GITLAB_PROJECT_ID)" };
+  const projectId = env.CI_PROJECT_ID ?? env.HARVEY_GITLAB_PROJECT_ID;
+  if (!projectId) return { reason: "no project id (CI_PROJECT_ID or HARVEY_GITLAB_PROJECT_ID)" };
+  const project = `${api}/projects/${encodeURIComponent(projectId)}`;
   const version = env.HARVEY_TEST_DEPS_PACKAGE_VERSION ?? PUBLISHED_VERSION;
-  const url = `${api}/projects/${encodeURIComponent(project)}/packages/generic/${PACKAGE_NAME}/${encodeURIComponent(version)}/${PACKAGE_FILE}`;
-  if (env.CI_JOB_TOKEN) return { url, headers: { "JOB-TOKEN": env.CI_JOB_TOKEN } };
-  if (env.GITLAB_TOKEN) return { url, headers: { "PRIVATE-TOKEN": env.GITLAB_TOKEN } };
+  const url = `${project}/packages/generic/${PACKAGE_NAME}/${encodeURIComponent(version)}/${PACKAGE_FILE}`;
+  if (env.CI_JOB_TOKEN) return { url, project, version, headers: { "JOB-TOKEN": env.CI_JOB_TOKEN } };
+  // Bearer, not PRIVATE-TOKEN: glab's login stores an OAuth token, which GitLab accepts only as Bearer (`pnpm test-deps:fetch`).
+  if (env.GITLAB_TOKEN) return { url, project, version, headers: { Authorization: `Bearer ${env.GITLAB_TOKEN}` } };
   return { reason: "no credential (CI_JOB_TOKEN or GITLAB_TOKEN); locally run `pnpm test-deps:fetch`" };
+}
+
+/** Pages a provenance list may span before the run gives up and is FULL: 500 entries, far above the package's file count. */
+const MAX_PAGES = 5;
+
+/** Every entry of a paginated GitLab list, following X-Next-Page, or the reason it was not read in full. */
+async function listAll(url: string, headers: Record<string, string>): Promise<{ items: unknown[] } | { reason: string }> {
+  const items: unknown[] = [];
+  let page = "1";
+  for (let read = 0; read < MAX_PAGES; read++) {
+    const pageUrl = `${url}${url.includes("?") ? "&" : "?"}per_page=100&page=${page}`;
+    let response: Response;
+    try {
+      response = await fetch(pageUrl, { headers });
+    } catch (error) {
+      return { reason: `GET ${pageUrl} failed: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    if (!response.ok) return { reason: `GET ${pageUrl} returned HTTP ${response.status}` };
+    const body: unknown = await response.json().catch(() => null);
+    if (!Array.isArray(body)) return { reason: `GET ${pageUrl} did not return a JSON list` };
+    items.push(...body);
+    const next = response.headers.get("x-next-page");
+    if (!next) return { items };
+    page = next;
+  }
+  return { reason: `GET ${url} has more than ${MAX_PAGES} pages` };
+}
+
+/**
+ * GitLab #2647: the pipeline that published the downloaded bytes, when it is a pipeline on the
+ * default branch at the manifest's own commit and GitLab places that commit on the default branch.
+ * Everything else, including a list this run was not allowed to read, is a reason and the run is FULL.
+ */
+async function publicationProvenance(source: { project: string; version: string; headers: Record<string, string> }, body: Buffer, commit: string): Promise<{ pipeline: number } | { reason: string }> {
+  const defaultBranch = process.env.CI_DEFAULT_BRANCH ?? PUBLISHED_VERSION;
+  const packages = await listAll(`${source.project}/packages?package_type=generic&package_name=${PACKAGE_NAME}&package_version=${encodeURIComponent(source.version)}`, source.headers);
+  if ("reason" in packages) return packages;
+  // package_name is a fuzzy filter on GitLab's side, so the exact name and version are matched here.
+  const ids = packages.items.filter((p): p is { id: number } => {
+    const record = p as { id?: unknown; name?: unknown; version?: unknown };
+    return record.name === PACKAGE_NAME && record.version === source.version && typeof record.id === "number";
+  }).map((p) => p.id);
+  if (ids.length !== 1) return { reason: `${ids.length} packages named ${PACKAGE_NAME}/${source.version}; expected exactly one` };
+  const files = await listAll(`${source.project}/packages/${ids[0]!}/package_files?order_by=created_at&sort=desc`, source.headers);
+  if ("reason" in files) return files;
+  const bodySha = createHash("sha256").update(body).digest("hex");
+  const trusted = trustedPublication(files.items as PackageFileRecord[], PACKAGE_FILE, bodySha, commit, defaultBranch);
+  if ("reason" in trusted) return trusted;
+  const refs = await listAll(`${source.project}/repository/commits/${encodeURIComponent(commit)}/refs?type=branch`, source.headers);
+  if ("reason" in refs) return refs;
+  if (!refs.items.some((ref) => (ref as { type?: unknown; name?: unknown }).type === "branch" && (ref as { name?: unknown }).name === defaultBranch)) {
+    return { reason: `GitLab does not list ${commit}, published by pipeline ${trusted.pipeline}, on branch ${defaultBranch}` };
+  }
+  return trusted;
 }
 
 /** Download the published manifest to `manifestPath`. Returns the reason when nothing was written. */
@@ -144,15 +203,18 @@ async function fetchManifest(manifestPath: string): Promise<{ fetched: true } | 
   if (!response.ok) return { reason: `GET ${source.url} returned HTTP ${response.status}` };
   const body = Buffer.from(await response.arrayBuffer());
   let text: string;
+  let manifest: Manifest;
   try {
     text = gunzipSync(body).toString("utf8");
-    parseManifest(text);
+    manifest = parseManifest(text);
   } catch (error) {
     return { reason: `GET ${source.url} returned ${body.length} bytes that are not a gzipped manifest: ${error instanceof Error ? error.message : String(error)}` };
   }
+  const provenance = await publicationProvenance(source, body, manifest.commit);
+  if ("reason" in provenance) return { reason: `UNTRUSTED manifest from GET ${source.url}, not used: ${provenance.reason}` };
   mkdirSync(dirname(manifestPath), { recursive: true });
   writeFileSync(manifestPath, text);
-  console.log(`test-deps: fetched ${manifestPath} (${text.length} bytes, ${body.length} gzipped) from GET ${source.url}`);
+  console.log(`test-deps: fetched ${manifestPath} (${text.length} bytes, ${body.length} gzipped) from GET ${source.url}, published by pipeline ${provenance.pipeline} on ${process.env.CI_DEFAULT_BRANCH ?? PUBLISHED_VERSION} at ${manifest.commit}`);
   return { fetched: true };
 }
 

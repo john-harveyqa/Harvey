@@ -1,4 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { gzipSync } from "node:zlib";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -102,6 +106,98 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain("test-deps: nothing published: refusing to publish test-deps-manifest/main from branch feature/x: only a pipeline on the default branch publishes that version");
     expect(refused.stderr).not.toContain("PUT ");
+  });
+
+  // GitLab #2647: any job token of the project can overwrite test-deps-manifest/main, so the fetch is
+  // trusted only on GitLab's record of who published the bytes. A stand-in GitLab answers the four reads
+  // the fetch makes; the CLI runs asynchronously so this process can serve them.
+  describe("a fetched manifest is used only when a default-branch pipeline published its bytes (GitLab #2647)", () => {
+    type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number };
+    async function fetchThrough(fake: Fake, root: string, manifest: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
+      const requests: string[] = [];
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://fake");
+        requests.push(url.pathname);
+        if (req.headers["job-token"] !== "job") { res.writeHead(401).end(); return; }
+        const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
+        if (url.pathname === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") res.writeHead(200).end(fake.served);
+        else if (url.pathname === "/api/v4/projects/1/packages") json([{ id: 70, name: "test-deps-manifest-other", version: "main" }, { id: 7, name: "test-deps-manifest", version: "main" }]);
+        else if (url.pathname === "/api/v4/projects/1/packages/7/package_files") json(fake.files, fake.filesStatus);
+        else if (url.pathname.startsWith("/api/v4/projects/1/repository/commits/") && url.pathname.endsWith("/refs")) json(fake.refs);
+        else res.writeHead(404).end();
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        const { port } = server.address() as AddressInfo;
+        const clean = { ...process.env };
+        for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
+        delete clean.HARVEY_TEST_DEPS_TRACE;
+        delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
+        delete clean.GITLAB_TOKEN;
+        const env = { ...clean, CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main" };
+        const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+        child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+        const code = await new Promise<number | null>((done) => child.on("close", done));
+        return { code, stdout, stderr, requests };
+      } finally {
+        await new Promise((done) => server.close(done));
+      }
+    }
+
+    function published(): { root: string; manifest: string; commit: string; honest: Buffer; forged: Buffer; files: unknown[]; onMain: unknown[] } {
+      const { root, manifest, commit } = fixtureRepo();
+      const honest = gzipSync(readFileSync(manifest));
+      // The forgery claims the same commit and drops the read edge that selects a.test.ts, re-digested so its receipts check.
+      const edges = { ...emptyEdges(), imports: ["a.test.ts"] };
+      const forged = gzipSync(manifestJson(buildManifest({ "a.test.ts": { ...edges, digest: "" } }, root, new Set([".gitignore", "a.test.ts", "data.txt"]), "fixture", commit)));
+      const sha = (body: Buffer): string => createHash("sha256").update(body).digest("hex");
+      const files = [
+        { file_name: "test-deps-manifest.json.gz", file_sha256: sha(forged), pipelines: [{ id: 22, ref: "refs/merge-requests/9/head", sha: "b".repeat(40) }] },
+        { file_name: "test-deps-manifest.json.gz", file_sha256: sha(honest), pipelines: [{ id: 11, ref: "main", sha: commit }] },
+      ];
+      rmSync(manifest);
+      return { root, manifest, commit, honest, forged, files, onMain: [{ type: "branch", name: "feature/x" }, { type: "branch", name: "main" }] };
+    }
+
+    it("refuses bytes a merge-request pipeline published as the newest main version: FULL, loudly, nothing written", async () => {
+      const p = published();
+      appendFileSync(join(p.root, "data.txt"), "two\n");
+      const run = await fetchThrough({ served: p.forged, files: p.files, refs: p.onMain }, p.root, p.manifest, ["select", "--base", "HEAD"]);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/^test selection: FULL: .* is missing; UNTRUSTED manifest from GET http:\/\/127\.0\.0\.1:\d+\/api\/v4\/projects\/1\/packages\/generic\/test-deps-manifest\/main\/test-deps-manifest\.json\.gz, not used: the file with SHA-256 [0-9a-f]{64} was published by pipeline 22 on refs\/merge-requests\/9\/head at b{40}, not by a pipeline on main at the manifest's commit/);
+      expect(existsSync(p.manifest)).toBe(false);
+      const fetched = await fetchThrough({ served: p.forged, files: p.files, refs: p.onMain }, p.root, p.manifest, ["fetch"]);
+      expect(fetched.code).toBe(1);
+      expect(fetched.stderr).toContain("test-deps: nothing fetched: UNTRUSTED manifest");
+      expect(existsSync(p.manifest)).toBe(false);
+    });
+
+    it("uses main's bytes beside the forgery, and selects from them", async () => {
+      const p = published();
+      appendFileSync(join(p.root, "data.txt"), "two\n");
+      for (const files of [p.files, [...p.files].reverse()]) {
+        rmSync(p.manifest, { force: true });
+        const run = await fetchThrough({ served: p.honest, files, refs: p.onMain }, p.root, p.manifest, ["select", "--base", "HEAD"]);
+        expect(run.stdout, run.stderr).toContain(`published by pipeline 11 on main at ${p.commit}`);
+        expect(run.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+        expect(run.requests).toEqual(["/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz", "/api/v4/projects/1/packages", "/api/v4/projects/1/packages/7/package_files", `/api/v4/projects/1/repository/commits/${p.commit}/refs`]);
+      }
+    });
+
+    it("refuses main's bytes when GitLab does not list the commit on main, or the file list is not readable", async () => {
+      const p = published();
+      const offMain = await fetchThrough({ served: p.honest, files: p.files, refs: [{ type: "branch", name: "feature/x" }] }, p.root, p.manifest, ["fetch"]);
+      expect(offMain.code).toBe(1);
+      expect(offMain.stderr).toContain(`UNTRUSTED manifest from GET`);
+      expect(offMain.stderr).toContain(`GitLab does not list ${p.commit}, published by pipeline 11, on branch main`);
+      const forbidden = await fetchThrough({ served: p.honest, files: [], refs: p.onMain, filesStatus: 403 }, p.root, p.manifest, ["fetch"]);
+      expect(forbidden.code).toBe(1);
+      expect(forbidden.stderr).toMatch(/UNTRUSTED manifest .*package_files\?order_by=created_at&sort=desc&per_page=100&page=1 returned HTTP 403/);
+      expect(existsSync(p.manifest)).toBe(false);
+    });
   });
 
   it("a manifest with an edge removed fails --check and makes the selection full", () => {

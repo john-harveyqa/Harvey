@@ -500,11 +500,6 @@ export function selectionBase(env: NodeJS.ProcessEnv): { base: string } | { full
   return { full: "no selection base (not a merge-request pipeline and HARVEY_TEST_SELECTION_BASE unset)" };
 }
 
-/**
- * Why a run whose selection is FULL also traces the suite and writes the manifest: main and the
- * weekly light schedule publish it as a job artifact for every selecting run to fetch (#1688), and
- * HARVEY_TEST_DEPS_TRACE=1 asks for the same from any run. Null means a plain full run.
- */
 /** The registry version selecting runs read; only a pipeline on the default branch may publish it. */
 export const PUBLISHED_VERSION = "main";
 
@@ -521,11 +516,44 @@ export function publishVersion(env: NodeJS.ProcessEnv): { version: string } | { 
   return { version };
 }
 
+/**
+ * Why a run whose selection is FULL also traces the suite and writes the manifest: main and the
+ * weekly light schedule publish it to the package registry for every selecting run to fetch (#1688),
+ * and HARVEY_TEST_DEPS_TRACE=1 asks for the same from any run. Null means a plain full run.
+ */
 export function publishReason(env: NodeJS.ProcessEnv): string | null {
   if (env.HARVEY_TEST_DEPS_TRACE === "1") return "HARVEY_TEST_DEPS_TRACE=1";
   if (env.CI_PIPELINE_SOURCE === "schedule") return "scheduled pipeline";
   if (env.CI_COMMIT_BRANCH && env.CI_DEFAULT_BRANCH && env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH) return `pipeline on the default branch ${env.CI_DEFAULT_BRANCH}`;
   return null;
+}
+
+/** One entry of GitLab's `GET /projects/:id/packages/:package_id/package_files`, as far as provenance reads it. */
+export interface PackageFileRecord {
+  file_name?: string;
+  file_sha256?: string | null;
+  pipelines?: Array<{ id?: number; ref?: string; sha?: string }> | null;
+}
+
+/**
+ * GitLab #2647: which pipeline published the exact bytes a selecting run downloaded, if that pipeline
+ * may be trusted. Any job token of the project can PUT to the generic package (no protection rule, and
+ * merge-request pipelines run as the same owner as main's), and publishVersion runs from the
+ * publishing tree, so the publisher's own refusal binds nothing. What the publisher does not choose is
+ * the pipeline GitLab records against the file it stored. The download is trusted only when a file
+ * with its SHA-256 was recorded against a pipeline on the default branch at the commit the manifest
+ * claims to describe; the caller then asks GitLab whether that commit is on the default branch, which
+ * a tag of the same name would not satisfy.
+ */
+export function trustedPublication(files: readonly PackageFileRecord[], fileName: string, bodySha256: string, commit: string, defaultBranch: string): { pipeline: number } | { reason: string } {
+  const same = files.filter((file) => file.file_name === fileName && file.file_sha256 === bodySha256);
+  if (same.length === 0) return { reason: `no ${fileName} with SHA-256 ${bodySha256} is listed in the package, so its publisher is unknown` };
+  for (const file of same) {
+    const pipeline = (file.pipelines ?? []).find((p) => p.ref === defaultBranch && p.sha === commit && typeof p.id === "number");
+    if (pipeline) return { pipeline: pipeline.id! };
+  }
+  const seen = same.flatMap((file) => (file.pipelines ?? []).map((p) => `pipeline ${String(p.id)} on ${String(p.ref)} at ${String(p.sha)}`));
+  return { reason: `the file with SHA-256 ${bodySha256} was published by ${seen.length > 0 ? seen.join(", ") : "no recorded pipeline"}, not by a pipeline on ${defaultBranch} at the manifest's commit ${commit}` };
 }
 
 /**
