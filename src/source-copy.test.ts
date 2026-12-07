@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError } from "./source-copy.js";
 import { raceOnListing } from "./directory-race-test-support.js";
@@ -190,6 +191,24 @@ describe("filtered source copies", () => {
       try { copyFilteredSourceTree(root, temp(), () => true); } catch (error) { refused = error; }
       expect(refused).toBeInstanceOf(SourceCopyError);
       expect(Object.keys(refused as object)).toEqual([]);
+    });
+
+    // GitLab !481 481-S1-1: an uncaught refusal is printed by Node's default inspection, and run-audit quotes that stderr
+    // into client rows. The list is encoded and not enumerable, so no print carries a raw client-chosen name; the message
+    // is main's, unchanged. Fails at 09671ac37, whose enumerable list held the raw names.
+    it("keeps every looping link name out of any print of the refusal, and holds the names encoded", () => {
+      const hostile = ["esc\u001b[31mred", "new\nline", "bidi‮evil", "iso⁦late", "<img src=x onerror=alert(1)>"];
+      const error = refusal((root) => {
+        folders(root, "a", "b");
+        for (const name of hostile) symlinkSync("../b", join(root, "a", name));
+        symlinkSync("../a", join(root, "b", "back"));
+      });
+      expect(error.message).toMatch(/^Cannot stage cyclic source directory alias a\//);
+      expect(Object.keys(error)).toEqual([]);
+      expect(error.loopLinks).toEqual(expect.arrayContaining(hostile.map((name) => `a/${encodeURIComponent(name)}`)));
+      expect(error.loopLinks).toContain("b/back");
+      const printed = [inspect(error), String(error), error.stack ?? ""].map((text) => text.split(error.message).join(""));
+      for (const text of printed) for (const name of hostile) expect(text, JSON.stringify(name)).not.toContain(name);
     });
 
     it("stages, as before, a tracked link whose loop closes only through an untracked one", () => {

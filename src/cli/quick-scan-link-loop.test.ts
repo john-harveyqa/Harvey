@@ -17,9 +17,13 @@ import type { Finding, ReportMeta } from "../findings.js";
 import { CLI, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { run, cleanup } = createQuickScanTestHarness();
+// The mesh row: MEASURED 2026-12-06 by hand, the 5-folder mesh run took 3 s wall at 356 MB peak RSS, so a 20 s CPU budget
+// with a wall ceiling under the light suite's 30 s test timeout ends a run that blows up before vitest does.
+const bounded = createQuickScanTestHarness({ cpuBound: { budgetMs: 20_000, stallMs: 15_000, wallCeilingMs: 27_000 } });
 const dirs: string[] = [];
 afterEach(async () => {
   await cleanup();
+  await bounded.cleanup();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -98,8 +102,15 @@ describe("quick-scan CLI over a directory-link loop (#2617)", () => {
     expect(row("M1").needs).toContain("remove the directory-link loop");
     expect(row("M6")).toMatchObject({ status: "not-assessed" });
     expect(row("M6").reason).toContain(links);
-    // The passes that read the target in place still produce their results.
+    // The passes that read the target in place still produce their results (M10: no schema in these trees).
     for (const module of ["M4", "M5", "M7", "M9"]) expect(row(module).status, module).toBe("graded");
+    // M8 is graded with no test files and an indicator when there are some (the __mocks__ tree has one).
+    expect(["graded", "indicator-only"], "M8").toContain(row("M8").status);
+    expect(row("M10").reason).toContain("No SQL migrations under supabase/migrations");
+    // GitLab !481 481-S1-3: the reasons point to M1-LOOP-00, so the free report itself carries it, every link included.
+    const report = JSON.parse(readFileSync(out, "utf8")) as { mechanicalScanNotRun?: Finding };
+    expect(report.mechanicalScanNotRun?.id).toBe("M1-LOOP-00");
+    expect(report.mechanicalScanNotRun?.evidence).toContain(`${links}.`);
     expect(row("M5").scope).toContain("only the density rules read these files, in place");
     for (const text of [readFileSync(out, "utf8"), readFileSync(findingsOut, "utf8")]) {
       expect(text).not.toContain(repo);
@@ -127,5 +138,49 @@ describe("quick-scan CLI over a directory-link loop (#2617)", () => {
     const html = buildHtml(assembleEngagementDocument(result.recorded, { connected: false, dynamic: false, llm: false }, result.findings, meta));
     expect(html).toContain("M1-LOOP-00");
     expect(html).toContain("Mechanical (M1) scan not run");
+  });
+
+  // GitLab !481 481-S1-3: the text report carries the row the reasons point to. Fails at 09671ac37, whose text had no row.
+  it("prints M1-LOOP-00, every link included, in the text report", async () => {
+    const repo = build(issueTree("none"));
+    const outputs = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-link-loop-out-")));
+    dirs.push(outputs);
+    const out = join(outputs, "quick.txt");
+    await run([CLI, "--dir", repo, "--out", out]);
+    const text = readFileSync(out, "utf8");
+    expect(text).toContain("── M1-LOOP-00: Mechanical (M1) scan not run: 2 directory links in the target form a loop");
+    for (const link of ["ignored/loop,", "linked/back."]) expect(text).toContain(link);
+    expect(text).not.toContain(repo);
+  });
+
+  // GitLab !481 481-S1-2: at 09671ac37 the in-place passes ran past the loop, and a 6-folder link mesh ended in a 4.2 GB
+  // out-of-memory abort with no output (a 5-folder mesh: 6 files counted as 327). Past the logical-tree budget none of them
+  // runs. The child's V8 heap is capped at 256 MB and its CPU at the harness bound above, so either blow-up fails the row.
+  // The 6-folder mesh is measured by hand, not here: main's own product inventory walk, before the loop is met, takes
+  // 36-57 s and about 0.85-1 GB on it (GitLab #2611), past the light suite's 30 s.
+  it.each([5])("finishes on a %s-folder link mesh with every in-place row not assessed, under a heap and CPU bound", async (folders) => {
+    const files: Record<string, string> = {};
+    const links: Record<string, string> = {};
+    for (let index = 0; index < folders; index++) {
+      files[`f${index}/a${index}.ts`] = distinct(`a${index}`, index + 2);
+      for (let other = 0; other < folders; other++) if (other !== index) links[`f${index}/to${other}`] = `../f${other}`;
+    }
+    const repo = build({ files, folders: [], links, git: "none" });
+    const outputs = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-link-loop-out-")));
+    dirs.push(outputs);
+    const out = join(outputs, "quick.json");
+    await bounded.run(["--max-old-space-size=256", CLI, "--dir", repo, "--json", "--out", out]);
+    const report = JSON.parse(readFileSync(out, "utf8")) as { size?: unknown; mechanicalScanNotRun?: Finding; scorecard: { grade?: string; dimensions: Row[] } };
+    const rows = report.scorecard.dimensions;
+    for (const module of ["M1", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]) expect(rows.find((row) => row.module === module)?.status, module).toBe("not-assessed");
+    for (const module of ["M4", "M5", "M7", "M8", "M9", "M10"]) {
+      const row = rows.find((candidate) => candidate.module === module)!;
+      expect(row.reason, module).toMatch(/^The passes that read the target in place did not run either\./);
+      expect(row.needs, module).toContain("remove the directory-link loop");
+    }
+    expect(report.scorecard.grade).toBeUndefined();
+    expect(report.size).toBeUndefined();
+    expect(report.mechanicalScanNotRun?.evidence).toContain("f0/to1, ");
+    expect(report.mechanicalScanNotRun?.evidence).toContain(`f${folders - 1}/to${folders - 2}. `);
   });
 });

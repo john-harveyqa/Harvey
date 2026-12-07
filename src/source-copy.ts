@@ -5,19 +5,23 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readEntriesLstatSafe, readNamesBounded } from "./fs-walk.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 export class SourceCopyError extends Error {
   /**
-   * Set only on the refusal of a directory-link loop: every staged link that lies on a loop, target-relative and sorted, so
-   * a caller that can carry a not-assessed row names them instead of exiting with no output (GitLab #2617). Declared, not
-   * initialized, so no other SourceCopyError gains a property.
+   * Set only on the refusal of a directory-link loop: every staged link that lies on a loop, target-relative, sorted and
+   * already encoded by encodedTargetPath, so a caller that can carry a not-assessed row names them instead of exiting with
+   * no output (GitLab #2617). Declared, not initialized, so no other SourceCopyError gains a property; set non-enumerable,
+   * so no print or inspection of the error lists client-chosen names (GitLab !481 481-S1-1).
    */
   declare readonly loopLinks?: readonly string[];
 }
 
-/** The loop refusal: main's message, plus the links on the loop. */
+/** The loop refusal: main's message, plus the encoded links on the loop in a property no default print shows. */
 const loopRefusal = (path: string, loopLinks: readonly string[]): SourceCopyError =>
-  Object.assign(new SourceCopyError(`Cannot stage cyclic source directory alias ${path}`), { loopLinks });
+  Object.defineProperty(new SourceCopyError(`Cannot stage cyclic source directory alias ${path}`), "loopLinks", {
+    value: Object.freeze(loopLinks.map(encodedTargetPath)), enumerable: false,
+  });
 
 const inside = (root: string, path: string): boolean => {
   const rel = relative(root, path);

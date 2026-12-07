@@ -105,6 +105,10 @@ describe("quick-scan's mechanical entry discloses a directory-link loop instead 
       expect(result.notAssessed.reason).toContain(link);
     }
     expect(row.title).toBe(`Mechanical (M1) scan not run: ${looping.length} directory links in the target form a loop`);
+    expect(result.notAssessed.reason).toContain(`M1-LOOP-00 names all ${looping.length}.`);
+    // These ordinary looped trees stay within the logical-tree budget, so the in-place passes still run.
+    expect(result.notAssessed.inPlace).toBeUndefined();
+    expect(row.evidence).toContain("The passes that read the target in place are not stopped by this loop");
     expect(result.sourcePopulation.admitted.files).toBe(0);
     expect(result.sourcePopulation.productJsTs.files).toBe(0);
     for (const text of [JSON.stringify(result), row.evidence]) {
@@ -112,6 +116,46 @@ describe("quick-scan's mechanical entry discloses a directory-link loop instead 
       expect(text).not.toContain(tmpdir());
     }
     expect(runSemgrep).not.toHaveBeenCalled();
+  });
+
+  // GitLab !481 481-R1-1: the row listed 10 links and the reasons 5 while all said the row named each one. Now the row names
+  // every link and the reasons say how many they show. Fails at 09671ac37, where the last links reached no output.
+  it.each([6, 200])("names every link of %s two-link loops in the row, and the reasons say how many they show", async (loops) => {
+    const links: Record<string, string> = {};
+    for (let index = 0; index < loops; index++) Object.assign(links, { [`l${index}/fwd`]: `../m${index}`, [`m${index}/back`]: `../l${index}` });
+    const result = await disclosed(target({ links }));
+    const [row] = result.findings as [Finding];
+    const every = Object.keys(links).sort();
+    for (const link of every) expect(row.evidence).toContain(`${link}${link === every.at(-1) ? "." : ","}`);
+    expect(result.notAssessed.reason).toContain(`(the first 5: ${every.slice(0, 5).join(", ")}), `);
+    expect(result.notAssessed.reason).toContain(`M1-LOOP-00 names all ${every.length}.`);
+    expect(result.notAssessed.m6Reason).toContain(`M1-LOOP-00 names all ${every.length}.`);
+    expect(result.notAssessed.m5Note).toContain(`M1-LOOP-00 names all ${every.length})`);
+    expect(result.notAssessed.inPlace).toBeUndefined();
+  });
+
+  // GitLab !481 481-S1-2: past the loop the in-place passes follow every link, and a mesh multiplies every file (6 folders:
+  // a 4.2 GB out-of-memory abort at 09671ac37). Past the logical-tree budget none of them runs, and the row says so. Fails
+  // at 09671ac37, which has no budget. 6 folders is measured by hand: the inventory walk before the loop takes over 30 s.
+  const mesh = (folders: number): Tree => {
+    const files: Record<string, string> = {};
+    const links: Record<string, string> = {};
+    for (let index = 0; index < folders; index++) {
+      files[`f${index}/a${index}.ts`] = `export const a${index} = ${index};\n`;
+      for (let other = 0; other < folders; other++) if (other !== index) links[`f${index}/to${other}`] = `../f${other}`;
+    }
+    return { files, links };
+  };
+  it.each([4, 5])("records the in-place passes as not run on a %s-folder link mesh, naming the walk's counts and the budget", async (folders) => {
+    const result = await disclosed(target(mesh(folders)));
+    const [row] = result.findings as [Finding];
+    expect(row.title).toBe(`Mechanical (M1) scan not run: ${folders * (folders - 1)} directory links in the target form a loop`);
+    expect(result.notAssessed.inPlace).toMatch(/^The passes that read the target in place did not run either\. .* a walk of the target reached (\d+) files and folders that are only (\d+) distinct ones .* the budget is 4 per distinct file or folder plus 16\./);
+    const [, logical, distinct] = /reached (\d+) files and folders that are only (\d+) distinct/.exec(result.notAssessed.inPlace!)!;
+    expect(Number(logical)).toBe(4 * Number(distinct) + 17);
+    expect(row.evidence).toContain(result.notAssessed.inPlace!);
+    expect(row.evidence).not.toContain("are not stopped by this loop");
+    expect(row.impact).toBe("No module produced a result for this target in this run, so an absence of findings anywhere in it is not assessed, not clean.");
   });
 
   it("names a link with a control character encoded, never raw", async () => {
