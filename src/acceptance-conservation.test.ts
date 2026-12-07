@@ -1484,7 +1484,7 @@ describe("a disposition a reader cannot see is not a disposition (GitLab #2629)"
     expect(dispositionLines(body)).toEqual([3]);
     expect(problems(body, ten)).toEqual([
       expect.stringContaining("line 5: hidden by an HTML comment"),
-      expect.stringContaining("line 4: `<!--` is never closed"),
+      expect.stringContaining("line 4: a comment opened with `<!--` at the start of a line is never closed"),
       expect.stringContaining("UNMAPPED"),
     ]);
   });
@@ -1555,5 +1555,70 @@ describe("a disposition a reader cannot see is not a disposition (GitLab #2629)"
 
   it("still ignores the unfilled `#<issue>` template placeholder inside a comment", () => {
     expect(parseBody("<!--\nACCEPTANCE #<issue>.<n> met: <evidence>\n-->\n").parseErrors).toEqual([]);
+  });
+
+  // 485-R1-1/-R1-2. Each row below was rendered through GitLab's own Markdown API
+  // (`glab api markdown -X POST -f gfm=true -f project=...`); the verdict is the rendered page's.
+  const D = "ACCEPTANCE #7.1 met: `src/x.ts`";
+  const counted = (body: string): number[] => parseBody(body).dispositions.map((d) => d.line);
+  const errors = (body: string): string[] => parseBody(body).parseErrors;
+
+  describe("a bare `<!--` the renderer shows as text hides nothing (485-R1-1)", () => {
+    it("prose `<!--` with no `-->` anywhere: rendered VISIBLE, counted, nothing reported", () => {
+      const body = `Intro text.\nThe parser now blanks <!-- markers before parsing.\n\n${D}`;
+      expect(counted(body)).toEqual([4]);
+      expect(errors(body)).toEqual([]);
+    });
+
+    it("a `<!--` with no `-->` in its paragraph: rendered VISIBLE, counted, and the doubt is said as doubt", () => {
+      const body = `Note the <!-- opener here.\n\n${D}\n\nand --> later.`;
+      expect(counted(body)).toEqual([3]);
+      expect(errors(body)).toEqual([expect.stringContaining("sits between `<!--` (line 1) and `-->` (line 5) and may not be rendered")]);
+      expect(errors(body)[0]).not.toContain("does not render");
+    });
+
+    it("`<!--` in an indented code block: rendered VISIBLE (literal code), counted, nothing reported", () => {
+      const body = `Para.\n\n    <!-- literal\n\n${D}\n\n    -->`;
+      expect(counted(body)).toEqual([5]);
+      expect(errors(body)).toEqual([]);
+    });
+
+    it("a mid-line `<!--` that never closes does not swallow the lines after it, and is not an error", () => {
+      expect(counted(`A <!-- draft\n${D}\n`)).toEqual([2]);
+      expect(errors(`A <!-- draft\n${D}\n`)).toEqual([]);
+    });
+
+    it("a mid-line `<!--` closed in the SAME paragraph: rendered HIDDEN, not counted, reported as hidden", () => {
+      const body = `A <!-- x\n${D}\n--> y`;
+      expect(counted(body)).toEqual([]);
+      expect(errors(body)).toEqual([expect.stringContaining("line 2: hidden by an HTML comment")]);
+    });
+
+    it("a line-start `<!--` inside a quote, a list item, after three spaces, or interrupting a paragraph: rendered HIDDEN", () => {
+      for (const body of [`> <!-- note\n${D}\n-->`, `- <!-- note\n\n${D}\n-->`, `   <!-- x\n${D}\n-->`, `Some text\n<!-- x\n${D}\n-->`, `- item\n\n    <!-- x\n${D}\n-->`]) {
+        expect(counted(body)).toEqual([]);
+        expect(errors(body)).toEqual([expect.stringContaining("hidden by an HTML comment")]);
+      }
+    });
+  });
+
+  describe("a real comment is not read as code text (485-R1-2)", () => {
+    it("an escaped backtick before `<!--` opens no code span: rendered HIDDEN", () => {
+      const body = `Text \\\`<!-- \`\n${D}\n-->`;
+      expect(counted(body)).toEqual([]);
+      expect(errors(body)).toEqual([expect.stringContaining("line 2: hidden by an HTML comment")]);
+    });
+
+    it("a backtick inside an autolink opens no code span: rendered HIDDEN", () => {
+      const body = `See <https://example.com/a\`b> <!-- note \`\n${D}\n-->`;
+      expect(counted(body)).toEqual([]);
+      expect(errors(body)).toEqual([expect.stringContaining("line 2: hidden by an HTML comment")]);
+    });
+
+    it("a fence marker indented four spaces is indented code, so the `<!--` after it is a real comment: rendered HIDDEN", () => {
+      const body = `Para.\n\n    \`\`\`\n<!--\n    \`\`\`\n${D}\n-->`;
+      expect(counted(body)).toEqual([]);
+      expect(errors(body)).toEqual([expect.stringContaining("line 6: hidden by an HTML comment")]);
+    });
   });
 });

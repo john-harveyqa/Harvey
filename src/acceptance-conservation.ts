@@ -479,9 +479,11 @@ function closingRef(ref: string, repo?: string): ClosingRef | undefined {
 interface VisibleView {
   /** One entry per source line, numbering preserved. Hidden and fenced text is blanked. */
   lines: string[];
-  /** Hidden text, with the 1-based line it sits on. */
+  /** Hidden text the renderer certainly does not show, with the 1-based line it sits on. */
   hidden: { line: number; text: string }[];
-  /** 1-based line of a `<!--` that never closes: the renderer hides everything after it. */
+  /** Lines between a `<!--` the renderer shows as text and a later `-->`, which a raw reading would hide. */
+  doubtful: { line: number; text: string; opener: number; closer: number }[];
+  /** 1-based line of a line-start `<!--` that never closes: the renderer hides the rest of the text. */
   unterminatedCommentAt?: number;
 }
 
@@ -499,71 +501,175 @@ function codeSpanEnd(raw: string, at: number): number {
   return -1;
 }
 
+/** Where the comment opened by the `<!--` at `open` ends on this line, or -1. `<!-->` and `<!--->` are complete comments. */
+function commentEnd(raw: string, open: number): number {
+  const from = open + 4;
+  if (raw[from] === ">") return from + 1;
+  if (raw.startsWith("->", from)) return from + 2;
+  const at = raw.indexOf("-->", from);
+  return at < 0 ? -1 : at + 3;
+}
+
+// An autolink or raw HTML tag binds before a code span that starts inside it, so a backtick in
+// `<https://x/a`b>` opens nothing.
+const INLINE_ATOM = /^(?:<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>)/;
+const CONTAINER_PREFIX = /^(?: {0,3}>[ \t]?|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*/;
+const LIST_ITEM = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S/;
+const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const PARAGRAPH_ENDS = /^(?: {0,3}(?:`{3,}|~{3,}|#{1,6}(?:\s|$)|>|<!--|(?:[-*+]|\d{1,9}[.)])\s)|\s*$)/;
+const leadingWidth = (raw: string): number => {
+  let w = 0;
+  for (const ch of raw) {
+    if (ch === " ") w += 1;
+    else if (ch === "\t") w += 4 - (w % 4);
+    else break;
+  }
+  return w;
+};
+
 /**
  * What a reader of the rendered issue or merge request sees (GitLab #2629). The grammar is read from
- * raw Markdown, and raw Markdown holds text the page never shows: an HTML comment, one line or many,
- * is invisible, so a `met` inside it would map a criterion that no reader saw mapped. Counted, by shape:
- *   - HTML comment, single or multi-line: NOT counted, and reported by the caller as hidden.
- *   - `<!--` that never closes: the renderer hides the rest of the text, so none of it is counted and
- *     the caller reports where it opened (the visible lines after it are not silently dropped).
- *   - fenced code: NOT counted, quotation not assertion (#1696). Not reported.
- *   - block quote: counted. It is visible, and `>` is deliberate decoration in the grammar (#1237). A
- *     reply-quote of a note that holds a disposition maps the criterion twice, which fails loud as
- *     "mapped 2 times" rather than passing silently.
- *   - inline code: `<!--` inside a code span opens nothing; a line that BEGINS with a span never matches
- *     the grammar anchor.
- *   - `<details>`: visible on click, so counted.
- * A comment or fence marker inside the other kind of block is literal text, so the scan keeps one state.
+ * raw Markdown, and raw Markdown holds text the page never shows. Counted, by shape, each checked
+ * against GitLab's own renderer (`glab api markdown -X POST`), and in agreement with CommonMark:
+ *   - a line that STARTS a comment (`<!--` after at most three spaces of indent, and any quote or list
+ *     marker) is an HTML block: it hides through the line holding `-->`, or to the end of the text.
+ *     Not counted, reported as hidden; a block that never closes is reported where it opened.
+ *   - a `<!--` in the middle of a paragraph hides only when `-->` follows before the paragraph ends.
+ *     Otherwise it is literal text: nothing after it is dropped and nothing is reported.
+ *   - inside a fence, indented code or an inline code span, `<!--` is literal. A backtick after a
+ *     backslash, or inside an autolink or tag, opens no span. A fence opens and closes at 0-3 spaces
+ *     of indent (more inside a list).
+ *   - block quote and `<details>`: counted, visible. Fenced code: not counted (#1696).
+ * Where a raw reading (`<!--` ... a later `-->`) and the renderer's could disagree, the lines between
+ * are returned in `doubtful` and are still counted as the renderer shows them; the caller fails them
+ * with a message that says only what is known.
  */
 function visibleView(text: string): VisibleView {
-  const out: string[] = [];
+  const src = lines(text);
+  const out: string[] = src.map(() => "");
   const hidden: { line: number; text: string }[] = [];
+  const doubtful: VisibleView["doubtful"] = [];
+  const hide = (line: number, seg: string): void => {
+    hidden.push({ line, text: seg.replace(/^\s*<!--(?:-?>)?/, "").replace(/-->\s*$/, "").trim() });
+  };
+  const resumeAt = new Map<number, number>();
+  let unterminatedCommentAt: number | undefined;
   let fence: { char: string; length: number } | undefined;
-  let inComment = false;
-  let commentOpenedAt = 0;
-  for (const [i, raw] of lines(text).entries()) {
-    if (!inComment) {
-      const f = /^\s*(`{3,}|~{3,})(.*)$/.exec(raw);
+  let inList = false;
+  let inIndented = false;
+  let prevBlank = true;
+
+  scan: for (let i = 0; i < src.length; i++) {
+    const raw = src[i]!;
+    const resume = resumeAt.get(i);
+    const blank = raw.trim() === "";
+    const w = leadingWidth(raw);
+    let k = resume ?? 0;
+    let visible = "";
+    if (resume === undefined) {
+      const f = FENCE_LINE.exec(raw);
+      const fenceOk = f !== null && (w <= 3 || inList);
       if (fence === undefined) {
-        if (f && !(f[1]![0] === "`" && f[2]!.includes("`"))) {
-          fence = { char: f[1]![0]!, length: f[1]!.length };
-          out.push("");
+        if (fenceOk && !(f![1]![0] === "`" && f![2]!.includes("`"))) {
+          fence = { char: f![1]![0]!, length: f![1]!.length };
+          prevBlank = false;
           continue;
         }
       } else {
-        if (f && f[1]![0] === fence.char && f[1]!.length >= fence.length && f[2]!.trim() === "") fence = undefined;
-        out.push("");
+        if (fenceOk && f![1]![0] === fence.char && f![1]!.length >= fence.length && f![2]!.trim() === "") fence = undefined;
+        prevBlank = false;
         continue;
       }
+      if (!blank && w >= 4 && !inList && (prevBlank || inIndented)) {
+        inIndented = true;
+        out[i] = raw;
+        prevBlank = false;
+        continue;
+      }
+      if (!blank) inIndented = false;
+      if (LIST_ITEM.test(raw)) inList = true;
+      else if (!blank && w < 2 && prevBlank) inList = false;
+
+      const body = raw.replace(CONTAINER_PREFIX, "");
+      const lineStart = /^ {0,3}<!--/.test(body) ? raw.length - body.length + body.indexOf("<!--") : inList && /^\s*<!--/.test(raw) ? raw.indexOf("<!--") : -1;
+      if (lineStart >= 0) {
+        const same = commentEnd(raw, lineStart);
+        if (same >= 0) {
+          visible = raw.slice(0, lineStart);
+          hide(i + 1, raw.slice(lineStart, same));
+          k = same;
+        } else {
+          let j = i + 1;
+          while (j < src.length && src[j]!.indexOf("-->") < 0) j++;
+          out[i] = raw.slice(0, lineStart);
+          hide(i + 1, raw.slice(lineStart));
+          for (let m = i + 1; m < Math.min(j, src.length); m++) hide(m + 1, src[m]!);
+          prevBlank = false;
+          if (j >= src.length) {
+            unterminatedCommentAt = i + 1;
+            break scan;
+          }
+          hide(j + 1, src[j]!.slice(0, src[j]!.indexOf("-->") + 3));
+          resumeAt.set(j, src[j]!.indexOf("-->") + 3);
+          i = j - 1;
+          continue scan;
+        }
+      }
     }
-    let visible = "";
-    let hid = "";
-    let k = 0;
     while (k < raw.length) {
-      if (inComment) {
-        const end = raw.indexOf("-->", k);
-        if (end < 0) { hid += raw.slice(k); k = raw.length; } else { hid += raw.slice(k, end + 3); k = end + 3; inComment = false; }
-      } else if (raw[k] === "`") {
+      const ch = raw[k]!;
+      if (ch === "\\" && k + 1 < raw.length && /[!-/:-@[-`{-~]/.test(raw[k + 1]!)) {
+        visible += raw.slice(k, k + 2);
+        k += 2;
+      } else if (ch === "`") {
         const end = codeSpanEnd(raw, k);
-        const stop = end < 0 ? k + (/^`+/.exec(raw.slice(k))![0].length) : end;
-        visible += raw.slice(k, stop);
-        k = stop;
-      } else if (raw.startsWith("<!--", k)) {
-        inComment = true;
-        commentOpenedAt = i + 1;
-        hid += "<!--";
+        const run = /^`+/.exec(raw.slice(k))![0].length;
+        const to = end < 0 ? k + run : end;
+        visible += raw.slice(k, to);
+        k = to;
+      } else if (ch === "<" && raw.startsWith("<!--", k)) {
+        const same = commentEnd(raw, k);
+        if (same >= 0) {
+          hide(i + 1, raw.slice(k, same));
+          k = same;
+          continue;
+        }
+        let j = i + 1;
+        let at = -1;
+        while (j < src.length && !PARAGRAPH_ENDS.test(src[j]!)) {
+          at = src[j]!.indexOf("-->");
+          if (at >= 0) break;
+          j++;
+        }
+        if (at >= 0) {
+          hide(i + 1, raw.slice(k));
+          for (let m = i + 1; m < j; m++) hide(m + 1, src[m]!);
+          hide(j + 1, src[j]!.slice(0, at + 3));
+          resumeAt.set(j, at + 3);
+          out[i] = visible;
+          prevBlank = false;
+          i = j - 1;
+          continue scan;
+        }
+        visible += "<!--";
         k += 4;
-        const shut = raw.startsWith(">", k) ? 1 : raw.startsWith("->", k) ? 2 : 0;
-        if (shut > 0) { hid += raw.slice(k, k + shut); k += shut; inComment = false; }
+        let closer = -1;
+        for (let m = i + 1; m < src.length && closer < 0; m++) if (src[m]!.includes("-->")) closer = m;
+        if (closer >= 0) for (let m = i + 1; m < closer; m++) doubtful.push({ line: m + 1, text: src[m]!, opener: i + 1, closer: closer + 1 });
+      } else if (ch === "<") {
+        const atom = INLINE_ATOM.exec(raw.slice(k));
+        const len = atom ? atom[0].length : 1;
+        visible += raw.slice(k, k + len);
+        k += len;
       } else {
-        visible += raw[k];
+        visible += ch;
         k++;
       }
     }
-    out.push(visible);
-    if (hid !== "") hidden.push({ line: i + 1, text: hid.replace(/^\s*<!--(?:-?>)?/, "").replace(/-->\s*$/, "").trim() });
+    out[i] = visible;
+    prevBlank = blank;
   }
-  return { lines: out, hidden, ...(inComment ? { unterminatedCommentAt: commentOpenedAt } : {}) };
+  return { lines: out, hidden, doubtful, ...(unterminatedCommentAt === undefined ? {} : { unterminatedCommentAt }) };
 }
 
 const GRAMMAR_ATTEMPT = /^ACCEPTANCE\s+#\d/i;
@@ -591,14 +697,24 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
   // the author wrote and no reader sees, so it is reported (GitLab #2629) as well as not counted.
   const view = visibleView(prBody);
   const all = view.lines;
+  const grammarShaped = (t: string): boolean => GRAMMAR_ATTEMPT.test(t) || REMAINDER_LINE.test(t) || FOLLOW_UP_LINE.test(t);
   for (const h of view.hidden) {
     const t = strip(h.text).trim();
-    if (GRAMMAR_ATTEMPT.test(t) || REMAINDER_LINE.test(t) || FOLLOW_UP_LINE.test(t)) {
+    if (grammarShaped(t)) {
       parseErrors.push(`${venue}, line ${h.line}: hidden by an HTML comment — GitLab does not render it, so it is NOT counted: ${t}. Move it out of the \`<!-- -->\` or delete it`);
     }
   }
   if (view.unterminatedCommentAt !== undefined) {
-    parseErrors.push(`${venue}, line ${view.unterminatedCommentAt}: \`<!--\` is never closed, so the renderer hides everything after it and none of it is counted. Close it with \`-->\` or remove it`);
+    parseErrors.push(`${venue}, line ${view.unterminatedCommentAt}: a comment opened with \`<!--\` at the start of a line is never closed, so the renderer hides everything after it and none of it is counted. Close it with \`-->\` or remove it`);
+  }
+  // A bare `<!--` the renderer shows as text, with a `-->` further down: the lines between are visible
+  // to the renderer and are counted, but a raw reading would hide them, so the gate fails on them
+  // with what it actually knows instead of passing a line it is not sure a reader sees.
+  for (const d of view.doubtful) {
+    const t = strip(d.text).trim();
+    if (view.lines[d.line - 1] !== "" && grammarShaped(t)) {
+      parseErrors.push(`${venue}, line ${d.line}: sits between \`<!--\` (line ${d.opener}) and \`-->\` (line ${d.closer}) and may not be rendered: ${t}. Move it away from the comment or remove the stray \`<!--\``);
+    }
   }
   all.forEach((raw, i) => {
     const line = strip(raw).trim();
