@@ -420,7 +420,7 @@ interface SupersedingComment {
 export function supersedingAcceptanceComments(comments: readonly { body: string; url?: string }[]): SupersedingComment[] {
   const found: SupersedingComment[] = [];
   for (const [i, c] of comments.entries()) {
-    const all = lines(c.body);
+    const all = visibleView(c.body).lines;
     if (all.some((l) => DISPOSITION_LINE.test(strip(l)) || NO_CRITERIA_LINE.test(strip(l)))) continue;
     if (CLOSE_GATE_BANNER.test(c.body)) continue;
     const url = c.url ?? `comment ${i + 1}`;
@@ -476,6 +476,98 @@ function closingRef(ref: string, repo?: string): ClosingRef | undefined {
   return owner.toLowerCase() === repo?.toLowerCase() ? { number, ref } : { repo: owner, number, ref };
 }
 
+interface VisibleView {
+  /** One entry per source line, numbering preserved. Hidden and fenced text is blanked. */
+  lines: string[];
+  /** Hidden text, with the 1-based line it sits on. */
+  hidden: { line: number; text: string }[];
+  /** 1-based line of a `<!--` that never closes: the renderer hides everything after it. */
+  unterminatedCommentAt?: number;
+}
+
+/** The end of the inline code span opened by the backtick run at `at`, or -1 when the line never closes it. */
+function codeSpanEnd(raw: string, at: number): number {
+  let n = 0;
+  while (raw[at + n] === "`") n++;
+  for (let k = at + n; k < raw.length; k++) {
+    if (raw[k] !== "`") continue;
+    let m = 0;
+    while (raw[k + m] === "`") m++;
+    if (m === n) return k + m;
+    k += m - 1;
+  }
+  return -1;
+}
+
+/**
+ * What a reader of the rendered issue or merge request sees (GitLab #2629). The grammar is read from
+ * raw Markdown, and raw Markdown holds text the page never shows: an HTML comment, one line or many,
+ * is invisible, so a `met` inside it would map a criterion that no reader saw mapped. Counted, by shape:
+ *   - HTML comment, single or multi-line: NOT counted, and reported by the caller as hidden.
+ *   - `<!--` that never closes: the renderer hides the rest of the text, so none of it is counted and
+ *     the caller reports where it opened (the visible lines after it are not silently dropped).
+ *   - fenced code: NOT counted, quotation not assertion (#1696). Not reported.
+ *   - block quote: counted. It is visible, and `>` is deliberate decoration in the grammar (#1237). A
+ *     reply-quote of a note that holds a disposition maps the criterion twice, which fails loud as
+ *     "mapped 2 times" rather than passing silently.
+ *   - inline code: `<!--` inside a code span opens nothing; a line that BEGINS with a span never matches
+ *     the grammar anchor.
+ *   - `<details>`: visible on click, so counted.
+ * A comment or fence marker inside the other kind of block is literal text, so the scan keeps one state.
+ */
+function visibleView(text: string): VisibleView {
+  const out: string[] = [];
+  const hidden: { line: number; text: string }[] = [];
+  let fence: { char: string; length: number } | undefined;
+  let inComment = false;
+  let commentOpenedAt = 0;
+  for (const [i, raw] of lines(text).entries()) {
+    if (!inComment) {
+      const f = /^\s*(`{3,}|~{3,})(.*)$/.exec(raw);
+      if (fence === undefined) {
+        if (f && !(f[1]![0] === "`" && f[2]!.includes("`"))) {
+          fence = { char: f[1]![0]!, length: f[1]!.length };
+          out.push("");
+          continue;
+        }
+      } else {
+        if (f && f[1]![0] === fence.char && f[1]!.length >= fence.length && f[2]!.trim() === "") fence = undefined;
+        out.push("");
+        continue;
+      }
+    }
+    let visible = "";
+    let hid = "";
+    let k = 0;
+    while (k < raw.length) {
+      if (inComment) {
+        const end = raw.indexOf("-->", k);
+        if (end < 0) { hid += raw.slice(k); k = raw.length; } else { hid += raw.slice(k, end + 3); k = end + 3; inComment = false; }
+      } else if (raw[k] === "`") {
+        const end = codeSpanEnd(raw, k);
+        const stop = end < 0 ? k + (/^`+/.exec(raw.slice(k))![0].length) : end;
+        visible += raw.slice(k, stop);
+        k = stop;
+      } else if (raw.startsWith("<!--", k)) {
+        inComment = true;
+        commentOpenedAt = i + 1;
+        hid += "<!--";
+        k += 4;
+        const shut = raw.startsWith(">", k) ? 1 : raw.startsWith("->", k) ? 2 : 0;
+        if (shut > 0) { hid += raw.slice(k, k + shut); k += shut; inComment = false; }
+      } else {
+        visible += raw[k];
+        k++;
+      }
+    }
+    out.push(visible);
+    if (hid !== "") hidden.push({ line: i + 1, text: hid.replace(/^\s*<!--(?:-?>)?/, "").replace(/-->\s*$/, "").trim() });
+  }
+  return { lines: out, hidden, ...(inComment ? { unterminatedCommentAt: commentOpenedAt } : {}) };
+}
+
+const GRAMMAR_ATTEMPT = /^ACCEPTANCE\s+#\d/i;
+
 export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY): ParsedBody {
   const closes: ClosingRef[] = [];
   const unresolvedCloses: string[] = [];
@@ -491,20 +583,24 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
   const remainders: RemainderRef[] = [];
   const parseErrors: string[] = [];
 
-  const all = lines(prBody);
-  // A fenced code block is QUOTATION, not assertion (#1696). The comment that REPORTS a malformed
-  // disposition quotes the offending line verbatim — read live, that quote poisons its venue
-  // permanently, so the issue documenting a malformation could never again close green. The same
-  // reading would let a well-formed line quoted as an example silently map a criterion. Fence
-  // state is local to each venue: parseBody runs once per body/comment, so a fence left open in
-  // one venue has no effect on the next.
-  let inFence = false;
-  all.forEach((raw, i) => {
-    if (/^\s*(?:```|~~~)/.test(raw)) {
-      inFence = !inFence;
-      return;
+  // Fenced code and HTML comments are not read as assertion; see visibleView. Fence
+  // state is local to each venue: parseBody runs once per body/comment, so a fence left open in one
+  // venue has no effect on the next. A fenced line is quotation (#1696: the comment that
+  // REPORTS a malformed disposition quotes it verbatim, and read live that quote would poison its
+  // venue for good). A line hidden by an HTML comment is different: it is not quotation, it is text
+  // the author wrote and no reader sees, so it is reported (GitLab #2629) as well as not counted.
+  const view = visibleView(prBody);
+  const all = view.lines;
+  for (const h of view.hidden) {
+    const t = strip(h.text).trim();
+    if (GRAMMAR_ATTEMPT.test(t) || REMAINDER_LINE.test(t) || FOLLOW_UP_LINE.test(t)) {
+      parseErrors.push(`${venue}, line ${h.line}: hidden by an HTML comment — GitLab does not render it, so it is NOT counted: ${t}. Move it out of the \`<!-- -->\` or delete it`);
     }
-    if (inFence) return;
+  }
+  if (view.unterminatedCommentAt !== undefined) {
+    parseErrors.push(`${venue}, line ${view.unterminatedCommentAt}: \`<!--\` is never closed, so the renderer hides everything after it and none of it is counted. Close it with \`-->\` or remove it`);
+  }
+  all.forEach((raw, i) => {
     const line = strip(raw).trim();
     const d = DISPOSITION_LINE.exec(line);
     if (d) {
@@ -1054,7 +1150,8 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
       // The question has to be ON THE ISSUE, not in the PR body: a PR body is archived at merge and
       // the operator does not read it, so a question recorded only there is a question nobody was
       // asked. Mechanically this proves a question was recorded, not that it is the RIGHT one.
-      const asked = record.comments.some((c) => c.body.includes("?"));
+      // Only a question a reader can see counts (GitLab #2629): not one inside an HTML comment, a fenced block or inline code.
+      const asked = record.comments.some((c) => visibleView(c.body).lines.some((l) => l.replace(/(`+)[\s\S]*?\1/g, "").includes("?")));
       if (!asked) verdict.problems.push(`\`relayed\` but #${issue} carries no comment containing a question — record the question ON THE ISSUE, where the operator reads it, not in this PR body`);
     }
     if (d.disposition === "ruled-unmet") {

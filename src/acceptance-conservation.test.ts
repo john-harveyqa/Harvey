@@ -1449,3 +1449,111 @@ describe("closeActions — a failed close has one terminal state (#1696)", () =>
     expect(closeActions(true, false)).toEqual({ comment: false, addLabel: false, reopen: false, removeLabel: false });
   });
 });
+
+// GitLab #2629 — the grammar is read from raw Markdown, which holds text no reader of the rendered
+// page sees. Each row states whether its shape is counted and why; the multi-unit rows share one run
+// because a state kept across lines (a comment, a fence) goes wrong only when several shapes meet.
+describe("a disposition a reader cannot see is not a disposition (GitLab #2629)", () => {
+  const ten = lookupOf(issue({ number: 10 }));
+  const first = "ACCEPTANCE #10.1 met: `pnpm verify` — 25 files, 0 failures";
+  const second = "ACCEPTANCE #10.2 met: src/foo.ts:12 now throws";
+  const dispositionLines = (body: string): number[] => parseBody(body).dispositions.map((d) => d.line);
+
+  it("does not count a disposition inside a multi-line HTML comment, and reports where it hid", () => {
+    const body = `Closes #10\n\n${first}\n<!--\n${second}\n-->\n`;
+    expect(parseBody(body).dispositions.map((d) => d.index)).toEqual([1]);
+    expect(problems(body, ten)).toEqual([expect.stringContaining("line 5: hidden by an HTML comment"), expect.stringContaining("UNMAPPED")]);
+  });
+
+  it("does not count a disposition inside a single-line HTML comment", () => {
+    const body = `Closes #10\n\n${first}\n<!-- ${second} -->\n`;
+    expect(checkAcceptance(body, ten).ok).toBe(false);
+    expect(problems(body, ten)).toEqual([expect.stringContaining("line 4: hidden by an HTML comment"), expect.stringContaining("UNMAPPED")]);
+  });
+
+  it("counts the same line once the comment is gone — the failure is the comment, not the line", () => {
+    expect(checkAcceptance(`Closes #10\n\n${first}\n${second}\n`, ten).ok).toBe(true);
+  });
+
+  it("counts a visible disposition that merely ends with a trailing comment", () => {
+    expect(checkAcceptance(`Closes #10\n\n${first}\n${second} <!-- reviewed -->\n`, ten).ok).toBe(true);
+  });
+
+  it("reports an unterminated `<!--` and does not count what follows it, rather than dropping it silently", () => {
+    const body = `Closes #10\n\n${first}\n<!-- draft\n${second}\n`;
+    expect(dispositionLines(body)).toEqual([3]);
+    expect(problems(body, ten)).toEqual([
+      expect.stringContaining("line 5: hidden by an HTML comment"),
+      expect.stringContaining("line 4: `<!--` is never closed"),
+      expect.stringContaining("UNMAPPED"),
+    ]);
+  });
+
+  it("does not let a CLOSED comment swallow the dispositions after it, in either order", () => {
+    const hidden = "<!--\nACCEPTANCE #10.1 met: src/hidden.ts:1 never shown\n-->";
+    const a = `Closes #10\n\n${hidden}\n${first}\n${second}\n`;
+    const b = `Closes #10\n\n${first}\n${hidden}\n${second}\n`;
+    for (const body of [a, b]) {
+      expect(parseBody(body).dispositions.map((d) => d.index)).toEqual([1, 2]);
+      expect(problems(body, ten)).toEqual([expect.stringContaining("hidden by an HTML comment")]);
+    }
+  });
+
+  it("applies the same rule to `remainder:` and `follow-up:` lines", () => {
+    const body = "A body.\n<!--\nremainder: #77\nfollow-up: #78\n-->\n";
+    const parsed = parseBody(body);
+    expect(parsed.remainders).toEqual([]);
+    expect(parsed.parseErrors).toEqual([expect.stringContaining("line 3: hidden"), expect.stringContaining("line 4: hidden")]);
+    expect(parseBody("A body.\nremainder: #77\nfollow-up: #78\n").remainders.map((r) => r.remainder)).toEqual([77, 78]);
+  });
+
+  it("does not count a `relayed` question that is only inside an HTML comment, a fence or inline code", () => {
+    const body = "Closes #30\n\nACCEPTANCE #30.1 relayed: needs an operator ruling\nACCEPTANCE #30.2 met: src/foo.ts:9\n";
+    for (const hiddenQuestion of ["<!-- May I edit the file? -->", "<!--\nMay I edit the file?\n-->", "```\nMay I edit the file?\n```", "Quoting `why?` only"]) {
+      expect(problems(body, lookupOf(issue({ number: 30, comments: [hiddenQuestion] })))).toEqual([expect.stringContaining("carries no comment containing a question")]);
+    }
+    expect(checkAcceptance(body, lookupOf(issue({ number: 30, comments: ["<!-- note -->\nMay I edit the file?"] }))).ok).toBe(true);
+  });
+
+  it("does not count a disposition hidden in an ISSUE COMMENT venue, and counts the visible one beside it", () => {
+    const lookup = lookupOf(issue({ number: 10, comments: [`${first}\n<!--\n${second}\n-->`] }));
+    expect(problems("Closes #10\n", lookup)).toEqual([expect.stringContaining("hidden by an HTML comment"), expect.stringContaining("UNMAPPED")]);
+  });
+
+  it("does not count a quoted example in fenced code, backtick or tilde", () => {
+    for (const quoted of [`\`\`\`\n${second}\n\`\`\``, `~~~\n${second}\n~~~`]) {
+      const body = `Closes #10\n\n${first}\n${quoted}\n`;
+      expect(parseBody(body).dispositions.map((d) => d.index)).toEqual([1]);
+      expect(parseBody(body).parseErrors).toEqual([]);
+    }
+  });
+
+  it("counts a block quote — visible, and `>` is grammar decoration (#1237) — so a reply-quote of a mapped line fails loud as a double mapping", () => {
+    expect(dispositionLines(`> ${second}\n`)).toEqual([1]);
+    expect(problems(`Closes #10\n\n${first}\n${second}\n> ${second}\n`, ten)).toEqual([expect.stringContaining("mapped 2 times")]);
+  });
+
+  it("does not count an example in inline code", () => {
+    expect(dispositionLines(`Closes #10\n\n\`${second}\`\n`)).toEqual([]);
+  });
+
+  it("keeps fence and comment state apart: a marker inside the other block is literal text", () => {
+    // a fence marker inside a comment opens no fence, so the line after the comment still counts
+    expect(dispositionLines(`<!--\n\`\`\`\n-->\n${second}\n`)).toEqual([4]);
+    // a comment opener inside a fence opens no comment, so the line after the fence still counts
+    expect(dispositionLines(`\`\`\`\n<!--\n\`\`\`\n${second}\n`)).toEqual([4]);
+    // a comment opener in an inline code span opens no comment
+    expect(dispositionLines(`Use \`<!--\` to comment.\n${second}\n`)).toEqual([2]);
+    // a tilde fence is not closed by a backtick fence
+    expect(dispositionLines(`~~~\n\`\`\`\n${second}\n~~~\n${first}\n`)).toEqual([5]);
+  });
+
+  it("counts a disposition inside a collapsed <details> block — a click shows it", () => {
+    const body = `Closes #10\n\n<details>\n<summary>Evidence</summary>\n\n${first}\n${second}\n\n</details>\n`;
+    expect(checkAcceptance(body, ten).ok).toBe(true);
+  });
+
+  it("still ignores the unfilled `#<issue>` template placeholder inside a comment", () => {
+    expect(parseBody("<!--\nACCEPTANCE #<issue>.<n> met: <evidence>\n-->\n").parseErrors).toEqual([]);
+  });
+});
