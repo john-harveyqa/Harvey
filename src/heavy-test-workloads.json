@@ -14,7 +14,7 @@
     {
       "id": "run-audit",
       "testFile": "src/cli/run-audit.test.ts",
-      "weightSeconds": 762,
+      "weightSeconds": 1083,
       "paths": [
         "src/audit-",
         "src/cli/run-audit.ts",
@@ -67,7 +67,7 @@
     {
       "id": "fix-calibration-acceptance",
       "testFile": "src/fix/calibration-acceptance.test.ts",
-      "weightSeconds": 50,
+      "weightSeconds": 43,
       "paths": [
         "src/fix/",
         "src/cli/fix-",
@@ -82,7 +82,7 @@
     {
       "id": "quick-scan",
       "testFile": "src/cli/quick-scan.test.ts",
-      "weightSeconds": 235,
+      "weightSeconds": 600,
       "paths": [
         "report-template/render.mjs",
         "src/audit-report.ts",
@@ -115,7 +115,7 @@
     {
       "id": "quick-scan-inventory",
       "testFile": "src/cli/quick-scan-inventory.test.ts",
-      "weightSeconds": 539,
+      "weightSeconds": 633,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -161,7 +161,7 @@
     {
       "id": "quick-scan-inventory-boundary",
       "testFile": "src/cli/quick-scan-inventory-boundary.test.ts",
-      "weightSeconds": 544,
+      "weightSeconds": 640,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -203,7 +203,7 @@
     {
       "id": "quick-scan-workspace",
       "testFile": "src/cli/quick-scan-workspace.test.ts",
-      "weightSeconds": 424,
+      "weightSeconds": 235,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -232,7 +232,7 @@
     {
       "id": "quick-scan-python",
       "testFile": "src/cli/quick-scan-python.test.ts",
-      "weightSeconds": 171,
+      "weightSeconds": 161,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -261,7 +261,7 @@
     {
       "id": "quick-scan-data-evidence",
       "testFile": "src/cli/quick-scan-data-evidence.test.ts",
-      "weightSeconds": 104,
+      "weightSeconds": 118,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -290,7 +290,7 @@
     {
       "id": "fix-detector-rerun",
       "testFile": "src/fix/detector-rerun.test.ts",
-      "weightSeconds": 231,
+      "weightSeconds": 86,
       "paths": [
         "src/fix/",
         "src/cli/fix-",
@@ -307,7 +307,7 @@
     {
       "id": "mutation-scan",
       "testFile": "src/cli/mutation-scan.test.ts",
-      "weightSeconds": 57,
+      "weightSeconds": 69,
       "paths": [
         "src/mutation-workspace.ts",
         "src/mutation-workspace-runner.ts",
@@ -345,7 +345,7 @@
     {
       "id": "quality-scan",
       "testFile": "src/cli/quality-scan.test.ts",
-      "weightSeconds": 124,
+      "weightSeconds": 203,
       "paths": [
         "src/cli/quality-scan.ts",
         "src/cli/quality-scan.test.ts",
@@ -380,7 +380,7 @@
     {
       "id": "lighthouse-scan",
       "testFile": "src/cli/lighthouse-scan.test.ts",
-      "weightSeconds": 40,
+      "weightSeconds": 56,
       "paths": [
         "src/cli/lighthouse-scan.ts",
         "src/cli/lighthouse-scan.test.ts",
@@ -401,7 +401,7 @@
     {
       "id": "validate-calibration",
       "testFile": "src/cli/validate-calibration.test.ts",
-      "weightSeconds": 542,
+      "weightSeconds": 591,
       "paths": [
         "src/cli/validate-calibration.ts",
         "src/cli/validate-calibration.test.ts",
@@ -430,7 +430,7 @@
     {
       "id": "fix-execute",
       "testFile": "src/cli/fix-execute.test.ts",
-      "weightSeconds": 19,
+      "weightSeconds": 17,
       "paths": [
         "src/fix/",
         "src/cli/fix-",
@@ -445,7 +445,7 @@
     {
       "id": "corpus-scanner-cross-process",
       "testFile": "src/corpus-scanner-cross-process.test.ts",
-      "weightSeconds": 90,
+      "weightSeconds": 123,
       "paths": [
         "src/corpus-",
         "src/scan/external-corpus.ts",
@@ -476,7 +476,7 @@
     {
       "id": "effectiveness-registry",
       "testFile": "src/effectiveness-registry.test.ts",
-      "weightSeconds": 146,
+      "weightSeconds": 196,
       "paths": [
         ".gitlab-ci.yml",
         "ci/gitlab/run-scored-source-gates.sh",
@@ -598,7 +598,7 @@
     {
       "id": "effectiveness-delivery",
       "testFile": "src/effectiveness-delivery.test.ts",
-      "weightSeconds": 183,
+      "weightSeconds": 140,
       "paths": [
         ".gitlab-ci.yml",
         "ci/gitlab/run-scored-source-gates.sh",
@@ -720,7 +720,7 @@
     {
       "id": "corpus-cache-preflight",
       "testFile": "src/corpus-cache-preflight.test.ts",
-      "weightSeconds": 104,
+      "weightSeconds": 122,
       "paths": [
         "src/__fixtures__/corpus-cache-preflight/",
         "src/corpus-",
@@ -790,7 +790,7 @@
     "selectedPopulation": "full 17/17 workloads and 4/4 scored gates",
     "planDigest": "2110f26346e3c8bdf74d8e972538453b411d4397187be23bfbdcc3ea6ae7b1cb",
     "run": "https://github.com/jharvieux/Harvey/actions/runs/36013910352",
-    "method": "Applies to the scored gates, whose receipts are the one hosted observation named by head and run above (jobs[0]); gate weights are ceilings of that observation and are not upper bounds. Workload weights and job overhead come from the GitLab jobs under workloadEvidence. The planner reports its evidence stale whenever its planned head differs from head.",
+    "method": "Gate weights are ceilings of the one hosted observation named by head and run above (jobs[0]) and are not upper bounds. Workload weights and the job overhead come from the jobs listed after jobs[0], which are the jobs that workloadEvidence.method selects and nothing else; jobs[0] is the only entry outside that window and it carries no overhead. overheadSeconds is wallSeconds minus suiteSeconds, set for a job that succeeded; the shard guard uses the largest. The planner reports its evidence stale whenever its planned head differs from head.",
     "jobs": [
       {
         "id": 107681478818,
@@ -800,255 +800,198 @@
         "note": "Wall time includes checkout, dependency/tool setup, four scored gates, liveness receipts and teardown; suiteSeconds is Vitest only."
       },
       {
-        "id": 18096578854,
+        "id": 18349589955,
         "shard": 1,
-        "wallSeconds": 719,
-        "suiteSeconds": 667,
-        "overheadSeconds": 52,
-        "source": "GitLab pipeline 3077789556 (nightly 11-17)"
-      },
-      {
-        "id": 18096578855,
-        "shard": 2,
-        "wallSeconds": 1649,
-        "suiteSeconds": 1609,
-        "overheadSeconds": 40,
-        "source": "GitLab pipeline 3077789556 (nightly 11-17)"
-      },
-      {
-        "id": 18096578856,
-        "shard": 3,
-        "wallSeconds": 815,
-        "suiteSeconds": 774,
-        "overheadSeconds": 41,
-        "source": "GitLab pipeline 3077789556 (nightly 11-17)"
-      },
-      {
-        "id": 18134804715,
-        "shard": 1,
-        "wallSeconds": 725,
-        "suiteSeconds": 674,
-        "overheadSeconds": 51,
-        "source": "GitLab pipeline 3082857455 (nightly 11-18)"
-      },
-      {
-        "id": 18134804717,
-        "shard": 3,
-        "wallSeconds": 1271,
-        "suiteSeconds": 1219,
-        "overheadSeconds": 52,
-        "source": "GitLab pipeline 3082857455 (nightly 11-18)"
-      },
-      {
-        "id": 18173756821,
-        "shard": 1,
-        "wallSeconds": 783,
-        "suiteSeconds": 729,
-        "overheadSeconds": 54,
-        "source": "GitLab pipeline 3087967560 (nightly 11-19)"
-      },
-      {
-        "id": 18173756822,
-        "shard": 2,
-        "wallSeconds": 1784,
-        "suiteSeconds": 1748,
-        "overheadSeconds": 36,
-        "source": "GitLab pipeline 3087967560 (nightly 11-19)"
-      },
-      {
-        "id": 18173756823,
-        "shard": 3,
-        "wallSeconds": 1105,
-        "suiteSeconds": 1063,
-        "overheadSeconds": 42,
-        "source": "GitLab pipeline 3087967560 (nightly 11-19)"
-      },
-      {
-        "id": 18177260090,
-        "shard": 1,
-        "wallSeconds": 736,
-        "suiteSeconds": 682,
-        "overheadSeconds": 54,
-        "source": "GitLab pipeline 3088427157 (on-demand 11-19)"
-      },
-      {
-        "id": 18177260097,
-        "shard": 3,
-        "wallSeconds": 1057,
-        "suiteSeconds": 1014,
-        "overheadSeconds": 43,
-        "source": "GitLab pipeline 3088427157 (on-demand 11-19)"
-      },
-      {
-        "id": 18189546653,
-        "shard": 1,
-        "wallSeconds": 1222,
-        "suiteSeconds": 1177,
-        "overheadSeconds": 45,
-        "source": "GitLab pipeline 3090039715 (branch run 1)"
-      },
-      {
-        "id": 18189546654,
-        "shard": 2,
-        "wallSeconds": 1387,
-        "suiteSeconds": 1321,
-        "overheadSeconds": 66,
-        "source": "GitLab pipeline 3090039715 (branch run 1)"
-      },
-      {
-        "id": 18189546655,
-        "shard": 3,
-        "wallSeconds": 918,
+        "wallSeconds": 1034,
         "suiteSeconds": 874,
-        "overheadSeconds": 44,
-        "source": "GitLab pipeline 3090039715 (branch run 1)"
+        "overheadSeconds": 160,
+        "source": "GitLab pipeline 3112384634 (nightly 2026-11-25)"
       },
       {
-        "id": 18196478422,
-        "shard": 1,
-        "wallSeconds": 1448,
-        "suiteSeconds": 1393,
-        "overheadSeconds": 55,
-        "source": "GitLab pipeline 3090917862 (branch run 2)"
-      },
-      {
-        "id": 18196478423,
-        "shard": 2,
-        "wallSeconds": 1438,
-        "suiteSeconds": 1394,
-        "overheadSeconds": 44,
-        "source": "GitLab pipeline 3090917862 (branch run 2)"
-      },
-      {
-        "id": 18196478424,
+        "id": 18388443464,
         "shard": 3,
-        "wallSeconds": 1328,
-        "suiteSeconds": 1278,
-        "overheadSeconds": 50,
-        "source": "GitLab pipeline 3090917862 (branch run 2)"
+        "wallSeconds": 1166,
+        "suiteSeconds": 1122,
+        "overheadSeconds": 44,
+        "source": "GitLab pipeline 3117684056 (nightly 2026-11-26)"
       },
       {
-        "id": 18459141286,
-        "shard": 1,
-        "wallSeconds": 836,
-        "suiteSeconds": 753,
-        "overheadSeconds": 83,
-        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
-      },
-      {
-        "id": 18459141287,
-        "shard": 2,
-        "wallSeconds": 1334,
-        "suiteSeconds": 1278,
-        "overheadSeconds": 56,
-        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
-      },
-      {
-        "id": 18459141288,
-        "shard": 3,
-        "wallSeconds": 1005,
-        "suiteSeconds": 948,
-        "overheadSeconds": 57,
-        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+        "id": 18388443465,
+        "shard": 4,
+        "wallSeconds": 1462,
+        "suiteSeconds": 1409,
+        "source": "GitLab pipeline 3117684056 (nightly 2026-11-26)"
       },
       {
         "id": 18459141289,
         "shard": 4,
-        "wallSeconds": 1294,
+        "wallSeconds": 1293,
         "suiteSeconds": 1241,
-        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+        "overheadSeconds": 52,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy:cli run of branch feature/sweep-2318-nightly-heavy-fixes, 2026-11-29)"
+      },
+      {
+        "id": 18461837833,
+        "shard": 1,
+        "wallSeconds": 1167,
+        "suiteSeconds": 1082,
+        "overheadSeconds": 85,
+        "source": "GitLab pipeline 3128365257 (nightly 2026-11-29)"
+      },
+      {
+        "id": 18461837835,
+        "shard": 3,
+        "wallSeconds": 1511,
+        "suiteSeconds": 1454,
+        "overheadSeconds": 57,
+        "source": "GitLab pipeline 3128365257 (nightly 2026-11-29)"
+      },
+      {
+        "id": 18479195162,
+        "shard": 2,
+        "wallSeconds": 1156,
+        "suiteSeconds": 1076,
+        "source": "GitLab pipeline 3131307563 (nightly 2026-11-30)"
+      },
+      {
+        "id": 18479195164,
+        "shard": 4,
+        "wallSeconds": 1263,
+        "suiteSeconds": 1163,
+        "overheadSeconds": 100,
+        "source": "GitLab pipeline 3131307563 (nightly 2026-11-30)"
+      },
+      {
+        "id": 18487308434,
+        "shard": 3,
+        "wallSeconds": 1727,
+        "suiteSeconds": 1641,
+        "overheadSeconds": 86,
+        "source": "GitLab pipeline 3132403208 (on-demand heavy:cli run of branch feature/sweep-2367-redact-held-diagnostic, 2026-11-30)"
+      },
+      {
+        "id": 18497553381,
+        "shard": 2,
+        "wallSeconds": 1443,
+        "suiteSeconds": 1350,
+        "overheadSeconds": 93,
+        "source": "GitLab pipeline 3133685998 (on-demand heavy:cli run of branch feature/sweep-2409-package-manager-selector, 2026-11-30)"
+      },
+      {
+        "id": 18518234387,
+        "shard": 3,
+        "wallSeconds": 1475,
+        "suiteSeconds": 1432,
+        "overheadSeconds": 43,
+        "source": "GitLab pipeline 3136437672 (nightly 2026-12-01)"
+      },
+      {
+        "id": 18558739027,
+        "shard": 3,
+        "wallSeconds": 1429,
+        "suiteSeconds": 1388,
+        "overheadSeconds": 41,
+        "source": "GitLab pipeline 3141749117 (nightly 2026-12-02)"
+      },
+      {
+        "id": 18600125583,
+        "shard": 2,
+        "wallSeconds": 1257,
+        "suiteSeconds": 1203,
+        "overheadSeconds": 54,
+        "source": "GitLab pipeline 3147222203 (nightly 2026-12-03)"
       }
     ],
     "workloads": [
       {
         "id": "run-audit",
-        "observedSeconds": 761.749,
-        "jobId": 18196478423
+        "observedSeconds": 1082.108,
+        "jobId": 18461837833
       },
       {
         "id": "fix-calibration-acceptance",
-        "observedSeconds": 49.643,
-        "jobId": 18196478422
+        "observedSeconds": 42.535,
+        "jobId": 18388443465
       },
       {
         "id": "quick-scan",
-        "observedSeconds": 234.046,
-        "jobId": 18196478423
+        "observedSeconds": 599.592,
+        "jobId": 18487308434
       },
       {
         "id": "quick-scan-inventory",
-        "observedSeconds": 538.411,
-        "jobId": 18459141288
+        "observedSeconds": 632.802,
+        "jobId": 18479195164
       },
       {
         "id": "quick-scan-inventory-boundary",
-        "observedSeconds": 543.628,
-        "jobId": 18459141287
+        "observedSeconds": 639.999,
+        "jobId": 18497553381
       },
       {
         "id": "quick-scan-workspace",
-        "observedSeconds": 423.412,
-        "jobId": 18173756823
+        "observedSeconds": 234.516,
+        "jobId": 18479195164
       },
       {
         "id": "quick-scan-python",
-        "observedSeconds": 170.511,
-        "jobId": 18189546653
+        "observedSeconds": 160.632,
+        "jobId": 18558739027
       },
       {
         "id": "quick-scan-data-evidence",
-        "observedSeconds": 103.914,
-        "jobId": 18196478424
+        "observedSeconds": 117.627,
+        "jobId": 18479195164
       },
       {
         "id": "fix-detector-rerun",
-        "observedSeconds": 230.356,
-        "jobId": 18196478424
+        "observedSeconds": 85.004,
+        "jobId": 18479195162
       },
       {
         "id": "mutation-scan",
-        "observedSeconds": 56.327,
-        "jobId": 18196478423
+        "observedSeconds": 68.25,
+        "jobId": 18518234387
       },
       {
         "id": "quality-scan",
-        "observedSeconds": 123.703,
-        "jobId": 18196478423
+        "observedSeconds": 202.262,
+        "jobId": 18459141289
       },
       {
         "id": "lighthouse-scan",
-        "observedSeconds": 39.083,
-        "jobId": 18196478424
+        "observedSeconds": 55.878,
+        "jobId": 18479195164
       },
       {
         "id": "validate-calibration",
-        "observedSeconds": 541.761,
-        "jobId": 18196478424
+        "observedSeconds": 590.641,
+        "jobId": 18388443464
       },
       {
         "id": "fix-execute",
-        "observedSeconds": 18.978,
-        "jobId": 18196478423
+        "observedSeconds": 16.174,
+        "jobId": 18497553381
       },
       {
         "id": "corpus-scanner-cross-process",
-        "observedSeconds": 89.739,
-        "jobId": 18196478422
+        "observedSeconds": 122.619,
+        "jobId": 18600125583
       },
       {
         "id": "effectiveness-registry",
-        "observedSeconds": 145.154,
-        "jobId": 18173756822
+        "observedSeconds": 195.665,
+        "jobId": 18461837835
       },
       {
         "id": "effectiveness-delivery",
-        "observedSeconds": 182.541,
-        "jobId": 18196478423
+        "observedSeconds": 139.499,
+        "jobId": 18479195162
       },
       {
         "id": "corpus-cache-preflight",
-        "observedSeconds": 103.767,
-        "jobId": 18189546654
+        "observedSeconds": 121.461,
+        "jobId": 18479195164
       }
     ],
     "gates": [
@@ -1075,15 +1018,367 @@
     ],
     "workloadEvidence": {
       "pipelines": [
-        3087967560,
-        3090039715,
-        3090917862,
-        3127908210
+        3112384634,
+        3117684056,
+        3127908210,
+        3128365257,
+        3131307563,
+        3132403208,
+        3133685998,
+        3136437672,
+        3141749117,
+        3147222203
       ],
-      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67,261c704bb1e5a913276ea8b2d5180d26026de831,a9738fd21666a7056b61b9e3747d789a617bfed3",
-      "capturedAt": "2026-11-19T20:22:23Z",
+      "head": "cbb74e2aa0ece0f7b1a07f0cd89a37d6cba8aaac,5f89bd27f04a28f38eb6c96108ba44177ea44608,a9738fd21666a7056b61b9e3747d789a617bfed3,5f9ef44205e7c522b88ef106cdd40dd06af4a7c1,ffbde3f10d914479c6b9ae2136026195dd829438,1fd3c1e7aad8f4c65679c83a1197098f5ce7fa3c,6607aeb3638a29436a4d4d7a7ad4bf5adbebe3a8,24d8cde6d40d557346752079cd4c817cc284e551,751690178b634978c9c6883ce867a22b750680ef,9c16b2d42a6a5fee644cf1bf800238bcc5d9c547",
+      "capturedAt": "2026-12-06T06:58:55Z",
       "event": "schedule,api",
-      "method": "Each workload weightSeconds is the ceiling of the largest wall time of that test file in the sampled jobs (the 2026-11-19 nightly and two on-demand runs of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest. The quick-scan-inventory and quick-scan-inventory-boundary weights (GitLab #2338, split into two files) come from the on-demand heavy run of MR !370 (pipeline 3127908210), by the same rule: each file's wall time in its job's .vitest-heavy-shard-N.json."
+      "method": "Window rule (GitLab #2047): the population is every heavy:cli job that ended success or failed and started between 2026-11-22T00:00Z and 2026-12-06T00:00Z, the 14 scheduled nightlies and every on-demand run on main or a branch in those days, whose .vitest-heavy-shard-N.json artifact could be downloaded (69 of 73 jobs; 4 ended at the job limit with failure_reason job_execution_timeout and left none: jobs 18421576598, 18421576599, 18448556533, 18479195163, listed with pipeline, ref and date in killedJobs; their files have no timings, so they are neither samples nor outliers). A sample is one test file's wall time in one report (endTime minus startTime of its entry), counted only when that file's status is passed: a failed file run is never a sample. quick-scan-inventory counts only reports that list 19 tests, the file after its split (GitLab #2338); reports with 25 or 26 tests ran the unsplit file. A sample above 1.5 times its file's median across the counted samples is a host-load outlier and is left out. Each weight is the ceiling of the largest remaining sample, and its receipt names the job that gave it. These samples are not upper bounds. Every sample left out is listed in excludedSamples (outliers: 14 across 9 files; failedRuns: 18 failed file entries; unsplitInventory: 8), generated from the same sample table as the weights, so none is trimmed by hand. What the rules decide, measured: the failed-run rule alone keeps run-audit's 1124 s sample (job 18283673920) out of its weight, a sample above the 1083 s weight and below the 1.5-times-median cut of 1129 s; counted, shard 1 would plan 1284 s (71.3% of the 1800 s limit). With no outlier cut run-audit's largest sample is 1241 s and shard 1 plans 1401 s (77.8%), over the 75% guard at any shard count from 4 to 6. The cut leaves out 14 samples across 9 files, up to 3 of 14 for effectiveness-registry. Failed and killed runs are recorded, not forgotten: each failedRuns entry carries a cause read from its report (kind test-failure: 14, child-process-timeout: 2, test-timeout: 2; a test-timeout names the limit read from the test source at the job's commit; unknown would carry its reason), and population reconciles the counts. The timings are per-file extracts of the job artifacts saved under ~/.cache/claude-raw-logs/Harvey/2026-12-06-heavy-2047/ on the machine that made this change.",
+      "excludedSamples": {
+        "outliers": [
+          {
+            "file": "src/cli/lighthouse-scan.test.ts",
+            "seconds": 87.043,
+            "jobId": 18283672341
+          },
+          {
+            "file": "src/cli/mutation-scan.test.ts",
+            "seconds": 82.972,
+            "jobId": 18487308434
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 293.892,
+            "jobId": 18600125583
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 256.09,
+            "jobId": 18497553381
+          },
+          {
+            "file": "src/cli/run-audit.test.ts",
+            "seconds": 1240.92,
+            "jobId": 18448556532
+          },
+          {
+            "file": "src/corpus-cache-preflight.test.ts",
+            "seconds": 277.615,
+            "jobId": 18448556534
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 161.446,
+            "jobId": 18497553381
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 161.259,
+            "jobId": 18255609712
+          },
+          {
+            "file": "src/effectiveness-delivery.test.ts",
+            "seconds": 164.595,
+            "jobId": 18497553381
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 288.456,
+            "jobId": 18255609712
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 267.756,
+            "jobId": 18487308434
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 264.224,
+            "jobId": 18421576600
+          },
+          {
+            "file": "src/fix/detector-rerun.test.ts",
+            "seconds": 184.464,
+            "jobId": 18283672341
+          },
+          {
+            "file": "src/fix/detector-rerun.test.ts",
+            "seconds": 106.781,
+            "jobId": 18497553381
+          }
+        ],
+        "failedRuns": [
+          {
+            "file": "src/cli/mutation-scan.test.ts",
+            "seconds": 145.113,
+            "jobId": 18448556534,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"distinguishes assertion kill, completed survivor, no coverage and a zero-test import fa...\": AssertionError: CLI stderr:",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/cli/mutation-scan.test.ts",
+            "seconds": 76.841,
+            "jobId": 18640204319,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"reports M8-03 only when the dry run fails in the checkout itself too, quoting that run ...\": AssertionError: expected '{\"finding\":{\"id\":\"M8-03\",\"status\":\"Op…' not to contain '<tmp>'",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 372.17,
+            "jobId": 18448556534,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"projects one root compiler inventory across real member Knip children\": AssertionError: expected [ +0, +0, +0 ] to deeply equal [ 1, 1, 1 ]",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 212.831,
+            "jobId": 18640204318,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"delivers the valid adapter outcome and cleans the actual output directory\": Error: ENOENT: no such file or directory, open '<tmp>'",
+              "failedTests": 8
+            }
+          },
+          {
+            "file": "src/cli/quality-scan.test.ts",
+            "seconds": 208.831,
+            "jobId": 18675283769,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"delivers the valid adapter outcome and cleans the actual output directory\": Error: ENOENT: no such file or directory, open '<tmp>'",
+              "failedTests": 8
+            }
+          },
+          {
+            "file": "src/cli/quick-scan-inventory-boundary.test.ts",
+            "seconds": 454.255,
+            "jobId": 18640204318,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"names no path of the operator's machine in M4's reason when jscpd exits non-zero\": AssertionError: expected '\\n    ○\\n    │╲\\n    │ ○\\n    ○ ░\\n  …' to contain 'jscpd\\'s own output: jscpd failed in '",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/cli/quick-scan-inventory-boundary.test.ts",
+            "seconds": 447.785,
+            "jobId": 18675283769,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"names no path of the operator's machine in M4's reason when jscpd exits non-zero\": AssertionError: expected '\\n    ○\\n    │╲\\n    │ ○\\n    ○ ░\\n  …' to contain 'jscpd\\'s own output: jscpd failed in '",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/cli/run-audit.test.ts",
+            "seconds": 1123.767,
+            "jobId": 18283673920,
+            "cause": {
+              "kind": "child-process-timeout",
+              "detail": "a child process the test started was killed (SIGKILL) after 120000 ms: \"does not read unsafe authorization names or replace old files with an unproven safe art...\"",
+              "failedTests": 2
+            }
+          },
+          {
+            "file": "src/cli/run-audit.test.ts",
+            "seconds": 1014.056,
+            "jobId": 18388443462,
+            "cause": {
+              "kind": "child-process-timeout",
+              "detail": "a child process the test started was killed (SIGKILL) after 120000 ms: \"emits readiness from the same app inventory without changing M1-M10 execution\"",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 347.132,
+            "jobId": 18421576600,
+            "cause": {
+              "kind": "test-timeout",
+              "detail": "vitest test timeout of 60000 ms (read from src/corpus-scanner-cross-process.test.ts at f1ded8550); the test ran 64009 ms: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\"",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 232.674,
+            "jobId": 18388443465,
+            "cause": {
+              "kind": "test-timeout",
+              "detail": "vitest test timeout of 60000 ms (read from src/corpus-scanner-cross-process.test.ts at 5f89bd27f); the test ran 61858 ms: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\"",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 107.041,
+            "jobId": 18479195162,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"retains selector environment and canonical store on npm fallback; classifies provisioni...\": AssertionError: expected '9.9.9' to be '10.10.10' // Object.is equality",
+              "failedTests": 3
+            }
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 58.678,
+            "jobId": 18271554389,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\": AssertionError: expected { …(3) } to deeply equal { 'detect-static': 'miss', …(2) }",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 58.05,
+            "jobId": 18311113045,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\": AssertionError: expected { …(3) } to deeply equal { 'detect-static': 'miss', …(2) }",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/corpus-scanner-cross-process.test.ts",
+            "seconds": 57.842,
+            "jobId": 18283672342,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"materializes dependencies and caches all scanners across two physical Harvey/target che...\": AssertionError: expected { …(3) } to deeply equal { 'detect-static': 'miss', …(2) }",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 142.621,
+            "jobId": 18283672342,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"closes the production registries and preserves the current exact populations\": AssertionError: expected { mechanicalDefinitions: 79, …(18) } to match object { mechanicalDefinitions: 79, …(3) }",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 141.932,
+            "jobId": 18311113045,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"closes the production registries and preserves the current exact populations\": AssertionError: expected { mechanicalDefinitions: 79, …(18) } to match object { mechanicalDefinitions: 79, …(3) }",
+              "failedTests": 1
+            }
+          },
+          {
+            "file": "src/effectiveness-registry.test.ts",
+            "seconds": 140.687,
+            "jobId": 18271554389,
+            "cause": {
+              "kind": "test-failure",
+              "detail": "the test failed without a timeout: \"closes the production registries and preserves the current exact populations\": AssertionError: expected { mechanicalDefinitions: 79, …(18) } to match object { mechanicalDefinitions: 79, …(3) }",
+              "failedTests": 1
+            }
+          }
+        ],
+        "unsplitInventory": [
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 1125.349,
+            "jobId": 18283673921
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 722.526,
+            "jobId": 18349589956
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 686.762,
+            "jobId": 18388443463
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 682.189,
+            "jobId": 18340119743
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 674.841,
+            "jobId": 18283672340
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 667.662,
+            "jobId": 18311113043
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 660.947,
+            "jobId": 18255609710
+          },
+          {
+            "file": "src/cli/quick-scan-inventory.test.ts",
+            "seconds": 638.813,
+            "jobId": 18271554387
+          }
+        ]
+      },
+      "killedJobs": [
+        {
+          "jobId": 18421576598,
+          "pipelineId": 3122278936,
+          "ref": "main",
+          "shard": 2,
+          "startedAt": "2026-11-27T08:34:50.783Z",
+          "durationSeconds": 1805,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        },
+        {
+          "jobId": 18421576599,
+          "pipelineId": 3122278936,
+          "ref": "main",
+          "shard": 3,
+          "startedAt": "2026-11-27T09:04:57.779Z",
+          "durationSeconds": 1808,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        },
+        {
+          "jobId": 18448556533,
+          "pipelineId": 3126137760,
+          "ref": "main",
+          "shard": 2,
+          "startedAt": "2026-11-28T08:40:09.165Z",
+          "durationSeconds": 1807,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        },
+        {
+          "jobId": 18479195163,
+          "pipelineId": 3131307563,
+          "ref": "main",
+          "shard": 3,
+          "startedAt": "2026-11-30T08:44:08.311Z",
+          "durationSeconds": 1803,
+          "failureReason": "job_execution_timeout",
+          "timings": "none: the job left no .vitest-heavy-shard-N.json artifact, so no file in it is a sample"
+        }
+      ],
+      "population": {
+        "jobs": 73,
+        "withTimings": 69,
+        "killedAtJobLimit": 4,
+        "failedFileRuns": 18
+      }
     }
   }
 }

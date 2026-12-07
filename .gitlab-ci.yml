@@ -4,7 +4,7 @@ workflow:
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
     # daily advisory-freshness check (#1503), and schedule:dry-run-advisory, the daily live-OSV
-    # measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
+    # measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the five heavy:cli
     # shards (#1323), heavy:render-fidelity (#1041) and heavy:journey-runners (#1867) on main, and HARVEY_SCHEDULE_KIND=connected
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
@@ -428,12 +428,12 @@ heavy:cli:
   timeout: 30m
   parallel:
     matrix:
-      - SHARD: [ "1", "2", "3", "4" ]
+      - SHARD: [ "1", "2", "3", "4", "5" ]
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/install-mechanical-binaries.sh
-      HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 4
+      HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 5
       HARVEY_CI_SCRIPT
   artifacts:
     when: always

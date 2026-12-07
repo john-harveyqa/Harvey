@@ -72,7 +72,7 @@ const extras = {
   "light:delivery": { before_script: [...setup, "pnpm exec playwright install-deps chromium"], artifacts: artifact("7 days", [".report-pdf-acceptance/"]) },
   "security:semgrep-ast": { artifacts: artifact("30 days", ["semgrep.sarif"]) },
   "heavy:cli": {
-    timeout: "30m", parallel: { matrix: [{ SHARD: ["1", "2", "3", "4"] }] },
+    timeout: "30m", parallel: { matrix: [{ SHARD: ["1", "2", "3", "4", "5"] }] },
     artifacts: artifact("14 days", ["test-results/", ".vitest-heavy-shard-*.json", ".liveness-heavy-shard-*.receipt", ".heavy-shard-*.provenance.json"]),
   },
   "heavy:calibration-and-recall": {

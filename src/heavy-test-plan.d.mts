@@ -1,3 +1,24 @@
+export interface HeavyExcludedSample { file: string; seconds: number; jobId: number }
+
+/** Why a file run that was not a pass is not a timing sample; `unknown` carries the reason in `detail`. */
+export interface HeavyFailureCause {
+  kind: "child-process-timeout" | "test-timeout" | "test-failure" | "unknown";
+  detail: string;
+  failedTests: number;
+}
+
+/** A job that ended at the job limit and left no per-file timings. */
+export interface HeavyKilledJob {
+  jobId: number;
+  pipelineId: number;
+  ref: string;
+  shard: number;
+  startedAt: string;
+  durationSeconds: number;
+  failureReason: string;
+  timings: string;
+}
+
 export interface HeavyWorkload {
   id: string;
   testFile: string;
@@ -21,7 +42,20 @@ export interface HeavyRegistry {
     run: string;
     method: string;
     jobs: { id: number; shard: number; wallSeconds: number; suiteSeconds: number; overheadSeconds?: number; source?: string; note?: string }[];
-    workloadEvidence?: { pipelines: number[]; head: string; capturedAt: string; event: string; method: string };
+    workloadEvidence?: {
+      pipelines: number[];
+      head: string;
+      capturedAt: string;
+      event: string;
+      method: string;
+      excludedSamples?: {
+        outliers: HeavyExcludedSample[];
+        failedRuns: (HeavyExcludedSample & { cause: HeavyFailureCause })[];
+        unsplitInventory: HeavyExcludedSample[];
+      };
+      killedJobs?: HeavyKilledJob[];
+      population?: { jobs: number; withTimings: number; killedAtJobLimit: number; failedFileRuns: number };
+    };
     workloads: { id: string; observedSeconds: number; jobId: number }[];
     gates: { id: string; observedSeconds: number; jobId: number }[];
   };

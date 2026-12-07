@@ -377,17 +377,19 @@ describe("heavy PR impact planner", () => {
   });
 
   it("schedules independent quick-scan files below the existing runner budget (#2171)", () => {
-    const plan = buildHeavyPlan(registry, [], { forceFull: true, maxShards: 3 });
+    // The width CI runs (GitLab #2047): at three lanes the refreshed weights plan above the job limit.
+    const width = HEAVY_CLI_JOB.shardCount;
+    const plan = buildHeavyPlan(registry, [], { forceFull: true, maxShards: width });
     expect(plan.mode).toBe("full");
-    expect(plan.matrix.include).toHaveLength(3);
+    expect(plan.matrix.include).toHaveLength(width);
     assertRunnerBudget(plan.matrix);
     expect(plan.matrix.include.filter((group) => group.workloadIds.some((id) => quickScanOwners.includes(id))).length).toBeGreaterThanOrEqual(2);
     expect(plan.matrix.include.flatMap((group) => group.files).filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
     expect(plan.matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
-    expect(shardHeavyTests(3).flat().filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
+    expect(shardHeavyTests(width).flat().filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
     const monolith = { ...registry, workloads: registry.workloads.filter((workload) => !quickScanOwners.slice(1).includes(workload.id))
       .map((workload) => workload.id === "quick-scan" ? { ...workload, weightSeconds: 1758 } : workload) };
-    expect(() => assertRunnerBudget(buildHeavyPlan(monolith, [], { forceFull: true, maxShards: 3 }).matrix)).toThrow();
+    expect(() => assertRunnerBudget(buildHeavyPlan(monolith, [], { forceFull: true, maxShards: width }).matrix)).toThrow();
   });
 
   it("conserves files and every scored gate for every nonempty quick-scan subset", () => {
@@ -449,6 +451,60 @@ describe("heavy PR impact planner", () => {
     }
   });
 
+  // GitLab #2047: a run that failed or was killed is never a timing sample, so it is also invisible to
+  // the weights. The record is what keeps the fact that it happened: this returns what is missing.
+  function runRecordProblems(candidate: typeof registry, limitSeconds: number): string[] {
+    const provenance = candidate.weightProvenance;
+    const evidence = provenance.workloadEvidence;
+    if (!evidence?.excludedSamples || !evidence.killedJobs || !evidence.population) return ["workloadEvidence lacks excludedSamples, killedJobs or population"];
+    const problems: string[] = [];
+    const { failedRuns } = evidence.excludedSamples;
+    const { population, killedJobs } = evidence;
+    if (failedRuns.length !== population.failedFileRuns) problems.push(`${failedRuns.length} failed file runs are recorded but population counts ${population.failedFileRuns}`);
+    for (const run of failedRuns) {
+      const where = `failed run ${run.file} in job ${run.jobId}`;
+      if (!run.cause || !["child-process-timeout", "test-timeout", "test-failure", "unknown"].includes(run.cause.kind)) problems.push(`${where} has no cause kind`);
+      else if (run.cause.detail.trim() === "") problems.push(`${where} has a cause kind ${run.cause.kind} with no detail (an unknown cause carries its reason)`);
+      if (provenance.workloads.some((receipt) => receipt.jobId === run.jobId && receipt.observedSeconds === run.seconds)) problems.push(`${where} is a weight receipt`);
+    }
+    if (killedJobs.length !== population.killedAtJobLimit) problems.push(`${killedJobs.length} jobs are named as killed at the job limit but population counts ${population.killedAtJobLimit}`);
+    if (population.withTimings + killedJobs.length !== population.jobs) problems.push(`population ${population.jobs} jobs is not ${population.withTimings} with timings plus ${killedJobs.length} killed`);
+    for (const job of killedJobs) {
+      const where = `killed job ${job.jobId}`;
+      if (job.failureReason !== "job_execution_timeout") problems.push(`${where} is not recorded as a job-limit kill (${job.failureReason})`);
+      if (job.durationSeconds < limitSeconds) problems.push(`${where} ran ${job.durationSeconds} s, under the ${limitSeconds} s limit`);
+      if (!Number.isInteger(job.pipelineId) || job.ref === "" || Number.isNaN(Date.parse(job.startedAt))) problems.push(`${where} lacks its pipeline, ref or date`);
+      if (!evidence.method.includes(String(job.jobId))) problems.push(`${where} is not named in workloadEvidence.method`);
+    }
+    return problems;
+  }
+
+  it("records a cause for every failed file run and names every job killed at the job limit", () => {
+    const evidence = registry.weightProvenance.workloadEvidence!;
+    expect(runRecordProblems(registry, HEAVY_CLI_JOB.limitSeconds)).toEqual([]);
+    // run-audit's 1123.767 s run in job 18283673920 is left out of the weights because it failed; the record says why.
+    const runAudit = evidence.excludedSamples!.failedRuns.find((run) => run.jobId === 18283673920)!;
+    expect(runAudit.cause.kind).toBe("child-process-timeout");
+    expect(evidence.killedJobs!.map((job) => job.jobId)).toEqual([18421576598, 18421576599, 18448556533, 18479195163]);
+  });
+
+  it("fails when a failed run loses its cause or its entry, or a job-limit kill is not named", () => {
+    const mutate = (change: (candidate: typeof registry) => void): string[] => {
+      const candidate = structuredClone(registry);
+      change(candidate);
+      return runRecordProblems(candidate, HEAVY_CLI_JOB.limitSeconds);
+    };
+    const evidence = (candidate: typeof registry) => candidate.weightProvenance.workloadEvidence!;
+    expect(mutate((c) => { delete (evidence(c).excludedSamples!.failedRuns[0] as { cause?: unknown }).cause; })).toEqual([expect.stringMatching(/has no cause kind/)]);
+    expect(mutate((c) => { evidence(c).excludedSamples!.failedRuns[0]!.cause.detail = " "; })).toEqual([expect.stringMatching(/no detail/)]);
+    expect(mutate((c) => { evidence(c).excludedSamples!.failedRuns.pop(); })).toEqual([expect.stringMatching(/17 failed file runs are recorded but population counts 18/)]);
+    expect(mutate((c) => { evidence(c).killedJobs!.pop(); })).toEqual([expect.stringMatching(/3 jobs are named as killed/), expect.stringMatching(/is not 69 with timings plus 3 killed/)]);
+    expect(mutate((c) => { evidence(c).method = evidence(c).method.replaceAll("18421576599", "<job>"); })).toEqual([expect.stringMatching(/killed job 18421576599 is not named in workloadEvidence.method/)]);
+    expect(mutate((c) => { evidence(c).killedJobs![0]!.failureReason = "script_failure"; })).toEqual([expect.stringMatching(/not recorded as a job-limit kill/)]);
+    const run = evidence(registry).excludedSamples!.failedRuns[0]!;
+    expect(mutate((c) => { c.weightProvenance.workloads[0] = { ...c.weightProvenance.workloads[0]!, jobId: run.jobId, observedSeconds: run.seconds }; })).toEqual([expect.stringMatching(/is a weight receipt/)]);
+  });
+
   it("rejects a materially underweighted expensive suite", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-heavy-underweight-"));
     const path = join(dir, "registry.json");
@@ -473,11 +529,11 @@ describe("heavy PR impact planner", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-heavy-event-plan-"));
     const output = join(dir, "github-output");
     try {
-      const result = spawnSync(process.execPath, ["src/heavy-test-plan.mjs", "--event", event, "--github-output", output], { encoding: "utf8" });
+      const result = spawnSync(process.execPath, ["src/heavy-test-plan.mjs", "--event", event, "--max-shards", String(HEAVY_CLI_JOB.shardCount), "--github-output", output], { encoding: "utf8" });
       expect(result.status, result.stderr).toBe(0);
       const matrixLine = readFileSync(output, "utf8").split("\n").find((line) => line.startsWith("matrix="))!;
       const matrix = JSON.parse(matrixLine.slice("matrix=".length)) as ReturnType<typeof shardSelectedWorkloads>;
-      expect(matrix.include).toHaveLength(3);
+      expect(matrix.include).toHaveLength(HEAVY_CLI_JOB.shardCount);
       expect(matrix.include.flatMap((group) => group.workloadIds).sort()).toEqual([...allIds].sort());
       expect(matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
       expect(matrix.include.flatMap((group) => group.files).sort()).toEqual([...HEAVY_CLI_TESTS].sort());
@@ -600,7 +656,7 @@ describe("GitLab heavy:cli shard contract", () => {
   it("records the fixed job overhead from hosted jobs of every shard", () => {
     const measured = registry.weightProvenance.jobs.filter((entry) => entry.overheadSeconds !== undefined);
     // Every shard runs the same setup, so a shard added after the last hosted run reuses the others' measurement.
-    expect([...new Set(measured.map((entry) => entry.shard))].sort()).toEqual(shards.slice(0, 3).map((_, index) => index + 1));
+    expect([...new Set(measured.map((entry) => entry.shard))].sort()).toEqual(shards.slice(0, 4).map((_, index) => index + 1));
     for (const entry of measured) {
       expect(entry.overheadSeconds, `job ${entry.id}`).toBeGreaterThan(0);
       expect(entry.overheadSeconds).toBe(entry.wallSeconds - entry.suiteSeconds);
@@ -621,6 +677,8 @@ describe("GitLab heavy:cli shard contract", () => {
   it("fails when a plan does not fit: fewer shards, a shorter limit, or a heavier file", () => {
     const limit = HEAVY_CLI_JOB.limitSeconds;
     expect(heavyShardBudgetBreaches(registry, shardHeavyTests(2), limit, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
+    // GitLab #2047: the refreshed weights do not fit one shard fewer than CI runs, which is why CI runs this many.
+    expect(heavyShardBudgetBreaches(registry, shardHeavyTests(HEAVY_CLI_JOB.shardCount - 1), limit, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
     expect(heavyShardBudgetBreaches(registry, shardHeavyTests(HEAVY_CLI_JOB.shardCount), limit / 2, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
     const heavier = structuredClone(registry);
     heavier.workloads.find((workload) => workload.id === "validate-calibration")!.weightSeconds += 400;
