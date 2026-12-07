@@ -6,8 +6,9 @@
 // this change (git 2.54.0) through the real hotspot-scan, static-detect and fix tier: each ran a planted marker command.
 //
 // Two rules:
-//   1. In the client's own repository Harvey runs only commands that read: rev-parse, ls-files, status, diff-index, log
-//      and check-attr. Per githooks(5) the hook events are fired by commands that write the index (post-index-change),
+//   1. In the client's own repository Harvey runs only commands that read (READS): rev-parse, ls-files, status,
+//      diff-index, log, check-attr and rev-list, and for the review gate (GitLab #2639) merge-base, ls-tree, cat-file,
+//      diff and range-diff. Per githooks(5) the hook events are fired by commands that write the index (post-index-change),
 //      update a reference (reference-transaction) or check out (post-checkout); none of these does, with optional locks
 //      off. Anything that writes (checkout, apply, the fix commit) runs only in a repository this process cloned from the
 //      client with cloneClientRepository: a clone copies no configuration, hook or include from its source.
@@ -104,6 +105,13 @@ const READS: Readonly<Record<string, readonly string[]>> = {
   "check-attr": [],
   // GitLab #2420: the fix tier's check that a commit's whole tree is present (`--objects --missing=print`).
   "rev-list": [],
+  // GitLab #2639: the review gate's reads of a merge request's checkout (runStoredObjectsGit). range-diff takes the two
+  // flags for its own diff; the `log` it starts for each range does not, and its textconv is stopped by the overrides.
+  "merge-base": [],
+  "ls-tree": [],
+  "cat-file": [],
+  diff: ["--no-ext-diff", "--no-textconv"],
+  "range-diff": ["--no-ext-diff", "--no-textconv"],
 };
 /** Subcommands that write; they run only in a repository this process cloned (cloneClientRepository). */
 const WRITES: Readonly<Record<string, readonly string[]>> = {
@@ -510,6 +518,34 @@ interface ClientGitOptions {
 export function runClientGit(repo: string, args: readonly string[], options: ClientGitOptions = {}): string {
   const { argv, env } = prepare(repo, args);
   return run(argv, env, options);
+}
+
+// GitLab #2639: a repository can change what git reads for an object without changing the object: a replace ref (under
+// refs/replace/, which every worktree of a repository shares), a graft file, a shallow file (the commits it lists read
+// as having no parents) and a commit-graph file (a commit's parents read from it). Set in the environment, so a git that
+// the command starts itself (range-diff's `log`) reads past them too. MEASURED on git 2.54.0: GIT_NO_REPLACE_OBJECTS
+// leaves a graft file in force, and a commit missing from a shallow repository then fails the read.
+const STORED_OBJECTS: Readonly<Record<string, string>> = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null/grafts", GIT_SHALLOW_FILE: "" };
+
+function storedObjectsEnv(env: Record<string, string>): Record<string, string> {
+  const index = Number(env.GIT_CONFIG_COUNT);
+  return { ...env, ...STORED_OBJECTS, [`GIT_CONFIG_KEY_${index}`]: "core.commitGraph", [`GIT_CONFIG_VALUE_${index}`]: "false", GIT_CONFIG_COUNT: String(index + 1) };
+}
+
+/**
+ * GitLab #2639: runClientGit for a checkout of Harvey's own repository whose `.git` the caller does not trust: the review
+ * gate's reads of a merge request's checkout, and of the main checkout it runs from, which as a worktree shares that
+ * `.git`. The same refusals, environment and overrides as a client checkout, and every object read as it is stored
+ * (STORED_OBJECTS). Returns stdout, or undefined when git exits non-zero; a refusal, or no git installed, throws.
+ */
+export function runStoredObjectsGit(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "maxBuffer"> = {}): string | undefined {
+  const { argv, env } = prepare(repo, args);
+  try {
+    return run(argv, storedObjectsEnv(env), options);
+  } catch (error) {
+    if (typeof (error as { status?: unknown }).status === "number") return undefined;
+    throw error;
+  }
 }
 
 /**

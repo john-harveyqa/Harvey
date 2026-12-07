@@ -1665,7 +1665,6 @@ const REVIEWED_CODE: Review = {
   "src/cli/genai-admission-census.ts#tallyFor": { count: 6, reason: `${HARVEY_CREATED}: the pinned full-history clone and its blame` },
   "src/cli/path-scope-census.ts#git": { count: 1, reason: HARVEY_REPO },
   "src/cli/review-replay.ts#git": { count: 1, reason: `${HARVEY_REPO}: a checkout of Harvey at a replay case's commits` },
-  "src/cli/review-scope.ts#gitIn": { count: 1, reason: HARVEY_REPO },
   "src/cli/test-deps.ts#git": { count: 1, reason: HARVEY_REPO },
   "src/cli/validate-alert-paths.ts#<module>": { count: 1, reason: HARVEY_REPO },
   "src/cli/validate-free-recall.ts#<module>": { count: 2, reason: `${HARVEY_CREATED}: a pinned public clone and its HEAD` },
