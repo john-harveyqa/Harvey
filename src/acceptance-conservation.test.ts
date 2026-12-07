@@ -127,6 +127,54 @@ describe("parseAcceptanceCriteria", () => {
   it("reports NO criteria for an issue that is prose only — the case where closing-unmet is easiest", () => {
     expect(parseAcceptanceCriteria("Please make the scanner faster.").source).toBe("none");
   });
+
+  describe("reads the visible page, not the raw text (#2654)", () => {
+    const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
+
+    it("a heading hidden in a one-line comment does not end the section", () => {
+      expect(texts("## Acceptance\n- one\n<!-- ## Notes -->\n- two\n- three\n")).toEqual(["one", "two", "three"]);
+    });
+
+    it("a heading or label hidden in a multi-line comment does not end the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\nScope:\n-->\n\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("a bullet hidden in a comment is not a criterion", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n- ghost\n-->\n\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("several comments in one body, in either order, each leave the visible criteria", () => {
+      const a = "\n<!-- ## A -->\n\n";
+      const b = "\n<!--\nScope:\n-->\n\n";
+      expect(texts(`## Acceptance\n- one\n${a}- two\n${b}- three\n\n## Out\n- no\n`)).toEqual(["one", "two", "three"]);
+      expect(texts(`## Acceptance\n- one\n${b}- two\n${a}- three\n\n## Out\n- no\n`)).toEqual(["one", "two", "three"]);
+    });
+
+    it("a real heading after the comment still ends the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!-- ## x -->\n## Scope\n- no\n")).toEqual(["one"]);
+    });
+
+    it("a hidden Acceptance heading does not start a section", () => {
+      expect(parseAcceptanceCriteria("<!--\n## Acceptance\n- ghost\n-->\nprose\n").source).toBe("none");
+    });
+
+    it("an unterminated comment hides the rest, so the criteria before it stand alone", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\n- two\n")).toEqual(["one"]);
+    });
+
+    it("fail-safe: after a doubtful comment opener a heading cannot end the section and a bullet still counts", () => {
+      expect(texts("## Acceptance\n- one\ntext <!-- start\n## Notes\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("fail-safe: a heading inside a fence does not end the section, a bullet inside one still counts", () => {
+      expect(texts("## Acceptance\n- one\n```\n## Notes\n- two\n```\n- three\n")).toEqual(["one", "two", "three"]);
+    });
+
+    it("<script> content and a multi-line link-definition title stay counted: an extra criterion, never a lost one", () => {
+      expect(texts("## Acceptance\n- one\n<script>\n- two\n</script>\n- three\n")).toEqual(["one", "two", "three"]);
+      expect(texts("## Acceptance\n- one\n[x]: https://e.com \"title\n- two\"\n- three\n")).toEqual(["one", "two\"", "three"]);
+    });
+  });
 });
 
 describe("closing-keyword detection", () => {

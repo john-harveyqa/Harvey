@@ -315,25 +315,49 @@ interface ParsedCriteria {
   source: "acceptance-section" | "checklist" | "none";
 }
 
+/**
+ * The criteria reader's two views of one body (GitLab #2654), taken from `visibleView` so it never
+ * disagrees with the disposition reader about what a page shows.
+ *   - `ends`: what a reader sees. A heading or label hidden in an HTML comment, or sitting in a
+ *     fence or the doubtful zone, cannot end the Acceptance section.
+ *   - `counted`: the same, except that fenced and doubtful-zone lines keep their raw text, so a
+ *     bullet there is still a criterion. Only text the view READ EXACTLY as hidden is dropped.
+ * Fail-safe: both fallbacks point at the stricter answer (the section runs on, a bullet counts). A
+ * `<script>` body or a multi-line link-reference-definition title is not modelled: it stays in the
+ * text, so a heading in one ends the section no earlier than before, and a bullet in one is counted.
+ * Neither can drop a criterion a reader sees; the worst case is an extra criterion to disposition.
+ */
+function criteriaViews(body: string): { ends: string[]; counted: string[] } {
+  const raw = lines(body);
+  const view = visibleView(body);
+  const hiddenLines = new Set(view.hidden.map((h) => h.line));
+  return { ends: view.lines, counted: raw.map((l, i) => (hiddenLines.has(i + 1) ? view.lines[i]! : l)) };
+}
+
 export function parseAcceptanceCriteria(body: string): ParsedCriteria {
-  const all = lines(body);
+  const { ends, counted } = criteriaViews(body);
+  const all = counted;
   let start = -1;
   let startLevel = 0;
   let plainStart = false;
   let end = all.length;
   for (let i = 0; i < all.length; i++) {
-    const h = heading(all[i]!);
-    const label = plainSectionLabel(all[i]!);
     if (start === -1) {
+      const h = heading(all[i]!);
+      const label = plainSectionLabel(all[i]!);
       const text = h?.text ?? label;
       if (text !== undefined && ACCEPTANCE_HEADING.test(text)) {
         start = i + 1;
         startLevel = h?.level ?? 0;
         plainStart = label !== undefined && h === undefined;
       }
-    } else if (label !== undefined || (h !== undefined && (plainStart || h.level <= startLevel))) {
-      end = i;
-      break;
+    } else {
+      const h = heading(ends[i]!);
+      const label = plainSectionLabel(ends[i]!);
+      if (label !== undefined || (h !== undefined && (plainStart || h.level <= startLevel))) {
+        end = i;
+        break;
+      }
     }
   }
 
