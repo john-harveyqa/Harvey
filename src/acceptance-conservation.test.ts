@@ -128,46 +128,68 @@ describe("parseAcceptanceCriteria", () => {
     expect(parseAcceptanceCriteria("Please make the scanner faster.").source).toBe("none");
   });
 
-  describe("reads the visible page, not the raw text (#2654)", () => {
+  // GitLab #2654. The invariant: a body with no certainly-hidden line reads exactly as it always did;
+  // only whole lines inside an exactly-read HTML comment are removed before the raw rules run.
+  describe("hidden comment lines are removed, everything else reads raw (#2654)", () => {
     const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
 
-    it("a heading hidden in a one-line comment does not end the section", () => {
-      expect(texts("## Acceptance\n- one\n<!-- ## Notes -->\n- two\n- three\n")).toEqual(["one", "two", "three"]);
+    it("a heading wholly inside a multi-line comment does not end the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\n-->\n\n- two\n")).toEqual(["one", "two"]);
     });
 
-    it("a heading or label hidden in a multi-line comment does not end the section", () => {
-      expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\nScope:\n-->\n\n- two\n")).toEqual(["one", "two"]);
+    it("a label wholly inside a multi-line comment does not end the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\nScope:\n-->\n\n- two\n")).toEqual(["one", "two"]);
     });
 
-    it("a bullet hidden in a comment is not a criterion", () => {
+    it("a bullet inside a comment is not a criterion", () => {
       expect(texts("## Acceptance\n- one\n\n<!--\n- ghost\n-->\n\n- two\n")).toEqual(["one", "two"]);
     });
 
-    it("several comments in one body, in either order, each leave the visible criteria", () => {
-      const a = "\n<!-- ## A -->\n\n";
+    it("several comments in one body, in either order, leave the visible criteria", () => {
+      const a = "\n<!--\n## A\n-->\n\n";
       const b = "\n<!--\nScope:\n-->\n\n";
       expect(texts(`## Acceptance\n- one\n${a}- two\n${b}- three\n\n## Out\n- no\n`)).toEqual(["one", "two", "three"]);
       expect(texts(`## Acceptance\n- one\n${b}- two\n${a}- three\n\n## Out\n- no\n`)).toEqual(["one", "two", "three"]);
     });
 
-    it("a real heading after the comment still ends the section", () => {
-      expect(texts("## Acceptance\n- one\n\n<!-- ## x -->\n## Scope\n- no\n")).toEqual(["one"]);
+    it("a real heading after a hidden one still ends the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n## x\n-->\n## Scope\n- no\n")).toEqual(["one"]);
     });
 
-    it("a hidden Acceptance heading does not start a section", () => {
+    it("an Acceptance heading inside a comment does not start a section", () => {
       expect(parseAcceptanceCriteria("<!--\n## Acceptance\n- ghost\n-->\nprose\n").source).toBe("none");
     });
 
-    it("an unterminated comment hides the rest, so the criteria before it stand alone", () => {
+    it("a comment that never closes is left raw, so nothing is dropped", () => {
       expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\n- two\n")).toEqual(["one"]);
+      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n")).toEqual(["one", "two"]);
     });
 
-    it("fail-safe: after a doubtful comment opener a heading cannot end the section and a bullet still counts", () => {
-      expect(texts("## Acceptance\n- one\ntext <!-- start\n## Notes\n- two\n")).toEqual(["one", "two"]);
+    it("a line with a mid-line opener stays whole: `Note: <!--` is not cut into a bare label", () => {
+      expect(texts("## Acceptance\n- one\n\nNote: <!-- remark\n\n- two\n- three\n")).toEqual(["one", "two", "three"]);
     });
 
-    it("fail-safe: a heading inside a fence does not end the section, a bullet inside one still counts", () => {
-      expect(texts("## Acceptance\n- one\n```\n## Notes\n- two\n```\n- three\n")).toEqual(["one", "two", "three"]);
+    it("indented bullets keep their level when a later section starts with an unindented bullet", () => {
+      expect(texts("## Acceptance\n  - one\n  - two\n\n```\n## Later\n```\n- unrelated\n")).toEqual(["one", "two"]);
+    });
+
+    it("a section that starts inside a code block may end inside it, as before", () => {
+      const body = "```md\n## Acceptance\n- one\n- two\n\n## Notes\n- other\n```\n\n## Execution contract\n- contract\n";
+      expect(texts(body)).toEqual(["one", "two"]);
+    });
+
+    it("a code block's own comment is not read as hidden", () => {
+      expect(texts("## Acceptance\n- one\n```\n<!--\n- two\n-->\n```\n- three\n")).toEqual(["one", "two", "three"]);
+    });
+
+    it.each(["---", "+++", ";;;"])("a comment inside leading front matter (%s) is visible, so it stays raw", (d) => {
+      const body = `${d}\n## Acceptance\n- one\n<!--\n- two\n-->\n- three\n${d}\n`;
+      expect(texts(body)).toEqual(["one", "two", "three"]);
+      expect(parseBody(`${d}\n<!--\nACCEPTANCE #1.1 met: x\n-->\n${d}\n`).parseErrors).toEqual([]);
+    });
+
+    it("an unclosed front-matter marker is an ordinary line, so a later comment is still hidden", () => {
+      expect(texts("---\n## Acceptance\n- one\n\n<!--\n- ghost\n-->\n\n- two\n")).toEqual(["one", "two"]);
     });
 
     it("<script> content and a multi-line link-definition title stay counted: an extra criterion, never a lost one", () => {
