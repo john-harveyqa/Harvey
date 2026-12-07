@@ -227,22 +227,30 @@ describe("parseAcceptanceCriteria", () => {
       },
     );
 
-    it("a raw-text element before a comment makes the disposition reader refuse the lines after it (stricter)", () => {
+    it("the disposition reader is main's after a raw-text element: the line is reported hidden, never counted", () => {
       const r = parseBody("see <textarea>\n\n<!--\nACCEPTANCE #1.1 met: x\n-->\n");
       expect(r.dispositions).toEqual([]);
-      expect(r.parseErrors.join("\n")).not.toContain("hidden by an HTML comment");
-      expect(r.parseErrors.length).toBe(1);
+      expect(r.parseErrors.join("\n")).toContain("hidden by an HTML comment");
     });
+
+    it.each([
+      ["escaped backticks", "the \\`<title>\\` tag"],
+      ["a backtick left unpaired on an earlier line of the paragraph", "an odd ` tick\nthen `<title>` here"],
+      ["a plain backticked tag", "see `<textarea>`"],
+    ])("a raw-text element after %s: nothing is removed", (_name, prose) => {
+      expect(texts(`## Acceptance\n- one\n\n${prose}\n\n<!--\n- two\n-->\n\n- three\n`)).toEqual(["one", "two", "three"]);
+    });
+
+    it.each(["encoding: utf-8", "<!-- coding: utf-8 -->", "-*- coding: utf-8 -*-", "Note the coding: here"])(
+      "a first line holding coding: (%s) before a front-matter marker: nothing is removed",
+      (first) => {
+        expect(texts(`${first}\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B`)).toEqual(["crit A", "crit B"]);
+      },
+    );
 
     it("a removed comment line makes every bullet indented 0-3 a criterion, not a nested one", () => {
       expect(texts("## Acceptance\n - one\n - two\n\n<!--\n## Hidden\n-->\n\n- later\n")).toEqual(["one", "two", "later"]);
       expect(texts("## Acceptance\n   - one\n - two\n\n<!--\n## Hidden\n-->\n\n- later\n")).toEqual(["one", "two", "later"]);
-    });
-
-    it("a raw-text element inside a closed code span is code: the comment after it is still hidden", () => {
-      expect(texts("## Acceptance\n- one\n\nsee `<textarea>`\n\n<!--\n- two\n-->\n\n- three\n")).toEqual(["one", "three"]);
-      const r = parseBody("see `<textarea>`\n\n<!--\nACCEPTANCE #1.1 met: x\n-->\n");
-      expect(r.parseErrors.join("\n")).toContain("hidden by an HTML comment");
     });
 
     it("a removed comment line that main's reader ignores leaves main's nesting rule alone", () => {

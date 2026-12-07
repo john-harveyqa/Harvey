@@ -320,8 +320,9 @@ interface ParsedCriteria {
  * HTML comment `visibleView` read as EXACT (certainly hidden) are removed before main's raw rules
  * (section start, section end, bullets, the nested-bullet rule) run, so a heading or label hidden in
  * such a comment neither ends the Acceptance section nor adds a criterion. NOTHING is removed when the
- * body has leading front matter, or names a raw-text or escapable-raw-text HTML element (GitLab prints
- * what follows such a tag as visible text, comments included). Everything else stays raw, the stricter
+ * body has leading front matter (a marker on its first or second non-blank line), or names a raw-text or
+ * escapable-raw-text HTML element anywhere, in backticks or not (GitLab prints what follows such a tag as
+ * visible text, comments included, and pairs backticks in ways this rule does not follow). Everything else stays raw, the stricter
  * reading: a line only partly in a comment, anything doubtful, fenced, in a list or `<details>`, or
  * inside a comment that never closes. `<script>` bodies and multi-line link-definition titles are not
  * modelled either, so they can add a criterion, never drop one.
@@ -331,21 +332,17 @@ interface ParsedCriteria {
  * only to bodies where nothing was removed.
  */
 const RAW_TEXT_TAG = /<(?:title|textarea|style|script|xmp|iframe|noembed|noframes|plaintext|noscript)\b/i;
-/** Whether a line names a raw-text element outside a code span that closes on the same line. An unclosed backtick leaves the tag counted. */
-const namesRawTextElement = (line: string): boolean => RAW_TEXT_TAG.test(line.replace(/`[^`]*`/g, ""));
-// Optional BOM, blank lines, an optional encoding line, then a front-matter marker. GitLab accepts more
-// shapes than a rule can list, so this only has to catch every shape that could be front matter.
+// Optional BOM, then the first or second non-blank line starts with a front-matter marker. GitLab accepts
+// more shapes than a rule can list (any first line holding `coding:` is an encoding line), so the
+// encoding line is not modelled: a marker on either line is enough.
 function startsLikeFrontMatter(raw: string[]): boolean {
-  let k = 0;
-  const skipBlank = (): void => { while (k < raw.length && raw[k]!.replace(/^\uFEFF/, "").trim() === "") k++; };
-  skipBlank();
-  if (k < raw.length && /^\uFEFF?#.*coding[:=]/i.test(raw[k]!)) { k++; skipBlank(); }
-  return k < raw.length && /^(?:---|\+\+\+|;;;)/.test(raw[k]!.replace(/^\uFEFF/, "").trimStart());
+  const firstTwo = raw.map((l) => l.replace(/^\uFEFF/, "").trimStart()).filter((l) => l !== "").slice(0, 2);
+  return firstTwo.some((l) => /^(?:---|\+\+\+|;;;)/.test(l));
 }
 
 function withoutHiddenLines(body: string): { all: string[]; removed: boolean } {
   const raw = lines(body);
-  if (raw.some(namesRawTextElement) || startsLikeFrontMatter(raw)) return { all: raw, removed: false };
+  if (raw.some((l) => RAW_TEXT_TAG.test(l)) || startsLikeFrontMatter(raw)) return { all: raw, removed: false };
   const view = visibleView(body);
   const hidden = new Set(view.hidden.map((h) => h.line));
   const dropped = raw.map((_, k) => hidden.has(k + 1) && (view.unterminatedCommentAt === undefined || k + 1 < view.unterminatedCommentAt));
@@ -664,7 +661,7 @@ function visibleView(text: string): VisibleView {
     const tickAbove = paragraphTick;
     const htmlBefore = htmlAbove;
     paragraphTick = blank ? false : paragraphTick || !ticksSelfContained(raw) || !opensNothing(raw);
-    if ((!exactOpener && HTML_START.test(raw)) || namesRawTextElement(raw)) htmlAbove = true;
+    if (!exactOpener && HTML_START.test(raw)) htmlAbove = true;
     const at = raw.indexOf("<!--");
     if (at < 0) {
       out[i] = raw;
