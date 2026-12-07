@@ -1,5 +1,6 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
+import { redactedSourceText } from "../scan/evidence-label.js";
 import { loc, parse, type SourceInput } from "./common.js";
 import { inWalkOrder, SOURCE_FILE } from "./load-sources.js";
 
@@ -186,7 +187,7 @@ function classifyCatch(catchClause: ts.CatchClause, sf: ts.SourceFile, enabled: 
       return {
         catchClause,
         kind: "ambiguous-success",
-        evidence: `caught failure becomes ambiguous success via \`${ambiguous.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\``,
+        evidence: `caught failure becomes ambiguous success via \`${redactedSourceText(ambiguous, sf, 100)}\``,
       };
     }
   }
@@ -280,7 +281,8 @@ function makeFinding(
   classified: ClassifiedCatch,
   boundary?: "auth/security" | "billing/payment" | "request",
 ): Finding {
-  const caught = classified.catchClause.variableDeclaration?.name.getText(sf) ?? "the caught error";
+  const caughtName = classified.catchClause.variableDeclaration?.name;
+  const caught = caughtName ? redactedSourceText(caughtName, sf, 80) : "the caught error";
   const security = boundary !== undefined;
   const kindTitle: Record<ExceptionKind, string> = {
     "empty-catch": "Empty catch silently discards a failure",

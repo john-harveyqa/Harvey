@@ -20,6 +20,7 @@ import type { PathScopedClass } from "../scan/path-scope.js";
 import { entryBasesFor } from "../workspaces.js";
 import { buildImportGraph, collectPathAliases, collectValueImports, importClosure, type PathAlias } from "./app-router.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
+import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import { SOURCE_FILE } from "./load-sources.js";
 import { parseJsonObject } from "../workspaces.js";
 
@@ -196,6 +197,30 @@ function isLocallyDefinedContext(contextName: string, sources: Map<string, ts.So
   return false;
 }
 
+// GitLab #1959 (475-S1-1): the literals an M7 quote may print as names, and only these: the first
+// argument of a fetch, request or `.from()` call along the quoted call chain, and an <img> `src`. A header
+// value, a body field or any other literal in the quote prints as the placeholder.
+const NAMED_CALL = new Set(["fetch", "request", "from"]);
+function resourceNames(node: ts.Node): Set<ts.Node> {
+  const out = new Set<ts.Node>();
+  let cur: ts.Node = ts.isJsxElement(node) ? node.openingElement : node;
+  for (;;) {
+    while (ts.isAwaitExpression(cur) || ts.isParenthesizedExpression(cur) || ts.isNonNullExpression(cur)) cur = cur.expression;
+    if (ts.isJsxSelfClosingElement(cur) || ts.isJsxOpeningElement(cur)) {
+      for (const attr of cur.attributes.properties) {
+        if (ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) && attr.name.text === "src") for (const n of ownLiterals(attr.initializer)) out.add(n);
+      }
+      return out;
+    }
+    if (!ts.isCallExpression(cur)) return out;
+    const callee = cur.expression;
+    const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+    if (name !== undefined && NAMED_CALL.has(name)) for (const n of ownLiterals(cur.arguments[0])) out.add(n);
+    if (!ts.isPropertyAccessExpression(callee)) return out;
+    cur = callee.expression;
+  }
+}
+
 function detectContextValueLiteral(
   sources: Map<string, ts.SourceFile>,
   nextId: NextId,
@@ -222,7 +247,7 @@ function detectContextValueLiteral(
             confidence: "Likely",
             taxonomy: "M7 — Context value recreated every render",
             location: loc(path, sf, attr),
-            evidence: `\`value={${expr.getText(sf).slice(0, 80)}}\` is a fresh literal each render, so every consumer of ${tagText} re-renders whenever this provider's parent does.${compilerOn ? COMPILER_NOTE : ""}`,
+            evidence: `\`value={${redactedSourceText(expr, sf, 80, resourceNames(expr))}}\` is a fresh literal each render, so every consumer of ${tagText} re-renders whenever this provider's parent does.${compilerOn ? COMPILER_NOTE : ""}`,
             impact: "Every context consumer in the subtree re-renders on unrelated parent state changes — the classic app-wide re-render amplifier.",
             fix: "Memoize the provider value (`useMemo(() => ({...}), [deps])`) or split the context so its value is stable.",
             value: 4,
@@ -294,7 +319,7 @@ function detectInlinePropLiterals(
         confidence: "Review",
         taxonomy: "M7 — Inline literal prop",
         location: loc(path, sf, first.attr),
-        evidence: `\`${first.attr.getText(sf).slice(0, 80)}\` on <${first.tagText}> (first of ${hits.length}) — a new reference every render, so \`memo\`/\`useMemo\` on the child can never bail out.${compilerOn ? COMPILER_NOTE : ""}`,
+        evidence: `\`${redactedSourceText(first.attr, sf, 80, resourceNames(first.attr))}\` on <${first.tagText}> (first of ${hits.length}) — a new reference every render, so \`memo\`/\`useMemo\` on the child can never bail out.${compilerOn ? COMPILER_NOTE : ""}`,
         impact: "Defeats memoization on the receiving component; only costs when the child is (or should be) memoized — confirm before reporting.",
         fix: "Hoist static literals to module scope; memoize computed ones with `useMemo`.",
         value: 2,
@@ -712,7 +737,7 @@ function detectRawImgElement(
         // even though #872's isVite branch had already produced the right title and fix.
         taxonomy: isVite ? "M7 — Raw <img> without dimensions or lazy-loading" : "M7 — Raw <img> instead of next/image",
         location: loc(path, sf, first),
-        evidence: `\`${first.getText(sf).slice(0, 80)}\` — served at original size/format with no lazy-loading or srcset, and no reserved layout box.${svgNote}`,
+        evidence: `\`${redactedSourceText(first, sf, 80, resourceNames(first))}\` — served at original size/format with no lazy-loading or srcset, and no reserved layout box.${svgNote}`,
         impact: "Slower LCP (unoptimized bytes, no priority hints) and CLS from late-loading unsized images.",
         fix: isVite
           ? "Set explicit `width`/`height` (reserves the layout box, prevents CLS) and `loading=\"lazy\"` `decoding=\"async\"` on below-the-fold images; for build-time responsive/optimized formats use `vite-imagetools` (an `<img srcset>` per size)."
@@ -864,7 +889,7 @@ function detectSortInJsx(
               confidence: "Review",
               taxonomy: "M7 — Sort in render body",
               location: loc(path, sf, hit),
-              evidence: `\`${hit.getText(sf).slice(0, 80)}\` runs directly in JSX — an O(n log n) pass on every render${hit.expression.getText(sf).endsWith("toSorted") ? "" : ", and `.sort()` mutates the source array in place (a state/props mutation if it came from either)"}.`,
+              evidence: `\`${redactedSourceText(hit, sf, 80, resourceNames(hit))}\` runs directly in JSX — an O(n log n) pass on every render${hit.expression.getText(sf).endsWith("toSorted") ? "" : ", and `.sort()` mutates the source array in place (a state/props mutation if it came from either)"}.`,
               impact: "Re-sorts on every unrelated re-render; in-place `.sort()` on props/state also causes subtle stale-render bugs.",
               fix: "Move the sort into `useMemo(() => [...items].sort(…), [items])` (or sort where the data is produced).",
               value: 2,
@@ -1129,7 +1154,7 @@ function detectAwaitInLoop(
         confidence: onRequestPath ? "Likely" : "Review",
         taxonomy: "M7 — Await in loop (N+1)",
         location: loc(path, sf, first),
-        evidence: `\`${first.getText(sf).slice(0, 100)}\`${hits.length > 1 ? ` (first of ${hits.length} such loops in this file)` : ""} runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips.${onRequestPath ? "" : " This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency."}`,
+        evidence: `\`${redactedSourceText(first, sf, 100, resourceNames(first))}\`${hits.length > 1 ? ` (first of ${hits.length} such loops in this file)` : ""} runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips.${onRequestPath ? "" : " This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency."}`,
         impact: onRequestPath
           ? "Latency scales linearly with collection size (100 rows ≈ 100 sequential network/DB round-trips on this path)."
           : "Job/batch runtime and DB load scale linearly with collection size; long-running workers hold connections and delay downstream steps.",
@@ -1258,7 +1283,7 @@ function detectUnboundedSelect(
                 confidence: "Review",
                 taxonomy: "M7 — Unbounded select",
                 location: loc(path, sf, node),
-                evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` selects every column with no \`.limit()\`/\`.range()\` (and isn't a \`.single()\` read) — result size grows with the table.`,
+                evidence: `\`${redactedSourceText(node, sf, 100, resourceNames(node))}\` selects every column with no \`.limit()\`/\`.range()\` (and isn't a \`.single()\` read) — result size grows with the table.`,
                 impact: "Response time and memory degrade as data grows; works in the demo, times out at 100k rows. (A deliberately small config table is benign — confirm table size before reporting.)",
                 fix: "Select the columns the caller uses and page with `.range()`/`.limit()` (plus a cursor/page param on the API).",
                 value: 3,
@@ -1448,7 +1473,7 @@ function detectClientFetchEffect(
         confidence: "Review",
         taxonomy: "M7 — Client fetch in useEffect",
         location: loc(path, sf, first),
-        evidence: `\`${first.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` runs on mount inside useEffect in a ${isVite ? "client component (Vite SPA)" : "'use client' component"}${hits.length > 1 ? ` (first of ${hits.length})` : ""} — the data round-trip starts only after the JS bundle downloads, parses, and hydrates, with no caching or request de-duplication.`,
+        evidence: `\`${redactedSourceText(first, sf, 100, resourceNames(first))}\` runs on mount inside useEffect in a ${isVite ? "client component (Vite SPA)" : "'use client' component"}${hits.length > 1 ? ` (first of ${hits.length})` : ""} — the data round-trip starts only after the JS bundle downloads, parses, and hydrates, with no caching or request de-duplication.`,
         impact: isVite
           ? "A serial network waterfall (HTML → JS → data) plus a loading spinner on every visit; concurrent mounts of the component each refetch with no caching or de-duplication."
           : "A serial network waterfall (HTML → JS → data) plus a loading spinner on every visit; concurrent mounts of the component each refetch. A Server Component fetch ships the data in the initial HTML; a cache hook de-dupes on the client.",
@@ -1510,7 +1535,7 @@ function detectWholeLibraryImport(sources: Map<string, ts.SourceFile>, nextId: N
           taxonomy: "M7 — Whole-library import",
           location: loc(path, sf, stmt),
           evidence:
-            `\`${stmt.getText(sf).slice(0, 100)}\` — ${spec in WHOLE_LIB ? `${spec} is a CJS package, so any import form pulls the entire library into the bundle` : "a namespace import defeats tree-shaking of this barrel"}.` +
+            `\`${redactedSourceText(stmt, sf, 100, new Set([stmt.moduleSpecifier]))}\` — ${spec in WHOLE_LIB ? `${spec} is a CJS package, so any import form pulls the entire library into the bundle` : "a namespace import defeats tree-shaking of this barrel"}.` +
             (isServerOnly
               ? " A request entry point in this tree imports this module and no client entry point does, so it is server-side — the visitor-bundle cost stated by this class does NOT apply to it."
               : " Whether this module reaches a client chunk was not established: framework routing is not an import edge, so a static walk cannot prove the negative."),
@@ -1591,7 +1616,7 @@ function detectHeavyClientImport(
           confidence: "Likely",
           taxonomy: "M7 — Heavy import in client bundle",
           location: loc(path, sf, stmt),
-          evidence: `\`${stmt.getText(sf).slice(0, 100)}\` — ${lib} is a known-heavy package and ${isVite ? "this is a Vite SPA where every module ships to the client" : "this file is a Client Component"}, so it loads in the route's first-load JS even before the feature is used.`,
+          evidence: `\`${redactedSourceText(stmt, sf, 100, new Set([stmt.moduleSpecifier]))}\` — ${lib} is a known-heavy package and ${isVite ? "this is a Vite SPA where every module ships to the client" : "this file is a Client Component"}, so it loads in the route's first-load JS even before the feature is used.`,
           impact: "Hundreds of KB (or more) of JS downloaded, parsed, and executed on first paint for a feature the user may never open.",
           fix: isVite
             ? `Load the component that needs ${lib} with \`React.lazy(() => import(...))\` behind \`<Suspense>\` (a dynamic \`import()\`) so its chunk is fetched on demand instead of in the entry bundle.`
@@ -1687,7 +1712,7 @@ function detectUnoptimizedBarrelImports(files: SourceInput[], sources: Map<strin
         confidence: "Likely",
         taxonomy: "M7 — Unoptimized barrel import",
         location: loc(path, sf, firstStmt),
-        evidence: `\`${firstStmt.getText(sf).slice(0, 100)}\` — named imports from ${list} load the whole barrel on this Next version (optimizePackageImports ships defaults from 13.5, and this project's next.config doesn't add them).`,
+        evidence: `\`${redactedSourceText(firstStmt, sf, 100, new Set([firstStmt.moduleSpecifier]))}\` — named imports from ${list} load the whole barrel on this Next version (optimizePackageImports ships defaults from 13.5, and this project's next.config doesn't add them).`,
         impact: "The full barrel (often hundreds of modules) is resolved on every build/dev compile and can ship to the client whole — slow builds and heavier bundles.",
         fix: "Upgrade Next to ≥ 13.5 (the default optimizePackageImports list covers these), or add the packages to `experimental.optimizePackageImports`, or import per-subpath.",
         value: 3,
@@ -1774,7 +1799,7 @@ function detectMiddlewareFetch(
         confidence: "Review",
         taxonomy: "M7 — Fetch in middleware hot path",
         location: loc(path, sf, hit),
-        evidence: `\`${hit.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` in ${path} — middleware executes before every matched request, so this round-trip is added to each of them.`,
+        evidence: `\`${redactedSourceText(hit, sf, 100, resourceNames(hit))}\` in ${path} — middleware executes before every matched request, so this round-trip is added to each of them.`,
         impact: "A serial network hop on the critical path of every page/API hit it matches — site-wide added latency (and a hard dependency on the remote's uptime).",
         fix: "Verify locally what you can (e.g. JWT signature check instead of an introspection call), cache the remote answer, or narrow the `matcher` to the routes that truly need it.",
         value: 4,
@@ -1987,8 +2012,8 @@ function detectSyncIoInHandler(
               taxonomy: "M7 — Blocking sync I/O in request handler",
               location: loc(path, sf, n),
               evidence: onHandlerPath
-                ? `\`${n.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` runs inside a request handler in ${path} — it blocks the event loop for its full duration.`
-                : `\`${n.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` blocks the event loop for its full duration and runs inside an exported function in ${path}. ${
+                ? `\`${redactedSourceText(n, sf, 100, resourceNames(n))}\` runs inside a request handler in ${path} — it blocks the event loop for its full duration.`
+                : `\`${redactedSourceText(n, sf, 100, resourceNames(n))}\` blocks the event loop for its full duration and runs inside an exported function in ${path}. ${
                     entry === undefined
                       ? "The scanned tree contains no request entry point (no route/handler/controller file), so reachability could not be evaluated at all and this flags on the call shape alone"
                       : `The request entry point ${entry} imports it (transitively), so the MODULE is reachable from a request, but this exported function's own invocation from the handler was not traced (no call-graph analysis)`
@@ -2067,7 +2092,7 @@ function detectJsonDeepClone(sources: Map<string, ts.SourceFile>, nextId: NextId
               confidence: "Likely",
               taxonomy: "M7 — JSON deep-clone",
               location: loc(path, sf, n),
-              evidence: `\`${n.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` — serializes the whole object graph to a string and re-parses it just to copy it.`,
+              evidence: `\`${redactedSourceText(n, sf, 100, resourceNames(n))}\` — serializes the whole object graph to a string and re-parses it just to copy it.`,
               impact: "2× full serialization cost per clone (hurts in proportion to object size and call frequency), and silently drops Dates, Maps, undefined, and functions.",
               fix: "Use `structuredClone(obj)` (built into Node 17+/all modern browsers), or copy only the fields being changed.",
               value: 2,
@@ -2238,7 +2263,7 @@ function detectNestedLoopJoin(
         // corpus POSITIVE (`M7CODE-P-NESTED-LOOP`'s filter-allowed.ts fixture) deliberately relies
         // on to fire, so a guard broad enough to silence the false rows silences that real one too.
         // The bound now states itself in the evidence a reader sees FIRST, not only in `impact`.
-        evidence: `\`${first.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` runs once per item of the enclosing loop over a loop-invariant collection${hits.length > 1 ? ` (first of ${hits.length})` : ""} — O(n·m) comparisons where a lookup built once would be O(n+m). This only costs something if BOTH collections scale with tenant/user data; a UI selection, a small fixed catalog, or a string split (route segments) does not, however array-shaped it looks — confirm what each collection actually holds before treating this as a defect.`,
+        evidence: `\`${redactedSourceText(first, sf, 100, resourceNames(first))}\` runs once per item of the enclosing loop over a loop-invariant collection${hits.length > 1 ? ` (first of ${hits.length})` : ""} — O(n·m) comparisons where a lookup built once would be O(n+m). This only costs something if BOTH collections scale with tenant/user data; a UI selection, a small fixed catalog, or a string split (route segments) does not, however array-shaped it looks — confirm what each collection actually holds before treating this as a defect.`,
         impact: "Cost multiplies: 1k items × 1k rows is a million comparisons per call. Only matters when BOTH collections scale with tenant/user data — a scan over a small bounded array is fine regardless of shape; confirm sizes before reporting.",
         fix: "Index the scanned collection once before the loop — `const byId = new Map(other.map(o => [o.id, o]))` (or a Set of keys) — and use `.get()`/`.has()` inside it.",
         value: 3,
@@ -2295,7 +2320,7 @@ function detectImportMetaGlobEager(sources: Map<string, ts.SourceFile>, nextId: 
         confidence: "Likely",
         taxonomy: "M7 — Eager import.meta.glob",
         location: loc(path, sf, first),
-        evidence: `\`${first.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` uses \`{ eager: true }\`${hits.length > 1 ? ` (first of ${hits.length})` : ""}, so Vite inlines every file the glob matches into this module's chunk at build time instead of code-splitting them behind dynamic import.`,
+        evidence: `\`${redactedSourceText(first, sf, 100, resourceNames(first))}\` uses \`{ eager: true }\`${hits.length > 1 ? ` (first of ${hits.length})` : ""}, so Vite inlines every file the glob matches into this module's chunk at build time instead of code-splitting them behind dynamic import.`,
         impact: "Every module the pattern matches is bundled and executed up front — the whole set ships in the importing chunk (the entry chunk when this runs at module top level), regardless of which ones the user actually needs.",
         fix: "Drop `eager: true` (the default is lazy) and call the returned `() => import(...)` functions where each module is actually needed, so Vite code-splits them into separate on-demand chunks.",
         value: 3,

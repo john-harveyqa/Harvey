@@ -1689,7 +1689,7 @@ function privilegedRead(ctx: ReadContext, path: string, sf: ts.SourceFile): { re
       const decl = imp && target ? topLevelDeclarations(target).get(imp.name) : undefined;
       const body = decl && ts.isVariableDeclaration(decl) ? decl.initializer && unwrap(decl.initializer) : decl;
       if (imp && target && body && (ts.isFunctionDeclaration(body) || ts.isArrowFunction(body) || ts.isFunctionExpression(body))) {
-        const read = directRead(ctx, imp.path, target, body, (label) => note(`${label} through ${n.expression.getText(sf)} (${imp.path})`));
+        const read = directRead(ctx, imp.path, target, body, (label) => note(`${label} through ${redactedSourceText(n.expression, sf, 80)} (${imp.path})`));
         if (read) hit = { kind: read.kind, node: n, via: { name: n.expression.text, path: imp.path } };
       }
     }

@@ -1,0 +1,1472 @@
+// GitLab #1959: a mechanical finding's text fields reach the client report, and no later step redacts
+// them. A producer that quotes the scanned project's source there must print it through the one shared
+// step in src/scan/evidence-label.ts (redactedSourceText, redactedSourceLine: identifiers, keywords and
+// punctuation as written, every string, template part, regular expression and comment as the
+// placeholder), or quote identifiers only.
+//
+// The check is discovery-backed. It builds one TypeScript program over every producer under src/detectors
+// and src/scan (with every first-party module they import) and follows each value written to a finding
+// text field back to where its text came from.
+//
+// SINKS. Every string field of the Finding type in src/findings.ts, read from the type, so a new field is a
+// sink without an edit here; every string field of an object type a Finding field holds (a source snippet,
+// a suggested fix), when the object literal is typed as one; and any property whose name is computed from
+// something other than a string literal. A name may be written as an identifier, a string literal or a
+// computed string literal. Writes by assignment (`f.fix = …`, `f["fix"] = …`) count too.
+//
+// SOURCES. Text is source text when it comes from:
+//   - `getText`/`getFullText` of a node that is not identifier-like, or of an `any`/`unknown` value,
+//     called or taken as a method (`n.getText.bind(n)`);
+//   - `.text`/`["text"]` of such a node or value, looked at through casts (a source file's text included),
+//     or a `text`/`getText` binding destructured from one (`const { text } = lit`, a destructured parameter);
+//   - the `text` of a first-party `{ path, text }` input;
+//   - a scanner's token text (a comment), a TypeScript printer, or a `typescript` function with Text in its
+//     name;
+//   - node's fs reads (`readFileSync`, `readFile`, `readSync`/`read` into a buffer, `createReadStream`) and a
+//     child process's output (`execFileSync`, `execSync`, `spawnSync`, `exec`, `execFile`).
+// It follows that text through locals and their assignments, `for … of`, destructuring of locals and
+// parameters, template literals, string and array methods, callbacks, the returns of first-party functions
+// (with every argument of the call, for a helper outside the producers), the arguments a producer
+// function's parameters receive (every call site, without telling callers apart), object properties
+// (every write to the same declared property), values pushed, added or set into a collection, and a
+// function value called later. A value whose type holds no text (a boolean, a number, a node) is not
+// followed, so a `.test(text)` predicate is clean. A call to the shared step ends the trail. What this
+// reads as one path can be two values the code keeps apart, so a row can be a value that never prints (the
+// row's reason then says so).
+//
+// KNOWN LIMITS (GitLab #2638). A shape the walk does not model gives no row, so these quote paths pass
+// unseen: an object literal handed to a call outside first-party code (`JSON.stringify({ t: n.text })`), a
+// class getter's return, a generator's `yield`, `Reflect.get(n, "text")` or an element read through a
+// constant key (`n[k]` with `const k = "text"`), and a quote placed in an object that is not a Finding
+// field but that an exporter prints (a SARIF message, a data-map row).
+//
+// The rows found today and not yet converted are listed in NOT_YET_CONVERTED with the reason each is
+// there. A row names its sink (file and enclosing function) and its source, so a new producer that reaches
+// an already-listed source through a shared reader is a new row (475-R2-1). The list is a ratchet: the
+// test fails on a row it does not list (a new quote of source text) and on a listed row it no longer finds
+// (shrink the list when a row is fixed).
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+import { readEntriesLstatSafe } from "./fs-walk.js";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const SRC = join(ROOT, "src") + sep;
+const PRODUCER_DIRECTORIES = ["src/detectors", "src/scan"];
+const FINDING_FILE = join(ROOT, "src", "findings.ts");
+// The floor the derived sink list must keep: the fields report-template/render.mjs prints.
+const SINK_FLOOR = ["title", "evidence", "impact", "fix", "location", "taxonomy", "category", "note", "okWhen", "notOkWhen"];
+const COMPUTED = "(computed)";
+const SHARED_STEP_FILE = join(ROOT, "src", "scan", "evidence-label.ts");
+// Node types whose text is an identifier, keyword or number: quoting one prints no written text.
+const IDENTIFIER_LIKE = new Set(["Identifier", "PrivateIdentifier", "JsxNamespacedName", "JsxTagNamePropertyAccess", "ThisExpression", "SuperExpression", "QualifiedName", "NumericLiteral", "BigIntLiteral", "TrueLiteral", "FalseLiteral", "NullLiteral", "KeywordTypeNode", "ThisTypeNode"]);
+const TEXTLESS = ts.TypeFlags.BooleanLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never | ts.TypeFlags.ESSymbolLike;
+const COLLECTION_WRITE = /^(push|unshift|add|set|splice)$/;
+const TEXT_METHOD = new Set(["getText", "getFullText"]);
+const PRINTER_METHOD = new Set(["printNode", "printFile", "printList", "printBundle"]);
+// node's fs read family and a child process's output: file or process text.
+const FILE_READ = new Set(["readFileSync", "readFile", "readSync", "read", "createReadStream", "execFileSync", "execSync", "spawnSync", "exec", "execFile"]);
+const PARSED = new Map<string, ts.SourceFile>();
+const COMPILER_OPTIONS: ts.CompilerOptions = { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, noEmit: true, skipLibCheck: true, strict: true, target: ts.ScriptTarget.Latest, types: ["node"] };
+
+type Kind = "getText" | "getFullText" | "node.text" | "sourceFile.text" | "file.text" | "getTokenText" | "any.text" | "printer" | "ts.text" | "file.read";
+interface Source { node: ts.Node; kind: Kind }
+
+function producerFiles(): string[] {
+  const out: string[] = [];
+  const walk = (directory: string): void => {
+    for (const entry of readEntriesLstatSafe(directory)) {
+      if (entry.name === "__fixtures__" || entry.name === "fixtures") continue;
+      if (entry.isDirectory) walk(entry.path);
+      else if (entry.isFile && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") && !entry.name.endsWith(".d.ts")) out.push(entry.path);
+    }
+  };
+  for (const directory of PRODUCER_DIRECTORIES) walk(join(ROOT, directory));
+  return out.sort();
+}
+
+const unwrap = (expression: ts.Expression): ts.Expression => {
+  let current = expression;
+  while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isNonNullExpression(current) || ts.isSatisfiesExpression(current) || ts.isTypeAssertionExpression(current)) current = current.expression;
+  return current;
+};
+
+/** A member name written literally: `x.name` or `x["name"]`. */
+function memberName(node: ts.Node): string | undefined {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) return node.argumentExpression.text;
+  return undefined;
+}
+
+/** A property's name as written, or COMPUTED when it is computed from anything but a string literal. */
+function propertyName(name: ts.PropertyName): string {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) || ts.isPrivateIdentifier(name)) return name.text;
+  if (ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression)) return name.expression.text;
+  return COMPUTED;
+}
+
+interface Analysis {
+  /** The sink names, read from the Finding type. */
+  sinks: string[];
+  /** Follow every finding text field written in these producer files. */
+  visit(fileNames: readonly string[]): void;
+  /** The source-text rows found so far, as `file -> keys`. */
+  rows(): Map<string, string[]>;
+}
+
+function sourceTextRows(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source"): { rows: Map<string, string[]>; sinks: string[] } {
+  const analysis = analyse(producerRoots, overlay, by);
+  analysis.visit(producerRoots);
+  return { rows: analysis.rows(), sinks: analysis.sinks };
+}
+
+/** One program over `producerRoots` and what they import; sinks are followed file by file on request. */
+function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source"): Analysis {
+  const host = ts.createCompilerHost(COMPILER_OPTIONS);
+  const fileExists = host.fileExists.bind(host);
+  const readFile = host.readFile.bind(host);
+  const directoryExists = host.directoryExists?.bind(host);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.fileExists = (name) => overlay.has(name) || fileExists(name);
+  host.readFile = (name) => overlay.get(name) ?? readFile(name);
+  host.directoryExists = (name) => [...overlay.keys()].some((file) => file.startsWith(`${name}${sep}`)) || (directoryExists ? directoryExists(name) : true);
+  // Parsed files are shared between the programs one run builds (the tree and both plant orders).
+  host.getSourceFile = (name, version, onError) => {
+    const text = overlay.get(name);
+    if (text !== undefined) return ts.createSourceFile(name, text, version, true);
+    let parsed = PARSED.get(name);
+    if (!parsed) {
+      parsed = getSourceFile(name, version, onError);
+      if (parsed) PARSED.set(name, parsed);
+    }
+    return parsed;
+  };
+  const program = ts.createProgram([...producerRoots, FINDING_FILE], COMPILER_OPTIONS, host);
+  const checker = program.getTypeChecker();
+  const producers = new Set(producerRoots);
+  const firstPartyFile = (fileName: string): boolean => (fileName.startsWith(SRC) || overlay.has(fileName)) && !fileName.endsWith(".d.ts");
+  const firstParty = (node: ts.Node): boolean => firstPartyFile(node.getSourceFile().fileName);
+  const files = program.getSourceFiles().filter((file) => firstPartyFile(file.fileName));
+  const unalias = (symbol: ts.Symbol | undefined): ts.Symbol | undefined => (symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
+  const isNode = (type: ts.Type): boolean => type.getProperty("kind") !== undefined && type.getProperty("getText") !== undefined && type.getProperty("pos") !== undefined;
+  const opaque = (type: ts.Type): boolean => (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+  const identifierLike = (type: ts.Type): boolean => (type.isUnion() ? type.types : [type]).every((part) => {
+    if (part.isIntersection()) return part.types.some(identifierLike);
+    const name = part.aliasSymbol?.name ?? part.symbol?.name;
+    return name !== undefined && IDENTIFIER_LIKE.has(name);
+  });
+  const textless = (type: ts.Type): boolean => !opaque(type) && (type.isUnion() ? type.types : [type]).every((part) => (part.flags & TEXTLESS) !== 0 || part.symbol?.name === "RegExp" || isNode(part));
+  const stringy = (type: ts.Type): boolean => (type.isUnion() ? type.types : [type]).some((part) => (part.flags & ts.TypeFlags.StringLike) !== 0
+    || (checker.isArrayType(part) && checker.getTypeArguments(part as ts.TypeReference).some(stringy)));
+  const declaredIn = (symbol: ts.Symbol | undefined, test: (fileName: string) => boolean): boolean => (symbol?.declarations ?? []).some((d) => test(d.getSourceFile().fileName.split(sep).join("/")));
+  // The receiver a member is read from, as typed and as written under any casts: source text when either
+  // is a non-identifier node or an `any`/`unknown` value.
+  // A cast to a node type is the author's claim and is taken as written; a cast to anything else is
+  // looked through.
+  const textReceiver = (receiver: ts.Expression): "node" | "source-file" | "opaque" | undefined => {
+    for (const expression of [receiver, unwrap(receiver)]) {
+      const type = checker.getNonNullableType(checker.getTypeAtLocation(expression));
+      if (opaque(type)) return "opaque";
+      if (isNode(type)) return identifierLike(type) ? undefined : type.symbol?.name === "SourceFile" ? "source-file" : "node";
+    }
+    return undefined;
+  };
+
+  // The sink names: every string field of Finding, and the object types its fields hold.
+  const findingFile = program.getSourceFile(FINDING_FILE);
+  const findingDeclaration = findingFile?.statements.find((s): s is ts.InterfaceDeclaration | ts.TypeAliasDeclaration => (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) && s.name.text === "Finding");
+  if (!findingDeclaration) throw new Error("the Finding type was not found in src/findings.ts");
+  const sinkNames = new Set<string>();
+  const nestedTypes = new Set<ts.Symbol>();
+  const collect = (type: ts.Type, depth: number, top: boolean): void => {
+    for (const property of type.getProperties()) {
+      const propertyType = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, findingDeclaration));
+      if (top && stringy(propertyType)) sinkNames.add(property.name);
+      if (depth >= 3) continue;
+      for (const part of propertyType.isUnion() ? propertyType.types : [propertyType]) {
+        const element = checker.isArrayType(part) ? checker.getTypeArguments(part as ts.TypeReference)[0] : part;
+        const symbol = element?.aliasSymbol ?? element?.symbol;
+        if (!element || !symbol || nestedTypes.has(symbol) || !declaredIn(symbol, (f) => f.includes("/src/"))) continue;
+        if (!(element.flags & ts.TypeFlags.Object)) continue;
+        nestedTypes.add(symbol);
+        collect(element, depth + 1, false);
+      }
+    }
+  };
+  collect(checker.getTypeAtLocation(findingDeclaration.name), 0, true);
+  const nestedSink = (literal: ts.ObjectLiteralExpression, name: string): boolean => {
+    const contextual = checker.getContextualType(literal);
+    if (!contextual) return false;
+    return (contextual.isUnion() ? contextual.types : [contextual]).some((part) => {
+      const symbol = part.aliasSymbol ?? part.symbol;
+      const property = symbol && nestedTypes.has(symbol) ? part.getProperty(name) : undefined;
+      return property !== undefined && stringy(checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, literal)));
+    });
+  };
+
+  // Writes indexed before the walk, over every first-party file, by the name written (no type is
+  // computed here): writes to a local or a property, values put into a collection, and call sites. A
+  // candidate's symbol is resolved only when the trail reaches a declaration of that name.
+  type Write = { target: ts.Node; value: ts.Expression };
+  const writesByName = new Map<string, Write[]>();
+  const callsByName = new Map<string, ts.CallExpression[]>();
+  const add = <V>(map: Map<string, V[]>, key: string, value: V): void => {
+    const list = map.get(key);
+    if (list) list.push(value);
+    else map.set(key, [value]);
+  };
+  const writtenName = (target: ts.Expression): { name: string; at: ts.Node } | undefined => {
+    const left = unwrap(target);
+    if (ts.isIdentifier(left)) return { name: left.text, at: left };
+    if (ts.isPropertyAccessExpression(left)) return { name: left.name.text, at: left.name };
+    if (ts.isElementAccessExpression(left) && ts.isStringLiteralLike(left.argumentExpression)) return { name: left.argumentExpression.text, at: left.argumentExpression };
+    return undefined;
+  };
+  for (const file of files) {
+    const index = (node: ts.Node): void => {
+      if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(node.operatorToken.kind)) {
+        const written = writtenName(node.left);
+        if (written) add(writesByName, written.name, { target: written.at, value: node.right });
+      }
+      if (ts.isObjectLiteralExpression(node)) {
+        for (const property of node.properties) {
+          if (!(ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))) continue;
+          add(writesByName, propertyName(property.name), { target: property, value: ts.isPropertyAssignment(property) ? property.initializer : property.name });
+        }
+      }
+      if (ts.isCallExpression(node)) {
+        if (ts.isPropertyAccessExpression(node.expression) && COLLECTION_WRITE.test(node.expression.name.text)) {
+          const written = writtenName(node.expression.expression);
+          if (written) for (const argument of node.arguments) add(writesByName, written.name, { target: written.at, value: argument });
+        }
+        const callee = node.expression;
+        const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+        if (name !== undefined) add(callsByName, name, node);
+        // `readSync(fd, buffer)` / `read(fd, buffer, …)` write file text into the buffer.
+        const buffer = (name === "readSync" || name === "read") && node.arguments[1] ? writtenName(node.arguments[1]) : undefined;
+        if (buffer) add(writesByName, buffer.name, { target: buffer.at, value: node });
+      }
+      ts.forEachChild(node, index);
+    };
+    index(file);
+  }
+  // The symbols a write lands on: a local or property symbol, and for an object literal property also the
+  // property of the type the literal is checked against.
+  const targetMemo = new Map<Write, ts.Symbol[]>();
+  const writeTargets = (write: Write): ts.Symbol[] => {
+    let found = targetMemo.get(write);
+    if (!found) {
+      found = computeTargets(write);
+      targetMemo.set(write, found);
+    }
+    return found;
+  };
+  const computeTargets = (write: Write): ts.Symbol[] => {
+    if (ts.isPropertyAssignment(write.target) || ts.isShorthandPropertyAssignment(write.target)) {
+      const literal = write.target.parent as ts.ObjectLiteralExpression;
+      const name = propertyName(write.target.name);
+      const out: ts.Symbol[] = [];
+      const own = checker.getSymbolAtLocation(write.target.name);
+      if (own) out.push(own);
+      const contextual = checker.getContextualType(literal);
+      for (const part of contextual ? (contextual.isUnion() ? [contextual, ...contextual.types] : [contextual]) : []) {
+        const target = part.getProperty(name);
+        if (target) out.push(target);
+      }
+      return out;
+    }
+    const symbol = unalias(checker.getSymbolAtLocation(write.target));
+    return symbol ? [symbol] : [];
+  };
+  const writesMemo = new Map<ts.Node, ts.Expression[]>();
+  const writesTo = (declaration: ts.Declaration, name: string): ts.Expression[] => {
+    let found = writesMemo.get(declaration);
+    if (!found) {
+      found = (writesByName.get(name) ?? []).filter((write) => write.target !== declaration && writeTargets(write).some((symbol) => symbol.declarations?.includes(declaration))).map((write) => write.value);
+      writesMemo.set(declaration, found);
+    }
+    return found;
+  };
+  const callsTo = (declaration: ts.Node, name: string): ts.CallExpression[] =>
+    (callsByName.get(name) ?? []).filter((call) => {
+      const callee = call.expression;
+      const symbol = unalias(checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee));
+      return symbol?.declarations?.includes(declaration as ts.Declaration) ?? false;
+    });
+  const declaredName = (declaration: ts.Node): string | undefined => {
+    const name = (declaration as ts.NamedDeclaration).name;
+    return name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isPrivateIdentifier(name) || ts.isComputedPropertyName(name) || ts.isNumericLiteral(name)) ? propertyName(name as ts.PropertyName) : undefined;
+  };
+
+  const returns = (fn: ts.SignatureDeclaration): ts.Expression[] => {
+    const body = (fn as ts.FunctionLikeDeclarationBase).body;
+    if (!body) return [];
+    if (!ts.isBlock(body)) return [body];
+    const out: ts.Expression[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isReturnStatement(node) && node.expression) out.push(node.expression);
+      if (!ts.isFunctionLike(node)) ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(body, visit);
+    return out;
+  };
+
+  // Each expression's own sources and the expressions its text comes from. The trail is resolved by an
+  // iterative strongly-connected-component pass (resolve, below), so a deep or cyclic trail through
+  // first-party code neither recurses without bound nor loses a source.
+  interface Step { sources: Source[]; deps: ts.Node[] }
+  const NONE: Step = { sources: [], deps: [] };
+  const from = (...deps: ts.Node[]): Step => ({ sources: [], deps });
+
+  const parameterDeps = (parameter: ts.ParameterDeclaration): ts.Node[] => {
+    const fn = parameter.parent;
+    const out: ts.Node[] = parameter.initializer ? [parameter.initializer] : [];
+    // A callback's argument comes from the receiver of the method it is passed to (`rows.map((r) => …)`).
+    if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && ts.isCallExpression(fn.parent) && fn.parent.arguments.includes(fn)) {
+      if (ts.isPropertyAccessExpression(fn.parent.expression)) out.push(fn.parent.expression.expression);
+      return out;
+    }
+    // A first-party helper outside the producers is followed call by call instead (step, below), so
+    // one caller's text does not reach every other caller of a shared helper.
+    if (!producers.has(parameter.getSourceFile().fileName)) return out;
+    const declaration = (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && ts.isVariableDeclaration(fn.parent) ? fn.parent : fn;
+    const position = fn.parameters.indexOf(parameter);
+    const name = declaredName(declaration);
+    for (const call of name === undefined ? [] : callsTo(declaration, name)) {
+      const argument = call.arguments[position];
+      if (argument) out.push(argument);
+    }
+    return out;
+  };
+
+  const propertyDeps = (declaration: ts.Declaration): ts.Node[] => {
+    if (!firstParty(declaration)) return [];
+    const out: ts.Node[] = [];
+    if (ts.isPropertyAssignment(declaration)) out.push(declaration.initializer);
+    if (ts.isShorthandPropertyAssignment(declaration)) out.push(declaration.name);
+    if (ts.isPropertyDeclaration(declaration) && declaration.initializer) out.push(declaration.initializer);
+    const name = declaredName(declaration);
+    if (name !== undefined) out.push(...writesTo(declaration, name));
+    return out;
+  };
+
+  const declarationDeps = (declaration: ts.Declaration): ts.Node[] => {
+    if (ts.isVariableDeclaration(declaration)) {
+      const out: ts.Node[] = declaration.initializer ? [declaration.initializer] : [];
+      if (ts.isForOfStatement(declaration.parent.parent)) out.push(declaration.parent.parent.expression);
+      if (ts.isIdentifier(declaration.name)) out.push(...writesTo(declaration, declaration.name.text));
+      return out;
+    }
+    if (ts.isBindingElement(declaration)) {
+      const pattern = declaration.parent;
+      const holder = pattern.parent;
+      const out: ts.Node[] = declaration.initializer ? [declaration.initializer] : [];
+      if (ts.isVariableDeclaration(holder) && ts.isForOfStatement(holder.parent.parent)) out.push(holder.parent.parent.expression);
+      if (ts.isArrayBindingPattern(pattern)) {
+        if (ts.isVariableDeclaration(holder) && holder.initializer) out.push(holder.initializer);
+        if (ts.isParameter(holder)) out.push(...parameterDeps(holder));
+        return out;
+      }
+      const name = declaration.propertyName && ts.isIdentifier(declaration.propertyName) ? declaration.propertyName.text : ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
+      const property = name === undefined ? undefined : checker.getTypeAtLocation(pattern).getProperty(name);
+      for (const propertyDeclaration of property?.declarations ?? []) out.push(...propertyDeps(propertyDeclaration));
+      return out;
+    }
+    if (ts.isParameter(declaration)) return parameterDeps(declaration);
+    if (ts.isPropertyAssignment(declaration) || ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration) || ts.isShorthandPropertyAssignment(declaration)) return propertyDeps(declaration);
+    return [];
+  };
+
+  const step = (node: ts.Node): Step => {
+    if (!ts.isExpression(node) || ts.isLiteralExpression(node) || ts.isObjectLiteralExpression(node) || ts.isFunctionLike(node)) return NONE;
+    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword) return NONE;
+    // A text method taken as a value (`n.getText.bind(n)`) is source text however it is called later.
+    const member = memberName(node);
+    if (member !== undefined && TEXT_METHOD.has(member) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
+      if (textReceiver((node as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression)) return { sources: [{ node, kind: member as Kind }], deps: [] };
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const read = unalias(checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee));
+      if (read && FILE_READ.has(read.name) && declaredIn(read, (f) => f.includes("/@types/node/"))) return { sources: [{ node, kind: "file.read" }], deps: [] };
+    }
+    if (textless(checker.getTypeAtLocation(node))) return NONE;
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node) || ts.isAwaitExpression(node) || ts.isTypeAssertionExpression(node) || ts.isSpreadElement(node)) return from(node.expression);
+    if (ts.isTemplateExpression(node)) return from(...node.templateSpans.map((span) => span.expression));
+    if (ts.isTaggedTemplateExpression(node)) return from(node.template);
+    if (ts.isBinaryExpression(node)) return from(node.left, node.right);
+    if (ts.isConditionalExpression(node)) return from(node.whenTrue, node.whenFalse);
+    if (ts.isArrayLiteralExpression(node)) return from(...node.elements);
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const method = memberName(callee);
+      if (method !== undefined) {
+        const receiver = (callee as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;
+        if (TEXT_METHOD.has(method)) {
+          if (textReceiver(receiver)) return { sources: [{ node, kind: method as Kind }], deps: [] };
+          if (isNode(checker.getNonNullableType(checker.getTypeAtLocation(receiver)))) return NONE;
+        }
+        if (method === "getTokenText" || method === "getTokenValue") return { sources: [{ node, kind: "getTokenText" }], deps: [] };
+        // A digest prints none of the text it was computed from.
+        if (method === "digest") return NONE;
+        if (PRINTER_METHOD.has(method)) return { sources: [{ node, kind: "printer" }], deps: [] };
+      }
+      const symbol = unalias(checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : ts.isElementAccessExpression(callee) ? callee.argumentExpression : callee));
+      if (symbol && declaredIn(symbol, (f) => f === SHARED_STEP_FILE.split(sep).join("/"))) return NONE;
+      if (symbol && /text/i.test(symbol.name) && declaredIn(symbol, (f) => f.includes("/typescript/lib/"))) return { sources: [{ node, kind: "ts.text" }], deps: [] };
+      const local = (symbol?.declarations ?? []).filter((d) => firstParty(d) && (ts.isFunctionLike(d) || (ts.isVariableDeclaration(d) && d.initializer !== undefined && ts.isFunctionLike(d.initializer))));
+      if (local.length > 0) {
+        const deps: ts.Node[] = local.flatMap((d) => returns((ts.isVariableDeclaration(d) ? d.initializer : d) as ts.SignatureDeclaration));
+        // A helper outside the producers may return any argument it is given at this call.
+        if (local.some((d) => !producers.has(d.getSourceFile().fileName))) for (const argument of node.arguments) deps.push(...(ts.isArrowFunction(argument) || ts.isFunctionExpression(argument) ? returns(argument) : [argument]));
+        return from(...deps);
+      }
+      const deps: ts.Node[] = [callee];
+      if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) deps.push(callee.expression);
+      for (const argument of node.arguments) deps.push(...(ts.isArrowFunction(argument) || ts.isFunctionExpression(argument) ? returns(argument) : [argument]));
+      return from(...deps);
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      if (member === "text") {
+        const kind = textReceiver(node.expression);
+        if (kind) return { sources: [{ node, kind: kind === "source-file" ? "sourceFile.text" : kind === "opaque" ? "any.text" : "node.text" }], deps: [] };
+      }
+      const declarations = member !== undefined ? (checker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node.argumentExpression)?.declarations ?? []) : [];
+      if (declarations.some(firstParty)) {
+        if (member === "text" && checker.getNonNullableType(checker.getTypeAtLocation(node.expression)).getProperty("path") !== undefined) return { sources: [{ node, kind: "file.text" }], deps: [] };
+        return from(...declarations.flatMap(propertyDeps));
+      }
+      return from(node.expression);
+    }
+    if (ts.isIdentifier(node)) {
+      // `const { text } = lit` and `({ text }: ts.StringLiteral) => …` read the node's own text (475-S2-1).
+      const declarations = unalias(checker.getSymbolAtLocation(node))?.declarations ?? [];
+      const destructured = declarations.filter((d): d is ts.BindingElement => ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent));
+      for (const element of destructured) {
+        const name = element.propertyName ? propertyName(element.propertyName) : ts.isIdentifier(element.name) ? element.name.text : undefined;
+        if (name !== "text" && !(name !== undefined && TEXT_METHOD.has(name))) continue;
+        const holder = checker.getNonNullableType(checker.getTypeAtLocation(element.parent));
+        if (opaque(holder) || (isNode(holder) && !identifierLike(holder))) return { sources: [{ node: element, kind: name === "text" ? "node.text" : (name as Kind) }], deps: [] };
+      }
+      if (ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node) {
+        return from(...(checker.getShorthandAssignmentValueSymbol(node.parent)?.declarations ?? []).filter(firstParty).flatMap(declarationDeps));
+      }
+      return from(...(unalias(checker.getSymbolAtLocation(node))?.declarations ?? []).filter(firstParty).flatMap(declarationDeps));
+    }
+    return NONE;
+  };
+
+  // Iterative Tarjan over the lazily built step graph: each component's sources are its members' own
+  // sources and those of every component it reaches, shared by all its members.
+  const steps = new Map<ts.Node, Step>();
+  const stepOf = (node: ts.Node): Step => {
+    let found = steps.get(node);
+    if (!found) {
+      found = step(node);
+      steps.set(node, found);
+    }
+    return found;
+  };
+  const resolved = new Map<ts.Node, Map<ts.Node, Kind>>();
+  const resolve = (root: ts.Node): Map<ts.Node, Kind> => {
+    const done = resolved.get(root);
+    if (done) return done;
+    const order = new Map<ts.Node, number>();
+    const low = new Map<ts.Node, number>();
+    const onStack = new Set<ts.Node>();
+    const stack: ts.Node[] = [];
+    const frames: { node: ts.Node; next: number }[] = [];
+    const enter = (node: ts.Node): void => {
+      order.set(node, order.size);
+      low.set(node, order.get(node)!);
+      stack.push(node);
+      onStack.add(node);
+      frames.push({ node, next: 0 });
+    };
+    enter(root);
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1]!;
+      const deps = stepOf(frame.node).deps;
+      if (frame.next < deps.length) {
+        const dep = deps[frame.next++]!;
+        if (resolved.has(dep)) continue;
+        if (!order.has(dep)) enter(dep);
+        else if (onStack.has(dep)) low.set(frame.node, Math.min(low.get(frame.node)!, order.get(dep)!));
+        continue;
+      }
+      frames.pop();
+      const parent = frames[frames.length - 1];
+      if (parent) low.set(parent.node, Math.min(low.get(parent.node)!, low.get(frame.node)!));
+      if (low.get(frame.node) !== order.get(frame.node)) continue;
+      const members: ts.Node[] = [];
+      for (let member = stack.pop(); member !== undefined; member = stack.pop()) {
+        onStack.delete(member);
+        members.push(member);
+        if (member === frame.node) break;
+      }
+      const sources = new Map<ts.Node, Kind>();
+      for (const member of members) {
+        for (const source of stepOf(member).sources) sources.set(source.node, source.kind);
+        for (const dep of stepOf(member).deps) for (const [node, kind] of resolved.get(dep) ?? []) sources.set(node, kind);
+      }
+      for (const member of members) resolved.set(member, sources);
+    }
+    return resolved.get(root)!;
+  };
+
+  const enclosing = (node: ts.Node): string => {
+    for (let current: ts.Node | undefined = node; current; current = current.parent) {
+      if ((ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current)) && current.name) return current.name.getText();
+      if ((ts.isArrowFunction(current) || ts.isFunctionExpression(current)) && ts.isVariableDeclaration(current.parent) && ts.isIdentifier(current.parent.name)) return current.parent.name.text;
+    }
+    return "(module)";
+  };
+
+  const sinkValue = (node: ts.Node): ts.Expression | undefined => {
+    if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+      const name = propertyName(node.name);
+      const literal = node.parent;
+      if (name === COMPUTED || sinkNames.has(name) || (ts.isObjectLiteralExpression(literal) && nestedSink(literal, name))) return ts.isPropertyAssignment(node) ? node.initializer : node.name;
+    }
+    if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken].includes(node.operatorToken.kind)) {
+      const left = unwrap(node.left);
+      if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
+        const name = memberName(left);
+        if (name === undefined ? ts.isElementAccessExpression(left) && !ts.isNumericLiteral(left.argumentExpression) : sinkNames.has(name)) return node.right;
+      }
+    }
+    return undefined;
+  };
+  // A row names the sink (its file and enclosing function) and the source it reaches (475-R2-1): a new
+  // producer that reaches an already-listed source through a shared reader is a new row.
+  const rows = new Map<string, Set<string>>();
+  const repoPath = (file: ts.SourceFile): string => relative(ROOT, file.fileName).split(sep).join("/");
+  const visitFile = (file: ts.SourceFile): void => {
+    const visit = (node: ts.Node): void => {
+      const value = sinkValue(node);
+      for (const [source, kind] of value ? resolve(value) : []) {
+        const path = repoPath(by === "sink" ? file : source.getSourceFile());
+        const key = `${repoPath(file)}#${enclosing(node)} <- ${enclosing(source)}: ${kind}: ${source.getText().replace(/\s+/g, " ").slice(0, 60)}`;
+        const seen = rows.get(path) ?? new Set<string>();
+        seen.add(key);
+        rows.set(path, seen);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  };
+  return {
+    sinks: [...sinkNames].sort(),
+    visit: (fileNames) => {
+      for (const fileName of fileNames) {
+        const file = program.getSourceFile(fileName);
+        if (!file || !producers.has(fileName)) throw new Error(`${fileName} is not a producer of this analysis`);
+        visitFile(file);
+      }
+    },
+    rows: () => new Map([...rows].map(([path, keys]) => [path, [...keys].sort()])),
+  };
+}
+
+// Plant producers, compiled beside the real tree (so `typescript`, node's fs, the Finding type and the
+// shared step resolve) but never written to disk. Rows are attributed to the plant whose finding field
+// they reach. Each `leaks-*` plant must yield a row; each `clean-*` plant must yield none.
+const PLANT_DIRECTORY = join(ROOT, "src", "scan", "__evidence_source_plants__");
+// A first-party helper outside src/detectors and src/scan (475-R1-3).
+const PLANT_HELPER = join(ROOT, "src", "__evidence_source_plant_helper__", "quote.ts");
+const PLANT_HEADER = `import ts from "typescript";\nimport { createReadStream, openSync, readFileSync, readSync } from "node:fs";\nimport { execFileSync, spawnSync } from "node:child_process";\nimport type { Finding, SourceSnippet } from "../../findings.js";\nimport { readRegularFileText } from "../../fs-walk.js";\nimport { redactedSourceLine, redactedSourceText } from "../evidence-label.js";\nimport { quote } from "../../__evidence_source_plant_helper__/quote.js";\nexport type Row = { title: string; evidence: string; impact: string };\nexport type Used = [typeof readFileSync, typeof createReadStream, typeof openSync, typeof readSync, typeof execFileSync, typeof spawnSync, typeof readRegularFileText, Finding, SourceSnippet, typeof quote, typeof redactedSourceLine, typeof redactedSourceText];\n`;
+const PLANTS: Record<string, string> = {
+  "leaks-direct": `export const f = (n: ts.CallExpression, sf: ts.SourceFile) => ({ evidence: \`\${n.getText(sf)} fires\` });`,
+  "leaks-local-cut": `export function f(n: ts.Node, sf: ts.SourceFile) { const t = n.getText(sf).slice(0, 60).replace(/\\s+/g, " "); return { title: t }; }`,
+  "leaks-helper-return": `function label(n: ts.Node, sf: ts.SourceFile): string { return n.getText(sf); }\nexport const f = (n: ts.Node, sf: ts.SourceFile) => ({ impact: label(n, sf) });`,
+  "leaks-object-field": `interface R { expression: string }\nexport function f(n: ts.Node, sf: ts.SourceFile) { const rows: R[] = []; rows.push({ expression: n.getText(sf) }); return rows.map((r) => ({ evidence: r.expression })); }`,
+  "leaks-array-join": `export function f(n: ts.Node, sf: ts.SourceFile) { const parts: string[] = []; parts.push(n.getText(sf)); return { evidence: parts.join(", ") }; }`,
+  "leaks-parameter": `function make(text: string) { return { evidence: \`quoted \${text}\` }; }\nexport const f = (n: ts.Node, sf: ts.SourceFile) => make(n.getText(sf));`,
+  "leaks-source-line": `export const f = (sf: ts.SourceFile) => ({ evidence: sf.text.split("\\n")[0] ?? "" });`,
+  "leaks-literal-text": `export const f = (lit: ts.StringLiteral) => ({ title: lit.text });`,
+  "leaks-property-name": `export const f = (p: ts.PropertyAssignment, sf: ts.SourceFile) => ({ evidence: p.name.getText(sf) });`,
+  "leaks-map-callback": `export const f = (call: ts.CallExpression, sf: ts.SourceFile) => ({ evidence: call.arguments.map((a) => a.getText(sf)).join(" ") });`,
+  "leaks-assignment": `export function f(n: ts.Node, sf: ts.SourceFile, row: Row) { row.evidence = n.getText(sf); return row; }`,
+  "leaks-map-key": `export function f(lit: ts.StringLiteral) { const hits = new Map<string, number>(); hits.set(lit.text, 1); const out: Row[] = []; for (const [k] of hits) out.push({ title: k, evidence: "", impact: "" }); return out; }`,
+  // The reviewers' evasion shapes (475-S1-3, 475-R1-3).
+  "leaks-outside-helper": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: quote(n, sf) });`,
+  "leaks-any-text": `export const f = (n: ts.Node) => ({ evidence: (n as any).text as string });`,
+  "leaks-any-param": `export const f = (n: any, sf: ts.SourceFile) => ({ evidence: \`\${n.getText(sf)} \${n.text}\` });`,
+  "leaks-element-text": `export const f = (n: ts.StringLiteral) => ({ evidence: n["text"] });`,
+  "leaks-any-gettext": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: (n as any).getText(sf) as string });`,
+  "leaks-unknown-cast": `export const f = (sf: ts.SourceFile) => ({ evidence: (sf as unknown as { text: string }).text });`,
+  "leaks-bound-method": `export function f(n: ts.Node, sf: ts.SourceFile) { const g = n.getText.bind(n); return { evidence: g(sf) }; }`,
+  "leaks-printer": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: ts.createPrinter().printNode(ts.EmitHint.Unspecified, n, sf) });`,
+  "leaks-jsdoc": `export const f = (tag: ts.JSDocTag) => ({ evidence: ts.getTextOfJSDocComment(tag.comment) ?? "" });`,
+  "leaks-file-read": `export const f = (path: string) => ({ evidence: readFileSync(path, "utf8").split("\\n")[0] ?? "" });`,
+  "leaks-string-key": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ "evidence": n.getText(sf) });`,
+  "leaks-computed-key": `export const f = (n: ts.Node, sf: ts.SourceFile) => Object.assign({}, { ["evi" + "dence"]: n.getText(sf) });`,
+  "leaks-fix-field": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ fix: \`Replace \${n.getText(sf)}\` });`,
+  "leaks-location-field": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ location: n.getText(sf) });`,
+  "leaks-nested-snippet": `export const f = (sf: ts.SourceFile): SourceSnippet => ({ startLine: 1, highlight: 1, lines: sf.text.split("\\n") });`,
+  // Round 2 (475-R2-1, 475-S2-1): a shared first-party reader, destructured node text, and the rest of the
+  // fs read family and child output.
+  "leaks-shared-reader": `export const f = (path: string) => ({ evidence: readRegularFileText(path).split("\\n")[2] ?? "" });`,
+  "leaks-destructured-local": `export function f(lit: ts.StringLiteral) { const { text } = lit; return { evidence: text }; }`,
+  "leaks-destructured-param": `export const f = ({ text }: ts.StringLiteral) => ({ evidence: text });`,
+  "leaks-read-sync": `export function f(path: string) { const fd = openSync(path, "r"); const buffer = Buffer.alloc(64); readSync(fd, buffer); return { evidence: buffer.toString("utf8") }; }`,
+  "leaks-read-stream": `export function f(path: string, out: Row[]) { createReadStream(path).on("data", (chunk) => { out.push({ title: "", impact: "", evidence: String(chunk) }); }); }`,
+  "leaks-child-output": `export const f = (path: string) => ({ evidence: execFileSync("cat", [path]).toString() });`,
+  "leaks-spawn-output": `export const f = (path: string) => ({ evidence: String(spawnSync("cat", [path]).stdout) });`,
+  "clean-shared-step": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: redactedSourceText(n, sf, 80), title: redactedSourceLine(sf, 0, 80), fix: redactedSourceText(n, sf, 40) });`,
+  "clean-identifier": `export const f = (id: ts.Identifier, sf: ts.SourceFile) => ({ evidence: id.getText(sf), title: id.text });`,
+  "clean-narrowed": `export function f(n: ts.CallExpression, sf: ts.SourceFile) { if (ts.isIdentifier(n.expression)) return { evidence: n.expression.getText(sf) }; return { evidence: "" }; }`,
+  "clean-predicate": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: /auth/.test(n.getText(sf)) ? "reads auth" : "no auth", impact: \`\${n.getText(sf).length} characters\` });`,
+};
+const HELPER_SOURCE = `import ts from "typescript";\nexport const quote = (n: ts.Node, sf: ts.SourceFile): string => n.getText(sf);\n`;
+
+function plantRows(order: "forward" | "reverse"): Map<string, string[]> {
+  const names = Object.keys(PLANTS).sort();
+  if (order === "reverse") names.reverse();
+  const overlay = new Map(names.map((name) => [join(PLANT_DIRECTORY, `${name}.ts`), `${PLANT_HEADER}${PLANTS[name]}\n`]));
+  const producers = [...overlay.keys()];
+  overlay.set(PLANT_HELPER, HELPER_SOURCE);
+  const { rows } = sourceTextRows(producers, overlay, "sink");
+  return new Map([...rows].map(([path, keys]): [string, string[]] => [path.replace(/^.*\//, "").replace(/\.ts$/, ""), keys]).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+describe("source text in finding text: the discovery check (GitLab #1959)", () => {
+  it("finds every planted leak and nothing in the planted clean producers, in either file order", () => {
+    const forward = plantRows("forward");
+    const reverse = plantRows("reverse");
+    expect(reverse).toEqual(forward);
+    const leaks = Object.keys(PLANTS).filter((name) => name.startsWith("leaks-")).sort();
+    expect([...forward.keys()].sort()).toEqual(leaks);
+  });
+
+
+  // The tree is followed in parts, each its own test, so no one test carries the whole walk; they share
+  // one program and the trail each part resolved.
+  const PARTS = 4;
+  const producers = producerFiles();
+  let tree: Analysis | undefined;
+  it.each(Array.from({ length: PARTS }, (_, part) => part))("follows the finding text of producer part %i", (part) => {
+    tree ??= analyse(producers);
+    tree.visit(producers.filter((_, index) => index % PARTS === part));
+  });
+
+  it("finds no source text in finding text outside the listed rows, and every listed row still", () => {
+    expect(tree, "the parts above ran").toBeDefined();
+    for (const field of SINK_FLOOR) expect(tree!.sinks, `sink ${field}`).toContain(field);
+    const found = Object.fromEntries([...tree!.rows()].sort(([a], [b]) => a.localeCompare(b)));
+    const listed = Object.fromEntries(Object.entries(NOT_YET_CONVERTED).map(([path, listedRows]) => [path, listedRows.map(([key]) => key).sort()]));
+    expect(found).toEqual(listed);
+  });
+
+  it("gives every listed row a reason that is used", () => {
+    const used = new Set(Object.values(NOT_YET_CONVERTED).flatMap((listedRows) => listedRows.map(([, reason]) => reason)));
+    expect([...used].sort()).toEqual(Object.keys(REASONS).sort());
+  });
+});
+
+// Who converts each listed row: rows whose source is under src/scan are GitLab #2196, every other row is
+// GitLab #2605. Each row is `<sink file>#<sink's enclosing function> <- <source's enclosing function>:
+// <kind>: <the source expression>` and the reason it is still here. The `pattern` and `unread` rows came in
+// when the check was widened (475-S1-3, 475-R1-3, 475-S2-1).
+const REASONS = {
+  name: "a string literal that names what the finding is about (a table, column, cookie, property, variable or test title); it needs a printing rule for names, such as redactedSourceText's `names` set",
+  imports: "an import's module specifier or imported name; most reach finding text only as the module a finding names, and each needs the same rule for names or a reading that it never prints",
+  text: "text read from the file outside the syntax tree (a source line, a stylesheet, a package manifest, a Python line, linter output over the file)",
+  comment: "a comment's text (a stub or emoji comment is quoted whole)",
+  keyParts: "an idempotency key's literal parts: GitLab #2063 read them as feeding only the internal signature and a fixed vocabulary; this check finds a path to the classification detail, so the reading needs a test either way",
+  rethrow: "the match of RETHROW_CATCH_RE, which admits only `catch`, one identifier and fixed punctuation; converting it to the node's text through the shared step removes the row",
+  pattern: "the text goes through redactSecrets (the shared credential patterns), which hides a recognised credential shape only; this check counts only the shared step as redaction",
+  unread: "a file read, a child process's output, a token text or a parse result that reaches finding text by this check's reading; not yet read row by row to say whether the target's own words print",
+} as const;
+type Reason = keyof typeof REASONS;
+
+const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
+  "src/client-git.ts": [
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- run: file.read: execFileSync(GIT, argv, { cwd: neutralCwd(), env, encoding: ", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- run: file.read: execFileSync(GIT, argv, { cwd: neutralCwd(), env, encoding: ", "unread"],
+    ["src/scan/secrets.ts#gitHistorySecretsUnavailableFinding <- run: file.read: execFileSync(GIT, argv, { cwd: neutralCwd(), env, encoding: ", "unread"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
+  ],
+  "src/clone-evidence.ts": [
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- cloneEvidence: file.text: quote.text", "pattern"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- cloneEvidence: file.text: quote.text", "pattern"],
+  ],
+  "src/detectors/app-router.ts": [
+    ["src/detectors/app-router.ts#detectCachePurgeWithoutAuth <- nextCachePurgeBindings: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/detectors/app-router.ts#detectClientSuppliedOwnerId <- visit: node.text: col.text", "name"],
+    ["src/detectors/app-router.ts#detectClientSuppliedOwnerId <- visit: node.text: prop.name.text", "name"],
+    ["src/detectors/app-router.ts#detectCrossUserCacheBleed <- detectCrossUserCacheBleed: sourceFile.text: sf.text", "text"],
+    ["src/detectors/app-router.ts#detectNextReturnLeaks <- literalText: node.text: node.text", "name"],
+    ["src/detectors/app-router.ts#flagAttr <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/detectors/app-router.ts#flagAttr <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/detectors/app-router.ts#visit <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/detectors/perf-code.ts#visit <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/bola-cross-file.ts#detectFile <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/bola-cross-file.ts#visit <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectReExports: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectReExports: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectReExports: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/service-role-literal.ts#detectFile <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- dynamicImportSpecifier: node.text: arg.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- importOf: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/detectors/boundary-leak.ts": [
+    ["src/detectors/remix-adapter.ts#detectRemixLoaderLeak <- returnedRawRow: node.text: p.name.text", "name"],
+    ["src/detectors/tanstack-adapter.ts#detectServerFnLeak <- returnedRawRow: node.text: p.name.text", "name"],
+  ],
+  "src/detectors/bundle-stats.ts": [
+    ["src/detectors/bundle-stats.ts#firstLoadFinding <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+  ],
+  "src/detectors/hook-deps.ts": [
+    ["src/detectors/hook-deps.ts#detectHookDepFindings <- lintFile: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- lintFile: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- lintFile: file.text: file.text", "text"],
+  ],
+  "src/detectors/m5-hardcoded-deployment.ts": [
+    ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- findingFor: node.text: node.text", "name"],
+    ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- m1FindingFor: node.text: node.text", "name"],
+    ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- propertyLabel: node.text: name.text", "name"],
+    ["src/detectors/m5-hardcoded-deployment.ts#m1FindingFor <- findingFor: node.text: node.text", "name"],
+    ["src/detectors/m5-hardcoded-deployment.ts#m1FindingFor <- m1FindingFor: node.text: node.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- findingFor: node.text: node.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- m1FindingFor: node.text: node.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- findingFor: node.text: node.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- m1FindingFor: node.text: node.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- findingFor: node.text: node.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- m1FindingFor: node.text: node.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- propertyLabel: node.text: name.text", "name"],
+  ],
+  "src/detectors/m5-unused-css.ts": [
+    ["src/detectors/m5-unused-css.ts#selectorFinding <- parseStylesheet: file.text: file.text", "text"],
+    ["src/scan/common.ts#mechanicalFinding <- parseStylesheet: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- parseStylesheet: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- parseStylesheet: file.text: file.text", "text"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- parseStylesheet: file.text: file.text", "text"],
+  ],
+  "src/detectors/m8-vacuous-assertion.ts": [
+    ["src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings <- classifyPythonFile: file.text: file.text", "text"],
+  ],
+  "src/detectors/perf-code.ts": [
+    ["src/detectors/perf-code.ts#detectHeavyClientImport <- detectHeavyClientImport: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#detectManualFontLink <- detectManualFontLink: node.text: attr.initializer.text", "name"],
+    ["src/detectors/perf-code.ts#detectUnoptimizedBarrelImports <- detectUnoptimizedBarrelImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#detectUnresolvableCompilerFlag <- reactCompilerFlag: file.text: f.text", "text"],
+    ["src/detectors/perf-code.ts#detectWholeLibraryImport <- detectWholeLibraryImport: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/detectors/slop.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/slop.ts#detectAiPhrasing <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
+    ["src/detectors/slop.ts#detectElision <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
+    ["src/detectors/slop.ts#detectNarratingComment <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
+    ["src/detectors/slop.ts#detectOrphanTodo <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
+    ["src/detectors/slop.ts#detectRethrowCatch <- detectRethrowCatch: sourceFile.text: sf.text", "rethrow"],
+    ["src/detectors/slop.ts#detectUnusedImport <- detectUnusedImport: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/slop.ts#push <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
+    ["src/scan/bola-cross-file.ts#detectFile <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/detectors/test-intent.ts": [
+    ["src/detectors/test-intent.ts#detectAssertionFree <- shownTitleOf: node.text: arg.text", "name"],
+    ["src/detectors/test-intent.ts#detectMockOfSubject <- collectImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/test-intent.ts#detectMockOfSubject <- visit: node.text: arg.text", "name"],
+    ["src/detectors/test-intent.ts#detectOnlyClass <- shownTitleOf: node.text: arg.text", "name"],
+    ["src/detectors/test-intent.ts#detectRlsMockedDb <- shownTitleOf: node.text: arg.text", "name"],
+    ["src/detectors/test-intent.ts#detectRlsMockedDb <- visit: node.text: arg.text", "name"],
+    ["src/detectors/test-intent.ts#detectShapeOnlyAssertions <- shownTitleOf: node.text: arg.text", "name"],
+  ],
+  "src/diverged-clones.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- tokenize: getTokenText: scanner.getTokenText()", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- tokenize: getTokenText: scanner.getTokenText()", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- tokenize: getTokenText: scanner.getTokenText()", "unread"],
+  ],
+  "src/fs-walk.ts": [
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/walk-depth.ts#detectUnwalkableSourceFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/walk-depth.ts#detectUnwalkableSourceFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+  ],
+  "src/scan/bola-cross-file.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- visit: node.text: col.text", "name"],
+    ["src/scan/bola-cross-file.ts#visit <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- visit: node.text: col.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: col.text", "name"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: col.text", "name"],
+    ["src/scan/service-role-literal.ts#detectFile <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- visit: node.text: col.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- visit: node.text: col.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- visit: node.text: col.text", "name"],
+  ],
+  "src/scan/bola-owner.ts": [
+    ["src/scan/bola-owner.ts#detectFile <- visit: node.text: col.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- visit: node.text: col.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: col.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: col.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- visit: node.text: col.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- visit: node.text: col.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- visit: node.text: col.text", "name"],
+  ],
+  "src/scan/client-supplied-tenant.ts": [
+    ["src/scan/client-supplied-tenant.ts#visit <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/client-supplied-tenant.ts#visit <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- supabaseHits: node.text: col.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- propertyKeyName: node.text: prop.name.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- supabaseHits: node.text: col.text", "name"],
+  ],
+  "src/scan/counter-race.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/counter-race.ts#detectFile <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/external-corpus.ts#toDriftRow <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/semgrep-evidence.ts#step <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/source-excerpt.ts#snippetFor <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- tableOf: node.text: arg.text", "name"],
+  ],
+  "src/scan/cross-file-guard-lists.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/detectors/app-router.ts#visit <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/dedup-unique.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- classify: node.text: a.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- classify: node.text: arg.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- objectKeys: node.text: p.name.text", "name"],
+    ["src/scan/dedup-unique.ts#detectFile <- classify: node.text: a.text", "name"],
+    ["src/scan/dedup-unique.ts#detectFile <- classify: node.text: arg.text", "name"],
+    ["src/scan/dedup-unique.ts#detectFile <- objectKeys: node.text: p.name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- classify: node.text: a.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- classify: node.text: arg.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- objectKeys: node.text: p.name.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- classify: node.text: a.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- classify: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- objectKeys: node.text: p.name.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- classify: node.text: a.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- classify: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- objectKeys: node.text: p.name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- classify: node.text: a.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- classify: node.text: arg.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- objectKeys: node.text: p.name.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- classify: node.text: arg.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- classify: node.text: a.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- classify: node.text: arg.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- objectKeys: node.text: p.name.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- classify: node.text: a.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- classify: node.text: arg.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- objectKeys: node.text: p.name.text", "name"],
+  ],
+  "src/scan/dep-review-queue.ts": [
+    ["src/scan/dep-review-queue.ts#visit <- constantPrefix: node.text: expr.head.text", "name"],
+    ["src/scan/dep-review-queue.ts#visit <- constantPrefix: node.text: expr.text", "name"],
+  ],
+  "src/scan/env-schema.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- visit: node.text: name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: name.text", "name"],
+    ["src/scan/env-schema.ts#detectEnvSchemaFindings <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/env-schema.ts#detectEnvSchemaFindings <- visit: node.text: name.text", "name"],
+    ["src/scan/external-corpus.ts#toDriftRow <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- visit: node.text: name.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- visit: node.text: name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/semgrep-evidence.ts#step <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/source-excerpt.ts#snippetFor <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- visit: node.text: name.text", "name"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- visit: node.text: name.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- visit: node.text: name.text", "name"],
+  ],
+  "src/scan/idempotency.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- compositionOf: getText: node.getText(sf)", "keyParts"],
+    ["src/scan/common.ts#mechanicalFinding <- compositionOf: getText: value.getText(sf)", "keyParts"],
+    ["src/scan/common.ts#mechanicalFinding <- compositionOf: node.text: node.head.text", "keyParts"],
+    ["src/scan/common.ts#mechanicalFinding <- compositionOf: node.text: node.text", "keyParts"],
+    ["src/scan/common.ts#mechanicalFinding <- compositionOf: node.text: span.literal.text", "keyParts"],
+    ["src/scan/common.ts#mechanicalFinding <- compositionOf: node.text: value.text", "keyParts"],
+    ["src/scan/common.ts#mechanicalFinding <- declarationPropertyName: node.text: name.expression.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- declarationPropertyName: node.text: name.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- externalSendTarget: node.text: url.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- resolveValueOrigin: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- staticFetchMethod: node.text: expression.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- compositionOf: getText: node.getText(sf)", "keyParts"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- compositionOf: getText: value.getText(sf)", "keyParts"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- compositionOf: node.text: node.head.text", "keyParts"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- compositionOf: node.text: node.text", "keyParts"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- compositionOf: node.text: span.literal.text", "keyParts"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- compositionOf: node.text: value.text", "keyParts"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- declarationPropertyName: node.text: name.expression.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- declarationPropertyName: node.text: name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- externalSendTarget: node.text: url.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- resolveValueOrigin: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- staticFetchMethod: node.text: expression.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/idempotency.ts#externalOperationRecords <- declarationPropertyName: node.text: name.expression.text", "name"],
+    ["src/scan/idempotency.ts#externalOperationRecords <- declarationPropertyName: node.text: name.text", "name"],
+    ["src/scan/idempotency.ts#externalOperationRecords <- externalSendTarget: node.text: url.text", "name"],
+    ["src/scan/idempotency.ts#externalOperationRecords <- resolveValueOrigin: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/idempotency.ts#externalOperationRecords <- staticFetchMethod: node.text: expression.text", "name"],
+    ["src/scan/idempotency.ts#inFunction <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- compositionOf: getText: node.getText(sf)", "keyParts"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- compositionOf: getText: value.getText(sf)", "keyParts"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- compositionOf: node.text: node.head.text", "keyParts"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- compositionOf: node.text: node.text", "keyParts"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- compositionOf: node.text: span.literal.text", "keyParts"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- compositionOf: node.text: value.text", "keyParts"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- declarationPropertyName: node.text: name.expression.text", "name"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- declarationPropertyName: node.text: name.text", "name"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- externalSendTarget: node.text: url.text", "name"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- staticFetchMethod: node.text: expression.text", "name"],
+    ["src/scan/idempotency.ts#visit <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- compositionOf: getText: node.getText(sf)", "keyParts"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- compositionOf: getText: value.getText(sf)", "keyParts"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- compositionOf: node.text: node.head.text", "keyParts"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- compositionOf: node.text: node.text", "keyParts"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- compositionOf: node.text: span.literal.text", "keyParts"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- compositionOf: node.text: value.text", "keyParts"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- declarationPropertyName: node.text: name.expression.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- declarationPropertyName: node.text: name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- externalSendTarget: node.text: url.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- resolveValueOrigin: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- staticFetchMethod: node.text: expression.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- tableOf: node.text: arg.text", "name"],
+  ],
+  "src/scan/import-graph-scope.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- importGraphCensus: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/job-tenant-scope.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/job-tenant-scope.ts#detectFile <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- tableOf: node.text: arg.text", "name"],
+  ],
+  "src/scan/leftover-auth.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- routeHandlers: node.text: el.name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- routeHandlers: node.text: el.name.text", "name"],
+    ["src/scan/leftover-auth.ts#classifyLeftoverAuth <- routeHandlers: node.text: el.name.text", "name"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- routeHandlers: node.text: el.name.text", "name"],
+    ["src/scan/service-role-literal.ts#detectFile <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- follow: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- importBindings: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/manifest-osv.ts": [
+    ["src/scan/manifest-osv.ts#lockfileLessManifests <- lockfileLessManifests: file.read: readFileSync(join(scanDir, entry.path))", "unread"],
+  ],
+  "src/scan/mechanical-phase-identity.ts": [
+    ["src/scan/mechanical-phase-identity.ts#discoverMechanicalPhaseImplementationFiles <- findPhases: node.text: node.arguments[0]!.text", "unread"],
+    ["src/scan/mechanical-phase-identity.ts#discoverMechanicalPhaseImplementationFiles <- inspectDynamic: node.text: argument.text", "unread"],
+    ["src/scan/mechanical-phase-identity.ts#discoverMechanicalPhaseImplementationFiles <- runtimeSpecifiers: node.text: statement.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/migration-column-drift.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- visit: node.text: arg.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- visit: node.text: arg.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- visit: node.text: arg.text", "name"],
+    ["src/scan/migration-column-drift.ts#visit <- visit: node.text: arg.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: arg.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- visit: node.text: arg.text", "name"],
+  ],
+  "src/scan/mw-sole-authz.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- buildInputProblem: file.text: manifest.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- exportIn: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- libraryAliasProblem: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- moduleProblem: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- packageImport: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- propName: node.text: n.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- proxyVersionProblem: file.text: manifest.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- scanPackages: file.text: manifest.text", "text"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#bindingIn <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#builtByLibrary <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#builtByLibrary <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#exportIn <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#importsOf <- importsOf: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#memberLibrary <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#memberLibrary <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#packageImport <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- exportIn: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- packageImport: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- buildInputProblem: file.text: manifest.text", "text"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- libraryAliasProblem: file.text: file.text", "text"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- moduleProblem: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- propName: node.text: n.text", "name"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- proxyVersionProblem: file.text: manifest.text", "text"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- scanPackages: file.text: manifest.text", "text"],
+    ["src/scan/mw-sole-authz.ts#valueIn <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#valueIn <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- buildInputProblem: file.text: manifest.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- exportIn: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- libraryAliasProblem: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- moduleProblem: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- packageImport: node.text: (el.propertyName ?? el.name).text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- propName: node.text: n.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- proxyVersionProblem: file.text: manifest.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- scanPackages: file.text: manifest.text", "text"],
+    ["src/scan/service-role-literal.ts#detectFile <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/pg-response-exposure.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- propertyName: node.text: el.name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- propertyName: node.text: el.name.text", "name"],
+    ["src/scan/external-corpus.ts#toDriftRow <- propertyName: node.text: el.name.text", "name"],
+    ["src/scan/pg-response-exposure.ts#detectFile <- propertyName: node.text: el.name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- propertyName: node.text: el.name.text", "name"],
+    ["src/scan/rule-corpus-pairing.ts#freeCountOutsideUnits <- propertyName: node.text: el.name.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- propertyName: node.text: el.name.text", "name"],
+  ],
+  "src/scan/polyglot-quality.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- pythonFindings: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- pythonFindings: file.text: file.text", "text"],
+    ["src/scan/polyglot-quality.ts#pythonFindings <- pythonFindings: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- pythonFindings: file.text: file.text", "text"],
+  ],
+  "src/scan/prisma-app-perf.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/prisma-app-perf.ts#buildFilterFinding <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- readSchema: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+  ],
+  "src/scan/prisma-schema-perf.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/prisma-schema-perf.ts#buildFinding <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+  ],
+  "src/scan/prisma-tenant-scope.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- accessChain: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- accessChain: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- summarise: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/registry-integrity-capture.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- captureRegistryIntegrity: file.read: readFileSync(join(dir, input.path), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- captureRegistryIntegrity: file.read: readFileSync(join(dir, input.path), \"utf8\")", "unread"],
+    ["src/scan/dependencies.ts#parseOsvFindings <- captureRegistryIntegrity: file.read: readFileSync(join(dir, input.path), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#declaredRow <- captureRegistryIntegrity: file.read: readFileSync(join(dir, input.path), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- captureRegistryIntegrity: file.read: readFileSync(join(dir, input.path), \"utf8\")", "unread"],
+  ],
+  "src/scan/request-taint.ts": [
+    ["src/scan/client-supplied-tenant.ts#visit <- accessChain: node.text: current.argumentExpression.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- accessChain: node.text: current.argumentExpression.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- accessChain: node.text: current.argumentExpression.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- accessChain: node.text: current.argumentExpression.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- accessChain: node.text: current.argumentExpression.text", "name"],
+  ],
+  "src/scan/rule-corpus-pairing.ts": [
+    ["src/scan/rule-corpus-pairing.ts#harveySemgrepRules <- harveySemgrepRules: file.read: readFileSync(join(dir, file), \"utf8\")", "unread"],
+    ["src/scan/rule-corpus-pairing.ts#ruleCorpusPairings <- harveySemgrepRules: file.read: readFileSync(join(dir, file), \"utf8\")", "unread"],
+  ],
+  "src/scan/runtime-version.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/runtime-version.ts#cveFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/runtime-version.ts#eolFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/runtime-version.ts#notAssessedFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+  ],
+  "src/scan/secret-rotation.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/manifest-osv.ts#coverageRow <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/secret-rotation.ts#detectSecretRotationFindings <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- envNameOf: node.text: e.argumentExpression.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- envNameOf: node.text: e.argumentExpression.text", "name"],
+  ],
+  "src/scan/semgrep-evidence.ts": [
+    ["src/scan/semgrep-evidence.ts#step <- textOf: file.read: readFileSync(file)", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- textOf: file.read: readFileSync(file)", "unread"],
+  ],
+  "src/scan/semgrep.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+  ],
+  "src/scan/service-role-literal.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/ssrf-wrapper.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/supabase-splinter.ts": [
+    ["src/scan/supabase-splinter.ts#parseSplinterPipeText <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/supabase-splinter.ts#splinterRowsToAdvisorLints <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+  ],
+  "src/scan/supabase-static.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkEdgeFunctionVerifyJwt <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+  ],
+  "src/scan/tenant-guc-scope.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- detectTenantGucScopeFindings: file.text: f.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- detectTenantGucScopeFindings: file.text: f.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- detectTenantGucScopeFindings: file.text: f.text", "text"],
+    ["src/scan/tenant-guc-scope.ts#detectFile <- detectTenantGucScopeFindings: file.text: f.text", "text"],
+  ],
+  "src/scan/webhook-proof.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- reference: node.text: imported.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+  ],
+  "src/scan/webhook-signature.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- visit: node.text: n.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: n.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: n.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- visit: node.text: n.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- visit: node.text: n.text", "name"],
+    ["src/scan/webhook-signature.ts#visit <- visit: node.text: n.text", "name"],
+  ],
+  "src/source-inventory.ts": [
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text)", "unread"],
+    ["src/scan/path-identity-coverage.ts#checkUnassessedAliases <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text)", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text)", "unread"],
+  ],
+};

@@ -5,6 +5,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
+import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import { parse, type SourceInput } from "./common.js";
 import { inWalkOrder } from "./load-sources.js";
 import { lineRest } from "../line-rest.js";
@@ -160,6 +161,12 @@ function equalityPass(actual: Constant, expected: Constant): boolean {
   return actual.known && expected.known && Object.is(actual.value, expected.value);
 }
 
+// A fixed operand as the evidence quotes it (GitLab #1959): through the shared redaction step. Only an
+// operand that is itself a string constant may print as a name; literals nested in it do not.
+function constantText(node: ts.Node, sf: ts.SourceFile): string {
+  return redactedSourceText(node, sf, 120, ownLiterals(node));
+}
+
 function candidate(
   file: SourceInput,
   sf: ts.SourceFile,
@@ -190,8 +197,8 @@ function expectCallCandidate(file: SourceInput, sf: ts.SourceFile, node: ts.Call
   const actual = constantValue(root.observed);
   const expected = constantValue(node.arguments[0]);
   if (!equalityPass(actual, expected)) return undefined;
-  const observedText = root.observed.getText(sf);
-  const expectedText = node.arguments[0]!.getText(sf);
+  const observedText = constantText(root.observed, sf);
+  const expectedText = constantText(node.arguments[0]!, sf);
   const api = root.kind === "should" ? `Chai should.${matcher}` : `expect(...).${matcher}`;
   return candidate(
     file,
@@ -219,22 +226,22 @@ function assertCallCandidate(file: SourceInput, sf: ts.SourceFile, node: ts.Call
   if (!matcher && node.arguments[0]) {
     const value = constantValue(node.arguments[0]);
     if (!value.known || !value.value) return undefined;
-    const text = node.arguments[0].getText(sf);
+    const text = constantText(node.arguments[0], sf);
     return candidate(file, sf, node, api, text, `\`${text}\` is a fixed truthy expression and does not read production behavior.`);
   }
   if (matcher && ASSERT_TRUTH_MATCHERS.has(matcher) && node.arguments[0]) {
     const value = constantValue(node.arguments[0]);
     const passes = value.known && (matcher === "isTrue" ? value.value === true : Boolean(value.value));
     if (!passes) return undefined;
-    const text = node.arguments[0].getText(sf);
+    const text = constantText(node.arguments[0], sf);
     return candidate(file, sf, node, api, text, `\`${text}\` is fixed before the test runs and is truthy without production behavior.`);
   }
   if (!matcher || !ASSERT_EQUALITY_MATCHERS.has(matcher) || node.arguments.length < 2) return undefined;
   const actual = constantValue(node.arguments[0]);
   const expected = constantValue(node.arguments[1]);
   if (!equalityPass(actual, expected)) return undefined;
-  const actualText = node.arguments[0]!.getText(sf);
-  const expectedText = node.arguments[1]!.getText(sf);
+  const actualText = constantText(node.arguments[0]!, sf);
+  const expectedText = constantText(node.arguments[1]!, sf);
   return candidate(
     file,
     sf,
@@ -260,7 +267,7 @@ function chaiPropertyCandidate(file: SourceInput, sf: ts.SourceFile, node: ts.Pr
         : matcher === "undefined" ? actual.value === undefined
           : Boolean(actual.value);
   if (!passes) return undefined;
-  const observedText = root.observed.getText(sf);
+  const observedText = constantText(root.observed, sf);
   const api = root.kind === "should" ? `Chai should.be.${matcher}` : `Chai expect(...).to.be.${matcher}`;
   return candidate(file, sf, node, api, `${observedText} is ${matcher}`, `\`${observedText}\` is fixed and satisfies \`${matcher}\` without observing production behavior.`);
 }

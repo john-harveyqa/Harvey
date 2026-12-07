@@ -23,6 +23,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 import { appCreations, expressBindings } from "./express-powered-by.js";
 
 // The four response headers whose absence is a defect rather than a preference, and the same four
@@ -64,7 +65,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
       category: "Configuration",
       taxonomy: "Express app sets no security response headers",
       location: `${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`,
-      evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 60)}\` builds an Express app, and no Strict-Transport-Security, X-Frame-Options, X-Content-Type-Options or Content-Security-Policy is set anywhere in ${path} — by any means, including a header middleware. SCOPE OF THIS CHECK: it reads the module that CONSTRUCTS the app and nothing else. Headers applied by a middleware module this pass did not read, or added at a reverse proxy, CDN or ingress in front of the app, are OUTSIDE what it can see — so a live response may well carry them. Confirm against the deployed response before treating these as absent. Note this is a check on the RESPONSE HEADERS, not on which package sets them: an app that sets them by hand clears it exactly as one mounting a header middleware does.`,
+      evidence: `\`${redactedSourceText(node, sf, 60)}\` builds an Express app, and no Strict-Transport-Security, X-Frame-Options, X-Content-Type-Options or Content-Security-Policy is set anywhere in ${path} — by any means, including a header middleware. SCOPE OF THIS CHECK: it reads the module that CONSTRUCTS the app and nothing else. Headers applied by a middleware module this pass did not read, or added at a reverse proxy, CDN or ingress in front of the app, are OUTSIDE what it can see — so a live response may well carry them. Confirm against the deployed response before treating these as absent. Note this is a check on the RESPONSE HEADERS, not on which package sets them: an app that sets them by hand clears it exactly as one mounting a header middleware does.`,
       impact:
         "Without HSTS a downgraded request can be intercepted over plain HTTP; without X-Frame-Options or a frame-ancestors directive the pages can be framed for clickjacking; without nosniff a browser may MIME-sniff a response into an executable content type. These are the browser-side defences that cost nothing to set and are absent by default in Express, which sets no security headers of its own.",
       fix: 'Set the headers once, at the top of the app — either by hand in a small middleware (`res.setHeader("Strict-Transport-Security", …)`, `X-Content-Type-Options`, `X-Frame-Options`, and a Content-Security-Policy) or with a header middleware, whichever fits the codebase. If they are already added at a proxy or CDN, setting them in the app too keeps it from depending on the edge staying configured.',

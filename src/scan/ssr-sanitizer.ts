@@ -26,6 +26,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { leadingDirective, loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 
 const BROWSER_ONLY_PACKAGE = "dompurify";
 // A server DOM package, or one that registers a DOM on the globals (GitLab !260 260-R1-5), after
@@ -273,7 +274,7 @@ function sanitizerCalls(sf: ts.SourceFile, bindings: SanitizerBindings): Sanitiz
       if (ts.isPropertyAccessExpression(callee) && callee.name.text === "sanitize") {
         const target = callee.expression;
         if (ts.isIdentifier(target) && (bindings.objects.has(target.text) || instances.has(target.text))) hits.push({ call: node, label: `${target.text}.sanitize(…)` });
-        else if (isFactoryCall(target, bindings)) hits.push({ call: node, label: `${target.expression.getText(sf)}(…).sanitize(…)` });
+        else if (isFactoryCall(target, bindings)) hits.push({ call: node, label: `${redactedSourceText(target.expression, sf, 80)}(…).sanitize(…)` });
       } else if (ts.isIdentifier(callee) && (bindings.calls.has(callee.text) || calls.has(callee.text))) hits.push({ call: node, label: `${callee.text}(…)` });
     }
   });
@@ -414,7 +415,7 @@ function computeRendersJsx(fn: FunctionLike): boolean {
 }
 
 function functionName(fn: FunctionLike): string {
-  if ((ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) && fn.name) return fn.name.getText();
+  if ((ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) && fn.name) return redactedSourceText(fn.name, fn.getSourceFile(), 80);
   const parent = fn.parent;
   if (parent && ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
   return "an anonymous component";
