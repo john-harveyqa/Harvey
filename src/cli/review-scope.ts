@@ -1,8 +1,8 @@
 import "./sync-stdio.js";
-import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
 import { importClosure, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
@@ -10,7 +10,9 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
 //
-//   git -C <head checkout> diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts --repo <head checkout> [--main <ref>]
+//   tools/harvey-tsx src/cli/review-scope.ts --repo <head checkout> [--main <ref>] < /dev/null
+//     With nothing on stdin it computes the MR's diff itself, as the gate does (495-R3-3); a diff piped in
+//     (`git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>`) is rated as given instead.
 //     Run from a clean checkout of main, so the rules are main's (GitLab #1961); without --repo it answers for the
 //     checkout it runs from. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches, ruleData, ruleCode }`:
 //     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
@@ -51,9 +53,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     `securityTriggerInformational` is the security trigger the prose rule uses: when the tier rule decides
 //     (a Low Markdown merge can still print true), the tier is the answer and this field is context only.
 //
-// `--list` prints the fixed guard paths. Exit 1 when stdin is empty (a base equal to the head, or a
-// pipe that failed) or a changed file in this checkout is not the diff's head version: neither may
-// read as "no review needed". Exit 2 on an argument the mode does not read.
+// `--list` prints the fixed guard paths. Exit 1 when the MR's diff is empty (a base equal to the head) or
+// a changed file in this checkout is not the diff's head version: neither may read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
 const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list", "--repo", "--main"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
 const ALL_FLAGS = [...new Set(Object.values(MODE_FLAGS).flat())];
@@ -76,10 +77,11 @@ const REF = /^[A-Za-z0-9][\w./-]*$/;
 
 // Read-only git queries of this repository. Every argument is a literal, a 40-hex sha, a ref matching
 // REF (no leading dash), or `<sha>:<path>` for a path git itself listed in a diff of that sha.
-const gitIn = (cwd: string): Git => (args) => {
-  const run = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
-  return run.status === 0 ? run.stdout : undefined;
-};
+// GitLab #2639: an MR's checkout is a worktree that shares refs, objects and configuration with the checkout the tool
+// runs from, and anything that can write to it could set what git reads there (a replace ref, a graft, a textconv
+// driver, an fsmonitor). Each query runs as a query of a client checkout does (src/client-git.ts), with every object
+// read as stored.
+const gitIn = (cwd: string): Git => storedObjectsGit(cwd, { maxBuffer: 512 * 1024 * 1024 });
 const git = gitIn(ROOT);
 
 const AGENTS: readonly Review[] = ["defect", "security", "acceptance"];
@@ -123,7 +125,7 @@ function runningRuleCode(): RuleCode {
   // GitLab #1961: an edit to `importClosure` that loses files is itself an edit of src/review-scope.ts, so the two
   // files that compute the closure and the tier are named whatever the computation returns.
   const files = [...new Set([ENTRY, "src/review-scope.ts", ...closure])].sort();
-  const status = git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", ...files]);
+  const status = git(["status", "--porcelain", "--untracked-files=all", "--", ...files]);
   if (status === undefined) throw new Error("review-scope: git status of the tool's own rule code failed, so it is not known to match HEAD");
   const edited = status.split("\n").filter(Boolean).map((line) => line.slice(3));
   if (edited.length > 0) throw new Error(`review-scope: the rule code this tool runs is not HEAD's; differing: ${edited.join(", ")}. An edited copy can rate an MR lower than the committed rules do. Commit or restore it, or run the tool from a clean checkout of the code you mean to run and name the checkout to answer for with --repo.`);
@@ -140,6 +142,14 @@ function mergeBase(repoGit: Git, main: string, head: string, repoRoot: string): 
 }
 
 /**
+ * The repository the MR's base is read from (480-S1-2, GitLab #2639): the checkout the tool runs from whenever it holds
+ * that commit, so the checkout under review decides only its head's bytes; else the --repo checkout.
+ */
+function trustedBaseGit(repoGit: Git, base: string): Git {
+  return repoGit === git || git(["cat-file", "-e", `${base}^{commit}`]) !== undefined ? git : repoGit;
+}
+
+/**
  * GitLab #1961: an MR is rated only by its base's rule code. The running rule code (this CLI and its closure, clean
  * at this checkout's HEAD) must hold the base's blob for every file of its own closure and of the closure the base's
  * sources import; any difference is refused. That covers a head that changes rule code (one committed line in
@@ -149,12 +159,13 @@ function mergeBase(repoGit: Git, main: string, head: string, repoRoot: string): 
  * process that prints the answer. Returns the `ruleCode` line, which the code that ran writes, so it proves nothing.
  */
 function ruleCodeFor(head: string, base: string, repoGit: Git, repoRoot: string, code: RuleCode): string {
-  const baseClosure = importClosure(ENTRY, (path) => repoGit(["show", `${base}:${path}`]));
+  const baseGit = trustedBaseGit(repoGit, base);
+  const baseClosure = importClosure(ENTRY, (path) => baseGit(["cat-file", "blob", `${base}:${path}`]));
   const files = [...new Set([...code.files, ...baseClosure])].sort();
   const blob = (gitFn: Git, sha: string, path: string): string | undefined => gitFn(["rev-parse", "--verify", `${sha}:${path}`])?.trim();
   const differing = code.sha === base ? [] : files.filter((path) => {
     const running = blob(git, code.sha, path);
-    return running === undefined || running !== blob(repoGit, base, path);
+    return running === undefined || running !== blob(baseGit, base, path);
   });
   if (differing.length > 0) {
     const whose = code.sha === head ? "the MR's head, which changes it" : `${resolve(ROOT)} at ${code.sha}`;
@@ -169,17 +180,21 @@ function ruleCodeFor(head: string, base: string, repoGit: Git, repoRoot: string,
  * (GitLab #1939), as the gate reads them from its head: an edited working tree changes nothing. HEAD must be
  * the diff's head, checked per changed file against the post-image blob id the diff's `index` line names.
  */
-function checkoutAnswer(diff: string) {
-  if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>` into it");
-  const files = parseUnifiedDiff(diff);
+function checkoutAnswer(piped: string) {
   const { repoGit, root, code } = repositoryGit();
   const head = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (!head) throw new Error("review-scope: this checkout has no readable HEAD commit to read the tier inputs from");
-  const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
-  if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
   const main = arg("--main") ?? "origin/main";
   if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
   const base = mergeBase(repoGit, main, head, root);
+  // 495-R3-3: with nothing piped, the diff is the gate's own, read through the same runner, so no setting of the checkout
+  // under review shapes it; a piped diff is the caller's git's, and its file list is taken as given.
+  const diff = piped.trim() ? piped : repoGit([...DIFF, `${base}...${head}`]);
+  if (diff === undefined) throw new Error(`review-scope: git diff ${base}...${head} failed`);
+  if (!diff.trim()) throw new Error(`review-scope: ${base}...${head} changes nothing, so there is no merge request diff to rate`);
+  const files = parseUnifiedDiff(diff);
+  const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
+  if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
   const ruleCode = ruleCodeFor(head, base, repoGit, root, code);
   return { ...commitAnswer(diff, { gitFn: repoGit, root }, base, head, code), ruleCode };
 }
@@ -188,17 +203,14 @@ function checkoutAnswer(diff: string) {
 // another's. The rule data is read from up to three commits, which share most files, so a shared file is read once.
 const blobs = new WeakMap<Git, Map<string, string | undefined>>();
 
-/**
- * Read files of one commit, not of a working tree that may differ from it. `--no-replace-objects`: a `git replace` in
- * the repository does not change what these reads return (the rest of GitLab #2639 is that issue's).
- */
+/** Read files of one commit, not of a working tree that may differ from it; gitIn reads past a `git replace` (GitLab #2639). */
 function commitReader(gitFn: Git, sha: string): TreeReader {
   let tree: Map<string, string> | undefined;
   const cache = blobs.get(gitFn) ?? new Map<string, string | undefined>();
   blobs.set(gitFn, cache);
   const files = (): Map<string, string> => {
     if (tree) return tree;
-    const listing = gitFn(["--no-replace-objects", "ls-tree", "-r", "--full-tree", "-z", sha]);
+    const listing = gitFn(["ls-tree", "-r", "--full-tree", "-z", sha]);
     if (listing === undefined) throw new Error(`review-scope: git ls-tree of ${sha} failed, so its files are unreadable`);
     tree = parseTreeListing(listing);
     return tree;
@@ -206,7 +218,7 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
   return {
     read: (path) => {
       const id = files().get(path);
-      if (id !== undefined && !cache.has(id)) cache.set(id, gitFn(["--no-replace-objects", "cat-file", "blob", id]));
+      if (id !== undefined && !cache.has(id)) cache.set(id, gitFn(["cat-file", "blob", id]));
       return id === undefined ? undefined : cache.get(id);
     },
     list: (dir) => [...new Set([...files().keys()].filter((path) => path.startsWith(`${dir}/`)).map((path) => path.slice(dir.length + 1).split("/")[0]!))],
@@ -221,9 +233,9 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
  * (480-S1-2), so the checkout under review decides only its head's bytes; each label names the repository read.
  */
 function commitAnswer(diff: string, repo: { gitFn: Git; root: string }, base: string, head: string, running?: RuleCode) {
-  const own = repo.gitFn !== git && git(["cat-file", "-e", `${base}^{commit}`]) !== undefined;
+  const baseGit = trustedBaseGit(repo.gitFn, base);
   const store = (where: string): string => `read from the repository at ${where}`;
-  const trusted: [TierSource, ...TierSource[]] = [{ label: `the MR's base ${base} (${store(own ? resolve(ROOT) : repo.root)})`, reader: commitReader(own ? git : repo.gitFn, base) }];
+  const trusted: [TierSource, ...TierSource[]] = [{ label: `the MR's base ${base} (${store(baseGit === git ? resolve(ROOT) : repo.root)})`, reader: commitReader(baseGit, base) }];
   if (running && running.sha !== base && running.sha !== head) trusted.push({ label: `${resolve(ROOT)} at ${running.sha}, the checkout the tool runs from (${store(resolve(ROOT))})`, reader: commitReader(git, running.sha) });
   return reviewAnswer(parseUnifiedDiff(diff), trusted, { label: `the MR's head ${head} (${store(repo.root)})`, reader: commitReader(repo.gitFn, head) }, isFocusedLocalVerificationPath);
 }
@@ -312,7 +324,7 @@ try {
   if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries(securityGuardPaths()), null, 2));
   else if (mode === "gate") gate();
   else if (mode === "history") history();
-  else console.log(JSON.stringify(checkoutAnswer(readFileSync(0, "utf8")), null, 2));
+  else console.log(JSON.stringify(checkoutAnswer(process.stdin.isTTY ? "" : readFileSync(0, "utf8")), null, 2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

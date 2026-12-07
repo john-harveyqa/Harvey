@@ -6,8 +6,9 @@
 // this change (git 2.54.0) through the real hotspot-scan, static-detect and fix tier: each ran a planted marker command.
 //
 // Two rules:
-//   1. In the client's own repository Harvey runs only commands that read: rev-parse, ls-files, status, diff-index, log
-//      and check-attr. Per githooks(5) the hook events are fired by commands that write the index (post-index-change),
+//   1. In the client's own repository Harvey runs only commands that read (READS): rev-parse, ls-files, status,
+//      diff-index, log, check-attr and rev-list. The review gate's runner (storedObjectsGit, GitLab #2639) also takes
+//      GATE_READS in a checkout of Harvey's own repository, a diff only between two commits. Per githooks(5) the hook events are fired by commands that write the index (post-index-change),
 //      update a reference (reference-transaction) or check out (post-checkout); none of these does, with optional locks
 //      off. Anything that writes (checkout, apply, the fix commit) runs only in a repository this process cloned from the
 //      client with cloneClientRepository: a clone copies no configuration, hook or include from its source.
@@ -90,9 +91,11 @@ export const OVERRIDES: readonly (readonly [string, string])[] = [
 /**
  * The keys a client names its own commands under (each one its configuration sets is neutralised), and the two it can
  * redirect a command with: core.worktree (checked against the checkout) and core.excludesfile (the client's own, then
- * kept instead of the operator's). git prints section and variable names in lower case.
+ * kept instead of the operator's). git prints section and variable names in lower case. A name may be empty (495-S1-1):
+ * `[filter ""] clean = …` is the driver a `filter=` attribute with no value selects, and `[hook ""]` a configured hook,
+ * and git runs either; MEASURED on git 2.54.0 through status, `log -p` and `hook run`.
  */
-const NAMED_KEYS = "^((filter|diff|merge)\\..+\\.(clean|smudge|process|required|command|textconv|driver)|protocol\\..+\\.allow|hook\\..+\\.(command|event|enabled)|core\\.(worktree|excludesfile))$";
+const NAMED_KEYS = "^((filter|diff|merge)\\..*\\.(clean|smudge|process|required|command|textconv|driver)|protocol\\..*\\.allow|hook\\..*\\.(command|event|enabled)|core\\.(worktree|excludesfile))$";
 
 /** Subcommands that only read; they may run in the client's own repository. The flags follow the subcommand's name. */
 const READS: Readonly<Record<string, readonly string[]>> = {
@@ -104,6 +107,22 @@ const READS: Readonly<Record<string, readonly string[]>> = {
   "check-attr": [],
   // GitLab #2420: the fix tier's check that a commit's whole tree is present (`--objects --missing=print`).
   "rev-list": [],
+};
+/**
+ * GitLab #2639: the review gate's further reads of a checkout of Harvey's own repository, accepted by storedObjectsGit
+ * only, never in a client's checkout (495-R1-1). range-diff takes the two flags for its own diff; the `log` it starts for
+ * each range does not, and its textconv is stopped by the overrides. A diff must compare two commits (gateDiffRefusal):
+ * one against the working tree rewrites the index, even with optional locks off. `--ignore-submodules=none` (495-R3-3):
+ * a `submodule.<name>.ignore`, in the configuration or the checkout's .gitmodules, hid a submodule pointer change from
+ * the diff, and only the command line ranks above it.
+ */
+const GATE_READS: Readonly<Record<string, readonly string[]>> = {
+  ...READS,
+  "merge-base": [],
+  "ls-tree": [],
+  "cat-file": [],
+  diff: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=none"],
+  "range-diff": ["--no-ext-diff", "--no-textconv"],
 };
 /** Subcommands that write; they run only in a repository this process cloned (cloneClientRepository). */
 const WRITES: Readonly<Record<string, readonly string[]>> = {
@@ -467,14 +486,25 @@ const real = (path: string): string => {
   }
 };
 
+/** The command's argv, after refusing a subcommand Harvey has not reviewed (in `reads`) and a write outside its own clones. */
+function reviewedArgv(root: string, args: readonly string[], reads: Readonly<Record<string, readonly string[]>> = READS): string[] {
+  const [subcommand, ...rest] = args;
+  const read = subcommand === undefined || !Object.hasOwn(reads, subcommand) ? undefined : reads[subcommand];
+  const write = subcommand === undefined || !Object.hasOwn(WRITES, subcommand) ? undefined : WRITES[subcommand];
+  if (read === undefined && write === undefined) throw new Error(`client-git: \`${subcommand ?? "(none)"}\` is not a subcommand Harvey runs in a client checkout; add it to READS in src/client-git.ts (a command that only reads) with the flags that keep it from running client-named commands`);
+  if (write !== undefined && !OWN_CLONES.some((clone) => within(real(root), clone))) throw new Error(`client-git: \`${subcommand}\` writes, and runs only in a repository Harvey cloned from the client (cloneClientRepository), never in the client's own`);
+  return ["--no-pager", "-C", root, subcommand!, ...(read ?? write)!, ...rest];
+}
+
 /** Everything a command needs before it starts: the refusals, then its argv and environment. Runs nothing it reads. */
 function prepare(repo: string, args: readonly string[]): { argv: string[]; env: Record<string, string> } {
   const root = resolve(repo);
-  const [subcommand, ...rest] = args;
-  const read = subcommand === undefined ? undefined : READS[subcommand];
-  const write = subcommand === undefined ? undefined : WRITES[subcommand];
-  if (read === undefined && write === undefined) throw new Error(`client-git: \`${subcommand ?? "(none)"}\` is not a subcommand Harvey runs in a client checkout; add it to READS in src/client-git.ts (a command that only reads) with the flags that keep it from running client-named commands`);
-  if (write !== undefined && !OWN_CLONES.some((clone) => within(real(root), clone))) throw new Error(`client-git: \`${subcommand}\` writes, and runs only in a repository Harvey cloned from the client (cloneClientRepository), never in the client's own`);
+  const argv = reviewedArgv(root, args);
+  return { argv, env: repositoryEnv(root) };
+}
+
+/** The environment of a command in the repository at `root`, after the refusals that depend on its git and configuration. Runs nothing it reads. */
+function repositoryEnv(root: string): Record<string, string> {
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
   let named: string[] = [];
@@ -491,7 +521,7 @@ function prepare(repo: string, args: readonly string[]): { argv: string[]; env: 
     // No path in the message: it reaches the client deliverable as a git refusal (398-S2-2).
     if (checkout === undefined || top !== real(checkout)) throw new Error("client-git: the checkout's core.worktree moves git's working tree outside the checkout; Harvey reads and writes no directory a client's configuration names");
   }
-  return { argv: ["--no-pager", "-C", root, subcommand!, ...(read ?? write)!, ...rest], env };
+  return env;
 }
 
 interface ClientGitOptions {
@@ -510,6 +540,88 @@ interface ClientGitOptions {
 export function runClientGit(repo: string, args: readonly string[], options: ClientGitOptions = {}): string {
   const { argv, env } = prepare(repo, args);
   return run(argv, env, options);
+}
+
+// GitLab #2639: a repository can change what git reads for an object without changing the object: a replace ref (under
+// refs/replace/, which every worktree of a repository shares), a graft file, a shallow file (the commits it lists read
+// as having no parents) and a commit-graph file (a commit's parents read from it). Set in the environment, so a git that
+// the command starts itself (range-diff's `log`) reads past them too. MEASURED on git 2.54.0: GIT_NO_REPLACE_OBJECTS
+// leaves a graft file in force, and a commit missing from a shallow repository then fails the read.
+const STORED_OBJECTS: Readonly<Record<string, string>> = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null/grafts", GIT_SHALLOW_FILE: "" };
+
+/**
+ * Why a gate `diff` is refused (495-R1-1), or undefined: it must name two commits, as `<a>...<b>`, `<a>..<b>` or `<a> <b>`,
+ * with no pathspec, index or outside-repository form. A diff against the working tree refreshes and rewrites the index.
+ */
+function gateDiffRefusal(args: readonly string[]): string | undefined {
+  if (args[0] !== "diff") return undefined;
+  const rest = args.slice(1);
+  const operands = rest.filter((arg) => !arg.startsWith("-"));
+  const twoCommits = operands.length === 2 || (operands.length === 1 && operands[0]!.includes(".."));
+  if (twoCommits && !rest.some((arg) => ["--", "--cached", "--staged", "--no-index", "--merge-base"].includes(arg))) return undefined;
+  return "client-git: the review gate's diff compares two commits only; a diff against the index or working tree writes the index";
+}
+
+/**
+ * 495-R3-3: the settings that shape the text the review gate parses from a diff, a `range-diff` (whose own `log -p` reads
+ * them too, so they go in the environment rather than as flags) or a listing, pinned to git's defaults. `diff.srcPrefix`
+ * and `diff.dstPrefix` named a migration docs/supabase/…, so a High MR read Medium. Every key each row of
+ * src/client-git.test.ts (`reads the same text whatever the repository's configuration sets`) plants is either here or
+ * leaves the gate's reads unchanged; the MR that added this (!495) lists each. `diff.ignoreSubmodules` undoes OVERRIDES'
+ * `all`, which would hide a submodule pointer change from the gate; the gate's diff compares two commits only, so no
+ * submodule's repository is opened. A git that does not know a key here ignores it, and the repository's setting with it.
+ */
+const GATE_TEXT: readonly (readonly [string, string])[] = [
+  ["core.commitGraph", "false"],
+  ["diff.srcPrefix", "a/"],
+  ["diff.dstPrefix", "b/"],
+  ["diff.noprefix", "false"],
+  ["diff.mnemonicPrefix", "false"],
+  ["diff.relative", "false"],
+  ["diff.renames", "true"],
+  ["diff.renameLimit", "1000"],
+  ["diff.orderFile", "/dev/null"],
+  ["diff.algorithm", "myers"],
+  ["diff.indentHeuristic", "true"],
+  ["diff.ignoreSubmodules", "none"],
+  ["color.ui", "false"],
+  ["color.diff", "false"],
+  ["core.abbrev", "auto"],
+];
+
+function storedObjectsEnv(env: Record<string, string>): Record<string, string> {
+  const pinned: Record<string, string> = { ...env, ...STORED_OBJECTS };
+  const start = Number(env.GIT_CONFIG_COUNT);
+  GATE_TEXT.forEach(([key, value], offset) => {
+    pinned[`GIT_CONFIG_KEY_${start + offset}`] = key;
+    pinned[`GIT_CONFIG_VALUE_${start + offset}`] = value;
+  });
+  pinned.GIT_CONFIG_COUNT = String(start + GATE_TEXT.length);
+  return pinned;
+}
+
+/**
+ * GitLab #2639: runClientGit for a checkout of Harvey's own repository whose `.git` the caller does not trust: the review
+ * gate's reads of a merge request's checkout, and of the main checkout it runs from, which as a worktree shares that
+ * `.git`. The same refusals, environment and overrides as a client checkout, and every object read as it is stored
+ * (STORED_OBJECTS); it also takes GATE_READS, a diff only between two commits. The runner reads the repository's configuration on its first command and keeps that environment for
+ * the rest. Each command returns stdout, or undefined when git exits non-zero; a refusal, or no git installed, throws.
+ */
+export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "maxBuffer"> = {}): (args: readonly string[]) => string | undefined {
+  const root = resolve(repo);
+  let env: Record<string, string> | undefined;
+  return (args) => {
+    const refused = gateDiffRefusal(args);
+    if (refused) throw new Error(refused);
+    const argv = reviewedArgv(root, args, GATE_READS);
+    env ??= storedObjectsEnv(repositoryEnv(root));
+    try {
+      return run(argv, env, options);
+    } catch (error) {
+      if (typeof (error as { status?: unknown }).status === "number") return undefined;
+      throw error;
+    }
+  };
 }
 
 /**

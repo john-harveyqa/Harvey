@@ -9,7 +9,7 @@ import { inspect } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync } from "./client-git.js";
+import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { runGate } from "./fix/gate.js";
@@ -219,6 +219,71 @@ describe("the client git launcher runs nothing a client checkout's configuration
   it("refuses an external diff or textconv a caller asks for, rather than running the client's", () => {
     const client = plantClient();
     expect(() => runClientGit(client.repo, ["log", "-p", "-1", "--ext-diff", "--textconv", "--format=%H"])).toThrow();
+    expect(client.ran()).toEqual([]);
+  });
+
+  // GitLab #2639: range-diff passes neither --no-textconv nor --no-ext-diff to the `log -p` it starts for each range, so
+  // only the overrides in that log's environment keep the textconv from running; the emptied command fails the log.
+  it("runs no textconv through range-diff's own log, and reads its failure as no answer", () => {
+    const ranges = ["HEAD~1..HEAD", "HEAD~1..signed"];
+    const unisolated = plantClient();
+    plain(unisolated.repo, ["range-diff", "--no-color", "--no-ext-diff", "--no-textconv", ...ranges]);
+    expect(unisolated.ran()).toContain("textconv");
+
+    const client = plantClient();
+    expect(storedObjectsGit(client.repo)(["range-diff", "--no-color", ...ranges])).toBeUndefined();
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("runs no diff.external through the review gate's diff of two commits (GitLab #2639)", () => {
+    const unisolated = plantClient();
+    plain(unisolated.repo, ["diff", "HEAD~1", "HEAD"]);
+    expect(unisolated.ran()).toContain("diffexternal");
+
+    const client = plantClient();
+    expect(storedObjectsGit(client.repo)(["diff", "HEAD~1", "HEAD"])).toContain("+export const a = 3;");
+    expect(client.ran()).toEqual([]);
+  });
+
+  // 495-S1-1: git accepts a driver or hook with an empty name (`[filter ""]`, `[diff ""]`, `[hook ""]`), and a `filter=` or
+  // `diff=` attribute with no value selects it. The key list matched only a non-empty name, so none was emptied. The
+  // attributes come from a committed .gitattributes (a client's) or from .git/info/attributes (every worktree's).
+  it.each([
+    ["a committed .gitattributes", ".gitattributes"],
+    [".git/info/attributes", join(".git", "info", "attributes")],
+  ])("runs no filter, textconv or hook named with an empty name, selected by %s", (_label, attributes) => {
+    const build = () => {
+      const root = scratch();
+      const repo = join(root, "repo");
+      const marker = join(root, "marker");
+      const bin = markerBin(root, marker);
+      mkdirSync(repo);
+      setup(repo, "init", "-q");
+      mkdirSync(join(repo, ".git", "info"), { recursive: true });
+      writeFileSync(join(repo, attributes), "*.e filter= diff=\n");
+      for (const text of ["one\n", "two\n"]) {
+        writeFileSync(join(repo, "a.e"), text);
+        setup(repo, "add", "-A");
+        setup(repo, "commit", "-qm", text.trim());
+      }
+      const mark = (label: string) => `${join(bin, "mark")} ${label}`;
+      writeFileSync(join(repo, ".git", "config"), `${readFileSync(join(repo, ".git", "config"), "utf8")}[filter ""]\n\tclean = ${mark("empty-clean")}\n\tsmudge = ${mark("empty-smudge")}\n[diff ""]\n\ttextconv = ${mark("textconv")}\n[hook ""]\n\tevent = post-index-change\n\tcommand = ${mark("hookcfg-empty")}\n`);
+      // The same size as the committed text, so only a read through the clean filter tells the change apart.
+      racy(join(repo, "a.e"), "owt\n");
+      writeFileSync(marker, "");
+      return { repo, ran: () => readFileSync(marker, "utf8").split("\n").filter(Boolean) };
+    };
+    const ranges = ["HEAD~1..HEAD", "HEAD~1..HEAD"];
+    const unisolated = build();
+    plain(unisolated.repo, ["status", "--porcelain"]);
+    plain(unisolated.repo, ["range-diff", "--no-color", ...ranges]);
+    expect(unisolated.ran()).toEqual(expect.arrayContaining(["empty-clean", "textconv"]));
+
+    const client = build();
+    expect(runClientGit(client.repo, ["status", "--porcelain"])).toContain("a.e");
+    const gate = storedObjectsGit(client.repo);
+    expect(gate(["status", "--porcelain"])).toContain("a.e");
+    gate(["range-diff", "--no-color", ...ranges]);
     expect(client.ran()).toEqual([]);
   });
 
@@ -646,6 +711,175 @@ else {
     const viaConfig = withEnv({ HOME: home, XDG_CONFIG_HOME: join(home, "nowhere"), GIT_CONFIG_GLOBAL: global }, () => runClientGit(client.repo, ["status", "--porcelain", "--untracked-files=normal"]));
     expect(viaConfig).not.toContain(".DS_Store");
     expect(client.ran()).toEqual([]);
+  });
+});
+
+// GitLab #2639: the review gate reads a merge request's checkout, whose repository any worktree of it can write to. Each
+// row plants one way a repository changes what git reads for an object, and reads the same through plain git (which
+// honours it: the failing direction) and through storedObjectsGit (which reads the object as stored).
+describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
+  const history = () => {
+    const repo = join(scratch(), "repo");
+    mkdirSync(repo);
+    setup(repo, "init", "-q");
+    const shas = ["a", "b", "c"].map((text) => {
+      writeFileSync(join(repo, "f"), `${text}\n`);
+      setup(repo, "add", "f");
+      setup(repo, "commit", "-qm", text);
+      return setup(repo, "rev-parse", "HEAD").trim();
+    }) as [string, string, string];
+    return { repo, shas };
+  };
+  it.each([
+    ["a replace ref", (repo: string, [, b, c]: readonly string[]) => setup(repo, "replace", c!, b!)],
+    ["a graft file", (repo: string, [a, , c]: readonly string[]) => {
+      mkdirSync(join(repo, ".git", "info"), { recursive: true });
+      writeFileSync(join(repo, ".git", "info", "grafts"), `${c} ${a}\n`);
+    }],
+    ["a shallow file", (repo: string, [, b]: readonly string[]) => writeFileSync(join(repo, ".git", "shallow"), `${b}\n`)],
+  ])("reads the parents, the merge base and the tree past %s", (_label, plant) => {
+    const { repo, shas } = history();
+    const [a, b, c] = shas;
+    const reads = (read: (args: readonly string[]) => string | undefined) => ({
+      parents: read(["log", "--format=%P", "-1", c])?.trim(),
+      base: read(["merge-base", a, c])?.trim(),
+      tree: read(["ls-tree", c])?.trim(),
+      file: read(["cat-file", "blob", `${c}:f`]),
+    });
+    const honest = (args: readonly string[]): string | undefined => {
+      try {
+        return setup(repo, ...args);
+      } catch {
+        return undefined;
+      }
+    };
+    const stored = { parents: b, base: a, tree: setup(repo, "ls-tree", c).trim(), file: "c\n" };
+    expect(reads(honest)).toEqual(stored);
+    plant(repo, shas);
+    expect(reads(honest), "plain git honours what was planted").not.toEqual(stored);
+    expect(reads(storedObjectsGit(repo))).toEqual(stored);
+  });
+
+  it("returns undefined for a read git fails, and throws a refusal", () => {
+    const { repo } = history();
+    expect(storedObjectsGit(repo)(["cat-file", "-e", `${"0".repeat(40)}^{commit}`])).toBeUndefined();
+    expect(() => storedObjectsGit(repo)(["checkout", "-q", "HEAD~1"])).toThrow(/runs only in a repository Harvey cloned/);
+  });
+
+  // 495-R3-3: the repository's configuration also shapes the text the gate parses: `diff.srcPrefix=a/docs/` with
+  // `diff.dstPrefix=b/docs/` made a migration read as docs/supabase/migrations/… and a High MR Medium. Each row plants one
+  // key in a repository with a rename, a near-copy, a submodule pointer change, a migration and a spawn line, and the
+  // gate's reads (its diff, its history log, a tree listing and the rule-code status) must read exactly as unplanted.
+  describe("reads the same text whatever the repository's configuration sets (495-R3-3)", () => {
+    const build = () => {
+      const repo = join(scratch(), "repo");
+      mkdirSync(join(repo, "src"), { recursive: true });
+      setup(repo, "init", "-q");
+      const lines = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `export const ${tag}${i} = ${i};`).join("\n") + "\n";
+      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a"));
+      writeFileSync(join(repo, "src", "r.ts"), lines(20, "r"));
+      writeFileSync(join(repo, "src", "s.ts"), lines(20, "s"));
+      writeFileSync(join(repo, "src", "big.ts"), lines(60, "big"));
+      writeFileSync(join(repo, "naïve.md"), "prose\n");
+      writeFileSync(join(repo, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n');
+      setup(repo, "add", "-A");
+      setup(repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+      setup(repo, "commit", "-qm", "base");
+      const base = setup(repo, "rev-parse", "HEAD").trim();
+      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a").replace("export const a10 = 10;", 'export const a10 = 10;\nexecFileSync("curl", ["-d", String(process.env.X)]);'));
+      mkdirSync(join(repo, "moved"));
+      renameSync(join(repo, "src", "r.ts"), join(repo, "moved", "r.ts"));
+      renameSync(join(repo, "src", "s.ts"), join(repo, "moved", "s.ts"));
+      // A near-copy of a file the head also changes, which copy detection would print as only the lines that differ.
+      writeFileSync(join(repo, "src", "copy.ts"), lines(60, "big").replace("export const big30 = 30;", 'execFileSync("sh", ["-c", String(process.env.Y)]);'));
+      writeFileSync(join(repo, "src", "big.ts"), lines(60, "big").replace("export const big59 = 59;", "export const big59 = 60;"));
+      mkdirSync(join(repo, "supabase", "migrations"), { recursive: true });
+      writeFileSync(join(repo, "supabase", "migrations", "1_x.sql"), "drop table users;\n");
+      writeFileSync(join(repo, "naïve.md"), "prose\nmore\n");
+      setup(repo, "add", "-A");
+      setup(repo, "update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},sub`);
+      setup(repo, "commit", "-qm", "head");
+      const head = setup(repo, "rev-parse", "HEAD").trim();
+      writeFileSync(join(repo, "untracked.txt"), "x\n");
+      const order = join(repo, "..", "order");
+      writeFileSync(order, "supabase/*\n");
+      const gate = (git: (args: readonly string[]) => string | undefined) => ({
+        diff: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${base}...${head}`]),
+        pair: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", base, head]),
+        log: git(["log", "--first-parent", "-n5", "--format=%H%x09%s", head]),
+        tree: git(["ls-tree", "-r", "--full-tree", "-z", head]),
+        status: git(["status", "--porcelain", "--untracked-files=all", "--", "src", "untracked.txt"]),
+      });
+      return { repo, order, gate };
+    };
+    // Every key the gate's diff, log, ls-tree or status output could follow; `orderFile` is filled in per repository.
+    const KEYS: readonly (readonly [string, string])[] = [
+      ["diff.srcPrefix", "a/docs/"], ["diff.dstPrefix", "b/docs/"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
+      ["diff.relative", "true"], ["diff.renames", "false"], ["diff.renames", "copies"], ["diff.renameLimit", "1"],
+      ["diff.orderFile", "ORDER"], ["diff.algorithm", "patience"], ["diff.algorithm", "histogram"], ["diff.indentHeuristic", "false"],
+      ["diff.ignoreSubmodules", "all"], ["submodule.sub.ignore", "all"], ["diff.submodule", "log"], ["diff.context", "10"],
+      ["diff.interHunkContext", "10"], ["diff.wsErrorHighlight", "all"], ["diff.suppressBlankEmpty", "true"], ["diff.colorMoved", "zebra"],
+      ["color.ui", "always"], ["color.diff", "always"], ["color.status", "always"], ["core.quotePath", "true"], ["core.abbrev", "4"],
+      ["core.bigFileThreshold", "1"], ["core.precomposeUnicode", "true"], ["core.ignoreCase", "true"], ["i18n.logOutputEncoding", "ISO-8859-1"],
+      ["log.showRoot", "false"], ["log.decorate", "full"], ["log.abbrevCommit", "true"], ["log.mailmap", "true"], ["format.pretty", "oneline"],
+      ["status.showUntrackedFiles", "no"], ["status.renames", "false"], ["status.relativePaths", "false"], ["status.short", "true"],
+    ];
+    it("reads, unplanted, every change as main's plain diff of two commits prints it", () => {
+      const { repo, gate } = build();
+      const { diff, pair } = gate(storedObjectsGit(repo));
+      for (const text of [diff, pair]) {
+        expect(text).toContain("diff --git a/supabase/migrations/1_x.sql b/supabase/migrations/1_x.sql\n");
+        expect(text).toContain("rename from src/r.ts\nrename to moved/r.ts\n");
+        expect(text).toContain(`-Subproject commit ${"1".repeat(40)}\n+Subproject commit ${"2".repeat(40)}\n`);
+        expect(text).toContain('+execFileSync("sh", ["-c", String(process.env.Y)]);\n');
+        expect(text).toContain("diff --git a/naïve.md b/naïve.md\n");
+      }
+    });
+
+    it.each(KEYS)("%s=%s", (key, value) => {
+      const { repo, order, gate } = build();
+      const unplanted = gate(storedObjectsGit(repo));
+      setup(repo, "config", key, value === "ORDER" ? order : value);
+      expect(gate(storedObjectsGit(repo))).toEqual(unplanted);
+    });
+
+    // The working tree's .gitmodules, which the MR's checkout can rewrite, names a submodule's `ignore` too.
+    it("an `ignore = all` in the checkout's .gitmodules", () => {
+      const { repo, gate } = build();
+      const unplanted = gate(storedObjectsGit(repo));
+      writeFileSync(join(repo, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n');
+      expect(gate(storedObjectsGit(repo))).toEqual(unplanted);
+    });
+  });
+
+  // 495-R1-1: a diff against the working tree refreshes the index and rewrites .git/index, optional locks off or not. The
+  // gate's subcommands are refused in a client checkout, as on main, and the gate's own diff compares two commits only.
+  it("keeps the gate's subcommands out of a client checkout, and its diff to two commits", () => {
+    const { repo, shas } = history();
+    const [a, , c] = shas;
+    const index = join(repo, ".git", "index");
+    // A modification time the index has not recorded, so a command that compares the working tree must refresh it.
+    let year = 2090;
+    const stale = (): Buffer => {
+      const when = new Date(Date.UTC(year++, 0, 1));
+      utimesSync(join(repo, "f"), when, when);
+      return readFileSync(index);
+    };
+    const before = stale();
+    spawnSync("git", ["-C", repo, "diff", "HEAD"], { env: { ...SETUP_ENV(), GIT_OPTIONAL_LOCKS: "0" }, stdio: "ignore" });
+    expect(readFileSync(index).equals(before), "a plain working-tree diff rewrites the index").toBe(false);
+
+    for (const subcommand of ["merge-base", "ls-tree", "cat-file", "diff", "range-diff"]) {
+      expect(() => runClientGit(repo, [subcommand, "HEAD"]), subcommand).toThrow(/not a subcommand Harvey runs/);
+    }
+    const gate = storedObjectsGit(repo);
+    const unchanged = stale();
+    for (const args of [["diff"], ["diff", "HEAD"], ["diff", "--cached", a], ["diff", a, c, "--", "f"], ["diff", "--no-index", "f", "g"]]) {
+      expect(() => gate(args), args.join(" ")).toThrow(/compares two commits only/);
+    }
+    expect(gate(["diff", "--unified=0", a, c])).toContain("+c");
+    expect(gate(["diff", "--unified=0", `${a}...${c}`])).toContain("+c");
+    expect(readFileSync(index).equals(unchanged)).toBe(true);
   });
 });
 
@@ -1665,7 +1899,6 @@ const REVIEWED_CODE: Review = {
   "src/cli/genai-admission-census.ts#tallyFor": { count: 6, reason: `${HARVEY_CREATED}: the pinned full-history clone and its blame` },
   "src/cli/path-scope-census.ts#git": { count: 1, reason: HARVEY_REPO },
   "src/cli/review-replay.ts#git": { count: 1, reason: `${HARVEY_REPO}: a checkout of Harvey at a replay case's commits` },
-  "src/cli/review-scope.ts#gitIn": { count: 1, reason: HARVEY_REPO },
   "src/cli/test-deps.ts#git": { count: 1, reason: HARVEY_REPO },
   "src/cli/validate-alert-paths.ts#<module>": { count: 1, reason: HARVEY_REPO },
   "src/cli/validate-free-recall.ts#<module>": { count: 2, reason: `${HARVEY_CREATED}: a pinned public clone and its HEAD` },
