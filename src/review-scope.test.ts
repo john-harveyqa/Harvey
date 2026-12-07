@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
-import { importClosure, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -398,7 +398,7 @@ describe("rule data is read from the base and the head, the higher answer kept (
   });
 
   it("refuses rule data that changed with no changed file holding it, instead of answering", () => {
-    expect(() => answerOf(diffOf("zz-vault/a.txt", "+x"), claudeWith(add("zz-vault/**")))).toThrow(/changes the rule data sensitive but no changed file is where it is read from/);
+    expect(() => answerOf(diffOf("zz-vault/a.txt", "+x"), claudeWith(add("zz-vault/**")))).toThrow(/changes the rule data sensitive but no changed file is among the files it was computed from/);
   });
 
   // Discovery: every input the rules read is read from the base as well as the head. A read of the head alone (a new
@@ -415,6 +415,41 @@ describe("rule data is read from the base and the head, the higher answer kept (
     expect([...reads.head].filter((read) => !reads.base.has(read))).toEqual(["read package.json"]);
     expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(tierInputs(fsReader)).sort());
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
+  });
+
+  // 480-R1-1: the renderer walk stops at spawn-policy paths, so a policy row that names a module the renderer reaches
+  // changes rendererModules with no renderer file in the diff. A hand-kept holder left the policy out and the answer was
+  // refused; the holder is now read from what computing each input read. Fails with the walk handed the policy's
+  // paths instead of reading the policy itself.
+  it("answers a policy-only MR that names a renderer module High, not refused", () => {
+    expect(INPUTS.rendererModules.has("src/bounded-process.ts")).toBe(true);
+    expect(INPUTS.spawnPolicyPaths.has("src/bounded-process.ts")).toBe(false);
+    const policy = JSON.parse(read("src/secret-spawn-policy.json")) as { entries: { provenance: { inputs: { path: string; sourceSha256: string }[] } }[] };
+    policy.entries[0]!.provenance.inputs.push({ path: "src/bounded-process.ts", sourceSha256: "0".repeat(64) });
+    const head: TreeReader = { ...fsReader, read: (path) => (path === "src/secret-spawn-policy.json" ? `${JSON.stringify(policy, null, 2)}\n` : fsReader.read(path)) };
+    const result = answerOf(diffOf("src/secret-spawn-policy.json", '+        { "path": "src/bounded-process.ts" }'), head);
+    expect(result).toMatchObject({ tier: "high", paths: [{ path: "src/secret-spawn-policy.json", tier: "high" }] });
+    expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["spawnPolicyPaths", "rendererModules"]);
+  });
+});
+
+// 480-S1-1: `git ls-tree -z` prints a path raw, so it may hold a tab or a newline. Splitting each entry at every tab
+// let a committed `CLAUDE.md<TAB>z` replace CLAUDE.md's blob in the reader.
+describe("parseTreeListing reads a path up to its NUL, tabs and newlines included (480-S1-1)", () => {
+  const id = (n: number): string => String(n).repeat(40).slice(0, 40);
+  const entry = (path: string, n: number, type = "blob"): string => `100644 ${type} ${id(n)}\t${path}\0`;
+  it("keeps a tab-named sibling apart from the path it imitates, in either order", () => {
+    for (const listing of [entry("CLAUDE.md", 1) + entry("CLAUDE.md\tz", 2), entry("CLAUDE.md\tz", 2) + entry("CLAUDE.md", 1)]) {
+      expect(parseTreeListing(listing)).toEqual(new Map([["CLAUDE.md", id(1)], ["CLAUDE.md\tz", id(2)]]));
+    }
+  });
+  it("reads a newline or a space in a path as part of it, and leaves out what is not a blob", () => {
+    expect(parseTreeListing(entry("a b\nc.ts", 3) + entry("vendored", 4, "commit"))).toEqual(new Map([["a b\nc.ts", id(3)]]));
+  });
+  it("refuses a path listed twice and an entry of another shape", () => {
+    expect(() => parseTreeListing(entry("CLAUDE.md", 1) + entry("CLAUDE.md", 2))).toThrow(/lists "CLAUDE.md" twice/);
+    expect(() => parseTreeListing("100644 blob nothex\tCLAUDE.md\0")).toThrow(/unreadable git ls-tree entry/);
+    expect(() => parseTreeListing("CLAUDE.md\0")).toThrow(/unreadable git ls-tree entry/);
   });
 });
 
@@ -957,6 +992,24 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   let closes = "none";
   const record = (run: ReturnType<typeof gate>) => JSON.parse(run.stdout) as { tier: string; reviews_required: string[]; missing: string[]; ok: boolean; paths: { path: string; reason: string }[]; reviews: { pass: string; binding: string }[] };
 
+  // 480-S1-2: the base's CLAUDE.md is read through --repo when the running checkout lacks the base commit, as here. A
+  // `git replace` of the base's CLAUDE.md blob by the head's made the base read the head's weakened list, and an MR
+  // that drops the docs bullet and edits a runbook was gated Low with ok. The tool's reads ignore replacements, so the
+  // runbook is rated by the real list; with `--no-replace-objects` removed from them this row is Low and passes the gate.
+  it("reads the base's rule data past a git replace of its CLAUDE.md in the checkout under review", () => {
+    const weakened = read("CLAUDE.md").split("\n").filter((line) => !line.startsWith("- `docs/**/*.md`")).join("\n");
+    const mr = commit({ "CLAUDE.md": weakened, "docs/runbooks/zz-replace.md": "prose\n" });
+    const original = git("rev-parse", `${base}:CLAUDE.md`);
+    git("replace", original, git("rev-parse", `${mr}:CLAUDE.md`));
+    try {
+      const run = gate(mr);
+      expect(run.status).toBe(1);
+      expect(`${run.stdout}${run.stderr}`).not.toMatch(/"tier": "low"/);
+    } finally {
+      git("replace", "-d", original);
+    }
+  });
+
   it("computes the MR's full diff itself, and refuses a narrowed diff piped in", () => {
     const narrowed = gate(high, diffOf("MODULES.md", "+prose"));
     expect(narrowed.status).toBe(1);
@@ -1417,7 +1470,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         expect(JSON.parse(tierRun.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance", "operator"], paths: [listChange, { path: MIGRATION, tier: "high", reason: "a sensitive path (`supabase/migrations/**`, CLAUDE.md)" }] });
         const gated = gateOf(mainSide, mr, head, "--repo", mr.path);
         expect(gated.status, gated.stderr).toBe(1);
-        expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", missing: ["defect", "security", "acceptance", "operator"], ok: false, ruleData: { readFrom: [`the MR's base ${head}`, `the MR's head ${mr.sha}`] } });
+        expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", missing: ["defect", "security", "acceptance", "operator"], ok: false, ruleData: { readFrom: [`the MR's base ${head} (read from the repository at ${realpathSync(mainSide)})`, `the MR's head ${mr.sha} (read from the repository at ${mr.path})`] } });
       });
 
       it("gates an MR that drops the docs bullet and edits a runbook at High, not Low with ok", () => {
@@ -1431,7 +1484,21 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         const mr = commitIn("mr-2609-tighten", head, { "CLAUDE.md": addLine("zz-vault.txt") }, { "zz-vault.txt": "x\n" });
         const tierRun = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
         expect(tierRun.status, tierRun.stderr).toBe(0);
-        expect(JSON.parse(tierRun.stdout)).toMatchObject({ tier: "high", paths: [listChange, { path: "zz-vault.txt", tier: "high", reason: `a sensitive path (\`zz-vault.txt\`, CLAUDE.md) (by the rule data of the MR's head ${mr.sha})` }] });
+        expect(JSON.parse(tierRun.stdout)).toMatchObject({ tier: "high", paths: [listChange, { path: "zz-vault.txt", tier: "high", reason: `a sensitive path (\`zz-vault.txt\`, CLAUDE.md) (by the rule data of the MR's head ${mr.sha} (read from the repository at ${mr.path}))` }] });
+      });
+
+      // 480-S1-1, through the shipping entries: a committed sibling named `<path><TAB>z` replaced <path>'s bytes in the
+      // reader at 48eed5dc5, so the isolation import was not seen and the weakened list read as unchanged (both Medium).
+      it("rates an isolation importer and a weakened list High beside a tab-named decoy of each", () => {
+        const iso = commitIn("mr-480-tab-iso", head, {}, { "src/zz-iso.ts": 'import { cloneClientRepository } from "./client-git.js";\nexport const run = cloneClientRepository;\n', "src/zz-iso.ts\tz": "export const run = 1;\n" });
+        const isoRun = run(mainSide, iso.diff, "--repo", iso.path, "--main", head);
+        expect(isoRun.status, isoRun.stderr).toBe(0);
+        expect(JSON.parse(isoRun.stdout)).toMatchObject({ tier: "high", paths: expect.arrayContaining([{ path: "src/zz-iso.ts", tier: "high", reason: expect.stringMatching(/^security pass: imports the client-isolation module `src\/client-git\.ts`/) }]) });
+        const original = readFileSync(join(tool, "CLAUDE.md"), "utf8");
+        const claude = commitIn("mr-480-tab-claude", head, { "CLAUDE.md": dropLine("- `docs/**/*.md`") }, { "CLAUDE.md\tz": original, "docs/runbooks/zz-probe.md": "prose\n" });
+        const gated = gateOf(mainSide, claude, head, "--repo", claude.path);
+        expect(gated.status, gated.stderr).toBe(1);
+        expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", ok: false, paths: expect.arrayContaining([listChange]) });
       });
 
       // A stale MR: main has protected a path since the MR's base, with the rule code unchanged, so main's checkout runs.
@@ -1443,7 +1510,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         expect(JSON.parse(atBase.stdout)).toMatchObject({ tier: "medium" });
         const fromLater = run(later.path, mr.diff, "--repo", mr.path, "--main", head);
         expect(fromLater.status, fromLater.stderr).toBe(0);
-        expect(JSON.parse(fromLater.stdout)).toMatchObject({ tier: "high", paths: [{ path: "zz-vault.txt", tier: "high", reason: `a sensitive path (\`zz-vault.txt\`, CLAUDE.md) (by the rule data of ${realpathSync(later.path)} at ${later.sha}, the checkout the tool runs from)` }] });
+        expect(JSON.parse(fromLater.stdout)).toMatchObject({ tier: "high", paths: [{ path: "zz-vault.txt", tier: "high", reason: `a sensitive path (\`zz-vault.txt\`, CLAUDE.md) (by the rule data of ${realpathSync(later.path)} at ${later.sha}, the checkout the tool runs from (read from the repository at ${realpathSync(later.path)}))` }] });
       });
     });
   });

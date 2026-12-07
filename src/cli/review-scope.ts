@@ -5,7 +5,7 @@ import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { importClosure, parseUnifiedDiff, reviewAnswer, reviewBinding, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
+import { importClosure, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -181,33 +181,33 @@ function checkoutAnswer(diff: string) {
   if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
   const base = mergeBase(repoGit, main, head, root);
   const ruleCode = ruleCodeFor(head, base, repoGit, root, code);
-  return { ...commitAnswer(diff, repoGit, base, head, code), ruleCode };
+  return { ...commitAnswer(diff, { gitFn: repoGit, root }, base, head, code), ruleCode };
 }
 
-// A blob's content by its id. The rule data is read from up to three commits (GitLab #2609), which share most files;
-// an id names the same bytes in every repository, so a file the commits share is read once.
-const blobs = new Map<string, string | undefined>();
+// A blob's content by its id, kept per repository (480-S1-2): bytes one repository's git returned are never served as
+// another's. The rule data is read from up to three commits, which share most files, so a shared file is read once.
+const blobs = new WeakMap<Git, Map<string, string | undefined>>();
 
-/** Read files of one commit, not of a working tree that may differ from it. */
+/**
+ * Read files of one commit, not of a working tree that may differ from it. `--no-replace-objects`: a `git replace` in
+ * the repository does not change what these reads return (the rest of GitLab #2639 is that issue's).
+ */
 function commitReader(gitFn: Git, sha: string): TreeReader {
   let tree: Map<string, string> | undefined;
+  const cache = blobs.get(gitFn) ?? new Map<string, string | undefined>();
+  blobs.set(gitFn, cache);
   const files = (): Map<string, string> => {
     if (tree) return tree;
-    const listing = gitFn(["ls-tree", "-r", "--full-tree", "-z", sha]);
+    const listing = gitFn(["--no-replace-objects", "ls-tree", "-r", "--full-tree", "-z", sha]);
     if (listing === undefined) throw new Error(`review-scope: git ls-tree of ${sha} failed, so its files are unreadable`);
-    tree = new Map();
-    for (const entry of listing.split("\0").filter(Boolean)) {
-      const [meta, path] = entry.split("\t") as [string, string];
-      const [, type, id] = meta.split(" ") as [string, string, string];
-      if (type === "blob") tree.set(path, id);
-    }
+    tree = parseTreeListing(listing);
     return tree;
   };
   return {
     read: (path) => {
       const id = files().get(path);
-      if (id !== undefined && !blobs.has(id)) blobs.set(id, gitFn(["cat-file", "blob", id]));
-      return id === undefined ? undefined : blobs.get(id);
+      if (id !== undefined && !cache.has(id)) cache.set(id, gitFn(["--no-replace-objects", "cat-file", "blob", id]));
+      return id === undefined ? undefined : cache.get(id);
     },
     list: (dir) => [...new Set([...files().keys()].filter((path) => path.startsWith(`${dir}/`)).map((path) => path.slice(dir.length + 1).split("/")[0]!))],
   };
@@ -215,13 +215,17 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
 
 /**
  * Tier and security trigger for a diff (GitLab #2609). Each changed file is read from the commit `head`; the rule
- * data (CLAUDE.md, the spawn policy, the renderer and the guards) from `base`, from the checkout the tool runs from
- * when its HEAD is a third commit (main ahead of the base), and from `head`, and each path takes the highest answer.
+ * data (CLAUDE.md, the spawn policy, the renderer, the guards and the rule code's closure) from `base`, from the
+ * checkout the tool runs from when its HEAD is a third commit (main ahead of the base), and from `head`, and each path
+ * takes the highest answer. The base is read through the running checkout's own git whenever it holds that commit
+ * (480-S1-2), so the checkout under review decides only its head's bytes; each label names the repository read.
  */
-function commitAnswer(diff: string, gitFn: Git, base: string, head: string, running?: RuleCode) {
-  const trusted: [TierSource, ...TierSource[]] = [{ label: `the MR's base ${base}`, reader: commitReader(gitFn, base) }];
-  if (running && running.sha !== base && running.sha !== head) trusted.push({ label: `${resolve(ROOT)} at ${running.sha}, the checkout the tool runs from`, reader: commitReader(git, running.sha) });
-  return reviewAnswer(parseUnifiedDiff(diff), trusted, { label: `the MR's head ${head}`, reader: commitReader(gitFn, head) }, isFocusedLocalVerificationPath);
+function commitAnswer(diff: string, repo: { gitFn: Git; root: string }, base: string, head: string, running?: RuleCode) {
+  const own = repo.gitFn !== git && git(["cat-file", "-e", `${base}^{commit}`]) !== undefined;
+  const store = (where: string): string => `read from the repository at ${where}`;
+  const trusted: [TierSource, ...TierSource[]] = [{ label: `the MR's base ${base} (${store(own ? resolve(ROOT) : repo.root)})`, reader: commitReader(own ? git : repo.gitFn, base) }];
+  if (running && running.sha !== base && running.sha !== head) trusted.push({ label: `${resolve(ROOT)} at ${running.sha}, the checkout the tool runs from (${store(resolve(ROOT))})`, reader: commitReader(git, running.sha) });
+  return reviewAnswer(parseUnifiedDiff(diff), trusted, { label: `the MR's head ${head} (${store(repo.root)})`, reader: commitReader(repo.gitFn, head) }, isFocusedLocalVerificationPath);
 }
 
 function verdictValues(): string[] {
@@ -256,7 +260,7 @@ function gate() {
   const ruleCode = ruleCodeFor(head, base, repoGit, root, code);
   // !246 review 246-S3-1: every tier input is read from a commit, so an uncommitted edit changes nothing. Each changed
   // file is the head's; the rule data is read from the base, main and the head, and the highest answer kept (GitLab #2609).
-  const result = commitAnswer(diff, repoGit, base, head, code);
+  const result = commitAnswer(diff, { gitFn: repoGit, root }, base, head, code);
   const reviews = verdictValues().map((file) => {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
@@ -285,7 +289,7 @@ function history() {
     const [merge, subject] = line.split("\t") as [string, string];
     const diff = git([...DIFF, `${merge}^1`, merge]);
     if (diff === undefined) throw new Error(`review-scope: git diff of ${merge} failed`);
-    const result = commitAnswer(diff, git, `${merge}^1`, merge);
+    const result = commitAnswer(diff, { gitFn: git, root: resolve(ROOT) }, `${merge}^1`, merge);
     return { merge, subject, tier: result.tier, reviews: result.reviews, operatorSignoff: result.operatorSignoff, securityTriggerInformational: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
   });
   const tiers: Record<Tier, number> = { low: 0, medium: 0, high: 0 };
