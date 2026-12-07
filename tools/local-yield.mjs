@@ -37,12 +37,16 @@
 //      on those would never open for the single-file path executors use. The hold follows the pipeline
 //      that GitLab actually shows (the 08:00Z nightly, a delayed one or one played by hand), never the
 //      clock, with one schedule-derived addition: an active schedule whose HARVEY_SCHEDULE_KIND is heavy
-//      or connected also holds the run from 15 minutes before its next_run_at until its pipeline exists
-//      (GitLab leaves next_run_at at the due time until it creates the pipeline; MEASURED 08:08-08:10Z
-//      for a 08:00Z due time), for at most 30 minutes after it. Both numbers are chosen, not measured
-//      limits. Each check costs at most 10 job-listing calls (100 jobs per page; a cut-off read prints
-//      a warning naming the count), one schedule-list call and one record call per schedule inside that
-//      window. A failed schedule read warns and proceeds. The deadline is HARVEY_LOCAL_YIELD_WAIT_MINUTES when set, else 60 minutes (a chosen
+//      or connected also holds the run from 15 minutes before its next_run_at until GitLab moves that
+//      time on, which its scheduler does just before it creates the pipeline (MEASURED: due 08:00Z,
+//      pipelines created 08:08-08:10Z), for at most 30 minutes after the due time. Both numbers are
+//      chosen, not measured limits. A check costs at most 10 job-listing calls (100 jobs per page; a
+//      cut-off read prints a warning naming the count), one schedule-list call and one record call per
+//      schedule inside that window, plus one call per distinct pipeline holding a created watched job,
+//      but only when no running, pending or waiting watched job already holds the run, and each
+//      pipeline's answer is kept for the rest of the run (a pipeline whose ci:ready is played later
+//      shows up as pending jobs, which the next poll sees). A failed schedule read warns and proceeds,
+//      and so does a schedule record that comes back without its variables. The deadline is HARVEY_LOCAL_YIELD_WAIT_MINUTES when set, else 60 minutes (a chosen
 //      default, not a measured nightly duration); at it the run is refused with exit 75. If both flags
 //      are given, the wider --wait-for-hosted set applies.
 //
@@ -72,7 +76,7 @@ const scheduleDetailPath = (id) => `${SCHEDULES_PATH}/${id}`;
 const HEAVY_SCHEDULE_KINDS = ["heavy", "connected"];
 /** Hold this long before a heavy schedule's next_run_at. A chosen margin: a test run begun any later overlaps the pipeline's first jobs. */
 const SCHEDULE_MARGIN_MS = 15 * 60_000;
-/** Hold this long after next_run_at while the pipeline has not appeared. MEASURED 2026-12-06 and -07: due 08:00Z, pipelines created 08:08-08:10Z; 30 minutes is a chosen allowance of about three times that. */
+/** Hold this long after next_run_at while GitLab has not moved it on (it does so just before creating the pipeline). MEASURED 2026-12-06 and -07: due 08:00Z, pipelines created 08:08-08:10Z; 30 minutes is a chosen allowance of about three times that. */
 const SCHEDULE_GRACE_MS = 30 * 60_000;
 const pipelineManualPath = (pipeline) => `projects/${PROJECT_ID}/pipelines/${pipeline}/jobs?scope[]=manual&per_page=100`;
 const OPT_OUT = "HARVEY_LOCAL_YIELD";
@@ -106,10 +110,11 @@ function describe(job) {
  * when its pipeline has no unplayed blocking manual job; a pipeline whose manual jobs cannot be read
  * leaves that job out (fail open, as for GitLab itself) and the warning says so.
  */
-async function busyJobs(jobs, blockedPipeline, log, isWatched = hostedHeavy) {
+async function busyJobs(jobs, blockedPipeline, log, isWatched = hostedHeavy, verdicts = new Map()) {
   const watched = jobs.filter((job) => typeof job?.name === "string" && isWatched(job.name));
   const busy = watched.filter((job) => ACTIVE.includes(job.status));
-  const verdicts = new Map();
+  // A job already running or queued holds the run, so the one-call-per-pipeline resolution below is skipped.
+  if (busy.length > 0) return busy;
   for (const job of watched.filter((candidate) => candidate.status === "created")) {
     const pipeline = job.pipeline?.id;
     if (pipeline === undefined) continue;
@@ -181,16 +186,21 @@ export async function dueHeavySchedules(at, listAll = glabList, listRecord = gla
   const read = await listAll(SCHEDULES_PATH);
   if (read.error) return read;
   const due = [];
+  const unreadable = [];
   for (const schedule of read.jobs) {
     const dueAt = Date.parse(schedule?.next_run_at);
     if (schedule?.active !== true || !Number.isFinite(dueAt)) continue;
     if (dueAt - at > SCHEDULE_MARGIN_MS || at - dueAt > SCHEDULE_GRACE_MS) continue;
     const record = await listRecord(scheduleDetailPath(schedule.id));
     if (record.error) return record;
-    const kind = record.value?.variables?.find?.((variable) => variable?.key === "HARVEY_SCHEDULE_KIND")?.value;
+    if (!Array.isArray(record.value?.variables)) {
+      unreadable.push(schedule.id);
+      continue;
+    }
+    const kind = record.value.variables.find((variable) => variable?.key === "HARVEY_SCHEDULE_KIND")?.value;
     if (HEAVY_SCHEDULE_KINDS.includes(kind)) due.push({ id: schedule.id, description: schedule.description, dueAt });
   }
-  return { schedules: due };
+  return { schedules: due, unreadable };
 }
 
 /** `glab api <path>` parsed as one JSON object, or the reason it could not be. */
@@ -280,6 +290,8 @@ export async function run(
     const began = now();
     const budget = waitBudgetMs(env, waitsForHosted ? DEFAULT_WAIT_MINUTES : DEFAULT_HEAVY_WAIT_MINUTES);
     let announced = false;
+    const verdicts = new Map();
+    const warnedUnreadable = new Set();
     for (;;) {
       const read = await activeJobs();
       if (read.error) {
@@ -292,16 +304,21 @@ export async function run(
             `${read.partialError ? `, then ${read.partialError}` : ""}); a heavy job past that point is not seen, so this hold may release too early.`,
         );
       }
-      const busy = (await busyJobs(read.jobs, blockedPipeline, log, waitsForHosted ? hostedHeavy : heavyOnly)).map(describe);
+      const busy = (await busyJobs(read.jobs, blockedPipeline, log, waitsForHosted ? hostedHeavy : heavyOnly, verdicts)).map(describe);
       const schedules = await heavySchedules(wallClock());
       if (schedules.error) {
         log(`local-yield: WARNING: could not read pipeline schedules (${schedules.error}); not holding for a heavy schedule that is due.`);
       } else {
         const at = wallClock();
+        for (const id of schedules.unreadable ?? []) {
+          if (warnedUnreadable.has(id)) continue;
+          warnedUnreadable.add(id);
+          log(`local-yield: WARNING: pipeline schedule ${id} came back without its variables, so whether it is a heavy schedule is unknown; not holding for it.`);
+        }
         for (const due of schedules.schedules) {
           const minutes = Math.round(Math.abs(due.dueAt - at) / 60_000);
           busy.push(
-            `heavy schedule ${due.id}${due.description ? ` (${due.description})` : ""} ${due.dueAt > at ? `due in ${minutes} min` : `due ${minutes} min ago and its pipeline has not appeared`}` +
+            `heavy schedule ${due.id}${due.description ? ` (${due.description})` : ""} ${due.dueAt > at ? `due in ${minutes} min` : `due ${minutes} min ago and GitLab has not yet moved its next run on`}` +
               ` (${SCHEDULE_MARGIN_MS / 60_000} min margin before, ${SCHEDULE_GRACE_MS / 60_000} min grace after)`,
           );
         }

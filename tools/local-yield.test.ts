@@ -254,10 +254,10 @@ describe("local-yield (GitLab #2375)", () => {
       expect(text).toMatch(/hosted heavy CI is clear after 120s; starting/);
     });
 
-    it("says an overdue schedule's pipeline has not appeared, and refuses at the ceiling", async () => {
+    it("says an overdue schedule has not been started, and refuses at the ceiling", async () => {
       const h = harness({ reads: [{ jobs: [] }], scheduleReads: [{ schedules: [due(-8)] }], budgetMinutes: 0 });
       expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(75);
-      expect(h.logs.join("\n")).toMatch(/heavy schedule 4509617 \(Nightly heavy\) due 8 min ago and its pipeline has not appeared/);
+      expect(h.logs.join("\n")).toMatch(/heavy schedule 4509617 \(Nightly heavy\) due 8 min ago and GitLab has not yet moved its next run on/);
     });
 
     it("warns and proceeds when the schedule read fails", async () => {
@@ -303,6 +303,32 @@ describe("local-yield (GitLab #2375)", () => {
       expect(await dueHeavySchedules(0, async () => ({ error: "glab api exited 4" }), async () => ({ value: {} }))).toEqual({ error: "glab api exited 4" });
       const r = readers([]);
       expect(await dueHeavySchedules(Date.parse("2026-12-08T07:55:00Z"), r.all, async () => ({ error: "glab api exited 7" }))).toEqual({ error: "glab api exited 7" });
+    });
+
+    it("warns, once, about a schedule record that comes back without its variables, and holds for the readable ones", async () => {
+      const r = readers([]);
+      const found = await dueHeavySchedules(Date.parse("2026-12-08T07:55:00Z"), r.all, async (path: string) => (path.endsWith("/1") ? { value: { variables: null } } : r.record(path)));
+      expect(found).toMatchObject({ unreadable: [1] });
+      const h = harness({ reads: [{ jobs: [] }], scheduleReads: [{ schedules: [], unreadable: [1] }, { schedules: [due(5)], unreadable: [1] }, { schedules: [], unreadable: [1] }] });
+      expect(await run(["--wait-for-heavy", "--", "x"], h.deps)).toBe(0);
+      expect(h.logs.filter((line) => /pipeline schedule 1 came back without its variables/.test(line))).toHaveLength(1);
+    });
+
+    const manyUnplayed = (count: number, extra: Job[] = []): Job[] => [...extra, ...Array.from({ length: count }, (_, i) => ({ id: 500 + i, name: "light:verify", status: "created", pipeline: { id: 7000 + i } }))];
+
+    it("does not resolve one pipeline per created job while a running or pending job already holds the run", async () => {
+      const h = harness({ reads: [{ jobs: manyUnplayed(150, [{ id: 1, name: "light:verify", status: "pending", pipeline: { id: 1 } }]) }], budgetMinutes: 0, blocked: {} });
+      expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(75);
+      expect(h.pipelineReads).toHaveLength(0);
+    });
+
+    it("asks once per pipeline for the whole run, not once per poll, when only unplayed pipelines are listed", async () => {
+      const jobs = manyUnplayed(40);
+      const blocked = Object.fromEntries(jobs.map((job) => [job.pipeline!.id, { blocked: true }]));
+      const h = harness({ reads: [{ jobs }], scheduleReads: [{ schedules: [due(5)] }, { schedules: [due(5)] }, { schedules: [due(5)] }, { schedules: [] }], blocked, budgetMinutes: 30 });
+      expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(0);
+      expect(h.readsMade()).toBe(4);
+      expect(h.pipelineReads).toHaveLength(40);
     });
 
     const jobsOnPage = (page: number, total: number) => Array.from({ length: Math.min(100, total - (page - 1) * 100) }, (_, i) => ({ id: page * 1000 + i, name: "ci:ready", status: "created", pipeline: { id: page } }));
@@ -417,6 +443,26 @@ describe("local-yield as launched (GitLab #2375)", () => {
     expect(held.status, held.stderr).toBe(75);
     expect(held.stderr).toMatch(/pipeline 4242/);
     expect(launch(["--", process.execPath, "-e", "process.exit(0)"], env).status).toBe(0);
+  });
+
+  it("as launched, a due heavy schedule served by glab holds the run and names the schedule; the same schedule on a light kind does not", () => {
+    const dueAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    const stub = (kind: string) =>
+      fakeGlab(
+        [
+          `case "$2" in`,
+          `  projects/87481294/pipeline_schedules/7) echo '{"variables":[{"key":"HARVEY_SCHEDULE_KIND","value":"${kind}"}]}' ;;`,
+          `  projects/87481294/pipeline_schedules) echo '[{"id":7,"description":"stub nightly","active":true,"next_run_at":"${dueAt}"}]' ;;`,
+          `  *) echo '[]' ;;`,
+          `esac`,
+        ].join("\n"),
+      );
+    const env = (bin: string) => ({ PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
+    const held = launch(["--wait-for-heavy", "--", process.execPath, "-e", "process.exit(0)"], env(stub("heavy")));
+    expect(held.status, held.stderr).toBe(75);
+    expect(held.stderr).toMatch(/REFUSING to start: heavy schedule 7 \(stub nightly\) due 5 min ago/);
+    const light = launch(["--wait-for-heavy", "--", process.execPath, "-e", "process.exit(0)"], env(stub("light")));
+    expect(light.status, light.stderr).toBe(0);
   });
 
   it("fails open, printing only glab's exit status, when glab fails", () => {
