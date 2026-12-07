@@ -1477,7 +1477,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         const isoRun = run(mainSide, iso.diff, "--repo", iso.path, "--main", head);
         expect(isoRun.status, isoRun.stderr).toBe(0);
         expect(JSON.parse(isoRun.stdout)).toMatchObject({ tier: "high", paths: expect.arrayContaining([{ path: "src/zz-iso.ts", tier: "high", reason: expect.stringMatching(/^security pass: imports the client-isolation module `src\/client-git\.ts`/) }]) });
-        const original = readFileSync(join(tool, "CLAUDE.md"), "utf8");
+        const original = read("CLAUDE.md");
         const claude = commitIn("mr-480-tab-claude", head, { "CLAUDE.md": dropLine("- `docs/**/*.md`") }, { "CLAUDE.md\tz": original, "docs/runbooks/zz-probe.md": "prose\n" });
         const gated = gateOf(mainSide, claude, head, "--repo", claude.path);
         expect(gated.status, gated.stderr).toBe(1);
