@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkKnownDependencyCVEs, CURATED_CLAIMS, curatedRowVersion, resolvedTree, type ResolvedTree } from "./dependencies.js";
+import { checkKnownDependencyCVEs, checkNextVersionCVEs, CURATED_CLAIMS, curatedRowVersion, resolvedTree, type ResolvedTree } from "./dependencies.js";
 import type { Finding } from "../findings.js";
 
 // GitLab #2664: a lockfile that records a package at two versions was judged on the first only, so a
@@ -80,7 +80,7 @@ describe("checkKnownDependencyCVEs over a package installed at two versions (#26
           expect(row, `${claim.id} ${claim.pkg} ${versions.join(" then ")} in ${format.file}`).toBeDefined();
           expect(row!.title).toContain(`${claim.pkg}@${vulnerable}`);
           expect(row!.evidence).toContain(`Installed ${claim.pkg}@${vulnerable}`);
-          expect(curatedRowVersion(row!, undefined)).toBe(vulnerable);
+          expect(curatedRowVersion(row!)).toBe(vulnerable);
           expect(rows.filter((f) => f.id.includes(`@${SAFE}`)), "the safe copy draws no row").toEqual([]);
           expect(new Set(rows.map((f) => f.id)).size, "ids are unique").toBe(rows.length);
         }
@@ -103,9 +103,35 @@ describe("checkKnownDependencyCVEs over a package installed at two versions (#26
     const vulnerable = vulnerableOf(claim);
     const single = checkKnownDependencyCVEs({}, "package.json", treeFor(FORMATS[0]!, "undici", [vulnerable]));
     expect(single.map((f) => f.id)).toContain(`DEP-${claim.id}`);
-    expect(curatedRowVersion(single.find((f) => f.id === `DEP-${claim.id}`)!, treeFor(FORMATS[0]!, "undici", [vulnerable]))).toBe(vulnerable);
+    expect(curatedRowVersion(single.find((f) => f.id === `DEP-${claim.id}`)!)).toBe(vulnerable);
     const nested = checkKnownDependencyCVEs({}, "services/api/package.json", treeFor(FORMATS[0]!, "undici", [SAFE, vulnerable]));
     expect(nested.map((f) => f.id)).toContain(`DEP-${claim.id}#services/api/package.json#undici@${vulnerable}`);
+  });
+
+  // The row's version is stored at emission, so a version containing `#` comes back whole.
+  it("returns the exact version of a row whose lockfile version contains a hash", () => {
+    const hashed = "1.0.0-rc.1+build#7";
+    const tree: ResolvedTree = { versions: new Map([["jsonwebtoken", "9.0.2"]]), candidates: new Map([["jsonwebtoken", ["9.0.2", hashed]]]), source: "package-lock.json" };
+    const rows = checkKnownDependencyCVEs({}, "package.json", tree);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.map((f) => curatedRowVersion(f))).toEqual(rows.map(() => hashed));
+  });
+
+  // package-lock v1 records a git dependency's version as its URL; read as 0.0.0 it matched every
+  // "introduced 0" range, so a git-installed copy drew a false High row.
+  it("draws no row for a copy installed from a git or file source", () => {
+    for (const source of ["github:auth0/node-jsonwebtoken#abc123", "git+ssh://git@github.com/auth0/node-jsonwebtoken.git#abc123", "file:../local/jsonwebtoken"]) {
+      const tree: ResolvedTree = { versions: new Map([["jsonwebtoken", source]]), candidates: new Map([["jsonwebtoken", [source, "9.0.2"]]]), source: "package-lock.json" };
+      expect(checkKnownDependencyCVEs({}, "package.json", tree), source).toEqual([]);
+    }
+  });
+
+  it("judges every installed next for end of life, with a version-suffixed id only when listed more than once", () => {
+    const tree = (...versions: string[]): ResolvedTree => ({ versions: new Map([["next", versions[0]!]]), candidates: new Map([["next", versions]]), source: "package-lock.json" });
+    expect(checkNextVersionCVEs("*", "package.json", tree("15.0.0", "12.3.5")).map((f) => f.id)).toEqual(["DEP-NEXT-EOL#next@12.3.5"]);
+    expect(checkNextVersionCVEs("*", "package.json", tree("12.3.5", "15.0.0")).map((f) => f.id)).toEqual(["DEP-NEXT-EOL#next@12.3.5"]);
+    expect(checkNextVersionCVEs("*", "services/api/package.json", tree("12.3.5", "11.1.4")).map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#services/api/package.json#next@11.1.4", "DEP-NEXT-EOL#services/api/package.json#next@12.3.5"]);
+    expect(checkNextVersionCVEs("*", "package.json", tree("12.3.5")).map((f) => f.id)).toEqual(["DEP-NEXT-EOL"]);
   });
 
   it("the issue's reproduction: a vulnerable root 7.20.0 with a nested 5.28.4 that sorts first", () => {

@@ -113,7 +113,7 @@ function contextSources(root: string): readonly SourceFile[] {
 }
 
 function rows(): Finding[] {
-  const resolved = { versions: new Map([["jsonwebtoken", "8.5.1"]]), source: "package-lock.json" };
+  const resolved = { versions: new Map([["jsonwebtoken", "8.5.1"]]), candidates: new Map([["jsonwebtoken", ["8.5.1"]]]), source: "package-lock.json" };
   return [...osvRows(), ...checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }, "package.json", resolved)];
 }
 
@@ -174,7 +174,7 @@ describe("#1301: dependency review queue", () => {
   // GitLab #1542: a nested root's curated row (id suffixed with its manifest) and another root's OSV
   // row for the same advisory are one group, keyed by the GHSA, each instance kept.
   it("groups a curated row with the OSV rows of its advisory, whatever root it came from", async () => {
-    const nested = checkKnownDependencyCVEs({}, "services/api/package.json", { versions: new Map([["jsonwebtoken", "8.5.1"]]), source: "services/api/package-lock.json" });
+    const nested = checkKnownDependencyCVEs({}, "services/api/package.json", { versions: new Map([["jsonwebtoken", "8.5.1"]]), candidates: new Map([["jsonwebtoken", ["8.5.1"]]]), source: "services/api/package-lock.json" });
     const report = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "jsonwebtoken", version: "8.5.1", ecosystem: "npm" }, vulnerabilities: [osv("jsonwebtoken", "GHSA-qwph-4952-7xr6", "9.0.0", ["CVE-2022-23540"])] }] }] };
     const osvRow = await parseOsvFindings(report, () => JSON.stringify(LOCK), { unavailable: "this test supplies no npm registry" });
     const jwt = group(queue(target(), [...nested, ...osvRow]), "GHSA-qwph-4952-7xr6");

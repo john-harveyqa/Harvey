@@ -87,14 +87,18 @@ function nestedCuratedRoots(input: DependencyInput, lockfileLess: DeclaredManife
   // the root call below covers it, as it did before #1542.
   const lockRoots = (input.osv.assessment?.invocations ?? []).filter((invocation) => invocation.status !== "not-assessed" && dirname(invocation.path) !== ".").map((invocation): CuratedRoot => {
     const versions = new Map<string, string>();
+    const candidates = new Map<string, string[]>();
     for (const identity of invocation.examinedPackages) {
       const match = OSV_PACKAGE.exec(identity);
-      if (match && !versions.has(match[1]!)) versions.set(match[1]!, match[2]!);
+      if (!match) continue;
+      if (!versions.has(match[1]!)) versions.set(match[1]!, match[2]!);
+      const seen = candidates.get(match[1]!) ?? [];
+      if (!seen.includes(match[2]!)) candidates.set(match[1]!, [...seen, match[2]!]);
     }
     return {
       manifest: manifestAt(dirname(invocation.path)) ?? invocation.path,
       dependencies: {},
-      tree: { versions, source: invocation.path },
+      tree: { versions, candidates, source: invocation.path },
       units: invocation.examinedPackages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${invocation.path}#${identity}` })),
     };
   });
@@ -354,7 +358,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
       const representatives = curated.flatMap((finding) => {
         const tree = curatedTrees.has(finding) ? curatedTrees.get(finding) : context.dependencyTree;
         const name = finding.dependency;
-        const version = curatedRowVersion(finding, tree);
+        const version = curatedRowVersion(finding);
         const source = version ? osv.assessment?.invocations.find((input) => input.path === tree?.source && input.examinedPackages.includes(`npm:${name}@${version}`)) : undefined;
         return source && name && version ? [{ source: source.path, sourceSha256: source.sha256, name, version, finding }] : [];
       });
