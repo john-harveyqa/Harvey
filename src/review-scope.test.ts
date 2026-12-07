@@ -1603,9 +1603,9 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         writeFileSync(script, `#!/bin/sh\necho "ran $*" >> '${marker}'\n[ -f "$1" ] && cat "$1"\nexit 0\n`);
         chmodSync(script, 0o755);
         const attributes = join(commonDir, "info", "attributes");
-        const config = [["core.fsmonitor", script], ["diff.zz.textconv", script], ["diff.zz.command", script], ["diff.external", script], ["core.pager", script]] as const;
+        const config = [["core.fsmonitor", script], ["diff.zz.textconv", script], ["diff.zz.command", script], ["diff.external", script], ["core.pager", script], ["filter..clean", script], ["diff..textconv", script]] as const;
         mkdirSync(dirname(attributes), { recursive: true });
-        writeFileSync(attributes, "* diff=zz\n");
+        writeFileSync(attributes, "* diff=zz filter=\n*.zz diff=\n");
         for (const [key, value] of config) gitIn(tool, "config", key, value);
         try {
           const ranges = [`${head}..${reviewed.sha}`, `${later.sha}..${rebased.sha}`];

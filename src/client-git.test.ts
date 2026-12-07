@@ -198,7 +198,6 @@ describe("the client git launcher runs nothing a client checkout's configuration
     { mechanism: "a post-index-change hook declared in configuration (status)", args: ["status", "--porcelain"], reaches: ["hookcfg-pic"], configHook: true },
     { mechanism: "filter smudge and diff textconv (log -p)", args: ["log", "-p", "-1", "--format=%H"], reaches: ["smudge", "textconv"] },
     { mechanism: "log.showSignature and gpg.ssh.program (log --name-only)", args: ["log", "-1", "--name-only", "--format=", "signed"], reaches: ["gpg-ssh"] },
-    { mechanism: "diff.external (diff of two commits, GitLab #2639)", args: ["diff", "HEAD~1", "HEAD"], reaches: ["diffexternal"] },
     { mechanism: "a client core.hooksPath (status)", args: ["status", "--porcelain"], reaches: ["hookspath-post-index-change"], prepare: (client) => {
       hook(join(client.outside, "hooks"), "post-index-change", client.marker, "hookspath-post-index-change");
       setup(client.repo, "config", "core.hooksPath", join(client.outside, "hooks"));
@@ -232,8 +231,59 @@ describe("the client git launcher runs nothing a client checkout's configuration
     expect(unisolated.ran()).toContain("textconv");
 
     const client = plantClient();
-    expect(() => runClientGit(client.repo, ["range-diff", "--no-color", ...ranges])).toThrow();
     expect(storedObjectsGit(client.repo)(["range-diff", "--no-color", ...ranges])).toBeUndefined();
+    expect(client.ran()).toEqual([]);
+  });
+
+  it("runs no diff.external through the review gate's diff of two commits (GitLab #2639)", () => {
+    const unisolated = plantClient();
+    plain(unisolated.repo, ["diff", "HEAD~1", "HEAD"]);
+    expect(unisolated.ran()).toContain("diffexternal");
+
+    const client = plantClient();
+    expect(storedObjectsGit(client.repo)(["diff", "HEAD~1", "HEAD"])).toContain("+export const a = 3;");
+    expect(client.ran()).toEqual([]);
+  });
+
+  // 495-S1-1: git accepts a driver or hook with an empty name (`[filter ""]`, `[diff ""]`, `[hook ""]`), and a `filter=` or
+  // `diff=` attribute with no value selects it. The key list matched only a non-empty name, so none was emptied. The
+  // attributes come from a committed .gitattributes (a client's) or from .git/info/attributes (every worktree's).
+  it.each([
+    ["a committed .gitattributes", ".gitattributes"],
+    [".git/info/attributes", join(".git", "info", "attributes")],
+  ])("runs no filter, textconv or hook named with an empty name, selected by %s", (_label, attributes) => {
+    const build = () => {
+      const root = scratch();
+      const repo = join(root, "repo");
+      const marker = join(root, "marker");
+      const bin = markerBin(root, marker);
+      mkdirSync(repo);
+      setup(repo, "init", "-q");
+      mkdirSync(join(repo, ".git", "info"), { recursive: true });
+      writeFileSync(join(repo, attributes), "*.e filter= diff=\n");
+      for (const text of ["one\n", "two\n"]) {
+        writeFileSync(join(repo, "a.e"), text);
+        setup(repo, "add", "-A");
+        setup(repo, "commit", "-qm", text.trim());
+      }
+      const mark = (label: string) => `${join(bin, "mark")} ${label}`;
+      writeFileSync(join(repo, ".git", "config"), `${readFileSync(join(repo, ".git", "config"), "utf8")}[filter ""]\n\tclean = ${mark("empty-clean")}\n\tsmudge = ${mark("empty-smudge")}\n[diff ""]\n\ttextconv = ${mark("textconv")}\n[hook ""]\n\tevent = post-index-change\n\tcommand = ${mark("hookcfg-empty")}\n`);
+      // The same size as the committed text, so only a read through the clean filter tells the change apart.
+      racy(join(repo, "a.e"), "owt\n");
+      writeFileSync(marker, "");
+      return { repo, ran: () => readFileSync(marker, "utf8").split("\n").filter(Boolean) };
+    };
+    const ranges = ["HEAD~1..HEAD", "HEAD~1..HEAD"];
+    const unisolated = build();
+    plain(unisolated.repo, ["status", "--porcelain"]);
+    plain(unisolated.repo, ["range-diff", "--no-color", ...ranges]);
+    expect(unisolated.ran()).toEqual(expect.arrayContaining(["empty-clean", "textconv"]));
+
+    const client = build();
+    expect(runClientGit(client.repo, ["status", "--porcelain"])).toContain("a.e");
+    const gate = storedObjectsGit(client.repo);
+    expect(gate(["status", "--porcelain"])).toContain("a.e");
+    gate(["range-diff", "--no-color", ...ranges]);
     expect(client.ran()).toEqual([]);
   });
 
@@ -665,7 +715,7 @@ else {
 });
 
 // GitLab #2639: the review gate reads a merge request's checkout, whose repository any worktree of it can write to. Each
-// row plants one way a repository changes what git reads for an object, and reads the same through runClientGit (which
+// row plants one way a repository changes what git reads for an object, and reads the same through plain git (which
 // honours it: the failing direction) and through storedObjectsGit (which reads the object as stored).
 describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
   const history = () => {
@@ -698,7 +748,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
     });
     const honest = (args: readonly string[]): string | undefined => {
       try {
-        return runClientGit(repo, args);
+        return setup(repo, ...args);
       } catch {
         return undefined;
       }
@@ -706,7 +756,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
     const stored = { parents: b, base: a, tree: setup(repo, "ls-tree", c).trim(), file: "c\n" };
     expect(reads(honest)).toEqual(stored);
     plant(repo, shas);
-    expect(reads(honest), "runClientGit honours what was planted").not.toEqual(stored);
+    expect(reads(honest), "plain git honours what was planted").not.toEqual(stored);
     expect(reads(storedObjectsGit(repo))).toEqual(stored);
   });
 
@@ -714,6 +764,36 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
     const { repo } = history();
     expect(storedObjectsGit(repo)(["cat-file", "-e", `${"0".repeat(40)}^{commit}`])).toBeUndefined();
     expect(() => storedObjectsGit(repo)(["checkout", "-q", "HEAD~1"])).toThrow(/runs only in a repository Harvey cloned/);
+  });
+
+  // 495-R1-1: a diff against the working tree refreshes the index and rewrites .git/index, optional locks off or not. The
+  // gate's subcommands are refused in a client checkout, as on main, and the gate's own diff compares two commits only.
+  it("keeps the gate's subcommands out of a client checkout, and its diff to two commits", () => {
+    const { repo, shas } = history();
+    const [a, , c] = shas;
+    const index = join(repo, ".git", "index");
+    // A modification time the index has not recorded, so a command that compares the working tree must refresh it.
+    let year = 2090;
+    const stale = (): Buffer => {
+      const when = new Date(Date.UTC(year++, 0, 1));
+      utimesSync(join(repo, "f"), when, when);
+      return readFileSync(index);
+    };
+    const before = stale();
+    spawnSync("git", ["-C", repo, "diff", "HEAD"], { env: { ...SETUP_ENV(), GIT_OPTIONAL_LOCKS: "0" }, stdio: "ignore" });
+    expect(readFileSync(index).equals(before), "a plain working-tree diff rewrites the index").toBe(false);
+
+    for (const subcommand of ["merge-base", "ls-tree", "cat-file", "diff", "range-diff"]) {
+      expect(() => runClientGit(repo, [subcommand, "HEAD"]), subcommand).toThrow(/not a subcommand Harvey runs/);
+    }
+    const gate = storedObjectsGit(repo);
+    const unchanged = stale();
+    for (const args of [["diff"], ["diff", "HEAD"], ["diff", "--cached", a], ["diff", a, c, "--", "f"], ["diff", "--no-index", "f", "g"]]) {
+      expect(() => gate(args), args.join(" ")).toThrow(/compares two commits only/);
+    }
+    expect(gate(["diff", "--unified=0", a, c])).toContain("+c");
+    expect(gate(["diff", "--unified=0", `${a}...${c}`])).toContain("+c");
+    expect(readFileSync(index).equals(unchanged)).toBe(true);
   });
 });
 
