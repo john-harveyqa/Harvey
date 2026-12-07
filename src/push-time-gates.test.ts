@@ -223,3 +223,62 @@ describe("the job reads the list and keeps its fail-loud rules", () => {
     expect(PUSH_TIME_GATES_FILE).toBe("ci/gitlab/push-time-gates.json");
   });
 });
+
+// The sweep executor profile points at the list instead of copying it. These checks keep it that way: it must name
+// the list file, and a test file its whole-tree paragraph names must be on the list.
+const WHOLE_TREE_START = "**Whole-tree gates:**";
+// Phrases the paragraph must keep (GitLab #2595, !488 finding 488-R1-1): the pipeline is the one for the pushed head,
+// the wait has a ceiling with a named report line, and a skipped digest is a pass.
+const REQUIRED_PHRASES: ReadonlyArray<readonly [string, string]> = [
+  ["whose `sha` equals the head you pushed", "reading the pipeline of the pushed head"],
+  ["at most 60 minutes from the push", "the wait ceiling"],
+  ["push-time jobs NOT READ", "the report line for jobs still unread at the ceiling"],
+  ["effectiveness digest: SKIPPED", "a skipped digest counting as a pass"],
+];
+const WHOLE_TREE_END = "`src/audit-runners.ts` and `src/secret-redact.ts` are inputs";
+
+function profileProblems(profile: string, listed: readonly string[]): string[] {
+  const start = profile.indexOf(WHOLE_TREE_START);
+  const end = profile.indexOf(WHOLE_TREE_END);
+  if (start < 0 || end < start) return ["the whole-tree paragraph markers are missing from the profile"];
+  const paragraph = profile.slice(start, end);
+  const problems: string[] = [];
+  if (!paragraph.includes(PUSH_TIME_GATES_FILE)) problems.push(`the whole-tree paragraph does not name ${PUSH_TIME_GATES_FILE}`);
+  for (const [phrase, what] of REQUIRED_PHRASES) {
+    if (!paragraph.includes(phrase)) problems.push(`the whole-tree paragraph lost ${what} (${phrase})`);
+  }
+  const named = new Set(Array.from(paragraph.matchAll(/src\/[A-Za-z0-9_./-]+\.test\.ts/g), (m) => m[0]));
+  for (const path of named) {
+    if (!listed.includes(path)) problems.push(`the profile names ${path}, which is not in ${PUSH_TIME_GATES_FILE}`);
+  }
+  return problems;
+}
+
+describe("the sweep executor profile and the list", () => {
+  const profile = readFileSync(join(ROOT, ".claude/agents/sweep-executor.md"), "utf8");
+  const listed = gates.wholeTreeTestFiles.map((file) => file.path);
+
+  it("names the list and only whole-tree files that are on it", () => {
+    expect(profileProblems(profile, listed)).toEqual([]);
+  });
+
+  it("fails when the profile stops naming the list file", () => {
+    const stripped = profile.split(PUSH_TIME_GATES_FILE).join("the list");
+    expect(profileProblems(stripped, listed).join("\n")).toMatch(/does not name ci\/gitlab\/push-time-gates\.json/);
+  });
+
+  it("fails when the profile loses the head-sha rule, the wait ceiling, the unread-jobs report or the skipped-digest pass, each alone", () => {
+    for (const [phrase] of REQUIRED_PHRASES) {
+      const problems = profileProblems(profile.split(phrase).join("x"), listed);
+      expect(problems.length, `removing ${phrase}`).toBe(1);
+      expect(problems[0]).toContain(phrase);
+    }
+  });
+
+  it("fails when the profile names a whole-tree test file that is not on the list, and when a named file leaves the list", () => {
+    const extra = profile.replace(WHOLE_TREE_START, `${WHOLE_TREE_START} src/not-on-the-list.test.ts`);
+    expect(profileProblems(extra, listed).join("\n")).toMatch(/names src\/not-on-the-list\.test\.ts/);
+    const without = listed.filter((path) => path !== "src/evidence-source-text.test.ts");
+    expect(profileProblems(profile, without).join("\n")).toMatch(/names src\/evidence-source-text\.test\.ts/);
+  });
+});
