@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified } from "./source-copy.js";
+import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError } from "./source-copy.js";
 import { raceOnListing } from "./directory-race-test-support.js";
 
 const hooks = vi.hoisted(() => ({
@@ -113,6 +114,167 @@ describe("filtered source copies", () => {
     expect(existsSync(join(dest, "cycle-a"))).toBe(false);
     symlinkSync(".", join(root, "cycle-dir"));
     expect(() => copyFilteredSourceTree(root, temp(), () => true)).toThrow(/cyclic source directory alias/);
+  });
+
+  // GitLab #2617: the refusal stays a refusal with the same message, and now names every staged link on a loop, so quick-scan
+  // can disclose the loop instead of exiting with no output. Fails on main, whose error carries no links.
+  describe("a directory-link loop is refused with every looping link named (#2617)", () => {
+    const refusal = (build: (root: string) => void, tracked?: readonly string[], include: (path: string) => boolean = () => true): SourceCopyError & { loopLinks: readonly string[] } => {
+      const root = temp();
+      build(root);
+      try {
+        copyFilteredSourceTree(root, temp(), include, tracked);
+      } catch (error) {
+        if (error instanceof SourceCopyError && error.loopLinks !== undefined) return error as SourceCopyError & { loopLinks: readonly string[] };
+        throw error;
+      }
+      throw new Error("the copy staged a tree that holds a directory-link loop");
+    };
+    const folders = (root: string, ...paths: string[]): void => { for (const path of paths) mkdirSync(join(root, path), { recursive: true }); };
+
+    it("names both legs of the issue's two-step loop and the self link, with main's message", () => {
+      const error = refusal((root) => {
+        folders(root, "ignored", "linked");
+        writeFileSync(join(root, "linked", "b.ts"), "b");
+        symlinkSync(".", join(root, "ignored", "self"));
+        symlinkSync("../linked", join(root, "ignored", "loop"));
+        symlinkSync("../ignored", join(root, "linked", "back"));
+      });
+      expect(error).toBeInstanceOf(SourceCopyError);
+      expect(error.message).toBe("Cannot stage cyclic source directory alias ignored/loop");
+      expect(error.loopLinks).toEqual(["ignored/loop", "ignored/self", "linked/back"]);
+    });
+
+    // GitLab #2656: on a disk that folds letter case `src/l1 -> ../SRC` is `src` itself. The copy resolved it with JS realpath,
+    // which keeps the spelling, so its link graph held a folder `SRC` and the cycle check compared strings that differ. Where
+    // the disk does not fold case, `../SRC` names another folder, so there is no second spelling to resolve.
+    const caseInsensitiveDisk = (() => {
+      const probe = mkdtempSync(join(tmpdir(), "harvey-case-probe-"));
+      try {
+        writeFileSync(join(probe, "probe"), "");
+        return existsSync(join(probe, "PROBE"));
+      } finally {
+        rmSync(probe, { recursive: true, force: true });
+      }
+    })();
+    it.runIf(caseInsensitiveDisk)("names each link to src spelled in another letter case as on a loop (a case-insensitive disk only)", () => {
+      const error = refusal((root) => {
+        folders(root, "src");
+        writeFileSync(join(root, "src", "a.ts"), "a");
+        for (const [index, spelling] of ["SRC", "Src", "sRc", "srC"].entries()) symlinkSync(`../${spelling}`, join(root, "src", `l${index + 1}`));
+      });
+      expect(error.message).toBe("Cannot stage cyclic source directory alias src/l1");
+      expect(error.loopLinks).toEqual(["src/l1", "src/l2", "src/l3", "src/l4"]);
+    });
+    // The same identity rule for Unicode normalization (GitLab #2656 criterion 4): a link spelled in NFC to a folder whose
+    // name is stored in NFD, on a disk that matches the two forms (APFS does).
+    const normalizationInsensitiveDisk = (() => {
+      const probe = mkdtempSync(join(tmpdir(), "harvey-nfd-probe-"));
+      try {
+        writeFileSync(join(probe, "café"), "");
+        return existsSync(join(probe, "café"));
+      } finally {
+        rmSync(probe, { recursive: true, force: true });
+      }
+    })();
+    it.runIf(normalizationInsensitiveDisk)("names a link to its own folder spelled in another Unicode normal form as on a loop (a normalization-insensitive disk only)", () => {
+      const error = refusal((root) => {
+        folders(root, "café");
+        writeFileSync(join(root, "café", "a.ts"), "a");
+        symlinkSync("../café", join(root, "café", "l1"));
+      });
+      expect(error.loopLinks).toEqual(["cafe%CC%81/l1"]);
+    });
+
+    it("names the links on the loop and not the product link that leads into it (the three-link shape)", () => {
+      const error = refusal((root) => {
+        folders(root, "src", "__fixtures__/p", "__fixtures__/q");
+        writeFileSync(join(root, "__fixtures__", "p", "client.ts"), "client");
+        symlinkSync("../__fixtures__/p", join(root, "src", "p"));
+        symlinkSync("../q", join(root, "__fixtures__", "p", "lib"));
+        symlinkSync("../p", join(root, "__fixtures__", "q", "z"));
+      });
+      expect(error.loopLinks).toEqual(["__fixtures__/p/lib", "__fixtures__/q/z"]);
+    });
+
+    // Several loops in one run, met in two orders: a loop met second, or entered first through a decoy, is still named.
+    it.each([
+      ["loops first", ["a/x:../b", "b/y:../a", "m/x:../n", "n/y:../m", "z/decoy:../n", "z/other:../q"]],
+      ["decoy into the second loop first", ["0/in:../m", "0/other:../q", "m/x:../n", "n/y:../m", "s/x:../t", "t/y:../s"]],
+    ])("names every loop of a tree with several, %s, and no decoy", (_order, links) => {
+      const error = refusal((root) => {
+        for (const spec of links) {
+          const [path, target] = spec.split(":") as [string, string];
+          folders(root, path.split("/")[0]!, target.replace("../", ""));
+          symlinkSync(target, join(root, path));
+        }
+      });
+      const looping = links.map((spec) => spec.split(":")[0]!).filter((path) => !/^(?:0|z)\//.test(path)).sort();
+      expect(error.loopLinks).toEqual(looping);
+    });
+
+    it("names the spelling the copy meets a loop at while staging a link file by file", () => {
+      const error = refusal((root) => {
+        folders(root, "src");
+        writeFileSync(join(root, "src", "live.ts"), "live");
+        writeFileSync(join(root, "src", "other.ts"), "other");
+        symlinkSync("..", join(root, "src", "up"));
+        symlinkSync("src", join(root, "alias"));
+      }, undefined, (path) => path !== "src/up" && path !== "alias/other.ts");
+      expect(error.message).toBe("Cannot stage cyclic source directory alias alias/up/alias");
+      expect(error.loopLinks).toEqual(["alias/up/alias"]);
+    });
+
+    it("adds no property to any other refusal, so no other caller sees a changed error", () => {
+      const root = temp(), external = temp();
+      symlinkSync(external, join(root, "external"));
+      let refused: unknown;
+      try { copyFilteredSourceTree(root, temp(), () => true); } catch (error) { refused = error; }
+      expect(refused).toBeInstanceOf(SourceCopyError);
+      expect(Object.keys(refused as object)).toEqual([]);
+    });
+
+    // GitLab !481 481-S1-1: an uncaught refusal is printed by Node's default inspection, and run-audit quotes that stderr
+    // into client rows. The list is encoded and not enumerable, so no print carries a raw client-chosen name; the message
+    // is main's, unchanged. Fails at 09671ac37, whose enumerable list held the raw names.
+    it("keeps every looping link name out of any print of the refusal, and holds the names encoded", () => {
+      const hostile = ["esc\u001b[31mred", "new\nline", "bidi‮evil", "iso⁦late", "<img src=x onerror=alert(1)>"];
+      const error = refusal((root) => {
+        folders(root, "a", "b");
+        for (const name of hostile) symlinkSync("../b", join(root, "a", name));
+        symlinkSync("../a", join(root, "b", "back"));
+      });
+      expect(error.message).toMatch(/^Cannot stage cyclic source directory alias a\//);
+      expect(Object.keys(error)).toEqual([]);
+      expect(error.loopLinks).toEqual(expect.arrayContaining(hostile.map((name) => `a/${encodeURIComponent(name)}`)));
+      expect(error.loopLinks).toContain("b/back");
+      const printed = [inspect(error), String(error), error.stack ?? ""].map((text) => text.split(error.message).join(""));
+      for (const text of printed) for (const name of hostile) expect(text, JSON.stringify(name)).not.toContain(name);
+    });
+
+    it("stages, as before, a tracked link whose loop closes only through an untracked one", () => {
+      const root = temp(), dest = temp();
+      folders(root, "a", "zdir");
+      writeFileSync(join(root, "zdir", "z.ts"), "z");
+      symlinkSync("../zdir", join(root, "a", "back"));
+      symlinkSync("../a", join(root, "zdir", "loop"));
+      copyFilteredSourceTree(root, dest, () => true, ["a/back", "zdir/z.ts"]);
+      expect(lstatSync(join(dest, "a", "back")).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(dest, "zdir", "loop"))).toBe(false);
+    });
+
+    it("names all 100 links of 50 loops among 50 decoy links", () => {
+      const error = refusal((root) => {
+        for (let index = 0; index < 50; index++) {
+          folders(root, `l${index}`, `m${index}`, `d${index}`, `e${index}`);
+          symlinkSync(`../m${index}`, join(root, `l${index}`, "fwd"));
+          symlinkSync(`../l${index}`, join(root, `m${index}`, "back"));
+          symlinkSync(`../e${index}`, join(root, `d${index}`, "decoy"));
+        }
+      });
+      expect(error.loopLinks).toHaveLength(100);
+      expect(error.loopLinks.some((path) => path.endsWith("/decoy"))).toBe(false);
+    });
   });
 
   it("keeps tracked selection when a tracked alias points at an untracked target", () => {

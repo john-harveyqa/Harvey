@@ -5,14 +5,85 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readEntriesLstatSafe, readNamesBounded } from "./fs-walk.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 
-export class SourceCopyError extends Error {}
+export class SourceCopyError extends Error {
+  /**
+   * Set only on the refusal of a directory-link loop: every staged link that lies on a loop, target-relative, sorted and
+   * already encoded by encodedTargetPath, so a caller that can carry a not-assessed row names them instead of exiting with
+   * no output (GitLab #2617). Declared, not initialized, so no other SourceCopyError gains a property; set non-enumerable,
+   * so no print or inspection of the error lists client-chosen names (GitLab !481 481-S1-1).
+   */
+  declare readonly loopLinks?: readonly string[];
+}
+
+/** The loop refusal: main's message, plus the encoded links on the loop in a property no default print shows. */
+const loopRefusal = (path: string, loopLinks: readonly string[]): SourceCopyError =>
+  Object.defineProperty(new SourceCopyError(`Cannot stage cyclic source directory alias ${path}`), "loopLinks", {
+    value: Object.freeze(loopLinks.map(encodedTargetPath)), enumerable: false,
+  });
 
 const inside = (root: string, path: string): boolean => {
   const rel = relative(root, path);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 const posix = (path: string): string => path.split(sep).join("/");
+
+/**
+ * Every link that lies on a loop of the copy's link graph, sorted: a directory link leads to each link inside the folder it
+ * names (the relation the copy's cycle check walks), and a link is on a loop when it shares a strongly connected group with
+ * another link or leads into its own folder. Tarjan's algorithm, iterative so a long chain of links does not exhaust the stack.
+ * Both paths are normalized target-relative POSIX paths, so containment is a prefix test: `inside` over joined absolute
+ * paths gives the same answer and cost 7.6 s of a 11.4 s refusal at 400 loops among 400 decoy links (MEASURED 2026-12-06).
+ */
+function linksOnLoops(links: readonly { path: string; target: string; directory: boolean }[]): string[] {
+  const next = links.map((link) => link.directory
+    ? links.flatMap((child, index) => link.target === "" || child.path === link.target || child.path.startsWith(`${link.target}/`) ? [index] : [])
+    : []);
+  const order = new Array<number>(links.length).fill(-1);
+  const low = new Array<number>(links.length).fill(0);
+  const onStack = new Array<boolean>(links.length).fill(false);
+  const stack: number[] = [];
+  const looping: string[] = [];
+  let counter = 0;
+  const enter = (node: number, frames: Array<[number, number]>): void => {
+    order[node] = low[node] = counter++;
+    stack.push(node);
+    onStack[node] = true;
+    frames.push([node, 0]);
+  };
+  for (let start = 0; start < links.length; start++) {
+    if (order[start] !== -1) continue;
+    const frames: Array<[number, number]> = [];
+    enter(start, frames);
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1]!;
+      const [node, edge] = frame;
+      if (edge < next[node]!.length) {
+        frame[1]++;
+        const child = next[node]![edge]!;
+        if (order[child] === -1) enter(child, frames);
+        else if (onStack[child]) low[node] = Math.min(low[node]!, order[child]!);
+        continue;
+      }
+      frames.pop();
+      if (frames.length > 0) {
+        const parent = frames[frames.length - 1]![0];
+        low[parent] = Math.min(low[parent]!, low[node]!);
+      }
+      if (low[node] !== order[node]) continue;
+      const group: number[] = [];
+      let member: number;
+      do {
+        member = stack.pop()!;
+        onStack[member] = false;
+        group.push(member);
+      } while (member !== node);
+      if (group.length > 1 || next[node]!.includes(node)) looping.push(...group.map((index) => links[index]!.path));
+    }
+  }
+  return looping.sort();
+}
 
 /** Copy selected source while keeping resolvable source aliases inside the disposable tree. */
 export function copyFilteredSourceTree(
@@ -28,8 +99,10 @@ export function copyFilteredSourceTree(
    */
   onSpecialFile?: (path: string, reason: string) => void,
 ): void {
-  const root = realpathSync(source);
-  const dest = realpathSync(destination);
+  // GitLab #2656: native, as the inventory and the folder walker resolve a path, so a link spelled in another letter case
+  // on a case-insensitive disk resolves to the folder it names and the cycle check below sees the loop.
+  const root = realpathSync.native(source);
+  const dest = realpathSync.native(destination);
   if (inside(root, dest)) throw new SourceCopyError("Source scratch destination must be outside the target tree");
   const included = (path: string): boolean => {
     const parts = posix(path).split("/");
@@ -41,7 +114,7 @@ export function copyFilteredSourceTree(
   const canonicalTarget = (src: string, path: string): string | undefined => {
     let real: string;
     try {
-      real = realpathSync(src);
+      real = realpathSync.native(src);
     } catch (error) {
       if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
       // GitLab #2218: a link whose target sits under a directory the audit may not search is named and skipped, as
@@ -109,7 +182,7 @@ export function copyFilteredSourceTree(
   // around the staged tree repeatedly. Check the link graph before creating any of its edges.
   const visited = new Set<string>();
   const checkCycle = (link: typeof links[number], ancestors: Set<string>): void => {
-    if (ancestors.has(link.path)) throw new SourceCopyError(`Cannot stage cyclic source directory alias ${link.path}`);
+    if (ancestors.has(link.path)) throw loopRefusal(link.path, linksOnLoops(links));
     if (visited.has(link.path) || !link.directory) return;
     const next = new Set([...ancestors, link.path]);
     for (const child of links) if (inside(join(root, link.target), join(root, child.path))) checkCycle(child, next);
@@ -125,7 +198,7 @@ export function copyFilteredSourceTree(
     if (!included(target)) return;
     const stat = lstatSync(real);
     if (stat.isDirectory()) {
-      if (ancestors.has(real)) throw new SourceCopyError(`Cannot stage cyclic source directory alias ${path}`);
+      if (ancestors.has(real)) throw loopRefusal(path, [path]);
       mkdirSync(join(dest, path), { recursive: true });
       for (const entry of readEntriesLstatSafe(real)) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]));
     } else if (stat.isFile() && (!selected || selected.has(target))) {

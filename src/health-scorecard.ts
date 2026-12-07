@@ -452,6 +452,12 @@ export interface ScorecardInput {
   // M6: the hand-rolled indicator rollup the free report already carries (#267).
   handrolledClasses: number;
   handrolledTotal: number;
+  /**
+   * The mechanical scan did not run (GitLab #2617). M1 and the M6 indicators come from it, so their rows say why and what
+   * answers it; a hand-rolled count of 0 is then no result, not a clean one. `inPlace`: the passes that read the target in
+   * place did not run either (GitLab !481 481-S1-2), and every row they feed carries that reason instead of a result.
+   */
+  mechanicalNotRun?: { readonly m6Reason: string; readonly needs: string; readonly inPlace?: string };
   // M8: whether package.json declares a test script. A runner declared with no test files behind it
   // is a louder finding than no runner at all, so the row distinguishes them.
   testRunnerDeclared?: boolean;
@@ -481,6 +487,8 @@ export interface ScorecardInput {
 // nested for the tree walks. Each row's scope says which files it did not read, so a grade is never
 // read as covering them.
 const UNWALKABLE_ROW_MODULES = new Set(["M5", "M7", "M9"]);
+// The rows quick-scan fills from passes that read the target in place, not from the mechanical scan.
+const IN_PLACE_MODULES = new Set(["M4", "M5", "M7", "M8", "M9", "M10"]);
 function unwalkableScope(files: readonly { path: string; reason: string }[]): string {
   const shown = files.slice(0, 5).map((file) => file.path).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
   return ` Not read by this row: ${files.length} JS/TS file(s) too deeply nested for the in-process tree walks (${shown}); MECH-DEEP-NESTING-00 names each with its reason, and an absence of findings in them is not assessed.`;
@@ -505,10 +513,10 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     ?? (input.m1.grade === undefined || input.m1.score === undefined ? "No M1 source assessment was supplied for this scorecard." : undefined);
   if (m1AssessmentGap) {
     dimensions.push({
-      ...notAssessedRow(spec("M1"), m1AssessmentGap, SOURCE_POPULATION_NEXT_STEP),
+      ...notAssessedRow(spec("M1"), m1AssessmentGap, input.mechanicalNotRun?.needs ?? SOURCE_POPULATION_NEXT_STEP),
       count: input.m1.gradedCount,
       measure: `${input.m1.gradedCount} independently assessed mechanical hygiene issue(s); no product-source hygiene grade assigned`,
-      scope: "Independently assessed mechanical findings remain visible. No hygiene grade was assigned because no JS/TS product source was available for examination.",
+      scope: `Independently assessed mechanical findings remain visible. No hygiene grade was assigned because ${input.mechanicalNotRun ? "the mechanical scan did not run on this target" : "no JS/TS product source was available for examination"}.`,
       ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
     });
   } else {
@@ -616,7 +624,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
 
   // M6 — indicator-only by the correction's own framing: a hand-rolled shape may be a deliberate
   // choice, so it is surfaced and never composed into the grade.
-  dimensions.push(input.sourcePopulationGap && input.handrolledTotal === 0
+  dimensions.push(input.mechanicalNotRun
+    ? notAssessedRow(spec("M6"), input.mechanicalNotRun.m6Reason, input.mechanicalNotRun.needs)
+    : input.sourcePopulationGap && input.handrolledTotal === 0
     ? notAssessedRow(spec("M6"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP)
     : {
         ...spec("M6"),
@@ -740,6 +750,12 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     );
   }
 
+  const notRun = input.mechanicalNotRun;
+  if (notRun?.inPlace) {
+    for (const [index, dimension] of dimensions.entries()) {
+      if (IN_PLACE_MODULES.has(dimension.module)) dimensions[index] = notAssessedRow(spec(dimension.module), notRun.inPlace, notRun.needs);
+    }
+  }
   if (input.unwalkableSources && input.unwalkableSources.length > 0) {
     const note = unwalkableScope(input.unwalkableSources);
     for (const dimension of dimensions) if (UNWALKABLE_ROW_MODULES.has(dimension.module)) dimension.scope += note;

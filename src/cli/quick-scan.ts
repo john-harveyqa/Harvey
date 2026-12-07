@@ -44,7 +44,8 @@ import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveS
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
-import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
+import type { MechanicalSourcePopulation } from "../scan/mechanical.js";
+import { runMechanicalScanOrDiscloseLoop } from "../scan/unstaged-scope.js";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
@@ -430,7 +431,7 @@ export function renderScorecard(s: HealthScorecard): string[] {
   return lines;
 }
 
-export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string): string {
+export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string, loopRow?: Finding): string {
   const lines: string[] = [];
   lines.push("");
   if (scorecard) lines.push(...renderScorecard(scorecard));
@@ -460,6 +461,14 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
 
   if (m1AssessmentGap) {
     lines.push(`  M1 hygiene was not assessed: ${m1AssessmentGap}`);
+  }
+  if (loopRow) {
+    lines.push("");
+    lines.push(`  ── ${loopRow.id}: ${loopRow.title} ─────────────`);
+    lines.push(...wrap(loopRow.evidence, "  "));
+    lines.push(...wrap(loopRow.impact, "  "));
+    lines.push(...wrap(`What to do: ${loopRow.fix}`, "  "));
+    lines.push("");
   }
   if (r.total === 0) {
     if (!m1AssessmentGap) lines.push("  No hygiene issues found — nothing mechanically verifiable to fix.");
@@ -591,6 +600,36 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   return lines.join("\n");
 }
 
+// The four output files. GitLab !481 481-R1-1: a run whose mechanical scan did not run for a directory-link loop also puts
+// the M1-LOOP-00 row, which names every looping link, in the free report itself, because its reasons point the reader there.
+function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined): void {
+  const loopRow = rawFindings.find((finding) => finding.id === "M1-LOOP-00");
+  const findingsOut = arg("--findings-out");
+  if (findingsOut) writeFileSync(findingsOut, `${JSON.stringify(rawFindings, null, 2)}\n`);
+
+  const sarifOut = arg("--sarif-out");
+  if (sarifOut) {
+    const sarif = toSarif(rawFindings, { coverageAbsent: quickScanSarifScope(scorecard, rawFindings, m1SourcePopulation) }, { baseUri: dir });
+    writeFileSync(sarifOut, `${JSON.stringify(sarif, null, 2)}\n`);
+    console.error(`SARIF 2.1.0 (${rawFindings.length} result(s)) → ${sarifOut}`);
+  }
+
+  const sbomOut = arg("--sbom-out");
+  if (sbomOut) {
+    const { bom, warning } = buildSbom(dir, { targetName: basename(resolve(dir)) });
+    writeFileSync(sbomOut, `${JSON.stringify(bom, null, 2)}\n`);
+    console.error(`CycloneDX SBOM (${(bom as { components: unknown[] }).components.length} component(s)) → ${sbomOut}`);
+    if (warning) console.error(`⚠ SBOM is not a complete inventory: ${warning}`);
+  }
+
+  const out = arg("--out");
+  const body = process.argv.includes("--json")
+    ? JSON.stringify({ ...report, scorecard, ...(loopRow ? { mechanicalScanNotRun: loopRow } : {}) }, null, 2)
+    : render(report, scorecard, m1AssessmentGap, loopRow);
+  if (out) writeFileSync(out, body);
+  else console.log(body);
+}
+
 async function main(): Promise<void> {
   assertKnownFlags(FLAGS);
   const registryRequested = process.argv.includes("--semgrep-registry-dir");
@@ -617,8 +656,30 @@ async function main(): Promise<void> {
   // HERE, before any consumer below (the free report, --findings-out, the handrolled grouping,
   // SARIF) — quick-scan is the client-facing free report; a per-run/per-machine scratch path in
   // front of every finding location is unreadable and looks like a leaked internal path.
-  const mechanical = await runMechanicalScanDetailed({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  // GitLab #2617: a directory-link loop stops the mechanical scan before it starts; the run goes on and says so.
+  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  const unstaged = "notAssessed" in mechanical ? mechanical.notAssessed : undefined;
   const absDir = resolve(dir);
+  // GitLab !481 481-S1-2: past the logical-tree budget the in-place passes would read each file many times over, so none
+  // runs; every row they feed says why, and the run still writes its outputs.
+  if (unstaged?.inPlace) {
+    const rawFindings = mechanical.findings;
+    const m1SourcePopulation = mechanical.sourcePopulation;
+    const m1AssessmentGap = `${unstaged.reason} ${mechanicalInputAvailability(m1SourcePopulation)}`;
+    const report = buildQuickScanReport(rawFindings, { m1SourcePopulation, m1AssessmentGap });
+    const scorecard = buildHealthScorecard({
+      m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings) },
+      sources: [],
+      kloc: 0,
+      handrolledClasses: 0,
+      handrolledTotal: 0,
+      mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs, inPlace: unstaged.inPlace },
+      m1SourcePopulation,
+      m1AssessmentGap,
+    });
+    writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap);
+    return;
+  }
   // A Git target's scope copy names each tracked file it could not reach (`locked/a.ts`), not the directory it may not
   // search (`locked/`), so each named path's directories count as disclosed too. One is consulted only when listing
   // it is refused, which for a directory holding a named file is the same refusal.
@@ -669,7 +730,7 @@ async function main(): Promise<void> {
   const m1SourcePopulation = mechanical.sourcePopulation;
   const m1AssessmentGap = m1SourcePopulation.productJsTs.files === 0
     ? [
-        sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
+        unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
         mechanicalInputAvailability(m1SourcePopulation),
       ].join(" ")
     : undefined;
@@ -719,7 +780,8 @@ async function main(): Promise<void> {
       + m5Receipt.populations.filter((population) => population.identified.count > 0)
         .map((population) => `${population.language}: ${population.examined.count}/${population.identified.count} examined (${population.status}${population.reason ? `; ${population.reason}` : ""})`)
         .join("; ")
-      + (sourcePopulationGap ? `. ${sourcePopulationGap}` : "."),
+      + (sourcePopulationGap ? `. ${sourcePopulationGap}` : ".")
+      + (unstaged ? ` ${unstaged.m5Note}` : ""),
   };
   const pii = classifySchema(absDir, disclosedUnreadable);
   const scorecard = buildHealthScorecard({
@@ -735,6 +797,7 @@ async function main(): Promise<void> {
       : measureDuplication(absDir, size.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
     handrolledClasses: report.handrolled.length,
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
+    ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),
     testRunnerDeclared: declaresTestScript(absDir),
     ...(sourcePopulationGap ? { sourcePopulationGap } : {}),
     m1SourcePopulation,
@@ -747,30 +810,7 @@ async function main(): Promise<void> {
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
   });
 
-  const findingsOut = arg("--findings-out");
-  if (findingsOut) writeFileSync(findingsOut, `${JSON.stringify(rawFindings, null, 2)}\n`);
-
-  const sarifOut = arg("--sarif-out");
-  if (sarifOut) {
-    const sarif = toSarif(rawFindings, { coverageAbsent: quickScanSarifScope(scorecard, rawFindings, m1SourcePopulation) }, { baseUri: dir });
-    writeFileSync(sarifOut, `${JSON.stringify(sarif, null, 2)}\n`);
-    console.error(`SARIF 2.1.0 (${rawFindings.length} result(s)) → ${sarifOut}`);
-  }
-
-  const sbomOut = arg("--sbom-out");
-  if (sbomOut) {
-    const { bom, warning } = buildSbom(dir, { targetName: basename(resolve(dir)) });
-    writeFileSync(sbomOut, `${JSON.stringify(bom, null, 2)}\n`);
-    console.error(`CycloneDX SBOM (${(bom as { components: unknown[] }).components.length} component(s)) → ${sbomOut}`);
-    if (warning) console.error(`⚠ SBOM is not a complete inventory: ${warning}`);
-  }
-
-  const out = arg("--out");
-  const body = process.argv.includes("--json")
-    ? JSON.stringify({ ...report, scorecard }, null, 2)
-    : render(report, scorecard, m1AssessmentGap);
-  if (out) writeFileSync(out, body);
-  else console.log(body);
+  writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
