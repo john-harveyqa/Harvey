@@ -35,7 +35,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     guard, and the Node binary. Run it from a clean checkout of main at the MR's base and name the MR's checkout with
 //     --repo. `ruleCode` reports which checkout's rule code answered; the code that ran writes it, so it is
 //     not proof of where the tool ran. Started from the MR's own checkout, a tsconfig `paths` entry there that hands an
-//     import to the MR's own file runs that file before any of these checks, which then cannot be trusted to refuse.
+//     import to the MR's own file runs that file before any of these checks, so that run's answer, refusal or not, proves nothing.
 //
 //   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--repo <dir>] [--verdict <file>]...
 //     The check before merge, and the record for the sweep ledger; run it from a clean checkout of main with
