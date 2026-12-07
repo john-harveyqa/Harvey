@@ -112,14 +112,16 @@ const READS: Readonly<Record<string, readonly string[]>> = {
  * GitLab #2639: the review gate's further reads of a checkout of Harvey's own repository, accepted by storedObjectsGit
  * only, never in a client's checkout (495-R1-1). range-diff takes the two flags for its own diff; the `log` it starts for
  * each range does not, and its textconv is stopped by the overrides. A diff must compare two commits (gateDiffRefusal):
- * one against the working tree rewrites the index, even with optional locks off.
+ * one against the working tree rewrites the index, even with optional locks off. `--ignore-submodules=none` (495-R3-3):
+ * a `submodule.<name>.ignore`, in the configuration or the checkout's .gitmodules, hid a submodule pointer change from
+ * the diff, and only the command line ranks above it.
  */
 const GATE_READS: Readonly<Record<string, readonly string[]>> = {
   ...READS,
   "merge-base": [],
   "ls-tree": [],
   "cat-file": [],
-  diff: ["--no-ext-diff", "--no-textconv"],
+  diff: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=none"],
   "range-diff": ["--no-ext-diff", "--no-textconv"],
 };
 /** Subcommands that write; they run only in a repository this process cloned (cloneClientRepository). */
@@ -560,9 +562,42 @@ function gateDiffRefusal(args: readonly string[]): string | undefined {
   return "client-git: the review gate's diff compares two commits only; a diff against the index or working tree writes the index";
 }
 
+/**
+ * 495-R3-3: the settings that shape the text the review gate parses from a diff, a `range-diff` (whose own `log -p` reads
+ * them too, so they go in the environment rather than as flags) or a listing, pinned to git's defaults. `diff.srcPrefix`
+ * and `diff.dstPrefix` named a migration docs/supabase/…, so a High MR read Medium. Every key each row of
+ * src/client-git.test.ts (`reads the same text whatever the repository's configuration sets`) plants is either here or
+ * leaves the gate's reads unchanged; the MR that added this (!495) lists each. `diff.ignoreSubmodules` undoes OVERRIDES'
+ * `all`, which would hide a submodule pointer change from the gate; the gate's diff compares two commits only, so no
+ * submodule's repository is opened. A git that does not know a key here ignores it, and the repository's setting with it.
+ */
+const GATE_TEXT: readonly (readonly [string, string])[] = [
+  ["core.commitGraph", "false"],
+  ["diff.srcPrefix", "a/"],
+  ["diff.dstPrefix", "b/"],
+  ["diff.noprefix", "false"],
+  ["diff.mnemonicPrefix", "false"],
+  ["diff.relative", "false"],
+  ["diff.renames", "true"],
+  ["diff.renameLimit", "1000"],
+  ["diff.orderFile", "/dev/null"],
+  ["diff.algorithm", "myers"],
+  ["diff.indentHeuristic", "true"],
+  ["diff.ignoreSubmodules", "none"],
+  ["color.ui", "false"],
+  ["color.diff", "false"],
+  ["core.abbrev", "auto"],
+];
+
 function storedObjectsEnv(env: Record<string, string>): Record<string, string> {
-  const index = Number(env.GIT_CONFIG_COUNT);
-  return { ...env, ...STORED_OBJECTS, [`GIT_CONFIG_KEY_${index}`]: "core.commitGraph", [`GIT_CONFIG_VALUE_${index}`]: "false", GIT_CONFIG_COUNT: String(index + 1) };
+  const pinned: Record<string, string> = { ...env, ...STORED_OBJECTS };
+  const start = Number(env.GIT_CONFIG_COUNT);
+  GATE_TEXT.forEach(([key, value], offset) => {
+    pinned[`GIT_CONFIG_KEY_${start + offset}`] = key;
+    pinned[`GIT_CONFIG_VALUE_${start + offset}`] = value;
+  });
+  pinned.GIT_CONFIG_COUNT = String(start + GATE_TEXT.length);
+  return pinned;
 }
 
 /**

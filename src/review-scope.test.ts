@@ -211,13 +211,6 @@ describe("the review CLI is the trigger the profiles name (GitLab #1920)", () =>
     expect(run.stdout).toBe("");
     expect(run.stderr).toContain("this checkout is not the diff's head; differing: src/findings.ts");
   });
-
-  it("refuses an empty diff instead of answering that no security pass is needed", () => {
-    const run = cli("");
-    expect(run.status).toBe(1);
-    expect(run.stdout).toBe("");
-    expect(run.stderr).toContain("empty diff on stdin");
-  });
 });
 
 // GitLab #1921: the risk tier, read from the same tree the CLI reads.
@@ -1153,6 +1146,21 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     expect(run.stderr).toContain("changes nothing, so there is no merge request diff to gate");
   });
 
+  // 495-R3-3: with nothing piped, tier mode computes the MR's diff through the gate's runner, so the supervisor's tier
+  // command needs no git of its own; an MR that changes nothing is refused rather than read as needing no review.
+  it("tier mode computes the MR's diff itself when nothing is piped, and refuses an MR that changes nothing", () => {
+    git("checkout", "-q", "--detach", high);
+    const computed = cli("", "--repo", repo, "--main", base);
+    expect(computed.status, computed.stderr).toBe(0);
+    const piped = cli(`${git("diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${base}...${high}`)}\n`, "--repo", repo, "--main", base);
+    expect(JSON.parse(computed.stdout)).toEqual(JSON.parse(piped.stdout));
+    expect(JSON.parse(computed.stdout)).toMatchObject({ tier: "high", securityPass: true });
+    git("checkout", "-q", "--detach", empty);
+    const nothing = cli("", "--repo", repo, "--main", base);
+    expect({ status: nothing.status, stdout: nothing.stdout }).toEqual({ status: 1, stdout: "" });
+    expect(nothing.stderr).toContain("changes nothing, so there is no merge request diff to rate");
+  });
+
   it("refuses to gate a checkout that is not --head, and a flag the mode does not read", () => {
     git("checkout", "-q", "--detach", low);
     const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base, "--closes", "none");
@@ -1529,7 +1537,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const fullDiff = (path: string, from: string, sha: string): string => `${gitIn(path, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${from}...${sha}`)}\n`;
       /** The gate's and tier mode's answers for `mr` from main's checkout, the same with `plant` in force as without; `plant` returns its undo. */
       const unchangedBy = (mr: { path: string; sha: string; diff: string }, main: string, plant: () => () => void) => {
-        const both = () => [gateOf(mainSide, mr, main, "--repo", mr.path), run(mainSide, mr.diff, "--repo", mr.path, "--main", main)].map(answer);
+        const both = () => [gateOf(mainSide, mr, main, "--repo", mr.path), run(mainSide, mr.diff, "--repo", mr.path, "--main", main), run(mainSide, "", "--repo", mr.path, "--main", main)].map(answer);
         const clean = both();
         const undo = plant();
         try {
@@ -1583,6 +1591,25 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
           return () => rmSync(shallow);
         });
         expect(gate).toMatchObject(signedOff);
+      });
+
+      // 495-R3-3: the configuration shapes the text the gate parses. The acceptance verifier's prefix pair read the
+      // migration as docs/supabase/migrations/… and gated the MR Medium; each other key here changed the gate's reading
+      // in src/client-git.test.ts (`reads the same text whatever the repository's configuration sets`).
+      it.each([
+        ["diff.srcPrefix and diff.dstPrefix under docs/", [["diff.srcPrefix", "a/docs/"], ["diff.dstPrefix", "b/docs/"]]],
+        ["diff.noprefix, copy detection, an order file, colour and short ids", [["diff.noprefix", "true"], ["diff.renames", "copies"], ["diff.orderFile", "ORDER"], ["color.ui", "always"], ["color.diff", "always"], ["core.abbrev", "4"]]],
+      ] as const)("answers past %s set in the checkout's configuration", (_label, keys) => {
+        const mr = commitIn(`mr-2639-config-${keys.length}`, head, {}, { [MIGRATION]: "create table probe ();\n", "zz-notes.md": "prose\n" });
+        const order = join(dir, "order-2639");
+        writeFileSync(order, "zz-notes.md\n");
+        const gate = unchangedBy(mr, head, () => {
+          for (const [key, value] of keys) gitIn(tool, "config", key, value === "ORDER" ? order : value);
+          return () => {
+            for (const [key] of keys) gitIn(tool, "config", "--unset", key);
+          };
+        });
+        expect(gate).toMatchObject({ ...signedOff, paths: expect.arrayContaining([{ path: MIGRATION, tier: "high", reason: expect.any(String) }]) });
       });
 
       // range-diff's `--no-textconv` reaches its own diff, not the `log -p` it starts for each range, which ran the

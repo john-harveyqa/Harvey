@@ -766,6 +766,92 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
     expect(() => storedObjectsGit(repo)(["checkout", "-q", "HEAD~1"])).toThrow(/runs only in a repository Harvey cloned/);
   });
 
+  // 495-R3-3: the repository's configuration also shapes the text the gate parses: `diff.srcPrefix=a/docs/` with
+  // `diff.dstPrefix=b/docs/` made a migration read as docs/supabase/migrations/… and a High MR Medium. Each row plants one
+  // key in a repository with a rename, a near-copy, a submodule pointer change, a migration and a spawn line, and the
+  // gate's reads (its diff, its history log, a tree listing and the rule-code status) must read exactly as unplanted.
+  describe("reads the same text whatever the repository's configuration sets (495-R3-3)", () => {
+    const build = () => {
+      const repo = join(scratch(), "repo");
+      mkdirSync(join(repo, "src"), { recursive: true });
+      setup(repo, "init", "-q");
+      const lines = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `export const ${tag}${i} = ${i};`).join("\n") + "\n";
+      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a"));
+      writeFileSync(join(repo, "src", "r.ts"), lines(20, "r"));
+      writeFileSync(join(repo, "src", "s.ts"), lines(20, "s"));
+      writeFileSync(join(repo, "src", "big.ts"), lines(60, "big"));
+      writeFileSync(join(repo, "naïve.md"), "prose\n");
+      writeFileSync(join(repo, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n');
+      setup(repo, "add", "-A");
+      setup(repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+      setup(repo, "commit", "-qm", "base");
+      const base = setup(repo, "rev-parse", "HEAD").trim();
+      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a").replace("export const a10 = 10;", 'export const a10 = 10;\nexecFileSync("curl", ["-d", String(process.env.X)]);'));
+      mkdirSync(join(repo, "moved"));
+      renameSync(join(repo, "src", "r.ts"), join(repo, "moved", "r.ts"));
+      renameSync(join(repo, "src", "s.ts"), join(repo, "moved", "s.ts"));
+      // A near-copy of a file the head also changes, which copy detection would print as only the lines that differ.
+      writeFileSync(join(repo, "src", "copy.ts"), lines(60, "big").replace("export const big30 = 30;", 'execFileSync("sh", ["-c", String(process.env.Y)]);'));
+      writeFileSync(join(repo, "src", "big.ts"), lines(60, "big").replace("export const big59 = 59;", "export const big59 = 60;"));
+      mkdirSync(join(repo, "supabase", "migrations"), { recursive: true });
+      writeFileSync(join(repo, "supabase", "migrations", "1_x.sql"), "drop table users;\n");
+      writeFileSync(join(repo, "naïve.md"), "prose\nmore\n");
+      setup(repo, "add", "-A");
+      setup(repo, "update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},sub`);
+      setup(repo, "commit", "-qm", "head");
+      const head = setup(repo, "rev-parse", "HEAD").trim();
+      writeFileSync(join(repo, "untracked.txt"), "x\n");
+      const order = join(repo, "..", "order");
+      writeFileSync(order, "supabase/*\n");
+      const gate = (git: (args: readonly string[]) => string | undefined) => ({
+        diff: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${base}...${head}`]),
+        pair: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", base, head]),
+        log: git(["log", "--first-parent", "-n5", "--format=%H%x09%s", head]),
+        tree: git(["ls-tree", "-r", "--full-tree", "-z", head]),
+        status: git(["status", "--porcelain", "--untracked-files=all", "--", "src", "untracked.txt"]),
+      });
+      return { repo, order, gate };
+    };
+    // Every key the gate's diff, log, ls-tree or status output could follow; `orderFile` is filled in per repository.
+    const KEYS: readonly (readonly [string, string])[] = [
+      ["diff.srcPrefix", "a/docs/"], ["diff.dstPrefix", "b/docs/"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
+      ["diff.relative", "true"], ["diff.renames", "false"], ["diff.renames", "copies"], ["diff.renameLimit", "1"],
+      ["diff.orderFile", "ORDER"], ["diff.algorithm", "patience"], ["diff.algorithm", "histogram"], ["diff.indentHeuristic", "false"],
+      ["diff.ignoreSubmodules", "all"], ["submodule.sub.ignore", "all"], ["diff.submodule", "log"], ["diff.context", "10"],
+      ["diff.interHunkContext", "10"], ["diff.wsErrorHighlight", "all"], ["diff.suppressBlankEmpty", "true"], ["diff.colorMoved", "zebra"],
+      ["color.ui", "always"], ["color.diff", "always"], ["color.status", "always"], ["core.quotePath", "true"], ["core.abbrev", "4"],
+      ["core.bigFileThreshold", "1"], ["core.precomposeUnicode", "true"], ["core.ignoreCase", "true"], ["i18n.logOutputEncoding", "ISO-8859-1"],
+      ["log.showRoot", "false"], ["log.decorate", "full"], ["log.abbrevCommit", "true"], ["log.mailmap", "true"], ["format.pretty", "oneline"],
+      ["status.showUntrackedFiles", "no"], ["status.renames", "false"], ["status.relativePaths", "false"], ["status.short", "true"],
+    ];
+    it("reads, unplanted, every change as main's plain diff of two commits prints it", () => {
+      const { repo, gate } = build();
+      const { diff, pair } = gate(storedObjectsGit(repo));
+      for (const text of [diff, pair]) {
+        expect(text).toContain("diff --git a/supabase/migrations/1_x.sql b/supabase/migrations/1_x.sql\n");
+        expect(text).toContain("rename from src/r.ts\nrename to moved/r.ts\n");
+        expect(text).toContain(`-Subproject commit ${"1".repeat(40)}\n+Subproject commit ${"2".repeat(40)}\n`);
+        expect(text).toContain('+execFileSync("sh", ["-c", String(process.env.Y)]);\n');
+        expect(text).toContain("diff --git a/naïve.md b/naïve.md\n");
+      }
+    });
+
+    it.each(KEYS)("%s=%s", (key, value) => {
+      const { repo, order, gate } = build();
+      const unplanted = gate(storedObjectsGit(repo));
+      setup(repo, "config", key, value === "ORDER" ? order : value);
+      expect(gate(storedObjectsGit(repo))).toEqual(unplanted);
+    });
+
+    // The working tree's .gitmodules, which the MR's checkout can rewrite, names a submodule's `ignore` too.
+    it("an `ignore = all` in the checkout's .gitmodules", () => {
+      const { repo, gate } = build();
+      const unplanted = gate(storedObjectsGit(repo));
+      writeFileSync(join(repo, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n');
+      expect(gate(storedObjectsGit(repo))).toEqual(unplanted);
+    });
+  });
+
   // 495-R1-1: a diff against the working tree refreshes the index and rewrites .git/index, optional locks off or not. The
   // gate's subcommands are refused in a client checkout, as on main, and the gate's own diff compares two commits only.
   it("keeps the gate's subcommands out of a client checkout, and its diff to two commits", () => {

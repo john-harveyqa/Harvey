@@ -10,7 +10,9 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
 //
-//   git -C <head checkout> diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts --repo <head checkout> [--main <ref>]
+//   tools/harvey-tsx src/cli/review-scope.ts --repo <head checkout> [--main <ref>] < /dev/null
+//     With nothing on stdin it computes the MR's diff itself, as the gate does (495-R3-3); a diff piped in
+//     (`git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>`) is rated as given instead.
 //     Run from a clean checkout of main, so the rules are main's (GitLab #1961); without --repo it answers for the
 //     checkout it runs from. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches, ruleData, ruleCode }`:
 //     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
@@ -51,9 +53,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     `securityTriggerInformational` is the security trigger the prose rule uses: when the tier rule decides
 //     (a Low Markdown merge can still print true), the tier is the answer and this field is context only.
 //
-// `--list` prints the fixed guard paths. Exit 1 when stdin is empty (a base equal to the head, or a
-// pipe that failed) or a changed file in this checkout is not the diff's head version: neither may
-// read as "no review needed". Exit 2 on an argument the mode does not read.
+// `--list` prints the fixed guard paths. Exit 1 when the MR's diff is empty (a base equal to the head) or
+// a changed file in this checkout is not the diff's head version: neither may read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
 const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list", "--repo", "--main"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
 const ALL_FLAGS = [...new Set(Object.values(MODE_FLAGS).flat())];
@@ -179,17 +180,21 @@ function ruleCodeFor(head: string, base: string, repoGit: Git, repoRoot: string,
  * (GitLab #1939), as the gate reads them from its head: an edited working tree changes nothing. HEAD must be
  * the diff's head, checked per changed file against the post-image blob id the diff's `index` line names.
  */
-function checkoutAnswer(diff: string) {
-  if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>` into it");
-  const files = parseUnifiedDiff(diff);
+function checkoutAnswer(piped: string) {
   const { repoGit, root, code } = repositoryGit();
   const head = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (!head) throw new Error("review-scope: this checkout has no readable HEAD commit to read the tier inputs from");
-  const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
-  if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
   const main = arg("--main") ?? "origin/main";
   if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
   const base = mergeBase(repoGit, main, head, root);
+  // 495-R3-3: with nothing piped, the diff is the gate's own, read through the same runner, so no setting of the checkout
+  // under review shapes it; a piped diff is the caller's git's, and its file list is taken as given.
+  const diff = piped.trim() ? piped : repoGit([...DIFF, `${base}...${head}`]);
+  if (diff === undefined) throw new Error(`review-scope: git diff ${base}...${head} failed`);
+  if (!diff.trim()) throw new Error(`review-scope: ${base}...${head} changes nothing, so there is no merge request diff to rate`);
+  const files = parseUnifiedDiff(diff);
+  const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
+  if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
   const ruleCode = ruleCodeFor(head, base, repoGit, root, code);
   return { ...commitAnswer(diff, { gitFn: repoGit, root }, base, head, code), ruleCode };
 }
@@ -319,7 +324,7 @@ try {
   if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries(securityGuardPaths()), null, 2));
   else if (mode === "gate") gate();
   else if (mode === "history") history();
-  else console.log(JSON.stringify(checkoutAnswer(readFileSync(0, "utf8")), null, 2));
+  else console.log(JSON.stringify(checkoutAnswer(process.stdin.isTTY ? "" : readFileSync(0, "utf8")), null, 2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
