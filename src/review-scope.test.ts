@@ -1535,9 +1535,13 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const commonDir = join(tool, ".git");
       const answer = (result: ReturnType<typeof run>) => ({ status: result.status, stderr: result.stderr, stdout: result.stdout });
       const fullDiff = (path: string, from: string, sha: string): string => `${gitIn(path, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${from}...${sha}`)}\n`;
-      /** The gate's and tier mode's answers for `mr` from main's checkout, the same with `plant` in force as without; `plant` returns its undo. */
-      const unchangedBy = (mr: { path: string; sha: string; diff: string }, main: string, plant: () => () => void) => {
-        const both = () => [gateOf(mainSide, mr, main, "--repo", mr.path), run(mainSide, mr.diff, "--repo", mr.path, "--main", main), run(mainSide, "", "--repo", mr.path, "--main", main)].map(answer);
+      /**
+       * The gate's and tier mode's answers for `mr` from main's checkout, the same with `plant` in force as without; `plant`
+       * returns its undo. Tier mode is given the MR's diff (`piped`), or computes it (`computed`, 495-R3-3): the rows that
+       * plant settings of the diff's text use the computed one, since a piped diff is the caller's.
+       */
+      const unchangedBy = (mr: { path: string; sha: string; diff: string }, main: string, plant: () => () => void, tier: "piped" | "computed" = "piped") => {
+        const both = () => [gateOf(mainSide, mr, main, "--repo", mr.path), run(mainSide, tier === "piped" ? mr.diff : "", "--repo", mr.path, "--main", main)].map(answer);
         const clean = both();
         const undo = plant();
         try {
@@ -1608,7 +1612,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
           return () => {
             for (const [key] of keys) gitIn(tool, "config", "--unset", key);
           };
-        });
+        }, "computed");
         expect(gate).toMatchObject({ ...signedOff, paths: expect.arrayContaining([{ path: MIGRATION, tier: "high", reason: expect.any(String) }]) });
       });
 
@@ -1622,8 +1626,9 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         const rebased = { path, sha: gitIn(path, "rev-parse", "HEAD"), diff: fullDiff(path, later.sha, "HEAD") };
         const verdict = join(dir, "acceptance-2639.json");
         writeFileSync(verdict, JSON.stringify({ pass: "acceptance", reviewed_head_sha: reviewed.sha, verdict: "clean" }));
-        const runs = () => [gateOf(mainSide, rebased, later.sha, "--repo", rebased.path, "--verdict", verdict), run(mainSide, rebased.diff, "--repo", rebased.path, "--main", later.sha)];
-        const [cleanGate, cleanTier] = runs().map((result) => JSON.parse(result.stdout) as Record<string, unknown>);
+        // The gate alone: tier mode runs no range-diff, and the configuration rows above cover its diff (test-time budget).
+        const runs = () => [gateOf(mainSide, rebased, later.sha, "--repo", rebased.path, "--verdict", verdict)];
+        const [cleanGate] = runs().map((result) => JSON.parse(result.stdout) as Record<string, unknown>);
         expect(cleanGate).toMatchObject({ tier: "medium", reviews: [{ pass: "acceptance", binding: "rebase-identical" }], ok: true });
         const marker = join(dir, "marker-2639");
         const script = join(dir, "mark-2639");
@@ -1640,10 +1645,9 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
           spawnSync("git", ["-C", rebased.path, "range-diff", "--no-color", "--no-ext-diff", "--no-textconv", ...ranges], { encoding: "utf8" });
           expect(readFileSync(marker, "utf8"), "the planted textconv runs through a plain range-diff").toContain("ran ");
           writeFileSync(marker, "");
-          const [gate, tier] = runs();
+          const [gate] = runs();
           expect(readFileSync(marker, "utf8")).toBe("");
           const planted = JSON.parse(gate!.stdout) as Record<string, unknown>;
-          expect(JSON.parse(tier!.stdout)).toEqual(cleanTier);
           for (const field of ["tier", "reviews_required", "paths", "securityPass", "matches", "ruleData", "ruleCode"]) expect(planted[field], field).toEqual(cleanGate![field]);
           expect(planted).toMatchObject({ reviews: [{ pass: "acceptance", binding: "stale", detail: "git range-diff failed" }], missing: ["acceptance"], ok: false });
         } finally {
