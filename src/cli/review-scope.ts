@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { importClosure, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -23,14 +23,19 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     checkout the tool runs from when its HEAD is a third commit, and from the head; each path takes the highest
 //     of their answers, and a head that changes that data from its base's is High (GitLab #2609). `ruleData`
 //     names the commits read and each input. `--repo <dir>` answers for another checkout, as in gate.
-//     The rule code the tool runs (this file and what it imports, found from the imports) must equal the HEAD
-//     of the checkout it runs from: an edited, staged or untracked copy exits 1 naming the files (254-R1-1),
-//     in tier mode and in gate. That rule code must also be the MR's base's, file for file, where the base is
-//     `git merge-base <main> <head>` in the --repo checkout (--main, default origin/main): a head that changes
-//     a rule-code file, or a main checkout behind or ahead of the base in one, exits 1 naming the files
-//     (GitLab #1961). Run it from a clean checkout of main at the MR's base and name the MR's checkout with
+//     The rule code the tool runs must equal the HEAD of the checkout it runs from: an edited, staged or untracked
+//     copy exits 1 naming the files (254-R1-1), in tier mode and in gate. The files compared are exactly these: this
+//     file and the `src/` modules it imports through relative specifiers, transitively (found from the imports), and
+//     this checkout's tsconfig.json with every file of the checkout its `extends` chain names (GitLab #2613), the
+//     configuration tools/harvey-tsx hands tsx when the tool is started from this checkout. That set must also be the
+//     MR's base's, file for file, where the base is `git merge-base <main> <head>` in the --repo checkout (--main,
+//     default origin/main): a head that changes one of those files, or a main checkout behind or ahead of the base in
+//     one, exits 1 naming the files (GitLab #1961); a tsconfig absent from both is the same. Not compared: the
+//     launcher, package.json, the lockfile and node_modules (the packages it imports and tsx itself), the .pnpmfile.mjs
+//     guard, and the Node binary. Run it from a clean checkout of main at the MR's base and name the MR's checkout with
 //     --repo. `ruleCode` reports which checkout's rule code answered; the code that ran writes it, so it is
-//     not proof of where the tool ran.
+//     not proof of where the tool ran. Started from the MR's own checkout, a tsconfig `paths` entry there that hands an
+//     import to the MR's own file runs that file before any of these checks, which then cannot be trusted to refuse.
 //
 //   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--repo <dir>] [--verdict <file>]...
 //     The check before merge, and the record for the sweep ledger; run it from a clean checkout of main with
@@ -53,7 +58,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     `securityTriggerInformational` is the security trigger the prose rule uses: when the tier rule decides
 //     (a Low Markdown merge can still print true), the tier is the answer and this field is context only.
 //
-// `--list` prints the fixed guard paths. Exit 1 when the MR's diff is empty (a base equal to the head) or
+// `--list` prints the fixed paths that take the security pass: the guards, and the files that decide what a guarded
+// launch loads or which tests an MR runs (GitLab #2613, #2662). Exit 1 when the MR's diff is empty (a base equal to the head) or
 // a changed file in this checkout is not the diff's head version: neither may read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
 const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list", "--repo", "--main"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
@@ -90,7 +96,8 @@ const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) =>
 // The defect and security reviews run side by side; the acceptance verifier runs after them.
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
 
-type RuleCode = { files: string[]; sha: string };
+/** The files compared with the MR's base (`files`), the TypeScript configuration among them (`launch`), and HEAD's sha. */
+type RuleCode = { files: string[]; launch: string[]; sha: string };
 const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));
 
 /**
@@ -110,28 +117,32 @@ function repositoryGit(): { repoGit: Git; root: string; code: RuleCode } {
 /**
  * 254-R1-1: the tool answers with the rule code that is on disk, so that code must be the commit it names: an
  * edited `src/review-scope.ts` (or anything it imports) can lower a tier. The files are this CLI plus its import
- * closure, read from the working tree, so a new import is covered the day it lands. Modified, staged and
+ * closure, read from the working tree, so a new import is covered the day it lands, and this checkout's tsconfig.json
+ * with the files its `extends` chain names (GitLab #2613). Modified, staged and
  * untracked files all count; the answer is refused, not annotated. GitLab #1961 applies this to a run with
  * `--repo` naming another checkout too, since `ruleCode` names this checkout's HEAD as the code that answered.
  */
 function runningRuleCode(): RuleCode {
-  const closure = importClosure(ENTRY, (path) => {
+  const readHere = (path: string): string | undefined => {
     try {
       return readFileSync(resolve(ROOT, path), "utf8");
     } catch {
       return undefined;
     }
-  });
+  };
   // GitLab #1961: an edit to `importClosure` that loses files is itself an edit of src/review-scope.ts, so the two
-  // files that compute the closure and the tier are named whatever the computation returns.
-  const files = [...new Set([ENTRY, "src/review-scope.ts", ...closure])].sort();
+  // files that compute the closure and the tier are named whatever the computation returns. GitLab #2613: the
+  // TypeScript configuration tsx compiles that code with is compared too, so a `paths` entry that hands `typescript`
+  // (or any import) to another file is a difference, not a silent substitution.
+  const launch = [...launchConfigChain(readHere).keys()];
+  const files = [...new Set([ENTRY, "src/review-scope.ts", ...importClosure(ENTRY, readHere), ...launch])].sort();
   const status = git(["status", "--porcelain", "--untracked-files=all", "--", ...files]);
   if (status === undefined) throw new Error("review-scope: git status of the tool's own rule code failed, so it is not known to match HEAD");
   const edited = status.split("\n").filter(Boolean).map((line) => line.slice(3));
   if (edited.length > 0) throw new Error(`review-scope: the rule code this tool runs is not HEAD's; differing: ${edited.join(", ")}. An edited copy can rate an MR lower than the committed rules do. Commit or restore it, or run the tool from a clean checkout of the code you mean to run and name the checkout to answer for with --repo.`);
   const sha = git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (!sha) throw new Error("review-scope: the checkout this tool runs from has no readable HEAD commit, so the rule code it runs has no commit to name");
-  return { files, sha };
+  return { files, launch, sha };
 }
 
 /** The MR's base in the --repo checkout: `git merge-base <main> <head>`. A shallow clone or an unfetched main has none. */
@@ -152,7 +163,8 @@ function trustedBaseGit(repoGit: Git, base: string): Git {
 /**
  * GitLab #1961: an MR is rated only by its base's rule code. The running rule code (this CLI and its closure, clean
  * at this checkout's HEAD) must hold the base's blob for every file of its own closure and of the closure the base's
- * sources import; any difference is refused. That covers a head that changes rule code (one committed line in
+ * sources import, and for every file of its own tsconfig.json `extends` chain (GitLab #2613); any difference is
+ * refused. That covers a head that changes rule code (one committed line in
  * `riskTier` made a High MR answer Low, with no review, and the gate pass), a main checkout behind the base, which
  * would answer silently with older rules, and one ahead of it. A change that leaves a closure file's content alone
  * (a mode change) is answered. The head's copy is never run beside the base's: its code would run inside the
@@ -163,9 +175,13 @@ function ruleCodeFor(head: string, base: string, repoGit: Git, repoRoot: string,
   const baseClosure = importClosure(ENTRY, (path) => baseGit(["cat-file", "blob", `${base}:${path}`]));
   const files = [...new Set([...code.files, ...baseClosure])].sort();
   const blob = (gitFn: Git, sha: string, path: string): string | undefined => gitFn(["rev-parse", "--verify", `${sha}:${path}`])?.trim();
+  // The running checkout's tsconfig chain is enough: where the base's chain names another file, the first file whose
+  // `extends` differs is in both chains and differs itself. A configuration absent from both commits is the same in
+  // both (tsx then reads none); every other file compared is a module one of the two closures imports.
   const differing = code.sha === base ? [] : files.filter((path) => {
     const running = blob(git, code.sha, path);
-    return running === undefined || running !== blob(baseGit, base, path);
+    const based = blob(baseGit, base, path);
+    return running === undefined ? !(code.launch.includes(path) && based === undefined) : running !== based;
   });
   if (differing.length > 0) {
     const whose = code.sha === head ? "the MR's head, which changes it" : `${resolve(ROOT)} at ${code.sha}`;
@@ -321,7 +337,7 @@ function history() {
 }
 
 try {
-  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries(securityGuardPaths()), null, 2));
+  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries([...securityGuardPaths(), ...securityDecidingPaths()]), null, 2));
   else if (mode === "gate") gate();
   else if (mode === "history") history();
   else console.log(JSON.stringify(checkoutAnswer(process.stdin.isTTY ? "" : readFileSync(0, "utf8")), null, 2));

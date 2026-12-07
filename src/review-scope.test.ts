@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
-import { importClosure, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -476,6 +476,87 @@ describe("the review-tier rule code is High, read from the CLI's import closure 
       { path: "src/zz-new-rule.ts", tier: "high", reason: `${RULE_CODE_REASON} (by the rule data of the head)` },
     ]);
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["ruleCode"]);
+  });
+});
+
+// GitLab #2613: tools/harvey-tsx hands tsconfig.json to tsx for every Harvey CLI, and a `paths` entry there mapping
+// `typescript` to a committed shim was rated Medium by main's rules. GitLab #2662: the rule that decides whether a
+// downloaded manifest may deselect tests (src/test-deps.ts) and the policy beside it were Medium too. Each row empties
+// the spawn policy, which names src/cli/test-deps.ts, so the deciding-path rule alone must put the file at High.
+describe("files that decide what a guarded launch loads or which tests an MR runs (GitLab #2613, #2662)", () => {
+  const noPolicy = { ...INPUTS, spawnPolicyPaths: new Set<string>() };
+  const BASE = { label: "the base", reader: fsReader };
+  const answerOf = (diff: string, head: TreeReader, base: TreeReader = fsReader) => reviewAnswer(parseUnifiedDiff(diff), [{ ...BASE, reader: base }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+  const withFiles = (files: Readonly<Record<string, string>>, inner: TreeReader = fsReader): TreeReader => ({ ...inner, read: (path) => (path in files ? files[path] : inner.read(path)) });
+  const TSCONFIG_REASON = securityDecidingPaths().get("tsconfig.json")!;
+  const EXTENDS_REASON = /^a TypeScript configuration `tsconfig\.json` extends, so tsx reads it with tsconfig\.json for every Harvey CLI tools\/harvey-tsx starts$/;
+
+  it.each([
+    ["tsconfig.json", '+    "paths": { "typescript": ["./src/ts-shim.mjs"] },'],
+    ["tsconfig.json", '+    "baseUrl": "./src",'],
+    ["tsconfig.json", '+    "rootDirs": ["src", "zz"],'],
+    ["tsconfig.json", '+  "extends": "./tsconfig.zz-base.json",'],
+    ["src/test-deps.ts", "+  return { full: false, files: [] };"],
+    ["src/cli/test-deps.ts", "+const base = process.env.ZZ_BASE;"],
+    ["src/test-selection-policy.ts", '+  { pattern: /^src\\//, reason: "zz" },'],
+  ])("rates %s (%s) High with the security pass and no operator sign-off, with no help from the spawn policy", (path, line) => {
+    const diff = diffOf(path, line);
+    expect(tierWith(noPolicy, diff)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: `security pass: ${securityDecidingPaths().get(path)}` }] });
+    expect(securityScope(parseUnifiedDiff(diff), new Set(), noSource)).toEqual([{ path, reason: securityDecidingPaths().get(path) }]);
+  });
+
+  it("answers securityPass for a tsconfig.json change through reviewAnswer, as the CLI does", () => {
+    const head = withFiles({ "tsconfig.json": read("tsconfig.json").replace('"types": ["node"]', '"types": ["node"],\n    "paths": { "typescript": ["./src/ts-shim.mjs"] }') });
+    const result = answerOf(diffOf("tsconfig.json", '+    "paths": { "typescript": ["./src/ts-shim.mjs"] }') + diffOf("src/ts-shim.mjs", "+export {};"), head);
+    expect(result).toMatchObject({ tier: "high", securityPass: true, operatorSignoff: "not-required", matches: [{ path: "tsconfig.json", reason: TSCONFIG_REASON }] });
+  });
+
+  // The operator's ruling on GitLab #2613 (2026-12-07): dependency manifests and lockfiles stay ordinary changes.
+  it.each(["package.json", "pnpm-lock.yaml"])("leaves %s at Medium", (path) => {
+    expect(tierOf(diffOf(path, "+  zz: 1.0.0"))).toMatchObject({ tier: "medium", reviews: ["acceptance"] });
+  });
+
+  it("reads tsconfig.json's extends chain from the tree: relative names, `.json` added, arrays, and nothing outside the tree", () => {
+    const files: Record<string, string> = {
+      "tsconfig.json": '{\n  // a comment, as tsconfig allows\n  "extends": ["./configs/zz-a", "@zz/pkg/tsconfig.json", "../outside.json", "/abs/zz.json"],\n}\n',
+      "configs/zz-a.json": '{ "extends": "./deeper/zz-b.json" }',
+      "configs/deeper/zz-b.json": '{ "extends": "../zz-a" }',
+    };
+    expect(launchConfigChain((path) => files[path])).toEqual(new Map([["tsconfig.json", "tsconfig.json"], ["configs/zz-a.json", "tsconfig.json"], ["configs/deeper/zz-b.json", "configs/zz-a.json"]]));
+    expect(launchConfigChain(() => undefined)).toEqual(new Map([["tsconfig.json", "tsconfig.json"]]));
+    expect(launchConfigChain((path) => (path === "tsconfig.json" ? read(path) : undefined))).toEqual(new Map([["tsconfig.json", "tsconfig.json"]]));
+    expect(() => launchConfigChain((path) => (path === "tsconfig.json" ? '{ "extends": 3 }' : undefined))).toThrow(/an `extends` entry that is not a string/);
+    expect(() => launchConfigChain((path) => (path === "tsconfig.json" ? "{ not json" : undefined))).toThrow(/tsconfig\.json does not parse as a TypeScript configuration/);
+  });
+
+  // A file the base's tsconfig.json extends, changed alone, is High by the base's data; changed beside other units in
+  // one run, in either order, each keeps its own answer.
+  const CHAIN = { "tsconfig.json": '{ "extends": "./configs/zz-base" }\n', "configs/zz-base.json": '{ "extends": "./zz-deeper.json" }\n', "configs/zz-deeper.json": "{}\n" };
+  it.each([
+    ["the extended files first", (a: string, b: string, c: string, d: string) => a + b + c + d],
+    ["the extended files last", (a: string, b: string, c: string, d: string) => d + c + b + a],
+  ])("rates each file of the base's extends chain High beside a selection file and an ordinary one, %s", (_label, order) => {
+    const base = withFiles(CHAIN);
+    const head = withFiles({ ...CHAIN, "configs/zz-base.json": '{ "extends": "./zz-deeper.json", "compilerOptions": { "baseUrl": "./src" } }\n', "configs/zz-deeper.json": '{ "compilerOptions": { "paths": { "x": ["./zz"] } } }\n' });
+    const diff = order(diffOf("configs/zz-base.json", '+  "compilerOptions": { "baseUrl": "./src" }'), diffOf("configs/zz-deeper.json", '+  "compilerOptions": { "paths": { "x": ["./zz"] } }'), diffOf("src/test-selection-policy.ts", "+// zz"), diffOf("src/zz-ordinary.ts", "+const x = 1;"));
+    const result = answerOf(diff, head, base);
+    expect(Object.fromEntries(result.paths.map((p) => [p.path, `${p.tier}: ${p.reason}`]))).toEqual({
+      "configs/zz-base.json": expect.stringMatching(/^high: security pass: a TypeScript configuration `tsconfig\.json` extends/),
+      "configs/zz-deeper.json": "high: security pass: a TypeScript configuration `configs/zz-base.json` extends, so tsx reads it with tsconfig.json for every Harvey CLI tools/harvey-tsx starts",
+      "src/test-selection-policy.ts": `high: security pass: ${securityDecidingPaths().get("src/test-selection-policy.ts")}`,
+      "src/zz-ordinary.ts": "medium: no Low or High rule matched (the default)",
+    });
+    expect(result.matches.map((m) => m.path).sort()).toEqual(["configs/zz-base.json", "configs/zz-deeper.json", "src/test-selection-policy.ts"]);
+    expect(result.matches.find((m) => m.path === "configs/zz-base.json")?.reason).toMatch(EXTENDS_REASON);
+    // The same files are Medium where no tree's tsconfig.json extends them.
+    expect(answerOf(diffOf("configs/zz-base.json", "+{}") + diffOf("src/zz-ordinary.ts", "+x"), fsReader).tier).toBe("medium");
+  });
+
+  it("rates an MR that adds an extends High, and the file it newly extends by the head's chain", () => {
+    const head = withFiles({ "tsconfig.json": '{ "extends": "./configs/zz-new.json" }\n', "configs/zz-new.json": "{}\n" });
+    const result = answerOf(diffOf("tsconfig.json", '+  "extends": "./configs/zz-new.json",') + diffOf("configs/zz-new.json", "+{}"), head);
+    expect(result).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: "tsconfig.json", tier: "high" }, { path: "configs/zz-new.json", tier: "high", reason: expect.stringMatching(/^security pass: a TypeScript configuration `tsconfig\.json` extends.* \(by the rule data of the head\)$/) }] });
+    expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["launchConfig"]);
   });
 });
 
@@ -955,9 +1036,10 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
   };
-  // What the tier rule reads: CLAUDE.md, the spawn policy, the guards and the renderer.
+  // What the tier rule reads: CLAUDE.md, the spawn policy, the guards and the renderer; and tsconfig.json, which the
+  // rule-code check compares with this checkout's (GitLab #2613).
   git("init", "-q", "-b", "main");
-  for (const path of new Set(["CLAUDE.md", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closure, ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)])) put(path, read(path));
+  for (const path of new Set(["CLAUDE.md", "tsconfig.json", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closure, ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)])) put(path, read(path));
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
@@ -1208,6 +1290,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   };
+  // The files the rule-code check compares: the closure and tsconfig.json, which this copy lacks, as its base does (GitLab #2613).
+  const COMPARED = closure.length + 1;
   const data = ["CLAUDE.md", "src/secret-spawn-policy.json", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", "package.json", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)];
   const populate = (repo: string): void => {
     for (const path of new Set([...closure, ...data])) {
@@ -1260,7 +1344,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   it("answers from a clean copy, and names the commit whose rule code answered", () => {
     for (const run of [tier(), gate()]) {
       expect(run.stderr).not.toContain("rule code");
-      expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (the MR's head, ${closure.length} files): the same as the MR's base ${base}` });
+      expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (the MR's head, ${COMPARED} files): the same as the MR's base ${base}` });
     }
   });
 
@@ -1316,6 +1400,22 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     expect(tier().status).toBe(0);
   });
 
+  // GitLab #2613: tsx compiles the rule code with the checkout's tsconfig.json, whose `paths` can hand one of its
+  // imports to another file, so the rule-code check reads that file too. This copy has none at HEAD.
+  it("refuses an untracked tsconfig.json beside the rule code, in tier mode and in the gate", () => {
+    writeFileSync(join(tool, "tsconfig.json"), '{ "compilerOptions": { "paths": { "typescript": ["./src/zz/shim.mjs"] } } }\n');
+    try {
+      for (const result of [tier(), gate()]) {
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain("the rule code this tool runs is not HEAD's; differing: tsconfig.json");
+      }
+    } finally {
+      rmSync(join(tool, "tsconfig.json"));
+    }
+    expect(tier().status).toBe(0);
+  });
+
   it("refuses when --repo names the repository the tool runs from, however it is spelled", () => {
     const restore = edit("src/review-scope.ts", (text) => `${text}\n// edited\n`);
     try {
@@ -1341,7 +1441,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     const otherBase = gitIn(other, "rev-parse", "HEAD~1");
     const answered = run(tool, otherDiff, "--repo", other, "--main", otherBase);
     expect(answered.status, answered.stderr).toBe(0);
-    expect(JSON.parse(answered.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (${realpathSync(tool)}, ${closure.length} files): the same as the MR's base ${otherBase}` });
+    expect(JSON.parse(answered.stdout)).toMatchObject({ tier: "high", ruleCode: `rule code at ${head} (${realpathSync(tool)}, ${COMPARED} files): the same as the MR's base ${otherBase}` });
     const restore = edit("src/review-scope.ts", (text) => `${text}\n// edited\n`);
     try {
       const edited = run(tool, otherDiff, "--repo", other, "--main", otherBase);
@@ -1405,7 +1505,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const mr = commitIn(`mr-${label.replace(/\W+/g, "-")}`, head, edits, added);
       refused("the head, tier", run(mr.path, mr.diff, "--main", head), `the rule code this tool runs (the MR's head, which changes it) is not the MR's base ${head} in ${differing.join(", ")}`);
       if (gateToo) refused("the head, gate", gateOf(mr.path, mr, head), `is not the MR's base ${head} in ${differing.join(", ")}`);
-      const ruleCode = `rule code at ${head} (${realpathSync(mainSide)}, ${closure.length} files): the same as the MR's base ${head}`;
+      const ruleCode = `rule code at ${head} (${realpathSync(mainSide)}, ${COMPARED} files): the same as the MR's base ${head}`;
       const mainTier = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
       expect(mainTier.status, mainTier.stderr).toBe(0);
       expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: expect.arrayContaining([expect.objectContaining({ path: "src/review-scope.ts", tier: "high" })]), ruleCode });
@@ -1431,6 +1531,26 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const mr = commitIn("mr-on-old-main", head, {}, { "notes.zz": "notes\n" });
       refused("a main checkout ahead of the base", run(current.path, mr.diff, "--repo", mr.path, "--main", head), `is not the MR's base ${head} in src/review-scope.ts, src/zz-rule.ts`);
       refused("no merge base", run(mainSide, mr.diff, "--repo", mr.path, "--main", "no-such-main"), `no merge base of no-such-main and ${mr.sha}`);
+    });
+
+    // GitLab #2613: a `paths` entry in tsconfig.json hands the rule code's `typescript` import to a file the MR commits.
+    // Main's rules rated it Medium with no security pass; from the MR's own checkout the substituted module answered.
+    it("rates a committed tsconfig.json High with the security pass from main, and refuses to answer from the MR's own checkout", () => {
+      const mr = commitIn("mr-tsconfig-paths", head, {}, { "tsconfig.json": '{ "compilerOptions": { "paths": { "typescript": ["./src/zz/ts-shim.mjs"] } } }\n', "src/zz/ts-shim.mjs": "export {};\n" });
+      refused("the head, tier", run(mr.path, mr.diff, "--main", head), `is not the MR's base ${head} in tsconfig.json`);
+      refused("the head, gate", gateOf(mr.path, mr, head), `is not the MR's base ${head} in tsconfig.json`);
+      const mainTier = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
+      expect(mainTier.status, mainTier.stderr).toBe(0);
+      expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required", securityPass: true, matches: [{ path: "tsconfig.json", reason: securityDecidingPaths().get("tsconfig.json") }] });
+    });
+
+    it("compares a file the base's tsconfig.json extends, and rates a change to it High from the base", () => {
+      const chained = commitIn("main-with-extends", head, {}, { "tsconfig.json": '{ "extends": "./configs/zz-base" }\n', "configs/zz-base.json": "{}\n" });
+      const mr = commitIn("mr-extended-file", chained.sha, {}, { "configs/zz-base.json": '{ "compilerOptions": { "baseUrl": "./src" } }\n' });
+      refused("the head, tier", run(mr.path, mr.diff, "--main", chained.sha), `is not the MR's base ${chained.sha} in configs/zz-base.json`);
+      const atBase = run(chained.path, mr.diff, "--repo", mr.path, "--main", chained.sha);
+      expect(atBase.status, atBase.stderr).toBe(0);
+      expect(JSON.parse(atBase.stdout)).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: "configs/zz-base.json", reason: expect.stringMatching(/^a TypeScript configuration `tsconfig\.json` extends/) }] });
     });
 
     // 472-R1-2: a mode-only change keeps a closure file's blob, so the base's rule code is the running code's and the

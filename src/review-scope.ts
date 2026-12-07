@@ -26,6 +26,19 @@ const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
   ["src/secret-spawn-guard.test.ts", "the guard that enforces the audited child-process policy"],
 ]);
 
+// GitLab #2613, #2662: files that are not guards themselves but decide what a guarded launch loads before the CLI's own
+// code runs, or which tests a merge request runs. A change to one takes the security pass by path (operator ruling on
+// GitLab #2613, 2026-12-07). Unlike GUARD_PATHS, their exports are not followed as guard names, and they are outside the
+// GitLab #1929 sign-off set, which names the guards themselves. The dependency manifest and lockfile are left out by the
+// same ruling, as ordinary changes. A file tsconfig.json's `extends` names is read from the tree (`launchConfigChain`).
+const LAUNCH_CONFIG = "tsconfig.json";
+const DECIDING_PATHS: ReadonlyMap<string, string> = new Map([
+  [LAUNCH_CONFIG, "the TypeScript configuration tools/harvey-tsx hands to tsx for every Harvey CLI (TSX_TSCONFIG_PATH): its `paths`, `baseUrl` and `extends` decide which file an import loads, before the CLI's own code runs"],
+  ["src/test-deps.ts", "the test-selection rule: whether a downloaded dependency manifest may deselect a merge request's light-suite tests"],
+  ["src/cli/test-deps.ts", "the test-selection CLI (`pnpm test:select`): which manifest it fetches and trusts, and which test files it runs"],
+  ["src/test-selection-policy.ts", "the reviewed path policy that sends a changed path to the full light suite, or lets it select no test"],
+]);
+
 // A changed line in ANY file that spawns, reads a credential, or touches redaction. The policy names
 // only the call sites that exist on the head, so a removed spawn or a new redaction call elsewhere
 // would otherwise pass unseen.
@@ -54,6 +67,41 @@ const REDACTOR_DECLARATION =
 /** The fixed guard paths and why each is in scope; `--list` prints them for the reviewer. */
 export function securityGuardPaths(): ReadonlyMap<string, string> {
   return GUARD_PATHS;
+}
+
+/** The fixed paths that take the security pass without being guards (GitLab #2613, #2662); `--list` prints them too. */
+export function securityDecidingPaths(): ReadonlyMap<string, string> {
+  return DECIDING_PATHS;
+}
+
+/**
+ * GitLab #2613: tsconfig.json and every file of the checkout its `extends` chain names, each mapped to the file that names
+ * it (tsconfig.json to itself), resolved as get-tsconfig, tsx's reader, resolves them: a specifier that starts with `.`
+ * from the naming file's directory (`..` as `../tsconfig.json`), with `.json` added when the name has none and the file is
+ * absent. A package specifier resolves into node_modules and an absolute one outside any tree, so neither names a file
+ * here: what the dependency install puts in node_modules is the gap the #2613 ruling discloses.
+ */
+export function launchConfigChain(read: (path: string) => string | undefined): Map<string, string> {
+  const chain = new Map<string, string>();
+  const queue: [string, string][] = [[LAUNCH_CONFIG, LAUNCH_CONFIG]];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    const [path, namedBy] = next;
+    if (chain.has(path)) continue;
+    chain.set(path, namedBy);
+    const text = read(path);
+    if (text === undefined) continue;
+    const parsed = ts.parseConfigFileTextToJson(path, text);
+    if (parsed.error) throw new Error(`review-scope: ${path} does not parse as a TypeScript configuration (${ts.flattenDiagnosticMessageText(parsed.error.messageText, " ")}), so the files its \`extends\` names are not known`);
+    const extended: unknown = (parsed.config as { extends?: unknown } | undefined)?.extends;
+    for (const specifier of extended === undefined ? [] : Array.isArray(extended) ? extended : [extended]) {
+      if (typeof specifier !== "string") throw new Error(`review-scope: ${path} has an \`extends\` entry that is not a string, so the files it names are not known`);
+      if (!specifier.startsWith(".")) continue;
+      const target = posix.normalize(posix.join(posix.dirname(path), specifier === ".." ? "../tsconfig.json" : specifier));
+      if (target === ".." || target.startsWith("../")) continue;
+      queue.push([read(target) === undefined && !target.endsWith(".json") ? `${target}.json` : target, path]);
+    }
+  }
+  return chain;
 }
 
 /**
@@ -230,11 +278,13 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map()): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map()): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   const guardPath = paths.find((p) => GUARD_PATHS.has(p));
   if (guardPath) reasons.push({ kind: "guard", path: guardPath, reason: GUARD_PATHS.get(guardPath)! });
+  const deciding = paths.find((p) => DECIDING_PATHS.has(p) || launchConfig.has(p));
+  if (deciding) reasons.push({ kind: "guard", path: deciding, reason: DECIDING_PATHS.get(deciding) ?? `a TypeScript configuration \`${launchConfig.get(deciding)}\` extends, so tsx reads it with ${LAUNCH_CONFIG} for every Harvey CLI tools/harvey-tsx starts` });
   if (paths.some((p) => spawnPolicyPaths.has(p))) reasons.push({ kind: "policy", path: file.path, reason: "an input of an audited child-process policy row" });
   const isolation = paths.find((p) => CLIENT_ISOLATION.has(p));
   if (isolation) reasons.push({ kind: "isolation", path: isolation, reason: `a client-isolation module: ${CLIENT_ISOLATION.get(isolation)}` });
@@ -376,8 +426,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> = { guardExports: new Map(), guardMethods: new Map() }): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig">> = { guardExports: new Map(), guardMethods: new Map() }): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -440,12 +490,15 @@ type TierInputs = {
   guardMethods: ReadonlyMap<string, ReadonlySet<string>>;
   /** The review-tier CLI's rule code: the CLI, src/review-scope.ts and the CLI's import closure (see `ruleCodeFiles`). */
   ruleCode: ReadonlySet<string>;
+  /** tsconfig.json and each checkout file its `extends` chain names, mapped to the file that names it (`launchConfigChain`). */
+  launchConfig: ReadonlyMap<string, string>;
 };
 
 // The code that computes the tier: a change to it can lower every later MR's review, so it takes the heaviest one
-// itself. Operator ruling on GitLab #2608 (2026-12-06): the rule covers every file of the CLI's import closure, the set
-// the CLI's own rule-code check compares (ruleCodeFor in src/cli/review-scope.ts), so a new import is covered the day it
-// lands. This map only words the reason for three of those files.
+// itself. Operator ruling on GitLab #2608 (2026-12-06): the rule covers every file of the CLI's import closure, the
+// modules the CLI's own rule-code check compares (ruleCodeFor in src/cli/review-scope.ts), so a new import is covered the
+// day it lands. The TypeScript configuration that check also compares is High through the security pass instead
+// (DECIDING_PATHS, launchConfigChain). This map only words the reason for three of those files.
 const RULE_CODE_ENTRY = "src/cli/review-scope.ts";
 const TIER_RULE_REASONS: ReadonlyMap<string, string> = new Map([
   ["src/review-scope.ts", "the review-tier and security-trigger rule itself"],
@@ -728,9 +781,10 @@ export function tierInputs(reader: TreeReader): { inputs: TierInputs; reads: { r
   const [renderer, rendererReads] = traced((r) => rendererModules(r, policyOf(r)));
   const [guards, guardReads] = traced(guardNames);
   const [ruleCode, ruleCodeReads] = traced(ruleCodeFiles);
+  const [launchConfig, launchConfigReads] = traced((r) => launchConfigChain((path) => r.read(path)));
   return {
-    inputs: { spawnPolicyPaths, ...claude, rendererModules: renderer, ...guards, ruleCode },
-    reads: { spawnPolicyPaths: policyReads, sensitive: claudeReads, namedBaselines: claudeReads, rendererModules: rendererReads, guardExports: guardReads, guardMethods: guardReads, ruleCode: ruleCodeReads },
+    inputs: { spawnPolicyPaths, ...claude, rendererModules: renderer, ...guards, ruleCode, launchConfig },
+    reads: { spawnPolicyPaths: policyReads, sensitive: claudeReads, namedBaselines: claudeReads, rendererModules: rendererReads, guardExports: guardReads, guardMethods: guardReads, ruleCode: ruleCodeReads, launchConfig: launchConfigReads },
   };
 }
 
@@ -844,7 +898,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -897,6 +951,7 @@ const RULE_DATA: { readonly [K in TierInput]: string } = {
   guardExports: "the TypeScript launch and redaction guards",
   guardMethods: "the TypeScript launch and redaction guards",
   ruleCode: "src/cli/review-scope.ts and its import closure",
+  launchConfig: "tsconfig.json and the files its extends chain names",
 };
 
 /** Whether `path` is among `reads`: a file read, or a path under a directory listed. */
