@@ -26,9 +26,11 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     The rule code the tool runs must equal the HEAD of the checkout it runs from: an edited, staged or untracked
 //     copy exits 1 naming the files (254-R1-1), in tier mode and in gate. The files compared are exactly these: this
 //     file and the `src/` modules it imports through relative specifiers, transitively (found from the imports), and
-//     this checkout's tsconfig.json with every file of the checkout its `extends` chain names (GitLab #2613), the
-//     configuration tools/harvey-tsx hands tsx when the tool is started from this checkout. That set must also be the
-//     MR's base's, file for file, where the base is `git merge-base <main> <head>` in the --repo checkout (--main,
+//     tsconfig.json with every file its `extends` chain names (GitLab #2613), the configuration tools/harvey-tsx hands
+//     tsx when the tool is started from this checkout, read from HEAD. A chain entry that is not a
+//     relative path to a `.json` file tracked at that exact path, or that is or lies under a symbolic link, is refused
+//     (exit 1), not followed (498-S1-1); an ignored copy on disk counts as edited. That set must also be the MR's base's,
+//     file for file, where the base is `git merge-base <main> <head>` in the --repo checkout (--main,
 //     default origin/main): a head that changes one of those files, or a main checkout behind or ahead of the base in
 //     one, exits 1 naming the files (GitLab #1961); a tsconfig absent from both is the same. Not compared: the
 //     launcher, package.json, the lockfile and node_modules (the packages it imports and tsx itself), the .pnpmfile.mjs
@@ -96,9 +98,11 @@ const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) =>
 // The defect and security reviews run side by side; the acceptance verifier runs after them.
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
 
-/** The files compared with the MR's base (`files`), the TypeScript configuration among them (`launch`), and HEAD's sha. */
+/** The files compared with the MR's base (`files`), the TypeScript configuration chain among them (`launch`), and HEAD's sha. */
 type RuleCode = { files: string[]; launch: string[]; sha: string };
 const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));
+// The TypeScript configuration tools/harvey-tsx names to tsx (TSX_TSCONFIG_PATH), the root of every launch chain.
+const LAUNCH_ROOT = "tsconfig.json";
 
 /**
  * Git queries of --repo, by default this checkout. Tests gate and tier a fixture repository they build.
@@ -130,18 +134,20 @@ function runningRuleCode(): RuleCode {
       return undefined;
     }
   };
+  const sha = git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
+  if (!sha) throw new Error("review-scope: the checkout this tool runs from has no readable HEAD commit, so the rule code it runs has no commit to name");
   // GitLab #1961: an edit to `importClosure` that loses files is itself an edit of src/review-scope.ts, so the two
   // files that compute the closure and the tier are named whatever the computation returns. GitLab #2613: the
   // TypeScript configuration tsx compiles that code with is compared too, so a `paths` entry that hands `typescript`
-  // (or any import) to another file is a difference, not a silent substitution.
-  const launch = [...launchConfigChain(readHere).keys()];
+  // (or any import) to another file is a difference, not a silent substitution. Its chain is read from HEAD, where every
+  // file it names must be tracked at that exact path (498-S1-1), and `--ignored` makes an ignored copy on disk a
+  // difference too.
+  const launch = [...launchConfigChain(commitReader(git, sha)).keys()];
   const files = [...new Set([ENTRY, "src/review-scope.ts", ...importClosure(ENTRY, readHere), ...launch])].sort();
-  const status = git(["status", "--porcelain", "--untracked-files=all", "--", ...files]);
+  const status = git(["status", "--porcelain", "--untracked-files=all", "--ignored", "--", ...files]);
   if (status === undefined) throw new Error("review-scope: git status of the tool's own rule code failed, so it is not known to match HEAD");
   const edited = status.split("\n").filter(Boolean).map((line) => line.slice(3));
   if (edited.length > 0) throw new Error(`review-scope: the rule code this tool runs is not HEAD's; differing: ${edited.join(", ")}. An edited copy can rate an MR lower than the committed rules do. Commit or restore it, or run the tool from a clean checkout of the code you mean to run and name the checkout to answer for with --repo.`);
-  const sha = git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
-  if (!sha) throw new Error("review-scope: the checkout this tool runs from has no readable HEAD commit, so the rule code it runs has no commit to name");
   return { files, launch, sha };
 }
 
@@ -175,13 +181,14 @@ function ruleCodeFor(head: string, base: string, repoGit: Git, repoRoot: string,
   const baseClosure = importClosure(ENTRY, (path) => baseGit(["cat-file", "blob", `${base}:${path}`]));
   const files = [...new Set([...code.files, ...baseClosure])].sort();
   const blob = (gitFn: Git, sha: string, path: string): string | undefined => gitFn(["rev-parse", "--verify", `${sha}:${path}`])?.trim();
-  // The running checkout's tsconfig chain is enough: where the base's chain names another file, the first file whose
-  // `extends` differs is in both chains and differs itself. A configuration absent from both commits is the same in
-  // both (tsx then reads none); every other file compared is a module one of the two closures imports.
+  // The running checkout's tsconfig chain is enough: every file it names is tracked at that exact path, neither a link
+  // nor under one (launchConfigChain refuses anything else, 498-S1-1), so where the base's chain names another file,
+  // the first file whose `extends` differs is in both chains and differs itself. tsconfig.json absent from both commits
+  // is the same in both (tsx then reads none); every other file compared is a closure module or a chain file at HEAD.
   const differing = code.sha === base ? [] : files.filter((path) => {
     const running = blob(git, code.sha, path);
     const based = blob(baseGit, base, path);
-    return running === undefined ? !(code.launch.includes(path) && based === undefined) : running !== based;
+    return running === undefined ? !(path === LAUNCH_ROOT && based === undefined) : running !== based;
   });
   if (differing.length > 0) {
     const whose = code.sha === head ? "the MR's head, which changes it" : `${resolve(ROOT)} at ${code.sha}`;
@@ -224,11 +231,12 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
   let tree: Map<string, string> | undefined;
   const cache = blobs.get(gitFn) ?? new Map<string, string | undefined>();
   blobs.set(gitFn, cache);
+  const links = new Set<string>();
   const files = (): Map<string, string> => {
     if (tree) return tree;
     const listing = gitFn(["ls-tree", "-r", "--full-tree", "-z", sha]);
     if (listing === undefined) throw new Error(`review-scope: git ls-tree of ${sha} failed, so its files are unreadable`);
-    tree = parseTreeListing(listing);
+    tree = parseTreeListing(listing, links);
     return tree;
   };
   return {
@@ -238,6 +246,12 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
       return id === undefined ? undefined : cache.get(id);
     },
     list: (dir) => [...new Set([...files().keys()].filter((path) => path.startsWith(`${dir}/`)).map((path) => path.slice(dir.length + 1).split("/")[0]!))],
+    // 498-S1-1: the path itself or any directory above it is a symbolic link in the tree.
+    linked: (path) => {
+      files();
+      const parts = path.split("/");
+      return parts.some((_, i) => links.has(parts.slice(0, i + 1).join("/")));
+    },
   };
 }
 
