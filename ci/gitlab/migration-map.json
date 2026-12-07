@@ -189,6 +189,16 @@
       "activation": "Register a protected, locked macOS ARM64 shell runner tagged harvey-macos-arm64 under a dedicated credential-free account run by launchd, after RENOVATE_TOKEN's environment scope is set to dependency-maintenance (all in ci/gitlab/README.txt, Runner and project setup step 2), then create a weekly night pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=macos-sandbox, owned by the account that should receive GitLab's pipeline-failure email."
     },
     {
+      "job": "light:push-gates",
+      "purpose": "Merge-request push-time gate (#2595, operator ruling 2026-12-06): runs every whole-tree gate test named in ci/gitlab/push-time-gates.json, one vitest process per file, before ci:ready and before review, so a miss is red within minutes of a push and an executor never has to run them locally on a busy host. Fails when the list is empty, a listed file is missing, or a file did not run. Merge requests only: main's light:verify runs the same files in the full suite.",
+      "activation": "None; it starts on every merge-request pipeline."
+    },
+    {
+      "job": "light:push-digest",
+      "purpose": "Merge-request push-time effectiveness inventory digest check (#2595, operator ruling 2026-12-06): builds the full inventory (tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json) and compares its sha256 with src/__fixtures__/effectiveness-delivery/inventory-digest.json, the comparison the heavy effectiveness-delivery test otherwise makes only on the nightly schedule (#2610). It needs the owned-linux runner's memory. It skips only when every changed path is one the census is not known to read (ci/gitlab/push-time-gates.json) and then prints the reason.",
+      "activation": "None; it starts on every merge-request pipeline."
+    },
+    {
       "job": "light:runtime-freshness",
       "purpose": "Merge-request-only runtime table gate (#1503 ruling (c)): runs tools/harvey-tsx src/cli/runtime-feed-staleness.ts only when a merge request changes src/scan/runtime-version.ts, src/scan/runtime-feeds.ts or src/cli/runtime-feed-staleness.ts, so the table's age never blocks an unrelated merge request.",
       "activation": "None; it starts on any qualifying merge-request pipeline."

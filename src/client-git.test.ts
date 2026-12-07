@@ -1716,6 +1716,7 @@ const REVIEWED_TEXT: Review = {
   ".gitlab-ci.yml": { count: 4, reason: `${CI}: url rewrites in the job's own global configuration` },
   "ci/gitlab/bootstrap-runtime.sh": { count: 1, reason: `${CI}: git is named in the list of binaries the runtime must have; nothing is run in a repository` },
   "ci/gitlab/deploy-production.sh": { count: 1, reason: CI },
+  "ci/gitlab/effectiveness-digest-gate.sh": { count: 1, reason: `${CI}: lists the files a merge request changed in the job's own checkout` },
   "ci/gitlab/empty-store-install-falsifier.sh": { count: 2, reason: CI },
   "ci/gitlab/install-vitals.sh": { count: 3, reason: `${CI}: a pinned clone of Vitals the job makes itself` },
   "ci/gitlab/prepare-unprivileged.sh": { count: 1, reason: CI },
