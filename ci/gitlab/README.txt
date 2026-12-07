@@ -116,7 +116,7 @@ executor never has to run these files on a busy host.
   1.43 GiB peak resident size, against owned-light's 1200m container. The same script run on a clean
   checkout of the commit that last re-pinned (cbb53e5fc) reproduced that commit's pin exactly, and on main
   at 55c855fdf it did not (5ee4110e against the pin's 6a17e333), so a mismatch is a stale pin and not the
-  host. The job takes a turn of the single owned-linux lane, so only the path allowlist spares
+  host. Hosted, on MR !482 (jobs 18700335982, 18700575860): 121 s to 202 s of job time, anon peak 1797 to 1888 MiB of the 3 GiB container, and 396 to 647 s queued behind other owned-linux work. light:push-gates (jobs 18700335981, 18700575859): 14 files in 117 to 144 s, anon peak 769 to 783 MiB of the 1200m container. The job takes a turn of the single owned-linux lane, so only the path allowlist spares
   a push that touches nothing the census reads; widen that list only with a measurement that the census does not read the path.
 - Main runs neither job: its light:verify runs the same files in the full suite. Both are in
   ci/gitlab/migration-map.json (additionalControls) and in the validator's exact-script table.
