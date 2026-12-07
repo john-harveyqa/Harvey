@@ -322,6 +322,29 @@ describe("local-yield (GitLab #2375)", () => {
       expect(h.pipelineReads).toHaveLength(0);
     });
 
+    it("drops a kept 'blocked' answer once the listing shows that pipeline's ci:ready pending, so the hold stays while it waits for a runner", async () => {
+      const created: Job = { id: 600, name: "light:verify", status: "created", pipeline: { id: 8100 } };
+      const played: Job = { id: 601, name: "ci:ready", status: "pending", pipeline: { id: 8100 } };
+      const h = harness({ reads: [{ jobs: [created] }, { jobs: [created, played] }, { jobs: [] }], scheduleReads: [{ schedules: [due(5)] }, { schedules: [] }], blocked: { 8100: { blocked: true } }, budgetMinutes: 30 });
+      expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(0);
+      expect(h.readsMade()).toBe(3);
+      expect(h.logs.join("\n")).toMatch(/hosted CI is clear after 120s/);
+      expect(h.pipelineReads).toEqual([8100]);
+    });
+
+    it("does not keep a failed pipeline read: it is asked again on the next poll, warning once per poll", async () => {
+      const created: Job = { id: 600, name: "light:verify", status: "created", pipeline: { id: 8200 } };
+      const answers: Array<{ blocked: boolean } | { error: string }> = [{ error: "glab api exited 429" }, { blocked: true }];
+      const h = harness({ reads: [{ jobs: [created] }], scheduleReads: [{ schedules: [due(5)] }, { schedules: [due(5)] }, { schedules: [] }], budgetMinutes: 30 });
+      h.deps.blockedPipeline = async (pipeline: number) => {
+        h.pipelineReads.push(pipeline);
+        return answers.shift() ?? { blocked: true };
+      };
+      expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(0);
+      expect(h.pipelineReads).toEqual([8200, 8200]);
+      expect(h.logs.filter((line) => /could not tell whether light:verify \(job 600.*glab api exited 429/.test(line))).toHaveLength(1);
+    });
+
     it("asks once per pipeline for the whole run, not once per poll, when only unplayed pipelines are listed", async () => {
       const jobs = manyUnplayed(40);
       const blocked = Object.fromEntries(jobs.map((job) => [job.pipeline!.id, { blocked: true }]));

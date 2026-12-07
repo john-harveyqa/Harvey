@@ -44,8 +44,10 @@
 //      cut-off read prints a warning naming the count), one schedule-list call and one record call per
 //      schedule inside that window, plus one call per distinct pipeline holding a created watched job,
 //      but only when no running, pending or waiting watched job already holds the run, and each
-//      pipeline's answer is kept for the rest of the run (a pipeline whose ci:ready is played later
-//      shows up as pending jobs, which the next poll sees). A failed schedule read warns and proceeds,
+//      pipeline's answer is kept for the rest of the run, except that the answer for a pipeline is
+//      dropped to "can run" when the listing shows its ci:ready pending or running (played, waiting for
+//      a runner; its light:verify stays `created` until it finishes), and an answer that failed to read
+//      is never kept. A failed schedule read warns and proceeds,
 //      and so does a schedule record that comes back without its variables. The deadline is HARVEY_LOCAL_YIELD_WAIT_MINUTES when set, else 60 minutes (a chosen
 //      default, not a measured nightly duration); at it the run is refused with exit 75. If both flags
 //      are given, the wider --wait-for-hosted set applies.
@@ -115,14 +117,27 @@ async function busyJobs(jobs, blockedPipeline, log, isWatched = hostedHeavy, ver
   const busy = watched.filter((job) => ACTIVE.includes(job.status));
   // A job already running or queued holds the run, so the one-call-per-pipeline resolution below is skipped.
   if (busy.length > 0) return busy;
+  // A played ci:ready is pending or running on the runner while its pipeline's light:verify is still
+  // `created`, and ci:ready is not a watched job. The listing already carries it, so the pipeline's kept
+  // "blocked" answer is replaced by "can run" here, with no further call.
+  for (const job of jobs) {
+    if (job?.name === "ci:ready" && ACTIVE.includes(job.status) && job.pipeline?.id !== undefined) verdicts.set(job.pipeline.id, { blocked: false });
+  }
+  const failed = new Map();
+  const warned = new Set();
   for (const job of watched.filter((candidate) => candidate.status === "created")) {
     const pipeline = job.pipeline?.id;
     if (pipeline === undefined) continue;
-    if (!verdicts.has(pipeline)) verdicts.set(pipeline, await blockedPipeline(pipeline));
-    const verdict = verdicts.get(pipeline);
+    if (!verdicts.has(pipeline) && !failed.has(pipeline)) {
+      const answer = await blockedPipeline(pipeline);
+      if (answer.error) failed.set(pipeline, answer);
+      else verdicts.set(pipeline, answer);
+    }
+    const verdict = verdicts.get(pipeline) ?? failed.get(pipeline);
     if (verdict.error) {
-      log(`local-yield: WARNING: could not tell whether ${describe(job)} can run (${verdict.error}); not waiting for it.`);
-      verdicts.set(pipeline, { blocked: true });
+      // Not cached: a read that failed (HTTP 429, a timeout) is asked again on the next poll.
+      if (!warned.has(pipeline)) log(`local-yield: WARNING: could not tell whether ${describe(job)} can run (${verdict.error}); not waiting for it.`);
+      warned.add(pipeline);
     } else if (!verdict.blocked) {
       busy.push(job);
     }
