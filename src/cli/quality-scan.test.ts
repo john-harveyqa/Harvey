@@ -1027,19 +1027,21 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
       "const open = fs.openSync;",
       "const exec = cp.execFileSync;",
       "let rootReads = 0;",
+      "const readers = [];",
+      "const caller = () => new Error().stack.split('\\n').slice(2).filter((line) => !/observe\\.cjs|node:internal|fs-walk/.test(line)).slice(0, 2).map((line) => line.trim().replace(/\\(.*[\\\\/]src[\\\\/]/, '(src/')).join(' <- ');",
       "let inRead = false;",
       "fs.readFileSync = function(path, ...args) {",
       "  if (inRead) return read.call(this, path, ...args);",
-      "  if (sentinels.has(path)) rootReads++;",
+      "  if (sentinels.has(path)) { rootReads++; readers.push('read: ' + caller()); }",
       "  inRead = true;",
       "  try { return read.call(this, path, ...args); } finally { inRead = false; }",
       "};",
       "fs.openSync = function(path, ...args) {",
-      "  if (!inRead && sentinels.has(path)) rootReads++;",
+      "  if (!inRead && sentinels.has(path)) { rootReads++; readers.push('open: ' + caller()); }",
       "  return open.call(this, path, ...args);",
       "};",
       "cp.execFileSync = function(bin, args, options) {",
-      '  fs.appendFileSync(trace, JSON.stringify({ bin, args, cwd: options.cwd, rootReads }) + "\\n");',
+      '  fs.appendFileSync(trace, JSON.stringify({ bin, args, cwd: options.cwd, rootReads, readers: readers.slice() }) + "\\n");',
       "  return exec.call(this, bin, args, options);",
       "};",
       "syncBuiltinESMExports();",
@@ -1048,15 +1050,18 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     const outPath = join(fixture, "findings.json");
     await spawnCli(process.execPath, ["--require", preloadPath, "--import", "tsx", CLI, repo, TRUSTED, "--scope-out", scopePath, "--out", outPath], REPO_ROOT);
     const calls = readFileSync(tracePath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as {
-      bin: string; args: string[]; cwd: string; rootReads: number;
+      bin: string; args: string[]; cwd: string; rootReads: number; readers: string[];
     }).filter((call) => [call.bin, ...call.args].some((arg) => /\/knip(?:\/bin\/knip\.js)?$/.test(arg)));
     expect(calls.map((call) => call.cwd)).toEqual(members.map((member) => join(repo, member)));
     // Inside the sandbox the knip arguments follow sandbox-exec's profile, the Node binary and knip's entry script.
     const knipArgs = (call: { bin: string; args: string[] }) => call.bin.endsWith("/knip") ? call.args : call.args.slice(call.args.findIndex((arg) => /\/knip(?:\/bin\/knip\.js)?$/.test(arg)) + 1);
     expect(calls.map((call) => knipArgs(call).map((arg) => basename(arg)))).toEqual(members.map(() => ["-c", ".knip.harvey.json", "--reporter", "json", "--no-exit-code"]));
-    // Two reads before the first child, none after: the product inventory's, and M5-SCOPE-00's scan of the target's
-    // imports (GitLab #2351). A rebuild per child would make the count climb from one child to the next.
-    expect(calls.map((call) => call.rootReads)).toEqual(members.map(() => 2));
+    // Three reads before the first child, none after: the product inventory's, M5-SCOPE-00's scan of the target's
+    // imports (GitLab #2351), and the security-path walk that reads every eligible source before knip runs
+    // (quality-scan.ts securityPathFiles, GitLab #2499; GitLab #2318 measured it as the third). A rebuild per child would
+    // make the count climb from one child to the next. The message names each counted read so a different count says why.
+    expect(calls.map((call) => call.rootReads), `root sentinel reads at each child, readers so far: ${JSON.stringify(calls.at(-1)?.readers)}`)
+      .toEqual(members.map(() => 3));
     const findings = JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
     expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort())
       .toEqual(members.map((member) => `${member}/src/dead.ts`));
