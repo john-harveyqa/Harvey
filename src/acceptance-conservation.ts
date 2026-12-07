@@ -319,13 +319,13 @@ interface ParsedCriteria {
  * The criteria reader's two views of one body (GitLab #2654), taken from `visibleView` so it never
  * disagrees with the disposition reader about what a page shows.
  *   - `ends`: what a reader sees. A heading or label hidden in an HTML comment, or sitting in a
- *     fence or the doubtful zone, cannot end the Acceptance section.
+ *     fence or the doubtful zone, is skipped when looking for the end of the Acceptance section.
  *   - `counted`: the same, except that fenced and doubtful-zone lines keep their raw text, so a
  *     bullet there is still a criterion. Only text the view READ EXACTLY as hidden is dropped.
  * Fail-safe: both fallbacks point at the stricter answer (the section runs on, a bullet counts). A
  * `<script>` body or a multi-line link-reference-definition title is not modelled: it stays in the
  * text, so a heading in one ends the section no earlier than before, and a bullet in one is counted.
- * Neither can drop a criterion a reader sees; the worst case is an extra criterion to disposition.
+ * Neither drops a criterion a reader sees; the worst case is an extra criterion to disposition.
  */
 function criteriaViews(body: string): { ends: string[]; counted: string[] } {
   const raw = lines(body);
