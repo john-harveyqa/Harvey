@@ -403,6 +403,28 @@ const TIER_RANK: Readonly<Record<Tier, number>> = { low: 0, medium: 1, high: 2 }
 /** Read a file of the tree under review (undefined when absent), and list a directory's file names. */
 export type TreeReader = { read(path: string): string | undefined; list(dir: string): string[] };
 
+/**
+ * A commit's files from `git ls-tree -r -z` output: each blob's path mapped to its id. With `-z` a path is printed raw
+ * and ends at NUL, so it may hold a tab or a newline: an entry splits at its first tab only (480-S1-1: splitting at
+ * every tab let a committed `CLAUDE.md<TAB>z` stand in for CLAUDE.md). An entry of another shape, or a path listed
+ * twice, is refused.
+ */
+export function parseTreeListing(listing: string): Map<string, string> {
+  const blobs = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const entry of listing.split("\0")) {
+    if (entry === "") continue;
+    const tab = entry.indexOf("\t");
+    const meta = tab < 0 ? null : /^[0-7]{6} (\w+) ([0-9a-f]{40}|[0-9a-f]{64})$/.exec(entry.slice(0, tab));
+    if (!meta) throw new Error(`review-scope: unreadable git ls-tree entry ${JSON.stringify(entry)}`);
+    const path = entry.slice(tab + 1);
+    if (seen.has(path)) throw new Error(`review-scope: git ls-tree lists ${JSON.stringify(path)} twice`);
+    seen.add(path);
+    if (meta[1] === "blob") blobs.set(path, meta[2]!);
+  }
+  return blobs;
+}
+
 /** What the tier rule reads from the tree under review, rather than from a list kept in this file. */
 type TierInputs = {
   spawnPolicyPaths: ReadonlySet<string>;
@@ -416,15 +438,25 @@ type TierInputs = {
   guardExports: ReadonlyMap<string, string>;
   /** Each instance method of a class or object those guards export, mapped to the guards that declare it. */
   guardMethods: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The review-tier CLI's rule code: the CLI, src/review-scope.ts and the CLI's import closure (see `ruleCodeFiles`). */
+  ruleCode: ReadonlySet<string>;
 };
 
-// The code that computes the tier, and the prose set the Low rule reuses: a change here can lower every
-// later MR's review, so it takes the heaviest one itself.
-const TIER_RULE_PATHS: ReadonlyMap<string, string> = new Map([
+// The code that computes the tier: a change to it can lower every later MR's review, so it takes the heaviest one
+// itself. Operator ruling on GitLab #2608 (2026-12-06): the rule covers every file of the CLI's import closure, the set
+// the CLI's own rule-code check compares (ruleCodeFor in src/cli/review-scope.ts), so a new import is covered the day it
+// lands. This map only words the reason for three of those files.
+const RULE_CODE_ENTRY = "src/cli/review-scope.ts";
+const TIER_RULE_REASONS: ReadonlyMap<string, string> = new Map([
   ["src/review-scope.ts", "the review-tier and security-trigger rule itself"],
-  ["src/cli/review-scope.ts", "the review-tier CLI and the review-binding gate"],
+  [RULE_CODE_ENTRY, "the review-tier CLI and the review-binding gate"],
   ["src/local-verify.ts", "the prose path set the Low tier reuses"],
 ]);
+
+/** The CLI, src/review-scope.ts (named whatever the closure returns) and every module the CLI imports, read from `reader`. */
+function ruleCodeFiles(reader: TreeReader): Set<string> {
+  return new Set([RULE_CODE_ENTRY, "src/review-scope.ts", ...importClosure(RULE_CODE_ENTRY, (path) => reader.read(path))]);
+}
 
 /** The backticked tokens of the bullets of CLAUDE.md's "Sensitive paths" section. Throws when it has none. */
 function sensitivePathInputs(claudeMd: string): Pick<TierInputs, "sensitive" | "namedBaselines"> {
@@ -672,12 +704,34 @@ function guardNames(reader: TreeReader): { guardExports: Map<string, string>; gu
   return { guardExports, guardMethods };
 }
 
-export function tierInputs(reader: TreeReader): TierInputs {
-  const claudeMd = reader.read("CLAUDE.md");
-  const policy = reader.read("src/secret-spawn-policy.json");
-  if (claudeMd === undefined || policy === undefined) throw new Error("review-scope: CLAUDE.md or src/secret-spawn-policy.json is missing from the tree under review");
-  const spawnPolicyPaths = policyPaths(JSON.parse(policy));
-  return { spawnPolicyPaths, ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader, spawnPolicyPaths), ...guardNames(reader) };
+/** A tree path a rule read: a file's path, or `<dir>/` for a directory it listed. */
+type Reads = ReadonlySet<string>;
+
+/**
+ * The tier inputs, each with the paths read to compute it (480-R1-1). Each input is computed through a reader of its
+ * own, and reads everything it depends on itself (the renderer walk reads the spawn policy, whose paths it stops at),
+ * so the paths that decide an input are recorded, not kept by hand beside it.
+ */
+export function tierInputs(reader: TreeReader): { inputs: TierInputs; reads: { readonly [K in TierInput]: Reads } } {
+  const traced = <T>(compute: (r: TreeReader) => T): [T, Reads] => {
+    const reads = new Set<string>();
+    return [compute({ read: (path) => (reads.add(path), reader.read(path)), list: (dir) => (reads.add(`${dir}/`), reader.list(dir)) }), reads];
+  };
+  const required = (r: TreeReader, path: string): string => {
+    const text = r.read(path);
+    if (text === undefined) throw new Error("review-scope: CLAUDE.md or src/secret-spawn-policy.json is missing from the tree under review");
+    return text;
+  };
+  const policyOf = (r: TreeReader): Set<string> => policyPaths(JSON.parse(required(r, SPAWN_POLICY)));
+  const [claude, claudeReads] = traced((r) => sensitivePathInputs(required(r, "CLAUDE.md")));
+  const [spawnPolicyPaths, policyReads] = traced(policyOf);
+  const [renderer, rendererReads] = traced((r) => rendererModules(r, policyOf(r)));
+  const [guards, guardReads] = traced(guardNames);
+  const [ruleCode, ruleCodeReads] = traced(ruleCodeFiles);
+  return {
+    inputs: { spawnPolicyPaths, ...claude, rendererModules: renderer, ...guards, ruleCode },
+    reads: { spawnPolicyPaths: policyReads, sensitive: claudeReads, namedBaselines: claudeReads, rendererModules: rendererReads, guardExports: guardReads, guardMethods: guardReads, ruleCode: ruleCodeReads },
+  };
 }
 
 function globMatches(glob: string, path: string): boolean {
@@ -707,8 +761,7 @@ function onlyRemovesRows(file: FileDiff): boolean {
 type PathTier = { path: string; tier: Tier; reason: string };
 
 function pathTier(path: string, file: FileDiff, inputs: TierInputs, focusedProse: (path: string) => boolean): Omit<PathTier, "path"> {
-  const tierRule = TIER_RULE_PATHS.get(path);
-  if (tierRule) return { tier: "high", reason: tierRule };
+  if (inputs.ruleCode.has(path)) return { tier: "high", reason: TIER_RULE_REASONS.get(path) ?? "a module the review-tier CLI imports, so part of the rule code that rates every MR" };
   if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/")) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
   if (isBaseline(path)) {
     if (!onlyRemovesRows(file)) return { tier: "high", reason: "a baseline edit other than a pure decrease (CLAUDE.md, Sensitive paths: an increase, a hand edit or a format change needs authorization)" };
@@ -815,9 +868,86 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
       if (signOffFor) signOff.push({ path, reason: signOffFor });
     }
   }
+  return tierOfPaths(paths, signOff);
+}
+
+function tierOfPaths(paths: PathTier[], signOff: { path: string; reason: string }[]) {
   const tier = paths.reduce<Tier>((max, p) => (TIER_RANK[p.tier] > TIER_RANK[max] ? p.tier : max), "low");
   const reviews: Review[] = [...TIER_REVIEWS[tier], ...(signOff.length > 0 ? (["operator"] as const) : [])];
   return { tier, reviews, operatorSignoff: signOff.length > 0 ? ("required" as const) : ("not-required" as const), operatorSignoffReasons: signOff, paths };
+}
+
+// ---- rule data from the trusted trees (GitLab #2609) ------------------------------------------------
+// GitLab #1961 binds the rule CODE that rates an MR to its base. The rules also read DATA from a tree (TierInputs:
+// CLAUDE.md's Sensitive paths, the spawn policy, the renderer's loaders and the modules they reach, the guards'
+// exports). Read from the MR's head alone, an MR that dropped `supabase/migrations/**` from its CLAUDE.md and added a
+// migration was rated Medium, and one that dropped the docs bullet and edited a runbook was rated Low with no review.
+// So every input is read from each trusted tree (the MR's base, and main when the tool runs from a later one) and
+// from the head; each path takes the highest of their answers, and every sign-off and security match is kept. A head
+// that changes an input from its base's value is High itself: like a rule-code edit, it changes how later MRs are rated.
+// Which changed file holds a changed input is read from what computing it read, at the base and at the head
+// (480-R1-1: a hand-kept predicate left out the spawn policy the renderer walk reads). RULE_DATA only names each input
+// for the answer; it is keyed by TierInputs, so a new input does not compile without a name.
+type TierInput = keyof TierInputs;
+const RULE_DATA: { readonly [K in TierInput]: string } = {
+  spawnPolicyPaths: "src/secret-spawn-policy.json",
+  sensitive: "CLAUDE.md, the Sensitive paths bullets",
+  namedBaselines: "CLAUDE.md, the Sensitive paths baseline bullet",
+  rendererModules: "report-template/*.mjs, the src/ modules they reach, and the spawn policy the walk stops at",
+  guardExports: "the TypeScript launch and redaction guards",
+  guardMethods: "the TypeScript launch and redaction guards",
+  ruleCode: "src/cli/review-scope.ts and its import closure",
+};
+
+/** Whether `path` is among `reads`: a file read, or a path under a directory listed. */
+const covers = (reads: Reads, path: string): boolean => reads.has(path) || [...reads].some((read) => read.endsWith("/") && path.startsWith(read));
+
+/** A tier input in a form two trees' values compare by: a list or set sorted, a map's entries sorted by key. */
+function canonical(value: unknown): string {
+  const sorted = (items: string[]): string[] => items.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (value instanceof Map) return JSON.stringify(sorted([...value.entries()].map(([key, v]) => JSON.stringify([key, canonical(v)]))));
+  if (value instanceof Set || Array.isArray(value)) return JSON.stringify(sorted([...value].map((v) => canonical(v))));
+  return JSON.stringify(value);
+}
+
+/** A tree the tier inputs are read from: `label` names it in the answer. */
+export type TierSource = { label: string; reader: TreeReader };
+
+/**
+ * The MR's answer (GitLab #2609): its tier, reviews, sign-offs and security matches, with every tier input read from
+ * each of `trusted` (the MR's base first) and from `head`. A changed file's own content is read from `head` only.
+ */
+export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [TierSource, ...TierSource[]], head: TierSource, focusedProse: (path: string) => boolean) {
+  const headSource = (file: FileDiff): string | undefined => (file.postImage && !file.symlink ? head.reader.read(file.path) : undefined);
+  const rated = [...trusted, head].map(({ label, reader }) => {
+    const { inputs, reads } = tierInputs(reader);
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs)) };
+  });
+  const base = rated[0]!;
+  const own = rated.at(-1)!;
+  const changed = (Object.keys(RULE_DATA) as TierInput[]).filter((input) => canonical(base.inputs[input]) !== canonical(own.inputs[input]));
+  const holds = (input: TierInput, path: string): boolean => covers(base.reads[input], path) || covers(own.reads[input], path);
+  const paths = rated[0]!.answer.paths.map((first, i) => {
+    const highest = rated.slice(1).reduce((best, { label, answer }) => {
+      const row = answer.paths[i]!;
+      return TIER_RANK[row.tier] > TIER_RANK[best.tier] ? { ...row, reason: `${row.reason} (by the rule data of ${label})` } : best;
+    }, first);
+    const held = changed.filter((input) => holds(input, highest.path));
+    return held.length > 0 && highest.tier !== "high"
+      ? { path: highest.path, tier: "high" as const, reason: `changes rule data the review tier reads (${held.map((input) => `${input}, from ${RULE_DATA[input]}`).join("; ")}): rated by its base's and its own, and High because it changes how later MRs are rated` }
+      : highest;
+  });
+  const unheld = changed.filter((input) => !paths.some((row) => holds(input, row.path)));
+  if (unheld.length > 0) throw new Error(`review-scope: the MR changes the rule data ${unheld.join(", ")} but no changed file is among the files it was computed from, so the diff is not the whole change between the base and the head`);
+  const signOff = new Map<string, string>();
+  for (const { answer } of rated) for (const { path, reason } of answer.operatorSignoffReasons) if (!signOff.has(path)) signOff.set(path, reason);
+  const matches = files.flatMap((_, i) => rated.find((r) => r.matches[i]!.length > 0)?.matches[i] ?? []);
+  return {
+    ...tierOfPaths(paths, [...signOff].map(([path, reason]) => ({ path, reason }))),
+    securityPass: matches.length > 0,
+    matches,
+    ruleData: { readFrom: rated.map((r) => r.label), inputs: (Object.keys(RULE_DATA) as TierInput[]).map((input) => ({ input, source: RULE_DATA[input], changedByMr: changed.includes(input) })) },
+  };
 }
 
 // ---- review binding (GitLab #1921) ---------------------------------------------------------------
