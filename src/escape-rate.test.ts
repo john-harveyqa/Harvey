@@ -70,6 +70,29 @@ describe("parseTrace", () => {
     expect(t.malformed).toHaveLength(2);
   });
 
+  it("keeps the reason on a reasoned line and still reads its value (GitLab #2249)", () => {
+    expect(parseTrace(["Introduced-by: none (pre-existing; the design dates from #1921)\nShould-have-caught: none (the macOS job does not run in merge-request pipelines)"])).toEqual({
+      introducedBy: "none", introducedByReason: "pre-existing; the design dates from #1921", shouldHaveCaught: "none", shouldHaveCaughtReason: "the macOS job does not run in merge-request pipelines", malformed: [],
+    });
+    expect(parseTrace(["Introduced-by: !453 (found before merge)"])).toEqual({ introducedBy: 453, introducedByReason: "found before merge", malformed: [] });
+    expect(parseTrace(["Introduced-by: unknown (one of the merges in a..b)"])).toMatchObject({ introducedBy: "unknown", introducedByReason: "one of the merges in a..b" });
+    expect(parseTrace(["Introduced-by: not traced (no time)"])).toMatchObject({ introducedBy: "unknown" });
+    expect(parseTrace(["Introduced-by: none (a (nested) reason)"])).toMatchObject({ introducedBy: "none", introducedByReason: "a (nested) reason" });
+  });
+
+  it("still names a value outside the grammar, even with a reason or text after the parenthesis", () => {
+    for (const bad of ["none found (pre-existing)", "none found", "!409 (the reader), per the verifier", "perhaps (pre-existing)", "none ()", "!12 and !13"]) {
+      const t = parseTrace([`Introduced-by: ${bad}`]);
+      expect(t.malformed, bad).toEqual([`Introduced-by: ${bad}`]);
+      expect(t.introducedBy, bad).toBeUndefined();
+    }
+    expect(parseTrace(["Should-have-caught: reviewer (the defect review)"]).malformed).toEqual(["Should-have-caught: reviewer (the defect review)"]);
+  });
+
+  it("drops a reason when a later line restates the value without one", () => {
+    expect(parseTrace(["Introduced-by: none (pre-existing)", "Introduced-by: !5"])).toEqual({ introducedBy: 5, malformed: [] });
+  });
+
   it("ignores the convention quoted mid-line", () => {
     expect(parseTrace(["write `Introduced-by: !5` on the issue"])).toEqual({ malformed: [] });
   });
@@ -92,6 +115,35 @@ describe("summarizeBugs and the assembled report", () => {
     expect(r.byCheck).toEqual({ pipeline: 1, "acceptance-verifier": 0, "defect-review": 0, none: 0, unrecorded: 1 });
     expect(r.notFromMergedChange).toEqual([1900, 1901]);
     expect(r.untraced).toEqual([1902]);
+  });
+
+  it("keeps none, unknown, no line and a malformed line apart when several share one run, in any order (GitLab #2249)", () => {
+    const set = [
+      { iid: 1, title: "a", texts: ["Introduced-by: none (pre-existing)\nShould-have-caught: none (no check existed)"] },
+      { iid: 2, title: "b", texts: ["Introduced-by: unknown (one of the merges in a..b)"] },
+      { iid: 3, title: "c", texts: ["Introduced-by: !188 (found before merge)\nShould-have-caught: pipeline"] },
+      { iid: 4, title: "d", texts: ["Introduced-by: none found (pre-existing)"] },
+      { iid: 5, title: "e", texts: ["nothing"] },
+      { iid: 6, title: "f", texts: ["Introduced-by: not traced"] },
+    ];
+    for (const issues of [set, [...set].reverse(), [set[3]!, set[2]!, set[5]!, set[0]!, set[4]!, set[1]!]]) {
+      const r = summarizeBugs(issues, merged);
+      expect(r.traced).toBe(1);
+      expect(r.tracedIssues).toEqual([{ iid: 3, mr: 188, shouldHaveCaught: "pipeline" }]);
+      expect([...r.notFromMergedChange]).toEqual([1]);
+      expect([...r.unknownOrigin].sort()).toEqual([2, 6]);
+      expect([...r.untraced].sort()).toEqual([4, 5]);
+      expect(r.malformed).toEqual([{ iid: 4, lines: ["Introduced-by: none found (pre-existing)"] }]);
+      expect([...r.introducedByReasons].sort((x, y) => x.iid - y.iid)).toEqual([{ iid: 1, reason: "pre-existing" }, { iid: 2, reason: "one of the merges in a..b" }, { iid: 3, reason: "found before merge" }]);
+    }
+  });
+
+  it("prints unknown and malformed lines as their own outcomes", () => {
+    const report = buildEscapeReport({ pipelines: [], mergeCount: 0, bugs: [{ iid: 2, title: "b", texts: ["Introduced-by: unknown (x)"] }, { iid: 4, title: "d", texts: ["Introduced-by: none found"] }, { iid: 1, title: "a", texts: ["Introduced-by: none (pre-existing)"] }], mrMerged: merged }, d("2026-11-08T12:00:00Z"), d("2026-11-10T00:00:00Z"), NOW, "origin/main");
+    const text = formatEscapeReport(report).join("\n");
+    expect(text).toContain("not from a merged change: 1; not traced (Introduced-by: unknown): 1; untraced (no Introduced-by line): 1");
+    expect(text).toContain("not traced (Introduced-by: unknown): #2");
+    expect(text).toContain("MALFORMED trace line on #4: Introduced-by: none found");
   });
 
   it("puts red hours, merges and traced bugs into the printed report", () => {
