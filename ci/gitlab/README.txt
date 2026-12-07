@@ -90,6 +90,39 @@ schedule:coverage-light job running or queued (pending, preparing, waiting_for_r
 in a pipeline with no unplayed blocking manual job, so a merge request waiting for ci:ready holds
 nothing), and runs local tests at macOS background priority; under CI it runs the command unchanged.
 
+Push-time gates (GitLab #2595, operator ruling 2026-12-06). Two more cheap jobs start with every
+merge-request pipeline (needs: [], merge requests only, interruptible like the other cheap jobs, no new
+secrets or variables, same image, cache, run-unprivileged.sh wrapper and disk-space preflight), so a miss
+in a whole-tree test is red within minutes of a push, before ci:ready and before any review, and an
+executor never has to run these files on a busy host.
+- light:push-gates (owned-light) runs each whole-tree gate test file in ci/gitlab/push-time-gates.json in
+  its own vitest process, as independent gates (ci/gitlab/independent-gates.sh). That file is the ONE list:
+  the job reads it through src/cli/push-time-gates.ts, src/push-time-gates.test.ts checks it, and the sweep
+  executor profile names it instead of copying it. The job fails when the list is empty, a required file is
+  missing, or a listed file did not run. A file under optionalTestFiles runs when it exists and, when it
+  does not, the job prints why on stderr; absence is not an error for that entry only. A file that
+  heavy-test-workloads.json registers is left out of the light suite by vitest.config.ts, so the job runs
+  it alone with HARVEY_HEAVY_CLI_TESTS=1: a listed file therefore never matches nothing.
+- light:push-digest (owned-linux, the default tags) builds the full effectiveness inventory
+  (`detector-census --effectiveness-json`) and compares the sha256 of its stdout with
+  src/__fixtures__/effectiveness-delivery/inventory-digest.json, the comparison the heavy
+  effectiveness-delivery test makes only on the nightly schedule (the pin went stale on main between
+  nightlies, GitLab #2610). It runs on every merge-request push except one whose changed paths are all
+  under the paths ci/gitlab/push-time-gates.json lists as ones the census is not known to read (site/,
+  .claude/, SESSION.md and similar; docs/ is NOT on that list). A skipped run still starts and prints
+  `effectiveness digest: SKIPPED, not checked: <reason>`; an unknown or empty diff runs the build. It is on
+  owned-linux because the build does not fit owned-light: MEASURED 2026-12-06 on a Mac at background
+  priority, load 10 to 14, one run of the job's own script: 646 s wall, 296 s user and 69 s system CPU,
+  1.43 GiB peak resident size, against owned-light's 1200m container. The same script run on a clean
+  checkout of the commit that last re-pinned (cbb53e5fc) reproduced that commit's pin exactly, and on main
+  at 55c855fdf it did not (5ee4110e against the pin's 6a17e333), so a mismatch is a stale pin and not the
+  host. Hosted, on MR !482 (jobs 18700335982, 18700575860): 121 s to 202 s of job time, anon peak 1797 to 1888 MiB of the 3 GiB container, and 396 to 647 s queued behind other owned-linux work. light:push-gates (jobs 18700335981, 18700575859): 14 files in 117 to 144 s, anon peak 769 to 783 MiB of the 1200m container. The job takes a turn of the single owned-linux lane, so only the path allowlist spares
+  a push that touches nothing the census reads; widen that list only with a measurement that the census does not read the path.
+- Main runs neither job: its light:verify runs the same files in the full suite. Both are in
+  ci/gitlab/migration-map.json (additionalControls) and in the validator's exact-script table.
+- A merge request that deletes a listed test file must remove it from the list in the same change; a new
+  whole-tree gate test is added to the list, never to a copy of it.
+
 Per-job memory budget on owned-light (GitLab #1872). The 1200m limit is the job container's own
 (cgroup v2 memory.max = 1258291200 bytes, MEASURED inside job 18243231008), and a job that reaches it
 loses its largest process to the kernel with only `Killed` and exit 137 in the log. light:site-build was

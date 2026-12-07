@@ -356,6 +356,65 @@ policy:disclosure-and-conditional-scans:
       gates_verdict disclosure-venue disclosure-venue-seeded-violation conditional-scan conditional-scan-seeded-omission
       HARVEY_CI_SCRIPT
 
+# GitLab #2595 (operator ruling 2026-12-06): the whole-tree gate tests and the effectiveness inventory
+# digest run on every merge-request push, before ci:ready and before any review. A whole-tree test reads the
+# entire source tree, so a changed-file run misses it, and executors on a busy host either waited an hour to
+# run them locally or pushed without them; the miss then cost a review round and a hosted light:verify
+# (about 20 minutes of the single owned-linux lane). The list is ci/gitlab/push-time-gates.json, the one
+# home the sweep executor profile and these jobs both read. Merge requests only: main's light:verify runs
+# the same files in the full suite, so a main push would run them twice. needs: [] starts both with the
+# pipeline instead of behind validate.
+#
+# light:push-gates runs each listed test file in its own vitest process as an independent gate
+# (ci/gitlab/run-push-time-gates.sh) and fails on a missing listed file, an empty list or a file that did
+# not run. It sits on owned-light with the other cheap jobs, so it does not queue behind light:verify or a
+# heavy run on owned-linux (limit = 1).
+light:push-gates:
+  tags:
+    - owned-light
+  stage: test
+  needs: []
+  timeout: 30m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      peak_file=$(mktemp)
+      ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &
+      sampler=$!
+      status=0
+      ci/gitlab/run-push-time-gates.sh </dev/null || status=$?
+      kill "$sampler" || true
+      ci/gitlab/cgroup-memory-readout.sh report light:push-gates "$peak_file" "$status"
+      exit "$status"
+      HARVEY_CI_SCRIPT
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# light:push-digest builds the full effectiveness inventory and compares its sha256 with the pin
+# (ci/gitlab/effectiveness-digest-gate.sh), the comparison the heavy effectiveness-delivery test makes only
+# on the nightly schedule. The build holds more memory than owned-light's 1200m container, so this job
+# keeps the default owned-linux tags and takes a turn of that single lane. It runs on every merge-request
+# push except one whose changed paths are all outside what the census reads, and then it still starts and
+# prints `effectiveness digest: SKIPPED` with the reason, so a skip is never silent.
+light:push-digest:
+  stage: test
+  needs: []
+  timeout: 30m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      peak_file=$(mktemp)
+      ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &
+      sampler=$!
+      status=0
+      ci/gitlab/effectiveness-digest-gate.sh </dev/null || status=$?
+      kill "$sampler" || true
+      ci/gitlab/cgroup-memory-readout.sh report light:push-digest "$peak_file" "$status"
+      exit "$status"
+      HARVEY_CI_SCRIPT
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
 security:semgrep-ast:
   extends:
     - .manual-controlled-compute

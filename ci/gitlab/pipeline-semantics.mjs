@@ -42,11 +42,14 @@ const automatic = new Set(["ci:migration-contract", "light:verify", "light:deliv
 // only_allow_merge_if_pipeline_succeeds with only the cheap jobs run.
 const readyGate = "ci:ready";
 const gatedByReady = new Set(["light:verify", "light:delivery", "light:site-build"]);
+// GitLab #2595: the whole-tree gate tests and the effectiveness digest run on every merge-request push, before
+// ci:ready, so they never wait for it. Merge requests only: main's light:verify runs the same files in the full suite.
+const pushGates = new Set(["light:push-gates", "light:push-digest"]);
 // Jobs routed to the 1 CPU / 1200m owned-light runner (GitLab #1481); everything else keeps default.tags.
-const lightRunnerJobs = new Set(["ci:migration-contract", "ci:ready", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "schedule:freshness"]);
+const lightRunnerJobs = new Set(["ci:migration-contract", "ci:ready", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "light:push-gates", "schedule:freshness"]);
 // Test-stage jobs start with the pipeline, not behind the validate stage (GitLab #1492); none consumes a validate artifact.
 // schedule:coverage-light (GitLab #1121) also starts at once: it measures beside light:verify, not after it.
-const noStageWait = new Set(["ci:ready", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build", "schedule:coverage-light", "schedule:semgrep-fixture-drift"]);
+const noStageWait = new Set(["ci:ready", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build", "light:push-gates", "light:push-digest", "schedule:coverage-light", "schedule:semgrep-fixture-drift"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
 const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable pnpm", "corepack prepare pnpm@11.1.3 --activate", 'test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn', 'test "$(yarn --version)" = 1.22.22', "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', 'ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"', "MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 // A stable key, not the lockfile hash: a lockfile change must restore the previous store, not start empty (GitLab #1523).
@@ -79,6 +82,9 @@ const extras = {
     timeout: "30m", artifacts: artifact("14 days", [".vitest-shared-sources.json", ".liveness-scored-source-gates.receipt", ".scored-source-gates.provenance.json"]),
   },
   "heavy:conservation": { timeout: "30m" },
+  // GitLab #2595: a bound on the push-time gates, so a hung vitest cannot hold an owned-light slot for the default hour.
+  "light:push-gates": { timeout: "30m" },
+  "light:push-digest": { timeout: "30m" },
   "heavy:render-fidelity": { timeout: "20m", artifacts: artifact("14 days", [".render-fidelity/"]) },
   // GitLab #1867: the real Cypress and WebdriverIO journey cases. Root installs the browsers' Linux libraries and Cypress's
   // newer libstdc++ after the shared setup (ci/gitlab/install-journey-runner-libs.sh); a second cache holds the Cypress binary, Chrome for Testing, the npm cache and the fixtures' modules.
@@ -282,7 +288,7 @@ function changedIn(domain, path) {
 const siteChanged = (path) => changedIn(sitePaths, path);
 function stageFor(name) {
   if (name === "ci:migration-contract") return "validate";
-  if (automatic.has(name) || Object.hasOwn(changeDomains, name) || name === readyGate) return "test";
+  if (automatic.has(name) || Object.hasOwn(changeDomains, name) || name === readyGate || pushGates.has(name)) return "test";
   if (name.startsWith("heavy:") || name === "security:semgrep-ast") return "heavy";
   return name === "deploy:production" ? "deploy" : "campaign";
 }
@@ -296,7 +302,7 @@ export function validateEffectivePipeline(config, scripts) {
   for (const [name, job] of jobs) {
     const expected = {
       stage: stageFor(name), image: "node:24.19.0-bookworm", tags: lightRunnerJobs.has(name) ? ["owned-light"] : ["owned-linux", "linux", "docker"],
-      interruptible: automatic.has(name) || Object.hasOwn(changeDomains, name) || name === readyGate, before_script: setup,
+      interruptible: automatic.has(name) || Object.hasOwn(changeDomains, name) || name === readyGate || pushGates.has(name), before_script: setup,
       script: scripts.get(name), after_script: [], cache, variables: globalVariables, ...extras[name],
     };
     if (sourcesMechanicalBinaries(scripts.get(name))) expected.cache = [cache, binariesCache];
@@ -329,6 +335,8 @@ export function validateEffectivePipeline(config, scripts) {
         if (automatic.has(name) && automaticEvent) expected = "on_success";
         // GitLab #2375: blocking manual on every merge request, absent everywhere else.
         if (name === readyGate && source === "merge_request_event") expected = "manual";
+        // GitLab #2595: the push-time gates run on every merge-request push and nowhere else.
+        if (pushGates.has(name) && source === "merge_request_event") expected = "on_success";
         if (name === "light:site-build" && automaticEvent && (!["push", "merge_request_event"].includes(source) || siteChanged(path))) expected = "on_success";
         // Merge requests only, and only those touching the runtime table or its check (#1503 ruling (c)).
         if (name === "light:runtime-freshness" && source === "merge_request_event" && changedIn(runtimePaths, path)) expected = "on_success";

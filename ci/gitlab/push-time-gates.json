@@ -1,0 +1,29 @@
+{
+  "purpose": "The single list of whole-tree gate tests and the effectiveness digest check that light:push-gates runs on every merge-request push (GitLab #2595). A whole-tree test reads the entire source tree, so a changed-file run misses it and only the hosted light:verify used to catch it, a review round late. Read by src/cli/push-time-gates.ts (the job) and checked by src/push-time-gates.test.ts. The sweep executor profile names these files too; keep them in step by reading this file, never by copying it.",
+  "wholeTreeTestFiles": [
+    { "path": "src/fs-walk.test.ts", "guards": "a raw readdirSync or stat walk outside src/fs-walk.ts" },
+    { "path": "src/heavy-test-plan.test.ts", "guards": "a new module reachable from the inventory import closure or a new quick-scan heavy test file needs an owner in src/heavy-test-workloads.json" },
+    { "path": "src/heavy-test-workload-imports.test.ts", "guards": "a new import in a heavy test file needs an owner in src/heavy-test-workloads.json" },
+    { "path": "src/recorded-reasons.test.ts", "guards": "the claim ratchet counts a new comment that records a limit as a claim" },
+    { "path": "src/secret-spawn-guard.test.ts", "guards": "an edit to a file the spawn policy anchors needs a re-stamp, and a new child process needs a policy row" },
+    { "path": "src/client-child-env.test.ts", "guards": "a child process started in a client checkout inherits only the reviewed environment" },
+    { "path": "src/python-child.test.ts", "guards": "a Python interpreter or script named in first-party code is counted per file against a reviewed list" },
+    { "path": "src/vitest-timeout-budget.test.ts", "guards": "a test timeout or a timed child process against the budget" },
+    { "path": "src/scan/bounded-fetch.test.ts", "guards": "every network read in src/ is classified, and a stale classification fails" },
+    { "path": "src/client-git.test.ts", "guards": "a git command run in a client checkout other than through src/client-git.ts" },
+    { "path": "src/client-issue-references.test.ts", "guards": "a client-facing string cites an issue number the resolver does not know" },
+    { "path": "src/review-replay.test.ts", "guards": "the review-replay case file and its pins (GitLab #1941 Workspace pin) against the tree" },
+    { "path": "src/effectiveness-pin.test.ts", "guards": "the cheap projection and seal of the effectiveness inventory pin" },
+    { "path": "src/instruction-mirror-drift.test.ts", "guards": "the instruction files and their mirrors agree" },
+    { "path": "src/evidence-source-text.test.ts", "guards": "the source-quote discovery test: every quoted source text matches the file it cites (heavy-registered, so the job runs it alone with HARVEY_HEAVY_CLI_TESTS=1)" }
+  ],
+  "optionalTestFiles": [],
+  "effectivenessDigest": {
+    "command": "tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json",
+    "pin": "src/__fixtures__/effectiveness-delivery/inventory-digest.json",
+    "pinField": "sha256",
+    "repin": "node --import tsx src/cli/detector-census.ts --write-effectiveness-pin",
+    "skipOnlyWhenEveryChangedPathIsUnder": ["site/", "intake-site/", "epic-builder-web/", "reports/", "sweeps/", "breadth-sweep/", ".claude/"],
+    "skipOnlyWhenEveryChangedPathIsFile": ["SESSION.md", "MEMORY.md", "MEMORY-INDEX.md", "MEMORY-INDEX-ARCHIVE.md", "LICENSE"]
+  }
+}

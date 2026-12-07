@@ -217,6 +217,28 @@ const exactScripts = new Map([
     'gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh --exit 1 "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission',
     "gates_verdict disclosure-venue disclosure-venue-seeded-violation conditional-scan conditional-scan-seeded-omission",
   ]],
+  // GitLab #2595: the whole-tree gate tests and the effectiveness digest run on every merge-request push; the body's own exit status is kept, as light:verify's is.
+  ["light:push-gates", [
+    "peak_file=$(mktemp)",
+    'ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &',
+    "sampler=$!",
+    "status=0",
+    "ci/gitlab/run-push-time-gates.sh </dev/null || status=$?",
+    'kill "$sampler" || true',
+    'ci/gitlab/cgroup-memory-readout.sh report light:push-gates "$peak_file" "$status"',
+    'exit "$status"',
+  ]],
+  // GitLab #2595: the effectiveness inventory digest on every merge-request push, on the larger runner; skips are printed by the script.
+  ["light:push-digest", [
+    "peak_file=$(mktemp)",
+    'ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &',
+    "sampler=$!",
+    "status=0",
+    "ci/gitlab/effectiveness-digest-gate.sh </dev/null || status=$?",
+    'kill "$sampler" || true',
+    'ci/gitlab/cgroup-memory-readout.sh report light:push-digest "$peak_file" "$status"',
+    'exit "$status"',
+  ]],
   ["heavy:cli", ["source ci/gitlab/install-mechanical-binaries.sh", 'HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 5']],
   ["heavy:calibration-and-recall", ["source ci/gitlab/install-mechanical-binaries.sh", "ci/gitlab/run-scored-source-gates.sh"]],
   ["heavy:conservation", [
@@ -722,6 +744,16 @@ expectRejected("ready gate allowed to fail, so a pipeline of cheap jobs reads su
 expectRejected("ready gate runs by itself on push", config, map, sourceWorkflows, (c) => { delete c["ci:ready"].rules[0].when; });
 expectRejected("ready gate removed", config, map, sourceWorkflows, (c) => { delete c["ci:ready"]; });
 expectRejected("ready gate reaches main", config, map, sourceWorkflows, (c) => { c["ci:ready"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH", when: "manual", allow_failure: false }); });
+// GitLab #2595: the push-time gates run on every merge-request push and nowhere else, before ci:ready, and keep their runner and script.
+expectRejected("push-time gates wait for ci:ready", config, map, sourceWorkflows, (c) => { c["light:push-gates"].needs = [{ job: "ci:ready", optional: true }]; });
+expectRejected("push-time gates stop running on a merge request", config, map, sourceWorkflows, (c) => { c["light:push-gates"].rules = []; });
+expectRejected("push-time gates also run on main", config, map, sourceWorkflows, (c) => { c["light:push-gates"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); });
+expectRejected("push-time gates are allowed to fail", config, map, sourceWorkflows, (c) => { c["light:push-gates"].allow_failure = true; });
+expectRejected("push-time gates stop running their script", config, map, sourceWorkflows, (c) => { c["light:push-gates"].script = [c["light:push-gates"].script[0].replace("ci/gitlab/run-push-time-gates.sh", "true")]; });
+expectRejected("push digest waits for ci:ready", config, map, sourceWorkflows, (c) => { c["light:push-digest"].needs = [{ job: "ci:ready", optional: true }]; });
+expectRejected("push digest also runs on main", config, map, sourceWorkflows, (c) => { c["light:push-digest"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); });
+expectRejected("push digest moves to the 1200m runner it does not fit", config, map, sourceWorkflows, (c) => { c["light:push-digest"].tags = ["owned-light"]; });
+expectRejected("push digest stops running its script", config, map, sourceWorkflows, (c) => { c["light:push-digest"].script = [c["light:push-digest"].script[0].replace("ci/gitlab/effectiveness-digest-gate.sh", "true")]; });
 expectRejected("light:verify loses its resource group", config, map, sourceWorkflows, (c) => { delete c["light:verify"].resource_group; });
 // GitLab #1042: every job with independent gates keeps the `gate <id>` wrapper on each of them and
 // the verdict that claims them; stripping the wrappers restores the first-failure masking shape.
