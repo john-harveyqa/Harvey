@@ -761,6 +761,14 @@
         "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
+    },
+    {
+      "id": "evidence-source-text",
+      "testFile": "src/evidence-source-text.test.ts",
+      "weightSeconds": 25,
+      "paths": [
+        "src/"
+      ]
     }
   ],
   "gates": [

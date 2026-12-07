@@ -53,7 +53,7 @@ describe("the committed list", () => {
     const required = gates.wholeTreeTestFiles.map((file) => file.path);
     const optional = gates.optionalTestFiles.map((file) => file.path);
     expect(required.filter((path) => optional.includes(path))).toEqual([]);
-    expect([...required, ...optional]).toContain("src/evidence-source-text.test.ts");
+    expect(required).toContain("src/evidence-source-text.test.ts");
   });
 });
 

@@ -14,11 +14,10 @@
     { "path": "src/client-issue-references.test.ts", "guards": "a client-facing string cites an issue number the resolver does not know" },
     { "path": "src/review-replay.test.ts", "guards": "the review-replay case file and its pins (GitLab #1941 Workspace pin) against the tree" },
     { "path": "src/effectiveness-pin.test.ts", "guards": "the cheap projection and seal of the effectiveness inventory pin" },
-    { "path": "src/instruction-mirror-drift.test.ts", "guards": "the instruction files and their mirrors agree" }
+    { "path": "src/instruction-mirror-drift.test.ts", "guards": "the instruction files and their mirrors agree" },
+    { "path": "src/evidence-source-text.test.ts", "guards": "the source-quote discovery test: every quoted source text matches the file it cites (heavy-registered, so the job runs it alone with HARVEY_HEAVY_CLI_TESTS=1)" }
   ],
-  "optionalTestFiles": [
-    { "path": "src/evidence-source-text.test.ts", "guards": "the source-quote discovery test: every quoted source text matches the file it cites", "absentBecause": "arrives with MR !475, which was not merged when this list was written; the job runs the file once it exists and its absence is not an error until then" }
-  ],
+  "optionalTestFiles": [],
   "effectivenessDigest": {
     "command": "tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json",
     "pin": "src/__fixtures__/effectiveness-delivery/inventory-digest.json",
