@@ -765,9 +765,10 @@
     {
       "id": "evidence-source-text",
       "testFile": "src/evidence-source-text.test.ts",
-      "weightSeconds": 25,
+      "weightSeconds": 5,
       "paths": [
-        "src/"
+        "src/evidence-source-text.test.ts",
+        "src/fs-walk.ts"
       ]
     }
   ],
@@ -908,6 +909,13 @@
         "suiteSeconds": 1203,
         "overheadSeconds": 54,
         "source": "GitLab pipeline 3147222203 (nightly 2026-12-03)"
+      },
+      {
+        "id": 18700762134,
+        "shard": 0,
+        "wallSeconds": 1237,
+        "suiteSeconds": 1237,
+        "source": "GitLab pipeline 3161802220 (main push d0163ee2b, 2026-12-07), light:verify, not a heavy shard (shard 0): the only hosted run of src/evidence-source-text.test.ts, which vitest printed as 7 tests 4921ms (GitLab #2643); suiteSeconds is the job duration, no overhead recorded, and no heavy shard has run the file yet"
       }
     ],
     "workloads": [
@@ -1000,6 +1008,11 @@
         "id": "corpus-cache-preflight",
         "observedSeconds": 121.461,
         "jobId": 18479195164
+      },
+      {
+        "id": "evidence-source-text",
+        "observedSeconds": 4.921,
+        "jobId": 18700762134
       }
     ],
     "gates": [
