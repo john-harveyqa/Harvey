@@ -315,8 +315,44 @@ interface ParsedCriteria {
   source: "acceptance-section" | "checklist" | "none";
 }
 
+/**
+ * GitLab #2654. INVARIANT: the criteria reader returns main's result, except that whole lines inside an
+ * HTML comment `visibleView` read as EXACT (certainly hidden) are removed before main's raw rules
+ * (section start, section end, bullets, the nested-bullet rule) run, so a heading or label hidden in
+ * such a comment neither ends the Acceptance section nor adds a criterion. NOTHING is removed when the
+ * body has leading front matter (a marker on its first or second non-blank line), or names a raw-text or
+ * escapable-raw-text HTML element anywhere, in backticks or not (GitLab prints what follows such a tag as
+ * visible text, comments included, and pairs backticks in ways this rule does not follow). Everything else stays raw, the stricter
+ * reading: a line only partly in a comment, anything doubtful, fenced, in a list or `<details>`, or
+ * inside a comment that never closes. `<script>` bodies and multi-line link-definition titles are not
+ * modelled either, so they can add a criterion, never drop one.
+ * When a removed line is one main's reader would have read as structure (a heading, label, bullet or
+ * checkbox), every bullet indented 0-3 spaces counts as a criterion (a visible list
+ * item can sit 1-3 spaces in and still be top level), so the least-indented nesting rule is applied
+ * only to bodies where nothing was removed.
+ */
+const RAW_TEXT_TAG = /<(?:title|textarea|style|script|xmp|iframe|noembed|noframes|plaintext|noscript)\b/i;
+// Optional BOM, then the first or second non-blank line starts with a front-matter marker. GitLab accepts
+// more shapes than a rule can list (any first line holding `coding:` is an encoding line), so the
+// encoding line is not modelled: a marker on either line is enough.
+function startsLikeFrontMatter(raw: string[]): boolean {
+  const firstTwo = raw.map((l) => l.replace(/^\uFEFF/, "").trimStart()).filter((l) => l !== "").slice(0, 2);
+  return firstTwo.some((l) => /^(?:---|\+\+\+|;;;)/.test(l));
+}
+
+function withoutHiddenLines(body: string): { all: string[]; removed: boolean } {
+  const raw = lines(body);
+  if (raw.some((l) => RAW_TEXT_TAG.test(l)) || startsLikeFrontMatter(raw)) return { all: raw, removed: false };
+  const view = visibleView(body);
+  const hidden = new Set(view.hidden.map((h) => h.line));
+  const dropped = raw.map((_, k) => hidden.has(k + 1) && (view.unterminatedCommentAt === undefined || k + 1 < view.unterminatedCommentAt));
+  // Only a removed line main's reader would have read as structure can change its result.
+  const changes = raw.some((l, k) => dropped[k] && (heading(l) !== undefined || plainSectionLabel(l) !== undefined || BULLET.test(l) || CHECKLIST.test(l)));
+  return { all: raw.filter((_, k) => !dropped[k]), removed: changes };
+}
+
 export function parseAcceptanceCriteria(body: string): ParsedCriteria {
-  const all = lines(body);
+  const { all, removed } = withoutHiddenLines(body);
   let start = -1;
   let startLevel = 0;
   let plainStart = false;
@@ -354,8 +390,8 @@ export function parseAcceptanceCriteria(body: string): ParsedCriteria {
     return m ? [{ indent: m[1]!.length, text: m[2]! }] : [];
   });
   if (bullets.length === 0) return { criteria: [], nestedFolded: 0, source: "none" };
-  const top = Math.min(...bullets.map((b) => b.indent));
-  const criteria = bullets.filter((b) => b.indent === top).map((b, i) => ({ index: i + 1, text: b.text }));
+  const top = removed ? 3 : Math.min(...bullets.map((b) => b.indent));
+  const criteria = bullets.filter((b) => (removed ? b.indent <= top : b.indent === top)).map((b, i) => ({ index: i + 1, text: b.text }));
   return { criteria, nestedFolded: bullets.length - criteria.length, source: "acceptance-section" };
 }
 

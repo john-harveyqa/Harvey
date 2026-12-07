@@ -127,6 +127,147 @@ describe("parseAcceptanceCriteria", () => {
   it("reports NO criteria for an issue that is prose only — the case where closing-unmet is easiest", () => {
     expect(parseAcceptanceCriteria("Please make the scanner faster.").source).toBe("none");
   });
+
+  // GitLab #2654. The invariant: a body with no certainly-hidden line reads exactly as it always did;
+  // only whole lines inside an exactly-read HTML comment are removed before the raw rules run.
+  describe("hidden comment lines are removed, everything else reads raw (#2654)", () => {
+    const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
+
+    it("a heading wholly inside a multi-line comment does not end the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\n-->\n\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("a label wholly inside a multi-line comment does not end the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\nScope:\n-->\n\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("a bullet inside a comment is not a criterion", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n- ghost\n-->\n\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("several comments in one body, in either order, leave the visible criteria", () => {
+      const a = "\n<!--\n## A\n-->\n\n";
+      const b = "\n<!--\nScope:\n-->\n\n";
+      expect(texts(`## Acceptance\n- one\n${a}- two\n${b}- three\n\n## Out\n- no\n`)).toEqual(["one", "two", "three"]);
+      expect(texts(`## Acceptance\n- one\n${b}- two\n${a}- three\n\n## Out\n- no\n`)).toEqual(["one", "two", "three"]);
+    });
+
+    it("a real heading after a hidden one still ends the section", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n## x\n-->\n## Scope\n- no\n")).toEqual(["one"]);
+    });
+
+    it("an Acceptance heading inside a comment does not start a section", () => {
+      expect(parseAcceptanceCriteria("<!--\n## Acceptance\n- ghost\n-->\nprose\n").source).toBe("none");
+    });
+
+    it("a comment that never closes is left raw, so nothing is dropped", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\n- two\n")).toEqual(["one"]);
+      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("a line with a mid-line opener stays whole: `Note: <!--` is not cut into a bare label", () => {
+      expect(texts("## Acceptance\n- one\n\nNote: <!-- remark\n\n- two\n- three\n")).toEqual(["one", "two", "three"]);
+    });
+
+    it("indented bullets keep their level when a later section starts with an unindented bullet", () => {
+      expect(texts("## Acceptance\n  - one\n  - two\n\n```\n## Later\n```\n- unrelated\n")).toEqual(["one", "two"]);
+    });
+
+    it("a section that starts inside a code block may end inside it, as before", () => {
+      const body = "```md\n## Acceptance\n- one\n- two\n\n## Notes\n- other\n```\n\n## Execution contract\n- contract\n";
+      expect(texts(body)).toEqual(["one", "two"]);
+    });
+
+    it("a code block's own comment is not read as hidden", () => {
+      expect(texts("## Acceptance\n- one\n```\n<!--\n- two\n-->\n```\n- three\n")).toEqual(["one", "two", "three"]);
+    });
+
+    // The 16 front-matter variants of the round-2 security probe, plus the three plain markers: GitLab
+    // accepts more shapes than a rule can list, so a body that opens with a marker removes nothing.
+    it.each([
+      ["---", "---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["+++", "+++\n## Acceptance\n<!--\n- crit A\n-->\n+++\n- crit B"],
+      [";;;", ";;;\n## Acceptance\n<!--\n- crit A\n-->\n;;;\n- crit B"],
+      ["trail", "---   \n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["trailtab", "---\t\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["bom", "\uFEFF---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["blank", "\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["spaces2blank", "  \n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["lead1space", " ---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["langtag", "---yaml\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["langtagsp", "--- yaml\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["dotsclose", "---\n## Acceptance\n<!--\n- crit A\n-->\n...\n- crit B"],
+      ["fourdash", "----\n## Acceptance\n<!--\n- crit A\n-->\n----\n- crit B"],
+      ["closertrail", "---\n## Acceptance\n<!--\n- crit A\n-->\n---   \n- crit B"],
+      ["encoding", "# coding: utf-8\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["plusplus_tag", "+++toml\n## Acceptance\n<!--\n- crit A\n-->\n+++\n- crit B"],
+    ])("leading front matter (%s): a comment inside it stays raw, so its bullet is kept", (_name, body) => {
+      expect(texts(body)).toEqual(["crit A", "crit B"]);
+    });
+
+    it("a bare carriage return is not a line break to either reader, so that variant reads as main does: no criteria", () => {
+      expect(texts("---\r## Acceptance\r<!--\r- crit A\r-->\r---\r- crit B")).toEqual([]);
+    });
+
+    it("a horizontal rule that opens a body also removes nothing (main's raw reading)", () => {
+      expect(texts("---\n\nIntro text\n\n<!--\n- crit H\n-->\n\n---\n## Acceptance\n- crit B")).toEqual(["crit B"]);
+      expect(texts("---\n\n## Acceptance\n<!--\n- crit H\n-->\n- crit B")).toEqual(["crit H", "crit B"]);
+    });
+
+    it("the disposition reader reads front matter exactly as main: a hidden line is reported, never counted", () => {
+      const r = parseBody("---\n...\n<!--\n---\nACCEPTANCE #1.1 met: x\n-->\n");
+      expect(r.dispositions).toEqual([]);
+      expect(r.parseErrors.length).toBe(1);
+    });
+
+    it.each(["title", "textarea", "style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext", "noscript", "TEXTAREA"])(
+      "a raw-text element <%s> named before a comment: nothing is removed",
+      (tag) => {
+        expect(texts(`## Acceptance\n- one\n\nsee <${tag}>\n\n<!--\n- two\n-->\n\n- three\n`)).toEqual(["one", "two", "three"]);
+      },
+    );
+
+    it("the disposition reader is main's after a raw-text element: the line is reported hidden, never counted", () => {
+      const r = parseBody("see <textarea>\n\n<!--\nACCEPTANCE #1.1 met: x\n-->\n");
+      expect(r.dispositions).toEqual([]);
+      expect(r.parseErrors.join("\n")).toContain("hidden by an HTML comment");
+    });
+
+    it.each([
+      ["escaped backticks", "the \\`<title>\\` tag"],
+      ["a backtick left unpaired on an earlier line of the paragraph", "an odd ` tick\nthen `<title>` here"],
+      ["a plain backticked tag", "see `<textarea>`"],
+    ])("a raw-text element after %s: nothing is removed", (_name, prose) => {
+      expect(texts(`## Acceptance\n- one\n\n${prose}\n\n<!--\n- two\n-->\n\n- three\n`)).toEqual(["one", "two", "three"]);
+    });
+
+    it.each(["encoding: utf-8", "<!-- coding: utf-8 -->", "-*- coding: utf-8 -*-", "Note the coding: here"])(
+      "a first line holding coding: (%s) before a front-matter marker: nothing is removed",
+      (first) => {
+        expect(texts(`${first}\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B`)).toEqual(["crit A", "crit B"]);
+      },
+    );
+
+    it("a removed comment line makes every bullet indented 0-3 a criterion, not a nested one", () => {
+      expect(texts("## Acceptance\n - one\n - two\n\n<!--\n## Hidden\n-->\n\n- later\n")).toEqual(["one", "two", "later"]);
+      expect(texts("## Acceptance\n   - one\n - two\n\n<!--\n## Hidden\n-->\n\n- later\n")).toEqual(["one", "two", "later"]);
+    });
+
+    it("a removed comment line that main's reader ignores leaves main's nesting rule alone", () => {
+      expect(texts("## Acceptance\n - one\n   - detail\n\n<!-- note -->\n")).toEqual(["one"]);
+      expect(parseAcceptanceCriteria("## Acceptance\n - one\n   - detail\n\n<!-- note -->\n").nestedFolded).toBe(1);
+    });
+
+    it("with nothing removed, the least-indented rule is main's: a deeper bullet is nested", () => {
+      expect(parseAcceptanceCriteria("## Acceptance\n - one\n   - detail\n").nestedFolded).toBe(1);
+      expect(texts("## Acceptance\n - one\n   - detail\n")).toEqual(["one"]);
+    });
+
+    it("<script> content and a multi-line link-definition title stay counted: an extra criterion, never a lost one", () => {
+      expect(texts("## Acceptance\n- one\n<script>\n- two\n</script>\n- three\n")).toEqual(["one", "two", "three"]);
+      expect(texts("## Acceptance\n- one\n[x]: https://e.com \"title\n- two\"\n- three\n")).toEqual(["one", "two\"", "three"]);
+    });
+  });
 });
 
 describe("closing-keyword detection", () => {
