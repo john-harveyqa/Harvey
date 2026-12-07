@@ -100,38 +100,46 @@ interface Trace {
   malformed: string[];
 }
 
-/** `value` is the text after the colon: a keyword, then optionally ` (reason)`. */
+/** `value` is the text after the colon: a keyword, then optionally ` (reason)`. A value whose parentheses do not form one group that ends the line comes back whole, so it matches no keyword. Linear: no regular expression backtracks over the text. */
 function splitReason(value: string): { word: string; reason?: string } {
-  const m = /^([^(]*?)\s*(?:\((.+)\))?$/.exec(value);
-  const word = (m?.[1] ?? value).trim();
-  return m?.[2] === undefined ? { word } : { word, reason: m[2].trim() };
+  const open = value.indexOf("(");
+  if (open < 0) return { word: value.trim() };
+  const group = value.slice(open);
+  let depth = 0;
+  for (let i = 0; i < group.length; i++) {
+    if (group[i] === "(") depth++;
+    else if (group[i] === ")" && --depth === 0 && i < group.length - 1) return { word: value.trim() };
+  }
+  const reason = group.slice(1, -1).trim();
+  if (depth !== 0 || !group.endsWith(")") || reason === "") return { word: value.trim() };
+  return { word: value.slice(0, open).trim(), reason };
 }
+
+/** A line longer than this is never a trace written by hand; it is matched only for its keyword and reported cut. */
+const MAX_TRACE_LINE = 2000;
+const TRACE_KEY = /^\s*(Introduced-by|Should-have-caught):/i;
 
 export function parseTrace(texts: readonly string[]): Trace {
   const trace: Trace = { malformed: [] };
   for (const text of texts) {
     for (const line of text.split(/\r?\n/)) {
-      const intro = /^\s*Introduced-by:\s*(.*?)\s*$/i.exec(line);
-      if (intro) {
-        const value = intro[1] ?? "";
-        const { word, reason } = splitReason(value);
+      const key = TRACE_KEY.exec(line);
+      if (!key) continue;
+      const introduced = key[1]?.toLowerCase() === "introduced-by";
+      const value = line.slice(key[0].length).trim();
+      if (value.length > MAX_TRACE_LINE) { trace.malformed.push(`${introduced ? "Introduced-by" : "Should-have-caught"}: ${value.slice(0, 80)}... (${value.length} characters)`); continue; }
+      const { word, reason } = splitReason(value);
+      if (introduced) {
         const lower = word.toLowerCase();
         const mr = /^!(\d+)$/.exec(word);
         const origin = mr ? Number(mr[1]) : lower === "none" ? "none" : lower === "unknown" || lower === "not traced" ? "unknown" : undefined;
         if (origin === undefined) { trace.malformed.push(`Introduced-by: ${value}`); continue; }
         trace.introducedBy = origin;
         if (reason !== undefined) trace.introducedByReason = reason; else delete trace.introducedByReason;
-        continue;
-      }
-      const check = /^\s*Should-have-caught:\s*(.*?)\s*$/i.exec(line);
-      if (check) {
-        const value = check[1] ?? "";
-        const { word, reason } = splitReason(value);
-        if ((CHECKS as readonly string[]).includes(word.toLowerCase())) {
-          trace.shouldHaveCaught = word.toLowerCase() as Check;
-          if (reason !== undefined) trace.shouldHaveCaughtReason = reason; else delete trace.shouldHaveCaughtReason;
-        } else trace.malformed.push(`Should-have-caught: ${value}`);
-      }
+      } else if ((CHECKS as readonly string[]).includes(word.toLowerCase())) {
+        trace.shouldHaveCaught = word.toLowerCase() as Check;
+        if (reason !== undefined) trace.shouldHaveCaughtReason = reason; else delete trace.shouldHaveCaughtReason;
+      } else trace.malformed.push(`Should-have-caught: ${value}`);
     }
   }
   return trace;
@@ -217,7 +225,7 @@ export function readBugIssues(src: Pick<EscapeSource, "api">, since: Date, until
   for (const bug of bugs) {
     const iid = parseTrace(bug.texts).introducedBy;
     if (typeof iid !== "number" || merged.has(iid)) continue;
-    try { merged.set(iid, (src.api(`projects/:id/merge_requests/${iid}`) as { state: string }).state === "merged"); } catch (e) { if (!/404/.test(String(e))) throw e; merged.set(iid, false); }
+    try { merged.set(iid, (src.api(`projects/:id/merge_requests/${iid}`) as { state: string }).state === "merged"); } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; merged.set(iid, false); }
   }
   return { bugs, mrMerged: (iid) => merged.get(iid) === true };
 }

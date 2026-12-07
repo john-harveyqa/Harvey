@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildEscapeReport, collectEscapeReport, computeRed, formatEscapeReport, parseTrace, summarizeBugs, type EscapeSource, type PipelineRow } from "./escape-rate.js";
+import { buildEscapeReport, collectEscapeReport, computeRed, formatEscapeReport, parseTrace, readBugIssues, summarizeBugs, type EscapeSource, type PipelineRow } from "./escape-rate.js";
 
 // Recorded GitLab API rows (glab api projects/:id/pipelines, 2026-11-16), trimmed to the fields read.
 // push-pipelines.json spans the 2026-11-08/09 red range of GitLab #1856/#1857; schedule-pipelines.json
@@ -81,12 +81,27 @@ describe("parseTrace", () => {
   });
 
   it("still names a value outside the grammar, even with a reason or text after the parenthesis", () => {
-    for (const bad of ["none found (pre-existing)", "none found", "!409 (the reader), per the verifier", "perhaps (pre-existing)", "none ()", "!12 and !13"]) {
+    for (const bad of ["none found (pre-existing)", "none found", "!409 (the reader), per the verifier", "perhaps (pre-existing)", "none ()", "!12 and !13", "!453 (found before merge) and !460 (the other half)", "none (pre-existing) but maybe !12 (check)", "none (unclosed", "none (a) (b)", "none )x("]) {
       const t = parseTrace([`Introduced-by: ${bad}`]);
       expect(t.malformed, bad).toEqual([`Introduced-by: ${bad}`]);
       expect(t.introducedBy, bad).toBeUndefined();
     }
-    expect(parseTrace(["Should-have-caught: reviewer (the defect review)"]).malformed).toEqual(["Should-have-caught: reviewer (the defect review)"]);
+    for (const bad of ["reviewer (the defect review)", "pipeline (the first) and defect-review (the second)", "none (x) but also pipeline (y)", "none ()"]) {
+      const t = parseTrace([`Should-have-caught: ${bad}`]);
+      expect(t.malformed, bad).toEqual([`Should-have-caught: ${bad}`]);
+      expect(t.shouldHaveCaught, bad).toBeUndefined();
+    }
+  });
+
+  it("reads a long run of spaces in linear time and reports an over-long line cut (GitLab #2249, 487-S1-1)", () => {
+    const started = performance.now();
+    const spaced = parseTrace([`Introduced-by: none${" ".repeat(200_000)}(x`, `Should-have-caught:${" ".repeat(200_000)}pipeline`, `Introduced-by:${" ".repeat(200_000)}`]);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(spaced.shouldHaveCaught).toBe("pipeline");
+    expect(spaced.malformed).toHaveLength(2);
+    const long = parseTrace([`Introduced-by: none (${"r".repeat(5000)})`]);
+    expect(long.introducedBy).toBeUndefined();
+    expect(long.malformed).toEqual([expect.stringMatching(/^Introduced-by: none \(r+\.\.\. \(5007 characters\)$/)]);
   });
 
   it("drops a reason when a later line restates the value without one", () => {
@@ -157,6 +172,27 @@ describe("summarizeBugs and the assembled report", () => {
   });
 });
 
+describe("readBugIssues and a merge request that cannot be read (GitLab #2249, 487-R1-2)", () => {
+  const api = (mr: number, failure: string) => ({
+    api(path: string): unknown {
+      if (path.startsWith("projects/:id/issues?")) return /page=1/.test(path) ? [{ iid: 9, title: "t", description: `Introduced-by: !${mr}` }] : [];
+      if (/issues\/9\/notes/.test(path)) return [];
+      throw new Error(`Command failed: glab api ${path}\n${failure}`);
+    },
+  });
+  const when = [d("2026-11-01T00:00:00Z"), d("2026-11-02T00:00:00Z")] as const;
+
+  it("does not read a failure on merge_requests/1404 as 'not found' because the path contains 404", () => {
+    expect(() => readBugIssues(api(1404, "glab: HTTP 429"), ...when)).toThrow(/HTTP 429/);
+    expect(() => readBugIssues(api(1404, "glab: HTTP 502"), ...when)).toThrow(/HTTP 502/);
+  });
+
+  it("still reads a real HTTP 404 as a merge request that does not exist", () => {
+    const { mrMerged } = readBugIssues(api(12, "glab: 404 Not Found (HTTP 404)"), ...when);
+    expect(mrMerged(12)).toBe(false);
+  });
+});
+
 describe("infrastructure failures", () => {
   const win = [d("2026-11-05T12:00:00Z"), d("2026-11-06T00:00:00Z")] as const;
 
@@ -208,7 +244,7 @@ describe("collectEscapeReport (the shipping path, from recorded responses)", () 
       }
       if (/issues\/\d+\/notes/.test(path)) return [];
       if (path.endsWith("merge_requests/188")) return { state: "merged" };
-      throw new Error(`glab: 404 Not Found (${path})`);
+      throw new Error(`glab: 404 Not Found (HTTP 404) ${path}`);
     },
     mergeCount: (...args) => { mergeArgs.push(...args); return 42; },
   });
