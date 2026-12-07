@@ -18,6 +18,7 @@ import {
   type OsvVulnerability,
   type ResolvedTree,
 } from "./dependencies.js";
+import { ADVISORY_WAIVERS } from "./advisory-waivers.js";
 import type { Finding } from "../findings.js";
 import { ADVISORY_WAIVERS } from "./advisory-waivers.js";
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource, RegistryIntegrityAbort, type RegistryIntegrityInput, type RegistryIntegritySource } from "./registry-integrity.js";
@@ -310,7 +311,9 @@ describe("checkKnownDependencyCVEs", () => {
   // api.osv.dev returned on 2026-10-30 (MEASURED: three SEMVER ranges, database_specific HIGH), reaches
   // the tier, severity and fix boundaries the curated entry asserted (High, high, 6.29.1/7.30.1/8.12.2).
   it("delivers the retired undici advisories from OSV, not the curated table", async () => {
-    for (const version of ["5.7.0", "6.25.0", "7.20.0", "8.11.1"]) expect(checkKnownDependencyCVEs({ undici: version }), `undici@${version}`).toEqual([]);
+    // GitLab #2646: the December curated entries draw rows on these versions now, so the check names the five retired ids.
+    const retired = ["CVE-2026-109383", "CVE-2026-109829", "CVE-2026-109855", "CVE-2026-87018", "CVE-2026-109869"].map((cve) => `DEP-${cve}`);
+    for (const version of ["5.7.0", "6.25.0", "7.20.0", "8.11.1"]) expect(checkKnownDependencyCVEs({ undici: version }).map((f) => f.id).filter((id) => retired.includes(id)), `undici@${version}`).toEqual([]);
     const xjj6: OsvVulnerability = {
       id: "GHSA-xjj6-f33q-929c", aliases: ["CVE-2026-109869"], summary: "undici vulnerable to Denial of Service via unhandled error on excessive content-encodings",
       database_specific: { severity: "HIGH" },
@@ -1016,5 +1019,65 @@ describe("a Yarn Berry workspace entry is first-party, not an unassessed resolve
       expect(input.resolvedPackages).toEqual(["npm:minimist@1.2.5"]);
       expect(input.workspacePackages).toEqual(["npm:@scope/lib@0.0.0-use.local", "npm:app@0.0.0-use.local"]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+// GitLab #2646: eight High undici advisories nodejs/undici published on 2026-12-04, each with several release lines.
+// OSV answered no record for any of them on 2026-12-07, so each is curated here from the repository advisory's own ranges.
+describe("undici December 2026 repository advisories, curated while OSV carries no record", () => {
+  const cves = { a: "CVE-2026-138000", b: "CVE-2026-139849", c: "CVE-2026-137980", d: "CVE-2026-141996", e: "CVE-2026-141997", f: "CVE-2026-139829", g: "CVE-2026-133890", h: "CVE-2026-137987" } as const;
+  const ghsas = ["GHSA-4232-7jh5-4qqf", "GHSA-5p8q-mfqp-v63m", "GHSA-8gc2-q8ww-ghwg", "GHSA-fgj4-8x8v-fqhm", "GHSA-h5rf-4xrf-76mc", "GHSA-mf4q-95qj-5v8f", "GHSA-v75p-g438-v7rr", "GHSA-w33r-f3gw-3gch"];
+  const drawn = (version: string): string[] => checkKnownDependencyCVEs({ undici: version }).map((f) => f.id).filter((id) => Object.values(cves).some((cve) => id === `DEP-${cve}`)).sort();
+  const want = (...keys: (keyof typeof cves)[]): string[] => keys.map((key) => `DEP-${cves[key]}`).sort();
+
+  it.each<[string, (keyof typeof cves)[]]>([
+    ["5.7.0", []],
+    ["6.8.0", ["d"]],
+    ["6.14.0", ["b", "d"]],
+    ["6.26.0", ["b", "d", "e"]],
+    ["6.29.1", ["b", "d", "e"]],
+    ["6.29.2", []],
+    ["7.0.0", ["b", "c", "d", "f"]],
+    ["7.17.0", ["b", "c", "d", "f", "h"]],
+    ["7.26.0", ["b", "c", "d", "e", "f", "h"]],
+    ["7.30.1", ["b", "c", "d", "e", "f", "g", "h"]],
+    ["7.30.3", ["b", "c", "d", "e", "f", "g", "h"]],
+    ["7.30.4", []],
+    ["8.0.0", ["b", "c", "d", "f", "h"]],
+    ["8.3.0", ["b", "c", "d", "e", "f", "h"]],
+    ["8.4.1", ["b", "c", "d", "f", "h"]],
+    ["8.12.0", ["a", "b", "c", "d", "f", "h"]],
+    ["8.12.2", ["a", "b", "c", "d", "f", "g", "h"]],
+    ["8.14.0", ["a", "b", "c", "d", "f", "g", "h"]],
+    ["8.14.1", []],
+  ])("undici@%s draws %j", (version, expected) => {
+    expect(drawn(version)).toEqual(want(...expected));
+  });
+
+  it("reaches the report at high tier with the advisory's own fix text", () => {
+    const rows = checkKnownDependencyCVEs({ undici: "7.30.3" });
+    for (const key of ["b", "c", "d", "f", "g", "h"] as const) {
+      const row = rows.find((f) => f.id === `DEP-${cves[key]}`);
+      expect(row?.precisionTier, cves[key]).toBe("high");
+      expect(row?.severity, cves[key]).toBe("High");
+      expect(row?.fix, cves[key]).toContain("7.30.4");
+    }
+  });
+
+  it("restates every release line as a claim against its repository advisory", () => {
+    const lines = (advisory: string) => CURATED_CLAIMS.filter((claim) => claim.advisory === advisory).map((c) => [c.introduced, c.fixed]);
+    expect(lines("GHSA-4232-7jh5-4qqf")).toEqual([["8.12.0", "8.14.1"]]);
+    expect(lines("GHSA-h5rf-4xrf-76mc")).toEqual([["6.26.0", "6.29.2"], ["7.26.0", "7.30.4"], ["8.3.0", "8.4.1"]]);
+    expect(lines("GHSA-5p8q-mfqp-v63m")).toEqual([["6.14.0", "6.29.2"], ["7.0.0", "7.30.4"], ["8.0.0", "8.14.1"]]);
+    const mine = CURATED_CLAIMS.filter((claim) => ghsas.includes(claim.advisory));
+    expect(mine.every((claim) => claim.kept === "osv-missing" && claim.repoAdvisory?.endsWith(`/${claim.advisory}`))).toBe(true);
+  });
+
+  // The advisory-freshness check fails the day one of these is neither curated nor waived; this fails the same day in the suite.
+  it("keeps each of the eight either curated or waived", () => {
+    const represented = (curated: readonly string[], waived: readonly string[]): string[] => ghsas.filter((g) => !curated.includes(g) && !waived.includes(g));
+    const curatedNow = CURATED_CLAIMS.filter((claim) => claim.pkg === "undici").map((claim) => claim.advisory);
+    const waivedNow = ADVISORY_WAIVERS.filter((waiver) => waiver.pkg === "undici").map((waiver) => waiver.advisory);
+    expect(represented(curatedNow, waivedNow)).toEqual([]);
   });
 });
