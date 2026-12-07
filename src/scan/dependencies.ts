@@ -664,34 +664,52 @@ export function curatedAdvisoryIds(findingId: string): ReadonlySet<string> {
 export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestPath = "package.json", resolved?: ResolvedTree): Finding[] {
   const findings: Finding[] = [];
   for (const cve of CURATED_DEP_CVES) {
-    const claim = versionClaim(deps[cve.name], resolved, cve.name);
-    if (!claim) continue;
-    const version = claim.version;
-    // The ranges are disjoint, so at most one matches — the matching one names the fix to cite.
-    const hit = cve.ranges.find((r) => curatedRangeContains(r, version));
-    if (!hit) continue;
-    // #255: a curated severity that diverges from the advisory's own rating must say so in the
-    // finding text, never silently — assertDisclosedDivergence (run over CURATED_DEP_CVES above)
-    // already guarantees divergenceReason is set whenever osvSeverity differs from severity.
-    const disclosure = cve.osvSeverity !== undefined ? ` Harvey rates this ${cve.severity}; OSV rates ${cve.osvSeverity} because ${cve.divergenceReason}.` : "";
-    findings.push(
-      mechanicalFinding({
-        id: `DEP-${cve.id}${rootIdSuffix(manifestPath)}`,
-        title: titleFor(claim, cve.name, cve.id),
-        severity: cve.severity,
-        category: "Dependency CVE",
-        taxonomy: "Known-vulnerable dependency",
-        location: `${manifestPath} (${cve.name})`,
-        dependency: cve.name,
-        fixedBoundaries: cve.ranges.map((range) => ({ package: cve.name, version: range.fixed })),
-        evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedRange(hit)}), per ${cve.source}.${disclosure}`),
-        impact: cve.summary,
-        fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
-        precisionTier: tierFor(claim, cve.tier),
-      }),
-    );
+    // GitLab #2664: a lockfile may record one package at several versions, and the first found is
+    // not necessarily the vulnerable one. Judge every installed version; the declared or pinned
+    // claim is only the fallback for a name the tree does not list.
+    const installed = resolved?.candidates?.get(cve.name) ?? [];
+    const claims: VersionClaim[] = installed.length > 0
+      ? installed.map((version) => ({ version, provenance: { kind: "resolved", source: resolved!.source } }))
+      : [versionClaim(deps[cve.name], resolved, cve.name)].flatMap((claim) => (claim ? [claim] : []));
+    for (const claim of claims) {
+      const version = claim.version;
+      // The ranges are disjoint, so at most one matches — the matching one names the fix to cite.
+      const hit = cve.ranges.find((r) => curatedRangeContains(r, version));
+      if (!hit) continue;
+      // #255: a curated severity that diverges from the advisory's own rating must say so in the
+      // finding text, never silently — assertDisclosedDivergence (run over CURATED_DEP_CVES above)
+      // already guarantees divergenceReason is set whenever osvSeverity differs from severity.
+      const disclosure = cve.osvSeverity !== undefined ? ` Harvey rates this ${cve.severity}; OSV rates ${cve.osvSeverity} because ${cve.divergenceReason}.` : "";
+      findings.push(
+        mechanicalFinding({
+          // Each installed version draws its own row, so when the package is listed more than once the
+          // id names the version the way an OSV row does (`name@version`); a single version keeps its id.
+          id: `DEP-${cve.id}${rootIdSuffix(manifestPath)}${installed.length > 1 ? `#${cve.name}@${version}` : ""}`,
+          title: titleFor(claim, cve.name, cve.id),
+          severity: cve.severity,
+          category: "Dependency CVE",
+          taxonomy: "Known-vulnerable dependency",
+          location: `${manifestPath} (${cve.name})`,
+          dependency: cve.name,
+          fixedBoundaries: cve.ranges.map((range) => ({ package: cve.name, version: range.fixed })),
+          evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedRange(hit)}), per ${cve.source}.${disclosure}`),
+          impact: cve.summary,
+          fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
+          precisionTier: tierFor(claim, cve.tier),
+        }),
+      );
+    }
   }
   return findings;
+}
+
+// The installed version a curated row was drawn for: named in the id when the lockfile lists the
+// package more than once, else the one version the tree records (GitLab #2664).
+export function curatedRowVersion(finding: Finding, tree: ResolvedTree | undefined): string | undefined {
+  const name = finding.dependency;
+  if (!name) return undefined;
+  const tail = finding.id.slice(finding.id.lastIndexOf("#") + 1);
+  return finding.id.includes("#") && tail.startsWith(`${name}@`) ? tail.slice(name.length + 1) : tree?.versions.get(name);
 }
 
 // OSV-Scanner --format json shape (subset used here). Verified against a captured

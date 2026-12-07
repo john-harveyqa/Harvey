@@ -5,7 +5,7 @@ import { dirname, join, posix, sep } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { rootIdSuffix, checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { rootIdSuffix, checkKnownDependencyCVEs, curatedRowVersion, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -354,7 +354,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
       const representatives = curated.flatMap((finding) => {
         const tree = curatedTrees.has(finding) ? curatedTrees.get(finding) : context.dependencyTree;
         const name = finding.dependency;
-        const version = name ? tree?.versions.get(name) : undefined;
+        const version = curatedRowVersion(finding, tree);
         const source = version ? osv.assessment?.invocations.find((input) => input.path === tree?.source && input.examinedPackages.includes(`npm:${name}@${version}`)) : undefined;
         return source && name && version ? [{ source: source.path, sourceSha256: source.sha256, name, version, finding }] : [];
       });
