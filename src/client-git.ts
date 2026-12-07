@@ -105,7 +105,7 @@ const READS: Readonly<Record<string, readonly string[]>> = {
   "check-attr": [],
   // GitLab #2420: the fix tier's check that a commit's whole tree is present (`--objects --missing=print`).
   "rev-list": [],
-  // GitLab #2639: the review gate's reads of a merge request's checkout (runStoredObjectsGit). range-diff takes the two
+  // GitLab #2639: the review gate's reads of a merge request's checkout (storedObjectsGit). range-diff takes the two
   // flags for its own diff; the `log` it starts for each range does not, and its textconv is stopped by the overrides.
   "merge-base": [],
   "ls-tree": [],
@@ -475,14 +475,25 @@ const real = (path: string): string => {
   }
 };
 
-/** Everything a command needs before it starts: the refusals, then its argv and environment. Runs nothing it reads. */
-function prepare(repo: string, args: readonly string[]): { argv: string[]; env: Record<string, string> } {
-  const root = resolve(repo);
+/** The command's argv, after refusing a subcommand Harvey has not reviewed and a write outside its own clones. */
+function reviewedArgv(root: string, args: readonly string[]): string[] {
   const [subcommand, ...rest] = args;
   const read = subcommand === undefined ? undefined : READS[subcommand];
   const write = subcommand === undefined ? undefined : WRITES[subcommand];
   if (read === undefined && write === undefined) throw new Error(`client-git: \`${subcommand ?? "(none)"}\` is not a subcommand Harvey runs in a client checkout; add it to READS in src/client-git.ts (a command that only reads) with the flags that keep it from running client-named commands`);
   if (write !== undefined && !OWN_CLONES.some((clone) => within(real(root), clone))) throw new Error(`client-git: \`${subcommand}\` writes, and runs only in a repository Harvey cloned from the client (cloneClientRepository), never in the client's own`);
+  return ["--no-pager", "-C", root, subcommand!, ...(read ?? write)!, ...rest];
+}
+
+/** Everything a command needs before it starts: the refusals, then its argv and environment. Runs nothing it reads. */
+function prepare(repo: string, args: readonly string[]): { argv: string[]; env: Record<string, string> } {
+  const root = resolve(repo);
+  const argv = reviewedArgv(root, args);
+  return { argv, env: repositoryEnv(root) };
+}
+
+/** The environment of a command in the repository at `root`, after the refusals that depend on its git and configuration. Runs nothing it reads. */
+function repositoryEnv(root: string): Record<string, string> {
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
   let named: string[] = [];
@@ -499,7 +510,7 @@ function prepare(repo: string, args: readonly string[]): { argv: string[]; env: 
     // No path in the message: it reaches the client deliverable as a git refusal (398-S2-2).
     if (checkout === undefined || top !== real(checkout)) throw new Error("client-git: the checkout's core.worktree moves git's working tree outside the checkout; Harvey reads and writes no directory a client's configuration names");
   }
-  return { argv: ["--no-pager", "-C", root, subcommand!, ...(read ?? write)!, ...rest], env };
+  return env;
 }
 
 interface ClientGitOptions {
@@ -536,16 +547,22 @@ function storedObjectsEnv(env: Record<string, string>): Record<string, string> {
  * GitLab #2639: runClientGit for a checkout of Harvey's own repository whose `.git` the caller does not trust: the review
  * gate's reads of a merge request's checkout, and of the main checkout it runs from, which as a worktree shares that
  * `.git`. The same refusals, environment and overrides as a client checkout, and every object read as it is stored
- * (STORED_OBJECTS). Returns stdout, or undefined when git exits non-zero; a refusal, or no git installed, throws.
+ * (STORED_OBJECTS). The runner reads the repository's configuration on its first command and keeps that environment for
+ * the rest. Each command returns stdout, or undefined when git exits non-zero; a refusal, or no git installed, throws.
  */
-export function runStoredObjectsGit(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "maxBuffer"> = {}): string | undefined {
-  const { argv, env } = prepare(repo, args);
-  try {
-    return run(argv, storedObjectsEnv(env), options);
-  } catch (error) {
-    if (typeof (error as { status?: unknown }).status === "number") return undefined;
-    throw error;
-  }
+export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "maxBuffer"> = {}): (args: readonly string[]) => string | undefined {
+  const root = resolve(repo);
+  let env: Record<string, string> | undefined;
+  return (args) => {
+    const argv = reviewedArgv(root, args);
+    env ??= storedObjectsEnv(repositoryEnv(root));
+    try {
+      return run(argv, env, options);
+    } catch (error) {
+      if (typeof (error as { status?: unknown }).status === "number") return undefined;
+      throw error;
+    }
+  };
 }
 
 /**

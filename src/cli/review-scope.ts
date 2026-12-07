@@ -2,7 +2,7 @@ import "./sync-stdio.js";
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runStoredObjectsGit } from "../client-git.js";
+import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
 import { importClosure, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
@@ -80,7 +80,7 @@ const REF = /^[A-Za-z0-9][\w./-]*$/;
 // runs from, and anything that can write to it could set what git reads there (a replace ref, a graft, a textconv
 // driver, an fsmonitor). Each query runs as a query of a client checkout does (src/client-git.ts), with every object
 // read as stored.
-const gitIn = (cwd: string): Git => (args) => runStoredObjectsGit(cwd, args, { maxBuffer: 512 * 1024 * 1024 });
+const gitIn = (cwd: string): Git => storedObjectsGit(cwd, { maxBuffer: 512 * 1024 * 1024 });
 const git = gitIn(ROOT);
 
 const AGENTS: readonly Review[] = ["defect", "security", "acceptance"];
