@@ -303,7 +303,21 @@ the weekly light schedule traces the suite while running it, writes the manifest
 .harvey-verify/ under artifacts for review, kept past expiry for main's latest pipeline) and
 publishes it gzipped to the project's generic package registry
 (PUT /projects/:id/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz by job
-token), and a merge-request pipeline downloads that file by job token before selecting. The
+token), and a merge-request pipeline downloads that file by job token before selecting.
+Trust rule (GitLab #2647): any job token of this project, a merge-request pipeline's included, can
+PUT to that package and version (no package protection rule exists, and merge-request and main
+pipelines run as the same owner, so an access-level rule would not tell them apart; MEASURED
+2026-12-07: `packages/protection/rules` is empty, and MR !131's pipeline PUT a probe version of the
+package with HTTP 201 on 2026-11-01), and the
+refusal to publish `main` off the default branch (publishVersion in src/test-deps.ts) runs from the
+publishing tree, so it binds only honest code. The selecting run therefore trusts a downloaded
+manifest only on GitLab's own record: a file in the package with the SHA-256 of the downloaded bytes
+must list a pipeline whose ref is the default branch and whose sha is the commit the manifest names,
+and GitLab must list that commit on the default branch (GET .../repository/commits/:sha/refs). A
+download that fails any of these, or whose provenance lists the job token may not read, is not
+written to disk and the run prints "FULL: ... UNTRUSTED manifest ... not used: <reason>". A forged
+upload therefore costs merge requests their selection until main republishes; it no longer
+deselects tests. `pnpm test-deps:fetch` applies the same rule locally through glab's token. The
 registry rather than the job artifact because artifact download by job token is Premium-only
 (MEASURED 2026-10-31: HTTP 401 from a merge-request pipeline) and the project drops to Free on
 2026-11-10. It prints "FULL: <reason>" and runs everything when no manifest can be fetched or

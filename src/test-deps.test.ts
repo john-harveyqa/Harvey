@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
+  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedPublication, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
 import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
@@ -334,6 +334,43 @@ describe("selectTests: fail-safe triggers", () => {
     expect(publishVersion({ CI_COMMIT_BRANCH: "feature/x", CI_DEFAULT_BRANCH: "main", HARVEY_TEST_DEPS_PACKAGE_VERSION: "probe" })).toEqual({ version: "probe" });
     expect(publishReason({ CI_PIPELINE_SOURCE: "push", CI_COMMIT_BRANCH: "topic", CI_DEFAULT_BRANCH: "main" })).toBeNull();
     expect(publishReason({})).toBeNull();
+  });
+
+  // GitLab #2647: a merge-request pipeline's job token can PUT to the same package and version as main
+  // (MR !131 did, to a probe version, HTTP 201), so trust comes from the pipeline GitLab recorded against
+  // the exact bytes downloaded, never from the publisher's own check.
+  describe("trustedPublication (GitLab #2647)", () => {
+    const FILE = "test-deps-manifest.json.gz";
+    const COMMIT = "a".repeat(40);
+    const main = { file_name: FILE, file_sha256: "good", pipelines: [{ id: 1, ref: "main", sha: COMMIT }] };
+    const forged = { file_name: FILE, file_sha256: "forged", pipelines: [{ id: 2, ref: "refs/merge-requests/9/head", sha: "b".repeat(40) }] };
+    const forgedClaimingMain = { file_name: FILE, file_sha256: "forged", pipelines: [{ id: 3, ref: "refs/merge-requests/9/head", sha: COMMIT }] };
+    const branch = { file_name: FILE, file_sha256: "forged", pipelines: [{ id: 4, ref: "renovate/x", sha: COMMIT }] };
+    const unrecorded = { file_name: FILE, file_sha256: "forged", pipelines: [] };
+
+    it("trusts the bytes a default-branch pipeline at the manifest's commit published, whatever else the package holds and in any order", () => {
+      for (const files of [[main], [forged, main], [main, forged], [forged, branch, main, unrecorded], [unrecorded, main, branch]]) {
+        expect(trustedPublication(files, FILE, "good", COMMIT, "main")).toEqual({ pipeline: 1 });
+      }
+      // Byte-identical copies from elsewhere change nothing: the bytes are main's either way.
+      expect(trustedPublication([{ ...main, pipelines: [{ id: 5, ref: "feature/x", sha: COMMIT }] }, main], FILE, "good", COMMIT, "main")).toEqual({ pipeline: 1 });
+    });
+
+    it("refuses bytes a merge-request, branch, or unrecorded publish produced, in any order beside main's file", () => {
+      for (const files of [[forged], [main, forged], [forged, main], [forgedClaimingMain, main], [main, branch, forgedClaimingMain], [unrecorded, main]]) {
+        const verdict = trustedPublication(files, FILE, "forged", COMMIT, "main");
+        expect(verdict, JSON.stringify(files)).toEqual({ reason: expect.stringContaining("not by a pipeline on main at the manifest's commit") });
+      }
+      expect(trustedPublication([unrecorded], FILE, "forged", COMMIT, "main")).toEqual({ reason: expect.stringContaining("published by no recorded pipeline") });
+      expect(trustedPublication([forgedClaimingMain], FILE, "forged", COMMIT, "main")).toEqual({ reason: expect.stringContaining("pipeline 3 on refs/merge-requests/9/head") });
+    });
+
+    it("refuses main's bytes when the manifest names another commit, an unlisted file, or another file name", () => {
+      expect(trustedPublication([main], FILE, "good", "c".repeat(40), "main")).toEqual({ reason: expect.stringContaining("pipeline 1 on main at") });
+      expect(trustedPublication([main], FILE, "unlisted", COMMIT, "main")).toEqual({ reason: expect.stringContaining("is listed in the package, so its publisher is unknown") });
+      expect(trustedPublication([{ ...main, file_name: "other.gz" }], FILE, "good", COMMIT, "main")).toEqual({ reason: expect.stringContaining("publisher is unknown") });
+      expect(trustedPublication([main], FILE, "good", COMMIT, "trunk")).toEqual({ reason: expect.stringContaining("not by a pipeline on trunk") });
+    });
   });
 
   it("parses git name-status with renames expanded and unknown letters treated as modified", () => {
