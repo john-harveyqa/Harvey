@@ -316,25 +316,46 @@ interface ParsedCriteria {
 }
 
 /**
- * GitLab #2654. INVARIANT: for a body with no line that `visibleView` read as certainly hidden, the
- * criteria reader returns exactly what it returned before the view existed. The only difference is
- * that whole lines lying inside an HTML comment the view read as EXACT are removed before the
- * unchanged raw rules (section start, section end, bullets, the nested-bullet rule) run, so a heading
- * or label hidden in such a comment neither ends the Acceptance section nor adds a criterion.
- * Everything else stays raw, which is the stricter reading: a line only partly in a comment (a
- * mid-line opener, a closer followed by text), anything doubtful, fenced, in a list, in `<details>`,
- * in leading front matter, or inside a comment that never closes. `<script>` bodies and multi-line
- * link-definition titles are not modelled and stay raw, so they can add a criterion, never drop one.
+ * GitLab #2654. INVARIANT: the criteria reader returns main's result, except that whole lines inside an
+ * HTML comment `visibleView` read as EXACT (certainly hidden) are removed before main's raw rules
+ * (section start, section end, bullets, the nested-bullet rule) run, so a heading or label hidden in
+ * such a comment neither ends the Acceptance section nor adds a criterion. NOTHING is removed when the
+ * body has leading front matter, or names a raw-text or escapable-raw-text HTML element (GitLab prints
+ * what follows such a tag as visible text, comments included). Everything else stays raw, the stricter
+ * reading: a line only partly in a comment, anything doubtful, fenced, in a list or `<details>`, or
+ * inside a comment that never closes. `<script>` bodies and multi-line link-definition titles are not
+ * modelled either, so they can add a criterion, never drop one.
+ * When a removed line is one main's reader would have read as structure (a heading, label, bullet or
+ * checkbox), every bullet indented 0-3 spaces counts as a criterion (a visible list
+ * item can sit 1-3 spaces in and still be top level), so the least-indented nesting rule is applied
+ * only to bodies where nothing was removed.
  */
-function withoutHiddenLines(body: string): string[] {
+const RAW_TEXT_TAG = /<(?:title|textarea|style|script|xmp|iframe|noembed|noframes|plaintext|noscript)\b/i;
+/** Whether a line names a raw-text element outside a code span that closes on the same line. An unclosed backtick leaves the tag counted. */
+const namesRawTextElement = (line: string): boolean => RAW_TEXT_TAG.test(line.replace(/`[^`]*`/g, ""));
+// Optional BOM, blank lines, an optional encoding line, then a front-matter marker. GitLab accepts more
+// shapes than a rule can list, so this only has to catch every shape that could be front matter.
+function startsLikeFrontMatter(raw: string[]): boolean {
+  let k = 0;
+  const skipBlank = (): void => { while (k < raw.length && raw[k]!.replace(/^\uFEFF/, "").trim() === "") k++; };
+  skipBlank();
+  if (k < raw.length && /^\uFEFF?#.*coding[:=]/i.test(raw[k]!)) { k++; skipBlank(); }
+  return k < raw.length && /^(?:---|\+\+\+|;;;)/.test(raw[k]!.replace(/^\uFEFF/, "").trimStart());
+}
+
+function withoutHiddenLines(body: string): { all: string[]; removed: boolean } {
   const raw = lines(body);
+  if (raw.some(namesRawTextElement) || startsLikeFrontMatter(raw)) return { all: raw, removed: false };
   const view = visibleView(body);
   const hidden = new Set(view.hidden.map((h) => h.line));
-  return raw.filter((_, i) => !hidden.has(i + 1) || (view.unterminatedCommentAt !== undefined && i + 1 >= view.unterminatedCommentAt));
+  const dropped = raw.map((_, k) => hidden.has(k + 1) && (view.unterminatedCommentAt === undefined || k + 1 < view.unterminatedCommentAt));
+  // Only a removed line main's reader would have read as structure can change its result.
+  const changes = raw.some((l, k) => dropped[k] && (heading(l) !== undefined || plainSectionLabel(l) !== undefined || BULLET.test(l) || CHECKLIST.test(l)));
+  return { all: raw.filter((_, k) => !dropped[k]), removed: changes };
 }
 
 export function parseAcceptanceCriteria(body: string): ParsedCriteria {
-  const all = withoutHiddenLines(body);
+  const { all, removed } = withoutHiddenLines(body);
   let start = -1;
   let startLevel = 0;
   let plainStart = false;
@@ -372,8 +393,8 @@ export function parseAcceptanceCriteria(body: string): ParsedCriteria {
     return m ? [{ indent: m[1]!.length, text: m[2]! }] : [];
   });
   if (bullets.length === 0) return { criteria: [], nestedFolded: 0, source: "none" };
-  const top = Math.min(...bullets.map((b) => b.indent));
-  const criteria = bullets.filter((b) => b.indent === top).map((b, i) => ({ index: i + 1, text: b.text }));
+  const top = removed ? 3 : Math.min(...bullets.map((b) => b.indent));
+  const criteria = bullets.filter((b) => (removed ? b.indent <= top : b.indent === top)).map((b, i) => ({ index: i + 1, text: b.text }));
   return { criteria, nestedFolded: bullets.length - criteria.length, source: "acceptance-section" };
 }
 
@@ -573,21 +594,12 @@ function opensNothing(raw: string): boolean {
   return anglesOnlyInSingleSpans(raw.replace(/\[/g, "<"));
 }
 
-/** Index of the closing line of a leading front-matter block (`---`, `+++` or `;;;` on line one, closed by the same line), or -1. GitLab renders its content as a table, so a comment inside it is visible text. */
-function leadingFrontMatterEnd(src: string[]): number {
-  const delimiter = src[0]?.trimEnd();
-  if (delimiter !== "---" && delimiter !== "+++" && delimiter !== ";;;") return -1;
-  for (let k = 1; k < src.length; k++) if (src[k]!.trimEnd() === delimiter) return k;
-  return -1;
-}
-
 /**
  * What a reader of the rendered issue or merge request sees, in three outcomes (GitLab #2629). The
  * grammar is read from raw Markdown, and raw Markdown holds text the page may not show. Hand-modelling
  * GitLab's Markdown-plus-HTML pipeline produced a new shape every round, so the view is EXACT or
  * DOUBTFUL, never a guess, in one linear pass:
  *   - fenced code (0-3 spaces of indent, closed by its own marker): quotation, not counted, not reported (#1696).
- *   - a leading front-matter block (`---`, `+++` or `;;;` on line one, closed by the same line) is read like a fence: GitLab shows a comment inside it as text, so none of it is counted or hidden (GitLab #2654).
  *   - CERTAINLY HIDDEN: a comment that opens with `<!--` at the start of a top-level line (0-3 spaces; not
  *     after a list item) and whose first `-->` or `--!>` ENDS a line. Grammar lines inside are not counted
  *     and are reported hidden; lines after it are read normally. Such an opener that never closes hides the
@@ -620,14 +632,8 @@ function visibleView(text: string): VisibleView {
     hidden.push({ line, text: seg.replace(/^\s*<!--(?:-?>)?/, "").replace(/(?:--!?>|-->)\s*$/, "").trim() });
   };
 
-  const frontMatterEnd = leadingFrontMatterEnd(src);
   for (let i = 0; i < src.length; i++) {
     const raw = src[i]!;
-    if (i <= frontMatterEnd) {
-      prevBlank = false;
-      paragraphTick = true;
-      continue;
-    }
     const blank = raw.trim() === "";
     const w = leadingWidth(raw);
     const f = FENCE_LINE.exec(raw);
@@ -658,7 +664,7 @@ function visibleView(text: string): VisibleView {
     const tickAbove = paragraphTick;
     const htmlBefore = htmlAbove;
     paragraphTick = blank ? false : paragraphTick || !ticksSelfContained(raw) || !opensNothing(raw);
-    if (!exactOpener && HTML_START.test(raw)) htmlAbove = true;
+    if ((!exactOpener && HTML_START.test(raw)) || namesRawTextElement(raw)) htmlAbove = true;
     const at = raw.indexOf("<!--");
     if (at < 0) {
       out[i] = raw;

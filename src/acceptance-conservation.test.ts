@@ -182,14 +182,77 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n```\n<!--\n- two\n-->\n```\n- three\n")).toEqual(["one", "two", "three"]);
     });
 
-    it.each(["---", "+++", ";;;"])("a comment inside leading front matter (%s) is visible, so it stays raw", (d) => {
-      const body = `${d}\n## Acceptance\n- one\n<!--\n- two\n-->\n- three\n${d}\n`;
-      expect(texts(body)).toEqual(["one", "two", "three"]);
-      expect(parseBody(`${d}\n<!--\nACCEPTANCE #1.1 met: x\n-->\n${d}\n`).parseErrors).toEqual([]);
+    // The 16 front-matter variants of the round-2 security probe, plus the three plain markers: GitLab
+    // accepts more shapes than a rule can list, so a body that opens with a marker removes nothing.
+    it.each([
+      ["---", "---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["+++", "+++\n## Acceptance\n<!--\n- crit A\n-->\n+++\n- crit B"],
+      [";;;", ";;;\n## Acceptance\n<!--\n- crit A\n-->\n;;;\n- crit B"],
+      ["trail", "---   \n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["trailtab", "---\t\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["bom", "\uFEFF---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["blank", "\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["spaces2blank", "  \n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["lead1space", " ---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["langtag", "---yaml\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["langtagsp", "--- yaml\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["dotsclose", "---\n## Acceptance\n<!--\n- crit A\n-->\n...\n- crit B"],
+      ["fourdash", "----\n## Acceptance\n<!--\n- crit A\n-->\n----\n- crit B"],
+      ["closertrail", "---\n## Acceptance\n<!--\n- crit A\n-->\n---   \n- crit B"],
+      ["encoding", "# coding: utf-8\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["plusplus_tag", "+++toml\n## Acceptance\n<!--\n- crit A\n-->\n+++\n- crit B"],
+    ])("leading front matter (%s): a comment inside it stays raw, so its bullet is kept", (_name, body) => {
+      expect(texts(body)).toEqual(["crit A", "crit B"]);
     });
 
-    it("an unclosed front-matter marker is an ordinary line, so a later comment is still hidden", () => {
-      expect(texts("---\n## Acceptance\n- one\n\n<!--\n- ghost\n-->\n\n- two\n")).toEqual(["one", "two"]);
+    it("a bare carriage return is not a line break to either reader, so that variant reads as main does: no criteria", () => {
+      expect(texts("---\r## Acceptance\r<!--\r- crit A\r-->\r---\r- crit B")).toEqual([]);
+    });
+
+    it("a horizontal rule that opens a body also removes nothing (main's raw reading)", () => {
+      expect(texts("---\n\nIntro text\n\n<!--\n- crit H\n-->\n\n---\n## Acceptance\n- crit B")).toEqual(["crit B"]);
+      expect(texts("---\n\n## Acceptance\n<!--\n- crit H\n-->\n- crit B")).toEqual(["crit H", "crit B"]);
+    });
+
+    it("the disposition reader reads front matter exactly as main: a hidden line is reported, never counted", () => {
+      const r = parseBody("---\n...\n<!--\n---\nACCEPTANCE #1.1 met: x\n-->\n");
+      expect(r.dispositions).toEqual([]);
+      expect(r.parseErrors.length).toBe(1);
+    });
+
+    it.each(["title", "textarea", "style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext", "noscript", "TEXTAREA"])(
+      "a raw-text element <%s> named before a comment: nothing is removed",
+      (tag) => {
+        expect(texts(`## Acceptance\n- one\n\nsee <${tag}>\n\n<!--\n- two\n-->\n\n- three\n`)).toEqual(["one", "two", "three"]);
+      },
+    );
+
+    it("a raw-text element before a comment makes the disposition reader refuse the lines after it (stricter)", () => {
+      const r = parseBody("see <textarea>\n\n<!--\nACCEPTANCE #1.1 met: x\n-->\n");
+      expect(r.dispositions).toEqual([]);
+      expect(r.parseErrors.join("\n")).not.toContain("hidden by an HTML comment");
+      expect(r.parseErrors.length).toBe(1);
+    });
+
+    it("a removed comment line makes every bullet indented 0-3 a criterion, not a nested one", () => {
+      expect(texts("## Acceptance\n - one\n - two\n\n<!--\n## Hidden\n-->\n\n- later\n")).toEqual(["one", "two", "later"]);
+      expect(texts("## Acceptance\n   - one\n - two\n\n<!--\n## Hidden\n-->\n\n- later\n")).toEqual(["one", "two", "later"]);
+    });
+
+    it("a raw-text element inside a closed code span is code: the comment after it is still hidden", () => {
+      expect(texts("## Acceptance\n- one\n\nsee `<textarea>`\n\n<!--\n- two\n-->\n\n- three\n")).toEqual(["one", "three"]);
+      const r = parseBody("see `<textarea>`\n\n<!--\nACCEPTANCE #1.1 met: x\n-->\n");
+      expect(r.parseErrors.join("\n")).toContain("hidden by an HTML comment");
+    });
+
+    it("a removed comment line that main's reader ignores leaves main's nesting rule alone", () => {
+      expect(texts("## Acceptance\n - one\n   - detail\n\n<!-- note -->\n")).toEqual(["one"]);
+      expect(parseAcceptanceCriteria("## Acceptance\n - one\n   - detail\n\n<!-- note -->\n").nestedFolded).toBe(1);
+    });
+
+    it("with nothing removed, the least-indented rule is main's: a deeper bullet is nested", () => {
+      expect(parseAcceptanceCriteria("## Acceptance\n - one\n   - detail\n").nestedFolded).toBe(1);
+      expect(texts("## Acceptance\n - one\n   - detail\n")).toEqual(["one"]);
     });
 
     it("<script> content and a multi-line link-definition title stay counted: an extra criterion, never a lost one", () => {
