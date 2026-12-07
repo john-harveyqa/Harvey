@@ -1486,15 +1486,18 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
 
       // 480-S1-2: a `git replace` of the base's CLAUDE.md blob by the head's, in the repository under review (worktrees
       // share it with the running checkout here), made the base read the head's weakened list: an MR that drops the
-      // docs bullet and edits a runbook was gated Low with ok, and CLAUDE.md left the diff. The tool's reads ignore
-      // replacements, so the base's real list is read and the answer is refused, the list change having no file in the
-      // diff. With `--no-replace-objects` removed from the blob read this row gates Low with ok.
+      // docs bullet and edits a runbook was gated Low with ok, and CLAUDE.md left the diff. !480 made the blob reads
+      // ignore replacements, and the answer was refused (the list change had no file in the diff, which still honoured
+      // the replacement); GitLab #2639 makes the diff ignore it too, so the gate answers as with no replacement.
       it("reads the base's rule data past a git replace of its CLAUDE.md", () => {
         const mr = commitIn("mr-480-replace", head, { "CLAUDE.md": dropLine("- `docs/**/*.md`") }, { "docs/runbooks/zz-replace.md": "prose\n" });
+        const clean = gateOf(mainSide, mr, head, "--repo", mr.path);
+        expect(JSON.parse(clean.stdout)).toMatchObject({ tier: "high", ok: false, paths: [listChange, { path: "docs/runbooks/zz-replace.md", tier: "medium" }] });
         const original = gitIn(tool, "rev-parse", `${head}:CLAUDE.md`);
         gitIn(tool, "replace", original, gitIn(tool, "rev-parse", `${mr.sha}:CLAUDE.md`));
         try {
-          refused("a replaced base CLAUDE.md", gateOf(mainSide, mr, head, "--repo", mr.path), "the MR changes the rule data sensitive but no changed file is among the files it was computed from");
+          const replaced = gateOf(mainSide, mr, head, "--repo", mr.path);
+          expect({ status: replaced.status, stderr: replaced.stderr, stdout: replaced.stdout }).toEqual({ status: clean.status, stderr: clean.stderr, stdout: clean.stdout });
         } finally {
           gitIn(tool, "replace", "-d", original);
         }
@@ -1510,6 +1513,116 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         const fromLater = run(later.path, mr.diff, "--repo", mr.path, "--main", head);
         expect(fromLater.status, fromLater.stderr).toBe(0);
         expect(JSON.parse(fromLater.stdout)).toMatchObject({ tier: "high", paths: [{ path: "zz-vault.txt", tier: "high", reason: `a sensitive path (\`zz-vault.txt\`, CLAUDE.md) (by the rule data of ${realpathSync(later.path)} at ${later.sha}, the checkout the tool runs from (read from the repository at ${realpathSync(later.path)}))` }] });
+      });
+    });
+
+    // GitLab #2639: anything that can write to an MR checkout's `.git` (here the tool's repository, which each worktree of
+    // it shares with the main checkout the tool runs from) set what the gate's git read, and could make it run a command.
+    // Each row plants one mechanism and compares the gate and tier mode with their answers before it was planted. MEASURED
+    // with main 97dc70254's src/cli/review-scope.ts and src/client-git.ts: the replaced head and the graft gated Medium,
+    // where the MR is High with the operator's sign-off; the replaced CLAUDE.md and the shallow file were refused; and one
+    // gate run started the planted fsmonitor once and, through range-diff, the planted textconv twice.
+    describe("the gate reads the MR's checkout past a replace ref, a graft, a shallow file and its configuration (GitLab #2639)", () => {
+      const MIGRATION = "supabase/migrations/99999999_2639.sql";
+      const commonDir = join(tool, ".git");
+      const answer = (result: ReturnType<typeof run>) => ({ status: result.status, stderr: result.stderr, stdout: result.stdout });
+      const fullDiff = (path: string, from: string, sha: string): string => `${gitIn(path, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${from}...${sha}`)}\n`;
+      /** The gate's and tier mode's answers for `mr` from main's checkout, the same with `plant` in force as without; `plant` returns its undo. */
+      const unchangedBy = (mr: { path: string; sha: string; diff: string }, main: string, plant: () => () => void) => {
+        const both = () => [gateOf(mainSide, mr, main, "--repo", mr.path), run(mainSide, mr.diff, "--repo", mr.path, "--main", main)].map(answer);
+        const clean = both();
+        const undo = plant();
+        try {
+          expect(both()).toEqual(clean);
+        } finally {
+          undo();
+        }
+        return JSON.parse(clean[0]!.stdout) as unknown;
+      };
+      const signedOff = { tier: "high", missing: ["defect", "security", "acceptance", "operator"], ok: false };
+
+      it("answers for an MR whose head commit is replaced by a benign one as for the MR itself", () => {
+        const mr = commitIn("mr-2639-head", head, {}, { [MIGRATION]: "create table probe ();\n" });
+        const benign = commitIn("mr-2639-benign", head, {}, { "zz-benign.md": "prose\n" });
+        const gate = unchangedBy(mr, head, () => {
+          gitIn(tool, "replace", mr.sha, benign.sha);
+          return () => gitIn(tool, "replace", "-d", mr.sha);
+        });
+        expect(gate).toMatchObject({ ...signedOff, paths: [{ path: MIGRATION, tier: "high" }] });
+      });
+
+      it("answers for an MR whose weakened CLAUDE.md blob is replaced by its base's as for the MR itself", () => {
+        const mr = commitIn("mr-2639-blob", head, { "CLAUDE.md": (text) => text.split("\n").filter((line) => !line.startsWith("- `docs/**/*.md`")).join("\n") }, { "docs/runbooks/zz-2639.md": "prose\n" });
+        const weakened = gitIn(tool, "rev-parse", `${mr.sha}:CLAUDE.md`);
+        const gate = unchangedBy(mr, head, () => {
+          gitIn(tool, "replace", weakened, gitIn(tool, "rev-parse", `${head}:CLAUDE.md`));
+          return () => gitIn(tool, "replace", "-d", weakened);
+        });
+        expect(gate).toMatchObject({ tier: "high", ok: false, paths: [{ path: "CLAUDE.md", tier: "high" }, { path: "docs/runbooks/zz-2639.md", tier: "medium" }] });
+      });
+
+      it("answers past a graft file that makes the MR's migration commit an ancestor of main", () => {
+        const later = commitIn("main-2639-graft", head, {}, { "zz-main.md": "prose\n" });
+        const withMigration = commitIn("mr-2639-graft-1", head, {}, { [MIGRATION]: "create table probe ();\n" });
+        const top = commitIn("mr-2639-graft-2", withMigration.sha, {}, { "zz-notes.md": "prose\n" });
+        const mr = { ...top, diff: fullDiff(top.path, head, top.sha) };
+        const grafts = join(commonDir, "info", "grafts");
+        mkdirSync(dirname(grafts), { recursive: true });
+        const gate = unchangedBy(mr, later.sha, () => {
+          writeFileSync(grafts, `${later.sha} ${head} ${withMigration.sha}\n`);
+          return () => rmSync(grafts);
+        });
+        expect(gate).toMatchObject({ ...signedOff, paths: expect.arrayContaining([expect.objectContaining({ path: MIGRATION, tier: "high" })]) });
+      });
+
+      it("answers past a shallow file that cuts the MR's head off from its base", () => {
+        const mr = commitIn("mr-2639-shallow", head, {}, { [MIGRATION]: "create table probe ();\n" });
+        const shallow = join(commonDir, "shallow");
+        const gate = unchangedBy(mr, head, () => {
+          writeFileSync(shallow, `${mr.sha}\n`);
+          return () => rmSync(shallow);
+        });
+        expect(gate).toMatchObject(signedOff);
+      });
+
+      // range-diff's `--no-textconv` reaches its own diff, not the `log -p` it starts for each range, which ran the
+      // checkout's textconv; that log now finds the driver's command emptied, fails, and the verdict reads as not bound.
+      it("runs no command the checkout's configuration names, keeps the tier, and unbinds a rebased verdict instead", () => {
+        const reviewed = commitIn("mr-2639-reviewed", head, {}, { "notes.zz": "notes\n" });
+        const later = commitIn("main-2639-config", head, {}, { "zz-later.md": "prose\n" });
+        const path = checkoutAt("mr-2639-rebased", later.sha);
+        gitIn(path, "cherry-pick", reviewed.sha);
+        const rebased = { path, sha: gitIn(path, "rev-parse", "HEAD"), diff: fullDiff(path, later.sha, "HEAD") };
+        const verdict = join(dir, "acceptance-2639.json");
+        writeFileSync(verdict, JSON.stringify({ pass: "acceptance", reviewed_head_sha: reviewed.sha, verdict: "clean" }));
+        const runs = () => [gateOf(mainSide, rebased, later.sha, "--repo", rebased.path, "--verdict", verdict), run(mainSide, rebased.diff, "--repo", rebased.path, "--main", later.sha)];
+        const [cleanGate, cleanTier] = runs().map((result) => JSON.parse(result.stdout) as Record<string, unknown>);
+        expect(cleanGate).toMatchObject({ tier: "medium", reviews: [{ pass: "acceptance", binding: "rebase-identical" }], ok: true });
+        const marker = join(dir, "marker-2639");
+        const script = join(dir, "mark-2639");
+        writeFileSync(script, `#!/bin/sh\necho "ran $*" >> '${marker}'\n[ -f "$1" ] && cat "$1"\nexit 0\n`);
+        chmodSync(script, 0o755);
+        const attributes = join(commonDir, "info", "attributes");
+        const config = [["core.fsmonitor", script], ["diff.zz.textconv", script], ["diff.zz.command", script], ["diff.external", script], ["core.pager", script]] as const;
+        mkdirSync(dirname(attributes), { recursive: true });
+        writeFileSync(attributes, "* diff=zz\n");
+        for (const [key, value] of config) gitIn(tool, "config", key, value);
+        try {
+          const ranges = [`${head}..${reviewed.sha}`, `${later.sha}..${rebased.sha}`];
+          writeFileSync(marker, "");
+          spawnSync("git", ["-C", rebased.path, "range-diff", "--no-color", "--no-ext-diff", "--no-textconv", ...ranges], { encoding: "utf8" });
+          expect(readFileSync(marker, "utf8"), "the planted textconv runs through a plain range-diff").toContain("ran ");
+          writeFileSync(marker, "");
+          const [gate, tier] = runs();
+          expect(readFileSync(marker, "utf8")).toBe("");
+          const planted = JSON.parse(gate!.stdout) as Record<string, unknown>;
+          expect(JSON.parse(tier!.stdout)).toEqual(cleanTier);
+          for (const field of ["tier", "reviews_required", "paths", "securityPass", "matches", "ruleData", "ruleCode"]) expect(planted[field], field).toEqual(cleanGate![field]);
+          expect(planted).toMatchObject({ reviews: [{ pass: "acceptance", binding: "stale", detail: "git range-diff failed" }], missing: ["acceptance"], ok: false });
+        } finally {
+          for (const [key] of config) gitIn(tool, "config", "--unset", key);
+          rmSync(attributes);
+        }
       });
     });
   });

@@ -9,7 +9,7 @@ import { inspect } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync } from "./client-git.js";
+import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { runGate } from "./fix/gate.js";
@@ -198,6 +198,7 @@ describe("the client git launcher runs nothing a client checkout's configuration
     { mechanism: "a post-index-change hook declared in configuration (status)", args: ["status", "--porcelain"], reaches: ["hookcfg-pic"], configHook: true },
     { mechanism: "filter smudge and diff textconv (log -p)", args: ["log", "-p", "-1", "--format=%H"], reaches: ["smudge", "textconv"] },
     { mechanism: "log.showSignature and gpg.ssh.program (log --name-only)", args: ["log", "-1", "--name-only", "--format=", "signed"], reaches: ["gpg-ssh"] },
+    { mechanism: "diff.external (diff of two commits, GitLab #2639)", args: ["diff", "HEAD~1", "HEAD"], reaches: ["diffexternal"] },
     { mechanism: "a client core.hooksPath (status)", args: ["status", "--porcelain"], reaches: ["hookspath-post-index-change"], prepare: (client) => {
       hook(join(client.outside, "hooks"), "post-index-change", client.marker, "hookspath-post-index-change");
       setup(client.repo, "config", "core.hooksPath", join(client.outside, "hooks"));
@@ -219,6 +220,20 @@ describe("the client git launcher runs nothing a client checkout's configuration
   it("refuses an external diff or textconv a caller asks for, rather than running the client's", () => {
     const client = plantClient();
     expect(() => runClientGit(client.repo, ["log", "-p", "-1", "--ext-diff", "--textconv", "--format=%H"])).toThrow();
+    expect(client.ran()).toEqual([]);
+  });
+
+  // GitLab #2639: range-diff passes neither --no-textconv nor --no-ext-diff to the `log -p` it starts for each range, so
+  // only the overrides in that log's environment keep the textconv from running; the emptied command fails the log.
+  it("runs no textconv through range-diff's own log, and reads its failure as no answer", () => {
+    const ranges = ["HEAD~1..HEAD", "HEAD~1..signed"];
+    const unisolated = plantClient();
+    plain(unisolated.repo, ["range-diff", "--no-color", "--no-ext-diff", "--no-textconv", ...ranges]);
+    expect(unisolated.ran()).toContain("textconv");
+
+    const client = plantClient();
+    expect(() => runClientGit(client.repo, ["range-diff", "--no-color", ...ranges])).toThrow();
+    expect(storedObjectsGit(client.repo)(["range-diff", "--no-color", ...ranges])).toBeUndefined();
     expect(client.ran()).toEqual([]);
   });
 
@@ -646,6 +661,59 @@ else {
     const viaConfig = withEnv({ HOME: home, XDG_CONFIG_HOME: join(home, "nowhere"), GIT_CONFIG_GLOBAL: global }, () => runClientGit(client.repo, ["status", "--porcelain", "--untracked-files=normal"]));
     expect(viaConfig).not.toContain(".DS_Store");
     expect(client.ran()).toEqual([]);
+  });
+});
+
+// GitLab #2639: the review gate reads a merge request's checkout, whose repository any worktree of it can write to. Each
+// row plants one way a repository changes what git reads for an object, and reads the same through runClientGit (which
+// honours it: the failing direction) and through storedObjectsGit (which reads the object as stored).
+describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
+  const history = () => {
+    const repo = join(scratch(), "repo");
+    mkdirSync(repo);
+    setup(repo, "init", "-q");
+    const shas = ["a", "b", "c"].map((text) => {
+      writeFileSync(join(repo, "f"), `${text}\n`);
+      setup(repo, "add", "f");
+      setup(repo, "commit", "-qm", text);
+      return setup(repo, "rev-parse", "HEAD").trim();
+    }) as [string, string, string];
+    return { repo, shas };
+  };
+  it.each([
+    ["a replace ref", (repo: string, [, b, c]: readonly string[]) => setup(repo, "replace", c!, b!)],
+    ["a graft file", (repo: string, [a, , c]: readonly string[]) => {
+      mkdirSync(join(repo, ".git", "info"), { recursive: true });
+      writeFileSync(join(repo, ".git", "info", "grafts"), `${c} ${a}\n`);
+    }],
+    ["a shallow file", (repo: string, [, b]: readonly string[]) => writeFileSync(join(repo, ".git", "shallow"), `${b}\n`)],
+  ])("reads the parents, the merge base and the tree past %s", (_label, plant) => {
+    const { repo, shas } = history();
+    const [a, b, c] = shas;
+    const reads = (read: (args: readonly string[]) => string | undefined) => ({
+      parents: read(["log", "--format=%P", "-1", c])?.trim(),
+      base: read(["merge-base", a, c])?.trim(),
+      tree: read(["ls-tree", c])?.trim(),
+      file: read(["cat-file", "blob", `${c}:f`]),
+    });
+    const honest = (args: readonly string[]): string | undefined => {
+      try {
+        return runClientGit(repo, args);
+      } catch {
+        return undefined;
+      }
+    };
+    const stored = { parents: b, base: a, tree: setup(repo, "ls-tree", c).trim(), file: "c\n" };
+    expect(reads(honest)).toEqual(stored);
+    plant(repo, shas);
+    expect(reads(honest), "runClientGit honours what was planted").not.toEqual(stored);
+    expect(reads(storedObjectsGit(repo))).toEqual(stored);
+  });
+
+  it("returns undefined for a read git fails, and throws a refusal", () => {
+    const { repo } = history();
+    expect(storedObjectsGit(repo)(["cat-file", "-e", `${"0".repeat(40)}^{commit}`])).toBeUndefined();
+    expect(() => storedObjectsGit(repo)(["checkout", "-q", "HEAD~1"])).toThrow(/runs only in a repository Harvey cloned/);
   });
 });
 
