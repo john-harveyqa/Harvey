@@ -49,7 +49,7 @@ export type CorpusScannerObservation =
         childWorkspaceSuites: string[];
       };
       zeroTestDisposition?: {
-        status: "no-suite" | "not-applicable";
+        status: "no-suite" | "not-applicable" | "not-assessed";
         reason: string;
         provenance: string;
         falsifier: string;

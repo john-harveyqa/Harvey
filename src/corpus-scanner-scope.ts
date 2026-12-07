@@ -115,7 +115,7 @@ export function isCorpusScannerOwnedScope(scope: Partial<CorpusScannerOwnedScope
     && observation.suiteSignals.strykerConfig === false
     && observation.suiteSignals.ancestorWorkspaceSuite === null
     && observation.suiteSignals.childWorkspaceSuites.length === 0
-    && (disposition?.status === "no-suite" || disposition?.status === "not-applicable")
+    && (disposition?.status === "no-suite" || disposition?.status === "not-applicable" || disposition?.status === "not-assessed")
     && completeExplanation(disposition.reason)
     && completeExplanation(disposition.provenance)
     && completeExplanation(disposition.falsifier);

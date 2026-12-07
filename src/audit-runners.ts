@@ -37,7 +37,8 @@ import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.j
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { parseUnreadableList } from "./simplify-scan.js";
+import { notRegularFileFinding, parseUnreadableSidecar } from "./simplify-scan.js";
+import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
@@ -1623,8 +1624,8 @@ const m5: ModuleRunner = { module: "M5", typed: true, producers: [...forModule(Q
 
 // GitLab #2571: simplify-scan reads the target in place and builds the packet from what it could list.
 const M6_UNREAD_WORDS = {
-  evidenceLead: "simplify-scan reads the target in place. The operating system refused it permission to list these folders, so no source file beneath them is in the review packet:",
-  impact: "No file beneath these folders was put before the M6 reviewers, so an absence of M6 flags in them is not assessed, not clean. simplify-scan packaged every other folder it could list.",
+  evidenceLead: "simplify-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so no source file beneath them, and none of the files named, is in the review packet:",
+  impact: "No file beneath these folders, and none of these files, was put before the M6 reviewers, so an absence of M6 flags in them is not assessed, not clean. simplify-scan packaged every other folder it could list and file it could read.",
 };
 
 // M6's free indicator layer (src/detectors/handrolled.ts, taxonomy `M6 — Indicator: …`) runs INSIDE
@@ -1647,6 +1648,21 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // coverage, never `ran` (that stays gated on a reviewed verdict, #351) and never a silent
 // requires-live-run when it demonstrably executed. Derived from detect-static's file count
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
+// The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
+// M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.
+function unreadableReason(paths: readonly string[]): string {
+  const { folders, files, clause } = unreadableClause(paths);
+  const left = [folders ? `the source files beneath ${folders === 1 ? "that folder" : "those folders"}` : undefined, files ? `${files === 1 ? "that file" : "those files"}` : undefined].filter(Boolean).join(" and ");
+  return ` Not assessed: the audit was not permitted to ${clause} (${paths.map(encodedTargetPath).join(", ")}), so ${left} ${files === 1 && folders === 0 ? "was" : "were"} not in the packet (M6-UNREAD-00).`;
+}
+
+// The M6 module reason for files that are not regular files (a named pipe, a device or a link to one): no permission was
+// refused for them, so it says what they are and that they were not opened, and gives no permission advice.
+function notRegularReason(paths: readonly string[]): string {
+  const many = paths.length !== 1;
+  return ` Not assessed: ${paths.length} file${many ? "s" : ""} (${paths.map(encodedTargetPath).join(", ")}) ${many ? "are" : "is"} not ${many ? "regular files" : "a regular file"} (a named pipe or a device), so the audit did not open ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-UNREAD-01).`;
+}
+
 const m6: ModuleRunner = {
   module: "M6",
   typed: true,
@@ -1713,20 +1729,20 @@ const m6: ModuleRunner = {
     // The packet path: when the indicator layer also scanned, the file count is the honest unit;
     // when it did not, the one thing this pass demonstrably examined is the packet simplify-scan
     // built, and the scope says exactly that rather than borrowing a count it never had.
-    let unreadableFolders: string[] | undefined;
+    let sidecar: { unreadable: string[]; notRegular: string[] } | undefined;
     if (unreadableOut) {
-      try { unreadableFolders = parseUnreadableList(ctx.readArtifact?.(unreadableOut)); } catch { /* unparsable: unknown, said below */ }
+      try { sidecar = parseUnreadableSidecar(ctx.readArtifact?.(unreadableOut)); } catch { /* unparsable: unknown, said below */ }
     }
-    const unreadableUnknown = unreadableFolders === undefined
-      ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder is missing from the packet is not known.`
+    const unreadableUnknown = sidecar === undefined
+      ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list or the files it could not read${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder or file is missing from the packet is not known.`
       : "";
     return {
       kind: "examined",
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (unreadableFolders?.length ? ` Not assessed: the audit was not permitted to list ${unreadableFolders.map(encodedTargetPath).join(", ")}, so no source beneath ${unreadableFolders.length === 1 ? "it was" : "them was"} in the packet (M6-UNREAD-00).` : "") + unreadableUnknown, pass.reason),
-      findings: [...indicatorFindings, ...checkUnreadablePaths(unreadableFolders ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS)],
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (sidecar?.unreadable.length ? unreadableReason(sidecar.unreadable) : "") + (sidecar?.notRegular.length ? notRegularReason(sidecar.notRegular) : "") + unreadableUnknown, pass.reason),
+      findings: [...indicatorFindings, ...checkUnreadablePaths(sidecar?.unreadable ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(sidecar?.notRegular ?? [])],
     };
   },
 };

@@ -3704,3 +3704,184 @@ describe.skipIf(canListMode000)("mutation-scan names a folder the audit may not 
     expect(html).not.toContain(repo);
   });
 });
+
+// GitLab #2597: one FILE the audit may not read ended the run the same way (readRel in the test, env and source census, the
+// pristine snapshot's byte hash). On main each of these exits 1 with `EACCES ... open <file>` and writes no artifact.
+describe.skipIf(canListMode000)("mutation-scan names a file the audit may not read as not assessed (#2597)", () => {
+  const lockedFiles: string[] = [];
+  const lockedFolders: string[] = [];
+  afterEach(() => {
+    for (const file of lockedFiles.splice(0)) chmodSync(file, 0o644);
+    for (const dir of lockedFolders.splice(0)) chmodSync(dir, 0o755);
+  });
+
+  // A real suite (an assertion over a source file it imports), so the run goes past the no-suite verdict and reads sources.
+  const SUITE = {
+    "src/a.ts": "export const a = 1;\n",
+    "src/a.test.ts": "import { expect, it } from 'vitest';\nimport { a } from './a';\nit('a', () => { expect(a).toBe(1); });\n",
+  };
+  function repoWithLockedFile(rel: string, extra: Record<string, string> = {}): string {
+    const repo = fixtureRepo({ ...SUITE, ...extra });
+    mkdirSync(dirname(join(repo, rel)), { recursive: true });
+    writeFileSync(join(repo, rel), "export const hidden = 1;\n");
+    chmodSync(join(repo, rel), 0);
+    lockedFiles.push(join(repo, rel));
+    return repo;
+  }
+  // --detect-only writes the findings as a bare array; every other run writes an object with its module record.
+  const rowsOf = (out: string): { rows: Finding[]; record?: { status: string; note: string; noSuite?: boolean } } => {
+    const artifact = JSON.parse(out) as Finding[] | { findings: Finding[]; moduleRecord: { status: string; note: string; noSuite?: boolean } };
+    const found = Array.isArray(artifact) ? artifact : artifact.findings;
+    return { rows: found.filter((finding) => finding.id === "M8-UNREAD-00"), record: Array.isArray(artifact) ? undefined : artifact.moduleRecord };
+  };
+
+  for (const [label, rel, extra] of [
+    ["a test file, default run", "src/b.test.ts", []],
+    ["a test file, --detect-only", "src/b.test.ts", ["--detect-only"]],
+    ["a source file, --stub-check (the source census and the pristine snapshot)", "src/b.ts", ["--stub-check", "--test-cmd", "true"]],
+  ] as const) {
+    it(`completes and names the file in the artifact: ${label}`, async () => {
+      sandboxOff();
+      const repo = repoWithLockedFile(rel);
+      const { status, out } = await runCli(repo, [...extra]);
+      expect(status).toBe(0);
+      const { rows, record } = rowsOf(out);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.title).toContain("1 file the audit was not permitted to read not assessed");
+      expect(rows[0]!.evidence).toContain(rel);
+      expect(rows[0]!.evidence).not.toContain(`${rel}/`);
+      expect(JSON.stringify(rows)).not.toContain(repo);
+      if (record) {
+        expect(record.status).toBe("partial");
+        expect(record.note).toContain(`1 file the audit was not permitted to read (${rel})`);
+        expect(record.noSuite).toBeUndefined();
+      }
+    });
+  }
+
+  // Several units in one run, in both orders: a file and a folder, each named once, whichever the walk reaches first.
+  for (const [order, names] of [["file first", ["a-first.test.ts", "z-locked"]], ["folder first", ["z-first.test.ts", "a-locked"]]] as const) {
+    it(`names an unreadable file and an unreadable folder once each in one run (${order})`, async () => {
+      sandboxOff();
+      const [fileName, folderName] = names;
+      const repo = repoWithLockedFile(`src/${fileName}`);
+      mkdirSync(join(repo, folderName, "inner"), { recursive: true });
+      writeFileSync(join(repo, folderName, "inner", "hidden.test.ts"), "import { it } from 'vitest';\nit('h', () => {});\n");
+      chmodSync(join(repo, folderName), 0);
+      lockedFolders.push(join(repo, folderName));
+      const { status, out } = await runCli(repo, []);
+      expect(status).toBe(0);
+      const { rows } = rowsOf(out);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.evidence).toContain(`src/${fileName}`);
+      expect(rows[0]!.evidence).toContain(`${folderName}/`);
+      expect(rows[0]!.evidence.split(`src/${fileName}`).length - 1).toBe(1);
+      expect(rows[0]!.title).toContain("2 ");
+    });
+  }
+
+  it("carries the file through the M8 row and the rendered report, with no machine path", async () => {
+    sandboxOff();
+    const repo = repoWithLockedFile("src/b.test.ts");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const captureDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-unreadable-file-report-")));
+    dirs.push(captureDir);
+    const { status: rowStatus, reason, html } = await m8RowAndReport(repo, captureDir, JSON.parse(out) as Record<string, unknown>);
+    expect(rowStatus).toBe("partial");
+    expect(reason).toContain("src/b.test.ts");
+    expect(html).toContain("src/b.test.ts");
+    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).not.toContain(repo);
+  });
+});
+
+// GitLab #2597 (479-R1-1): a test census that could not read a path which may hold tests must not conclude "no test suite".
+// On the code before this fix each locked row below delivered M8-00 (High, Confirmed) beside M8-UNREAD-00.
+describe.skipIf(canListMode000)("mutation-scan does not call a suite absent when its census could not read the tests (#2597)", () => {
+  const lockedFiles: string[] = [];
+  const lockedFolders: string[] = [];
+  afterEach(() => {
+    for (const file of lockedFiles.splice(0)) chmodSync(file, 0o644);
+    for (const dir of lockedFolders.splice(0)) chmodSync(dir, 0o755);
+  });
+
+  const PLACEHOLDER = { "src/smoke.test.ts": "import { it } from 'vitest';\nit('a', () => {});\n" };
+  const lockFile = (repo: string, rel: string): void => {
+    mkdirSync(dirname(join(repo, rel)), { recursive: true });
+    writeFileSync(join(repo, rel), "import { expect, it } from 'vitest';\nit('real', () => { expect(1).toBe(1); });\n");
+    chmodSync(join(repo, rel), 0);
+    lockedFiles.push(join(repo, rel));
+  };
+  const lockFolder = (repo: string, rel: string): void => {
+    mkdirSync(join(repo, rel, "inner"), { recursive: true });
+    writeFileSync(join(repo, rel, "inner", "x.test.ts"), "import { expect, it } from 'vitest';\nit('real', () => { expect(1).toBe(1); });\n");
+    chmodSync(join(repo, rel), 0);
+    lockedFolders.push(join(repo, rel));
+  };
+  const ROWS: [string, (repo: string) => void, Record<string, string>][] = [
+    ["the only test file is locked", (repo) => lockFile(repo, "src/only.test.ts"), {}],
+    ["a readable placeholder and a locked real spec", (repo) => lockFile(repo, "src/real.test.ts"), PLACEHOLDER],
+    ["a locked folder holds every test (the folder case from #2571)", (repo) => lockFolder(repo, "tests"), {}],
+    ["a locked __tests__ folder beside a placeholder", (repo) => lockFolder(repo, "src/__tests__"), PLACEHOLDER],
+  ];
+  const parse = (out: string): { ids: string[]; record?: { status: string; note: string; noSuite?: boolean } } => {
+    const artifact = JSON.parse(out) as Finding[] | { findings?: Finding[]; finding?: Finding; moduleRecord: { status: string; note: string; noSuite?: boolean } };
+    const found = Array.isArray(artifact) ? artifact : artifact.findings ?? (artifact.finding ? [artifact.finding] : []);
+    return { ids: found.map((finding) => finding.id), record: Array.isArray(artifact) ? undefined : artifact.moduleRecord };
+  };
+
+  for (const [label, lock, files] of ROWS) {
+    for (const extra of [[], ["--detect-only"]] as const) {
+      it(`raises no M8-00 and says not assessed, not absent: ${label}${extra.length ? " (--detect-only)" : ""}`, async () => {
+        sandboxOff();
+        const repo = fixtureRepo({ ...files });
+        lock(repo);
+        const scopeOut = join(realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-gap-scope-"))), "scope.json");
+        dirs.push(dirname(scopeOut));
+        const { status, out } = await runCli(repo, [...extra, "--scope-out", scopeOut]);
+        expect(status).toBe(0);
+        const { ids, record } = parse(out);
+        expect(ids).not.toContain("M8-00");
+        expect(ids).toContain("M8-UNREAD-00");
+        if (record) {
+          expect(record.status).toBe("partial");
+          expect(record.noSuite).toBeUndefined();
+          expect(record.note).toContain("not assessed, not absent");
+          expect(record.note).not.toContain("ZERO test files");
+        }
+        if (extra.length && Object.keys(files).length === 0) {
+          const scope = JSON.parse(readFileSync(scopeOut, "utf8")) as { observation: { zeroTestDisposition?: { status: string } } };
+          expect(scope.observation.zeroTestDisposition?.status).toBe("not-assessed");
+        }
+      });
+    }
+  }
+
+  it("reaches the M8 row and the rendered report as a gap, with no false no-suite finding", async () => {
+    sandboxOff();
+    const repo = fixtureRepo({});
+    lockFile(repo, "src/only.test.ts");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const captureDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-gap-report-")));
+    dirs.push(captureDir);
+    const { status: rowStatus, reason, html } = await m8RowAndReport(repo, captureDir, JSON.parse(out) as Record<string, unknown>);
+    expect(rowStatus).toBe("partial");
+    expect(reason).toContain("not assessed, not absent");
+    expect(html).toContain("src/only.test.ts");
+    expect(html).not.toContain("No automated test suite");
+    expect(html).not.toContain(repo);
+  });
+
+  it("control: no tests and nothing unreadable still raises M8-00", async () => {
+    sandboxOff();
+    const repo = fixtureRepo({});
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const { ids, record } = parse(out);
+    expect(ids).toContain("M8-00");
+    expect(ids).not.toContain("M8-UNREAD-00");
+    expect(record?.noSuite).toBe(true);
+  });
+});

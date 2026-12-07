@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
+import type { Finding } from "./findings.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 // The brief's M6 section only — the file also carries M5/M8 sections that would dilute the pass.
@@ -59,8 +60,12 @@ interface SimplifyPacket {
   // so renderPacket can disclose IN THE ARTIFACT when this packet is a subset. Previously this
   // was only logged to stderr (src/cli/simplify-scan.ts), which does not travel with --out.
   totalSourceFiles: number;
-  // GitLab #2571: folders (trailing `/`) the audit was not permitted to list, so no file beneath them is in this packet.
+  // GitLab #2571: folders (trailing `/`) the audit was not permitted to list, so no file beneath them is in this packet;
+  // GitLab #2597: files (no trailing `/`) it was not permitted to read, left out of it.
   unreadable: string[];
+  // GitLab #2597 (479-R2-1): files that are not regular files (a named pipe, a device or a link to one). No permission
+  // was refused for them: the audit does not open them, and the packet says so without advice to change permissions.
+  notRegular: string[];
 }
 
 // The orchestrator reads the unreadable folders from a file the CLI writes at the path it was given
@@ -69,6 +74,43 @@ interface SimplifyPacket {
 // reading it as "no folder was unreadable" (GitLab #2571, 467-R1-2).
 export function parseUnreadableList(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? (value as string[]) : undefined;
+}
+
+// What the CLI writes to `--unreadable-out`: `{ "unreadable": [...], "notRegular": [...] }`. The first form of the file was
+// a bare JSON array of the unreadable paths; it is still read, as "unreadable" with no non-regular files, so a sidecar from
+// an older run is not misread. Anything else is `undefined` and the caller says the list is unknown (GitLab #2597, 479-R2-1).
+export function parseUnreadableSidecar(value: unknown): { unreadable: string[]; notRegular: string[] } | undefined {
+  const old = parseUnreadableList(value);
+  if (old) return { unreadable: old, notRegular: [] };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { unreadable, notRegular } = value as { unreadable?: unknown; notRegular?: unknown };
+  const parsedUnreadable = parseUnreadableList(unreadable);
+  const parsedNotRegular = parseUnreadableList(notRegular);
+  return parsedUnreadable && parsedNotRegular ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular } : undefined;
+}
+
+// The M6 row for files that are not regular files. A sibling of the unreadable-path row `M6-UNREAD-00` (which says a
+// permission was refused): this one says what the file is and that it was not opened, and gives no permission advice.
+export function notRegularFileFinding(paths: readonly string[]): Finding[] {
+  if (paths.length === 0) return [];
+  const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  return [{
+    id: "M6-UNREAD-01",
+    title: `${paths.length} file${paths.length === 1 ? "" : "s"} that ${paths.length === 1 ? "is" : "are"} not regular files not assessed`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — file that is not a regular file not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `simplify-scan reads the target in place. These names are not regular files (a named pipe, a device, or a link to one), so it did not open them and they are not in the review packet: ${shown}.`,
+    impact: "No content of these files was put before the M6 reviewers, so an absence of M6 flags in them is not assessed, not clean. No permission was refused for them: simplify-scan packaged every regular file it could read.",
+    fix: "Replace each with a regular file, or review its content by hand for the same classes M6 checks.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
 }
 
 // hotspots: M3 hotspot ranking (repo-relative paths, hottest first — the same newline list M8's
@@ -88,6 +130,7 @@ export function buildPacket(
   manifestPaths: string[] = [],
   totalSourceFiles: number = filePaths.length,
   unreadable: string[] = [],
+  notRegular: string[] = [],
 ): SimplifyPacket {
   const rankOf = new Map(hotspots.map((h, i) => [h, i + 1]));
   const files = filePaths.map((p) => {
@@ -99,7 +142,7 @@ export function buildPacket(
     files.sort((a, b) => (a.hotspotRank ?? Infinity) - (b.hotspotRank ?? Infinity));
   }
   const manifests = manifestPaths.map((p) => ({ path: relative(targetDir, p), text: readFileSync(p, "utf8") }));
-  return { brief: extractM6Brief(briefText), target: targetDir, files, hotspotRanked: rankOf.size > 0, manifests, totalSourceFiles, unreadable };
+  return { brief: extractM6Brief(briefText), target: targetDir, files, hotspotRanked: rankOf.size > 0, manifests, totalSourceFiles, unreadable, notRegular };
 }
 
 export function renderPacket(packet: SimplifyPacket): string {
@@ -124,13 +167,19 @@ export function renderPacket(packet: SimplifyPacket): string {
     : "";
   // GitLab #2571: a folder the audit could not list is a population this pass never saw; the packet says so in the
   // artifact, as the scoped-review note does, rather than reading as a review of the whole tree.
+  const folders = packet.unreadable.filter((path) => path.endsWith("/"));
+  const unreadableFiles = packet.unreadable.filter((path) => !path.endsWith("/"));
+  const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
   const unreadableNote = packet.unreadable.length
-    ? `\n**NOT REVIEWED**: the audit was not permitted to list ${packet.unreadable.length} folder${packet.unreadable.length === 1 ? "" : "s"} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so no source file beneath ${packet.unreadable.length === 1 ? "it is" : "them is"} in this packet and none was reviewed by this pass: not assessed, not clean. Grant read access (for example \`chmod u+rx\`) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
+    ? `\n**NOT REVIEWED**: the audit was not permitted to ${[folders.length ? `list ${plural(folders.length, "folder")}` : undefined, unreadableFiles.length ? `read ${plural(unreadableFiles.length, "file")}` : undefined].filter(Boolean).join(" or to ")} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so ${[folders.length ? `the source files beneath ${folders.length === 1 ? "the folder" : "those folders"}` : undefined, unreadableFiles.length ? `${unreadableFiles.length === 1 ? "the file" : "the files"} named` : undefined].filter(Boolean).join(" and ")} ${folders.length || unreadableFiles.length > 1 ? "are" : "is"} left out of this packet and not reviewed by this pass: not assessed, not clean. Grant read access (for example ${[folders.length ? "`chmod u+rx` on a folder" : undefined, unreadableFiles.length ? "`chmod u+r` on a file" : undefined].filter(Boolean).join(", ")}) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
+    : "";
+  const notRegularNote = packet.notRegular.length
+    ? `\n**NOT REVIEWED**: ${plural(packet.notRegular.length, "file")} under the target (${packet.notRegular.map(encodedTargetPath).join(", ")}) ${packet.notRegular.length === 1 ? "is" : "are"} not regular (a named pipe, a device, or a link to one), so the audit did not open ${packet.notRegular.length === 1 ? "it" : "them"} and ${packet.notRegular.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. No permission was refused; replace ${packet.notRegular.length === 1 ? "it" : "each"} with a regular file and rerun to include ${packet.notRegular.length === 1 ? "it" : "them"}.\n`
     : "";
   return `# M6 — simplification / reuse review pass
 
 Target: ${packet.target}
-${scopeNote}${unreadableNote}
+${scopeNote}${unreadableNote}${notRegularNote}
 
 You are ONE OF TWO independent reviewers (docs/design/m6-simplification-eval.md §3.5, #813) —
 M6's paid verdict is never asserted from a single pass. Do not consult, or attempt to infer,

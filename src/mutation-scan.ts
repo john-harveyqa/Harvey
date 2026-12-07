@@ -769,17 +769,27 @@ export function isPlaceholderSpec(text: string): { placeholder: boolean; why?: s
 // `testFiles` is the census of the target's actual test files (paths matching *.test.*/*.spec.*
 // or living under __tests__/). Omit it to get the pre-#252 harness-only detection (used by unit
 // tests that only exercise the package.json rules); the CLI always passes it.
+function censusGapReason(unreadable: number): string {
+  return `the test census found no test source file it could read that makes a suite (none, or only a placeholder), but it could not read ${unreadable} path${unreadable === 1 ? "" : "s"} that may hold tests, so whether this tree has an automated test suite is not assessed, not absent`;
+}
+
 export function detectNoTestSuite(
   pkg: PackageJsonForTestDetection | undefined,
   hasStrykerConfig: boolean,
   testFiles?: readonly { path: string; text: string }[],
   manifestUnreadable?: string,
-): { missing: boolean; reason?: string } {
+  unreadableTestPaths: readonly string[] = [],
+): { missing: boolean; reason?: string; censusIncomplete?: boolean } {
   const testScript = pkg?.scripts?.test;
   const hasRealTestScript = !!testScript && !PLACEHOLDER_TEST_SCRIPT.test(testScript);
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const hasRunnerDep = KNOWN_TEST_RUNNER_DEPS.some((d) => d in deps) || (testScript?.includes("--test") ?? false);
+  // GitLab #2597 (479-R1-1): "ZERO test files" and "the ONLY test file is a placeholder" are claims about the whole tree.
+  // When the census could not read paths that may hold tests (a test-named file, or a folder), it did not see the whole
+  // tree, so the verdict is a measurement gap (the caller emits no M8-00), not suite-absent.
+  const censusGap = unreadableTestPaths.length > 0;
   if (!pkg && manifestUnreadable && !hasStrykerConfig && testFiles?.length === 0) {
+    if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
     return { missing: true, reason: `package.json ${manifestUnreadable}, so its test script and dependencies were not read; the tree also contains ZERO test source files, which makes the suite absent whatever the manifest declares` };
   }
   if (!hasRealTestScript && !hasRunnerDep && !hasStrykerConfig) {
@@ -794,12 +804,14 @@ export function detectNoTestSuite(
   // #252: harness present — now check it has a meaningful suite behind it.
   if (testFiles) {
     if (testFiles.length === 0) {
+      if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
       return { missing: true, reason: "a test harness is configured (test script / runner dependency / stryker config) but the tree contains ZERO test files — a runner with nothing to run counts as suite absent (#252)" };
     }
     if (testFiles.length === 1) {
       const only = testFiles[0]!;
       const verdict = isPlaceholderSpec(only.text);
       if (verdict.placeholder) {
+        if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
         return { missing: true, reason: `the harness's ONLY test file (${only.path}) is a placeholder/smoke spec: ${verdict.why} — a single placeholder counts as suite absent (#252)` };
       }
     }
@@ -834,6 +846,15 @@ export function invalidManifestModuleRecord(manifestUnreadable: string, testFile
     status: "partial",
     note: `package.json ${manifestUnreadable}; ${testFileCount} test source file(s) exist but their runner could not be determined, so M8 here is a measurement GAP, not suite-absent (#1681). Repair package.json and re-run M8.`,
   };
+}
+
+/**
+ * GitLab #2597 (479-R1-1): the module record for a tree whose test census could not read paths that may hold tests and found
+ * no suite in the rest. There is no M8-00 beside it: the paths are named by the `M8-UNREAD-00` row, and the note says the
+ * suite is not assessed, not absent.
+ */
+export function testCensusGapModuleRecord(reason: string): { status: "partial"; note: string } {
+  return { status: "partial", note: `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised on a census this incomplete.` };
 }
 
 export function noTestSuiteFinding(reason: string): Finding {
@@ -1895,21 +1916,21 @@ export function unreadableFolderName(target: string, root: string, absolute: str
   return inRoot === undefined || inRoot === "" ? undefined : { path: `${inRoot}${trail}`, outside: true };
 }
 
-const M8_UNREAD_IMPACT = "No source file or test beneath these folders was counted, mutated or checked, so an absence of M8 findings in them is not assessed, not clean. mutation-scan read every other folder it could list.";
+const M8_UNREAD_IMPACT = "No source file or test beneath these folders, and none of these files, was counted, mutated or checked, so an absence of M8 findings in them is not assessed, not clean. mutation-scan read every other folder it could list and file it could read.";
 
 /**
- * The M8 disclosure for the folders this scan could not list: the `M8-UNREAD-00` row and the sentence for the module
+ * The M8 disclosure for the folders this scan could not list and the files it could not read (GitLab #2597): the `M8-UNREAD-00` row and the sentence for the module
  * record. In-target paths render as every module's rows do. Folders beside the target in the same checkout are named
  * in plain words and only their paths are encoded (467-R2-1).
  */
 export function unreadableDisclosure(inTarget: readonly string[], outside: readonly string[]): { row: Finding; note: string } | undefined {
   if (inTarget.length + outside.length === 0) return undefined;
   const inRow = checkUnreadablePaths(inTarget, "M8-UNREAD-00", {
-    evidenceLead: "mutation-scan reads the target in place. The operating system refused it permission to list these folders, so it did not read the source files or tests beneath them:",
+    evidenceLead: "mutation-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so it did not read the source files or tests beneath them or the files named:",
     impact: M8_UNREAD_IMPACT,
   })[0];
   const outRow = checkUnreadablePaths(outside, "M8-UNREAD-00", {
-    evidenceLead: `${inRow ? "The same checkout holds more folders beside the target that it was refused too" : "mutation-scan reads the target in place, and the checkout holds folders beside the target that the operating system refused it permission to list"} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them:`,
+    evidenceLead: `${inRow ? "The same checkout holds more folders or files beside the target that it was refused too" : "mutation-scan reads the target in place, and the checkout holds folders or files beside the target that the operating system refused it permission to list or read"} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them or the files named:`,
     impact: M8_UNREAD_IMPACT,
   })[0];
   const everything = checkUnreadablePaths([...inTarget, ...outside], "M8-UNREAD-00", { evidenceLead: "", impact: M8_UNREAD_IMPACT })[0]!;
@@ -1920,6 +1941,10 @@ export function unreadableDisclosure(inTarget: readonly string[], outside: reado
     inTarget.length ? `${listed(inTarget)}` : undefined,
     outside.length ? `beside the target in the same checkout, with paths relative to the workspace root: ${listed(outside)}` : undefined,
   ].filter(Boolean).join("; ");
-  const note = `Not assessed: ${count} folder${count === 1 ? "" : "s"} the audit was not permitted to list (${parts}), so the source files and tests beneath ${count === 1 ? "it were" : "them were"} not examined by mutation testing (M8-UNREAD-00).`;
+  const all = [...inTarget, ...outside];
+  const folders = all.filter((path) => path.endsWith("/")).length;
+  const files = count - folders;
+  const what = [folders ? `${folders} folder${folders === 1 ? "" : "s"}` : undefined, files ? `${files} file${files === 1 ? "" : "s"}` : undefined].filter(Boolean).join(" and ");
+  const note = `Not assessed: ${what} the audit was not permitted to ${files ? (folders ? "list or read" : "read") : "list"} (${parts}), so ${files ? (folders ? "the source files and tests beneath them, and the files named, were" : count === 1 ? "that file was" : "those files were") : `the source files and tests beneath ${count === 1 ? "it were" : "them were"}`} not examined by mutation testing (M8-UNREAD-00).`;
   return { row, note };
 }
