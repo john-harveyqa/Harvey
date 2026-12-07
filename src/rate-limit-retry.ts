@@ -15,7 +15,7 @@ export function retryAfterSeconds(failure: unknown): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
-export interface RateLimitHooks {
+interface RateLimitHooks {
   /** Blocks for this many seconds. */
   sleep(seconds: number): void;
   /** Called before each wait. */
