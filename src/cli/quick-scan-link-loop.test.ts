@@ -14,6 +14,8 @@ import { runAudit } from "../audit-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import type { Finding, ReportMeta } from "../findings.js";
+import { runJscpd } from "../scan/duplication.js";
+import { productSourceInventoryForTarget } from "../source-inventory.js";
 import { CLI, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { run, cleanup } = createQuickScanTestHarness();
@@ -26,6 +28,20 @@ afterEach(async () => {
   await bounded.cleanup();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+// GitLab #2656: whether the temporary folder's disk folds letter case (the macOS default; Linux CI does not). On a disk
+// that does not, `src/l1 -> ../SRC` names a folder that does not exist, so there is no second spelling of `src` to resolve.
+const CASE_INSENSITIVE_DISK = (() => {
+  const probe = mkdtempSync(join(tmpdir(), "harvey-case-probe-"));
+  try {
+    writeFileSync(join(probe, "probe"), "");
+    return existsSync(join(probe, "PROBE"));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+const CASE_LINKS = { "src/l1": "../SRC", "src/l2": "../Src", "src/l3": "../sRc", "src/l4": "../srC" };
+const CASE_ONLY = "a case-insensitive disk only: on a case-sensitive one ../SRC is another folder";
 
 const distinct = (name: string, factor: number) => `export function ${name}(a: number): number {\n  let total = ${factor};\n  for (let i = 0; i < a; i++) {\n    total += i * ${factor};\n  }\n  return total;\n}\n`;
 
@@ -205,5 +221,39 @@ describe("quick-scan CLI over a directory-link loop (#2617)", () => {
     expect(m4.scope).toMatch(/Not read by this row: \d+ path\(s\) the audit did not follow or open/);
     const alias = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-ALIAS-00");
     for (const link of ["x", "y"]) expect(alias?.evidence).toContain(`${link} (Source directory alias ${link} forms a cycle`);
+  });
+
+  // GitLab #2656 (!481 481-S1-2, round 3): links back to `src` spelled SRC, Src, sRc and srC. The folder walker resolves
+  // them natively and saw `src`, so the budget passed, while the inventory's JS realpath kept each spelling, missed the
+  // cycle, and jscpd read every copy (at 77af1f5db: "98.46% duplicated (17,920 of 18,200 comparable lines)" for four, past
+  // jscpd's 60 s for six). One identity rule now: each is a cycle, named in M1-ALIAS-00 and pruned from jscpd.
+  it.runIf(CASE_INSENSITIVE_DISK)(`grades M4 on the real line count beside the loop when four links name src in other letter cases (${CASE_ONLY})`, async () => {
+    const tree = issueTree("none");
+    const repo = build({ ...tree, links: { ...tree.links, ...CASE_LINKS } });
+    const outputs = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-link-loop-out-")));
+    dirs.push(outputs);
+    const out = join(outputs, "quick.json");
+    const findingsOut = join(outputs, "raw.json");
+    await bounded.run(["--max-old-space-size=256", CLI, "--dir", repo, "--json", "--out", out, "--findings-out", findingsOut]);
+    const report = JSON.parse(readFileSync(out, "utf8")) as { mechanicalScanNotRun?: Finding; scorecard: { dimensions: Row[] } };
+    expect(report.mechanicalScanNotRun?.evidence).toContain("ignored/loop, linked/back.");
+    const m4 = report.scorecard.dimensions.find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("graded");
+    expect(m4.measure).toBe("0% duplicated (0 of 21 comparable lines)");
+    const alias = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-ALIAS-00");
+    for (const link of Object.keys(CASE_LINKS)) expect(alias?.evidence).toContain(`${link} (Source directory alias ${link} forms a cycle`);
+  });
+
+  // GitLab #2656 without a loop: the mechanical scan runs on this tree, so the row reads the two inputs M4 is built from,
+  // in process, rather than starting the whole scan (GitLab #2656 records main's 98.46% on its four-spelling tree).
+  it.runIf(CASE_INSENSITIVE_DISK)(`records each other-case link to src as a cycle and keeps it out of jscpd's input on a tree with no other loop (${CASE_ONLY})`, () => {
+    const repo = build({ files: {}, folders: [], links: CASE_LINKS, git: "none" });
+    const inventory = productSourceInventoryForTarget(repo);
+    const cycles = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path).sort();
+    expect(cycles).toEqual(Object.keys(CASE_LINKS));
+    for (const link of Object.keys(CASE_LINKS)) expect(inventory.jscpdIgnoreGlobs).toContain(`${link}/**`);
+    const report = runJscpd(repo, { timeoutMs: 20_000, sourceFileCount: () => 2, ignoreGlobs: inventory.jscpdIgnoreGlobs }) as { statistics?: { total?: { lines?: number; duplicatedLines?: number } } };
+    // src/main.ts and src/other.ts, 7 lines each, read once.
+    expect(report.statistics?.total).toMatchObject({ lines: 14, duplicatedLines: 0 });
   });
 });

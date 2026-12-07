@@ -99,8 +99,10 @@ export function copyFilteredSourceTree(
    */
   onSpecialFile?: (path: string, reason: string) => void,
 ): void {
-  const root = realpathSync(source);
-  const dest = realpathSync(destination);
+  // GitLab #2656: native, as the inventory and the folder walker resolve a path, so a link spelled in another letter case
+  // on a case-insensitive disk resolves to the folder it names and the cycle check below sees the loop.
+  const root = realpathSync.native(source);
+  const dest = realpathSync.native(destination);
   if (inside(root, dest)) throw new SourceCopyError("Source scratch destination must be outside the target tree");
   const included = (path: string): boolean => {
     const parts = posix(path).split("/");
@@ -112,7 +114,7 @@ export function copyFilteredSourceTree(
   const canonicalTarget = (src: string, path: string): string | undefined => {
     let real: string;
     try {
-      real = realpathSync(src);
+      real = realpathSync.native(src);
     } catch (error) {
       if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
       // GitLab #2218: a link whose target sits under a directory the audit may not search is named and skipped, as

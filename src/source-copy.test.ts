@@ -145,6 +145,47 @@ describe("filtered source copies", () => {
       expect(error.loopLinks).toEqual(["ignored/loop", "ignored/self", "linked/back"]);
     });
 
+    // GitLab #2656: on a disk that folds letter case `src/l1 -> ../SRC` is `src` itself. The copy resolved it with JS realpath,
+    // which keeps the spelling, so its link graph held a folder `SRC` and the cycle check compared strings that differ. Where
+    // the disk does not fold case, `../SRC` names another folder, so there is no second spelling to resolve.
+    const caseInsensitiveDisk = (() => {
+      const probe = mkdtempSync(join(tmpdir(), "harvey-case-probe-"));
+      try {
+        writeFileSync(join(probe, "probe"), "");
+        return existsSync(join(probe, "PROBE"));
+      } finally {
+        rmSync(probe, { recursive: true, force: true });
+      }
+    })();
+    it.runIf(caseInsensitiveDisk)("names each link to src spelled in another letter case as on a loop (a case-insensitive disk only)", () => {
+      const error = refusal((root) => {
+        folders(root, "src");
+        writeFileSync(join(root, "src", "a.ts"), "a");
+        for (const [index, spelling] of ["SRC", "Src", "sRc", "srC"].entries()) symlinkSync(`../${spelling}`, join(root, "src", `l${index + 1}`));
+      });
+      expect(error.message).toBe("Cannot stage cyclic source directory alias src/l1");
+      expect(error.loopLinks).toEqual(["src/l1", "src/l2", "src/l3", "src/l4"]);
+    });
+    // The same identity rule for Unicode normalization (GitLab #2656 criterion 4): a link spelled in NFC to a folder whose
+    // name is stored in NFD, on a disk that matches the two forms (APFS does).
+    const normalizationInsensitiveDisk = (() => {
+      const probe = mkdtempSync(join(tmpdir(), "harvey-nfd-probe-"));
+      try {
+        writeFileSync(join(probe, "café"), "");
+        return existsSync(join(probe, "café"));
+      } finally {
+        rmSync(probe, { recursive: true, force: true });
+      }
+    })();
+    it.runIf(normalizationInsensitiveDisk)("names a link to its own folder spelled in another Unicode normal form as on a loop (a normalization-insensitive disk only)", () => {
+      const error = refusal((root) => {
+        folders(root, "café");
+        writeFileSync(join(root, "café", "a.ts"), "a");
+        symlinkSync("../café", join(root, "café", "l1"));
+      });
+      expect(error.loopLinks).toEqual(["cafe%CC%81/l1"]);
+    });
+
     it("names the links on the loop and not the product link that leads into it (the three-link shape)", () => {
       const error = refusal((root) => {
         folders(root, "src", "__fixtures__/p", "__fixtures__/q");

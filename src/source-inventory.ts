@@ -834,9 +834,12 @@ function filesBelow(sourceFiles: readonly string[], relativeDirectory: string): 
   return sourceFiles.filter((path) => path.startsWith(`${relativeDirectory}/`));
 }
 
+// GitLab #2656: native, as the inventory's root (above) and the folder walker (src/fs-walk.ts) resolve a path. JS
+// realpathSync keeps the spelling a link used, so on a case-insensitive disk `src/l1 -> ../SRC` read as a new folder,
+// the cycle check missed it, and jscpd read every copy.
 function canonicalExistingPath(path: string): string | undefined {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
     return undefined;
   }
