@@ -704,10 +704,6 @@ function guardNames(reader: TreeReader): { guardExports: Map<string, string>; gu
   return { guardExports, guardMethods };
 }
 
-export function tierInputs(reader: TreeReader): TierInputs {
-  return tracedTierInputs(reader).inputs;
-}
-
 /** A tree path a rule read: a file's path, or `<dir>/` for a directory it listed. */
 type Reads = ReadonlySet<string>;
 
@@ -716,7 +712,7 @@ type Reads = ReadonlySet<string>;
  * own, and reads everything it depends on itself (the renderer walk reads the spawn policy, whose paths it stops at),
  * so the paths that decide an input are recorded, not kept by hand beside it.
  */
-function tracedTierInputs(reader: TreeReader): { inputs: TierInputs; reads: { readonly [K in TierInput]: Reads } } {
+export function tierInputs(reader: TreeReader): { inputs: TierInputs; reads: { readonly [K in TierInput]: Reads } } {
   const traced = <T>(compute: (r: TreeReader) => T): [T, Reads] => {
     const reads = new Set<string>();
     return [compute({ read: (path) => (reads.add(path), reader.read(path)), list: (dir) => (reads.add(`${dir}/`), reader.list(dir)) }), reads];
@@ -924,7 +920,7 @@ export type TierSource = { label: string; reader: TreeReader };
 export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [TierSource, ...TierSource[]], head: TierSource, focusedProse: (path: string) => boolean) {
   const headSource = (file: FileDiff): string | undefined => (file.postImage && !file.symlink ? head.reader.read(file.path) : undefined);
   const rated = [...trusted, head].map(({ label, reader }) => {
-    const { inputs, reads } = tracedTierInputs(reader);
+    const { inputs, reads } = tierInputs(reader);
     return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs)) };
   });
   const base = rated[0]!;

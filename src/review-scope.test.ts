@@ -225,8 +225,9 @@ const fsReader: TreeReader = {
   read: (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined),
   list: (dir) => readNamesSafe(join(ROOT, dir)),
 };
-const INPUTS = tierInputs(fsReader);
-const tierWith = (inputs: ReturnType<typeof tierInputs>, diff: string, source: (file: FileDiff) => string | undefined = noSource) => {
+const inputsOf = (reader: TreeReader) => tierInputs(reader).inputs;
+const INPUTS = inputsOf(fsReader);
+const tierWith = (inputs: ReturnType<typeof inputsOf>, diff: string, source: (file: FileDiff) => string | undefined = noSource) => {
   const files = parseUnifiedDiff(diff);
   return riskTier(files, inputs, source, isFocusedLocalVerificationPath);
 };
@@ -279,7 +280,7 @@ describe("riskTier (GitLab #1921)", () => {
   it("reads the High paths from CLAUDE.md's Sensitive paths section, not from a list in the code", () => {
     expect(INPUTS.sensitive).toEqual(expect.arrayContaining([".gitlab-ci.yml", "supabase/migrations/**", "report-template/findings.*.json"]));
     const planted: TreeReader = { ...fsReader, read: (path) => (path === "CLAUDE.md" ? read(path).replace("## Sensitive paths\n", "## Sensitive paths\n\n- `planted-vault/**`\n") : fsReader.read(path)) };
-    expect(tierWith(tierInputs(planted), diffOf("planted-vault/a.txt", "+x")).tier).toBe("high");
+    expect(tierWith(inputsOf(planted), diffOf("planted-vault/a.txt", "+x")).tier).toBe("high");
     expect(tierOf(diffOf("planted-vault/a.txt", "+x")).tier).toBe("medium");
     const gone: TreeReader = { ...fsReader, read: (path) => (path === "CLAUDE.md" ? "# CLAUDE.md\n" : fsReader.read(path)) };
     expect(() => tierInputs(gone)).toThrow(/no "## Sensitive paths" bullets/);
@@ -292,7 +293,7 @@ describe("riskTier (GitLab #1921)", () => {
       read: (path) => (path === "report-template/zz-planted.mjs" ? 'const { x } = await loadTs("../src/planted-module.ts", import.meta.url);\n' : path === "src/planted-module.ts" ? "export const x = 1;\n" : fsReader.read(path)),
       list: (dir) => [...fsReader.list(dir), ...(dir === "report-template" ? ["zz-planted.mjs"] : [])],
     };
-    expect(tierWith(tierInputs(planted), diffOf("src/planted-module.ts", "+x")).tier).toBe("high");
+    expect(tierWith(inputsOf(planted), diffOf("src/planted-module.ts", "+x")).tier).toBe("high");
     expect(tierOf(diffOf("src/planted-module.ts", "+x")).tier).toBe("medium");
   });
 
@@ -413,7 +414,7 @@ describe("rule data is read from the base and the head, the higher answer kept (
     const result = reviewAnswer(parseUnifiedDiff(diff), [{ label: "base", reader: recording("base", fsReader) }], { label: "head", reader: recording("head", claudeWith(drop("- `supabase/migrations/**`"))) }, isFocusedLocalVerificationPath);
     expect(reads.head.size).toBeGreaterThan(10);
     expect([...reads.head].filter((read) => !reads.base.has(read))).toEqual(["read package.json"]);
-    expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(tierInputs(fsReader)).sort());
+    expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(inputsOf(fsReader)).sort());
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
   });
 
@@ -680,7 +681,7 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
       "src/scan/zz-producer.ts": 'import type { Finding } from "../findings.js";\nexport const LABEL = "x";\nexport function scan(): Finding[] { return []; }\n',
     };
     const reader: TreeReader = { read: (path) => files[path] ?? fsReader.read(path), list: (d) => (d === "report-template" ? ["zz.mjs"] : fsReader.list(d)) };
-    const walked = tierInputs(reader).rendererModules;
+    const walked = inputsOf(reader).rendererModules;
     // zz-e.ts is imported, but only by other(), which nothing the renderer uses reaches. zz-producer.ts
     // declares a function returning Finding[], a finding producer the walk does not enter. lighthouse.ts is
     // a spawn-policy path reached through src/: a leaf, High by the policy rule, with no sign-off.
@@ -722,14 +723,14 @@ describe("a method of a guard's exported class (GitLab #1932)", () => {
     expect([...INPUTS.guardMethods.keys()]).toEqual(expect.arrayContaining(["register", "clear", "redact"]));
     for (const name of ["constructor", "size"]) expect(INPUTS.guardMethods.has(name), name).toBe(false);
     const planted: TreeReader = { ...fsReader, read: (path) => (path === "src/secret-argv.ts" ? read(path).replace("  assertArgvClean(", "  assertPlantedClean(site: string): void {}\n\n  private hiddenPlanted(): void {}\n\n  static staticPlanted(): void {}\n\n  assertArgvClean(") : fsReader.read(path)) };
-    const found = tierInputs(planted).guardMethods;
+    const found = inputsOf(planted).guardMethods;
     expect(found.get("assertPlantedClean")).toEqual(new Set(["src/secret-argv.ts"]));
     for (const name of ["hiddenPlanted", "staticPlanted"]) expect(found.has(name), name).toBe(false);
   });
 
   it("discovers the methods of an exported object too, and not a function it merely holds in a field it never exports", () => {
     const planted: TreeReader = { ...fsReader, read: (path) => (path === "src/secret-argv.ts" ? `${read(path)}\nexport const plantedGate = { check() {}, run: () => 1, name: "x" };\nconst unexported = { hidden() {} };\n` : fsReader.read(path)) };
-    const found = tierInputs(planted).guardMethods;
+    const found = inputsOf(planted).guardMethods;
     expect([...found.keys()]).toEqual(expect.arrayContaining(["check", "run"]));
     for (const name of ["name", "hidden"]) expect(found.has(name), name).toBe(false);
   });
