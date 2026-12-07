@@ -69,7 +69,7 @@ function build(tree: Tree): string {
   return repo;
 }
 
-type Row = { module: string; status: string; reason?: string; scope: string; needs?: string };
+type Row = { module: string; status: string; reason?: string; measure?: string; scope: string; needs?: string };
 const meta: ReportMeta = {
   client: "Link loop fixture", subtitle: "quick-scan", date: "2026-12-06", commit: "fixture",
   auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture",
@@ -182,5 +182,28 @@ describe("quick-scan CLI over a directory-link loop (#2617)", () => {
     expect(report.size).toBeUndefined();
     expect(report.mechanicalScanNotRun?.evidence).toContain("f0/to1, ");
     expect(report.mechanicalScanNotRun?.evidence).toContain(`f${folders - 1}/to${folders - 2}. `);
+  });
+
+  // GitLab !481 round 2: two links to the tree's own root (`x -> .`, `y -> .`) stay within the logical-tree budget, since
+  // the budget walk enters neither, so the in-place passes run. jscpd follows links itself (fast-glob), and following these
+  // doubles the tree at every level until its 60 s timeout. It must leave them out the way the inventory does: each is a
+  // source-alias gap whose ignore entry prunes it, as on main for a tree the copy accepts (GitLab #2470).
+  it("grades M4 on exactly the files the walk admits when two links to the root sit beside the loop", async () => {
+    const tree = issueTree("none");
+    const repo = build({ ...tree, links: { ...tree.links, x: ".", y: "." } });
+    const outputs = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-link-loop-out-")));
+    dirs.push(outputs);
+    const out = join(outputs, "quick.json");
+    const findingsOut = join(outputs, "raw.json");
+    await bounded.run(["--max-old-space-size=256", CLI, "--dir", repo, "--json", "--out", out, "--findings-out", findingsOut]);
+    const report = JSON.parse(readFileSync(out, "utf8")) as { mechanicalScanNotRun?: Finding; scorecard: { dimensions: Row[] } };
+    expect(report.mechanicalScanNotRun?.evidence).toContain("ignored/loop, linked/back.");
+    const m4 = report.scorecard.dimensions.find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("graded");
+    // src/main.ts, src/other.ts and linked/also.ts, 7 lines each, read once: no copy reached through x or y.
+    expect(m4.measure).toBe("0% duplicated (0 of 21 comparable lines)");
+    expect(m4.scope).toMatch(/Not read by this row: \d+ path\(s\) the audit did not follow or open/);
+    const alias = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-ALIAS-00");
+    for (const link of ["x", "y"]) expect(alias?.evidence).toContain(`${link} (Source directory alias ${link} forms a cycle`);
   });
 });
