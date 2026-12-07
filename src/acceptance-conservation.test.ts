@@ -1568,7 +1568,7 @@ describe("a disposition a reader cannot see is not a disposition (GitLab #2629)"
     // certainly hidden: opens a top-level line, closer ends a line
     { name: "line-start comment, multi-line", render: "hidden", outcome: "hidden", body: `<!--\n${D}\n-->` },
     { name: "line-start comment, closed on its own line", render: "hidden", outcome: "hidden", body: `<!-- x\n${D}\n-->\n` },
-    { name: "line-start comment closed with --!>", render: "hidden", outcome: "hidden", body: `<!-- x\n${D}\n--!>` },
+    { name: "line-start comment closed with --!> is not exact (reasoned: an HTML block runs on to a line with -->)", render: "reasoned", outcome: "doubtful", body: `<!-- x\n${D}\n--!>` },
     { name: "line-start comment interrupting a paragraph", render: "hidden", outcome: "hidden", body: `Some text\n<!-- x\n${D}\n-->` },
     { name: "line-start comment after three spaces", render: "hidden", outcome: "hidden", body: `   <!-- x\n${D}\n-->` },
     { name: "line-start comment never closed", render: "hides the rest", outcome: "unterminated", body: `Intro\n<!-- draft\n${D}\n` },
@@ -1591,6 +1591,17 @@ describe("a disposition a reader cannot see is not a disposition (GitLab #2629)"
     { name: "exemption 4: the span opened on the previous line (saved render: hidden)", render: "hidden", outcome: "doubtful", body: `A \`x\nb \`<!-- y\` z\n${D}\n-->` },
     { name: "exemption 5: a <div> line earlier in the body (reasoned: backticks are not code inside a raw HTML block)", render: "reasoned", outcome: "doubtful", body: `<div>\n\nNote \`<!-- x -->\` here.\n${D}\n` },
     { name: "exemption 5: a <pre> line earlier in the body (reasoned: <pre> ends at its closing tag, not a blank line)", render: "reasoned", outcome: "doubtful", body: `<pre>\n\nNote \`<!-- x -->\` here.\n${D}\n` },
+    // 485 round 3: silent-pass shapes from the exemption and the fence state (each must be doubtful)
+    { name: "link title consumes the first backtick (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `See [a](/u "\`") <!-- \`\n${D}\n-->` },
+    { name: "attribute value left open on the previous line (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `Note <span title="\n\`"> <!-- \`\n${D}\n-->\n` },
+    { name: "processing instruction opened on the previous line (reasoned)", render: "reasoned", outcome: "doubtful", body: `Run <?php\n\`?> <!-- \`\n${D}\n-->\n` },
+    { name: "link title open across lines (reasoned)", render: "reasoned", outcome: "doubtful", body: `See [a](/u "t\n\`") <!-- \`\n${D}\n-->\n` },
+    { name: "span mention after a --!> comment (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `<!-- note --!>\nMention \`<!--\` here.\n${D}\n` },
+    { name: "span mention after a multi-line --!> comment (reasoned)", render: "reasoned", outcome: "doubtful", body: `<!--\nnote\n--!>\nMention \`<!--\` here.\n${D}\n` },
+    { name: "fence after a --!> comment (reasoned)", render: "reasoned", outcome: "doubtful", body: `<!-- n --!>\n\`\`\`\n<!--\n\`\`\`\n${D}\n` },
+    { name: "fence inside a list item that the renderer closes with the item (rendered: hidden)", render: "rendered", outcome: "doubtful", body: `- note\n  \`\`\`\n  x\n<!--\n\`\`\`\n${D}\n` },
+    { name: "fence line inside a <div> block (reasoned)", render: "reasoned", outcome: "doubtful", body: `<div>\n\`\`\`\n<!--\n\`\`\`\n</div>\n\n${D}\n` },
+    { name: "an exact-looking comment inside <style> (rendered: shown as text)", render: "rendered", outcome: "doubtful", body: `<style>\n<!-- x\n${D}\n-->\n</style>\n` },
     // doubtful: a <!-- with no proof it is shown as text
     { name: "mid-line <!--, no closer anywhere (R1-1)", render: "visible", outcome: "doubtful", body: `Intro text.\nThe parser now blanks <!-- markers before parsing.\n\n${D}` },
     { name: "mid-line <!--, closer only in a later paragraph (R1-1)", render: "visible", outcome: "doubtful", body: `Note the <!-- opener here.\n\n${D}\n\nand --> later.` },

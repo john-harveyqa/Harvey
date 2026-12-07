@@ -548,6 +548,13 @@ function ticksSelfContained(raw: string): boolean {
   return count % 2 === 0 && anglesOnlyInSingleSpans(raw);
 }
 
+/** Whether the line opens nothing that could swallow a backtick or a comment marker: every `<` and `[` sits inside a closed single-backtick span. */
+function opensNothing(raw: string): boolean {
+  if (raw.indexOf("`") < 0) return !raw.includes("<") && !raw.includes("[");
+  if (!anglesOnlyInSingleSpans(raw)) return false;
+  return anglesOnlyInSingleSpans(raw.replace(/\[/g, "<"));
+}
+
 /**
  * What a reader of the rendered issue or merge request sees, in three outcomes (GitLab #2629). The
  * grammar is read from raw Markdown, and raw Markdown holds text the page may not show. Hand-modelling
@@ -576,7 +583,7 @@ function visibleView(text: string): VisibleView {
   const doubtful: VisibleView["doubtful"] = [];
   let doubtfulOpener: number | undefined;
   let unterminatedCommentAt: number | undefined;
-  let fence: { char: string; length: number } | undefined;
+  let fence: { char: string; length: number; shield: boolean } | undefined;
   let inList = false;
   let prevBlank = true;
   let paragraphTick = false;
@@ -594,12 +601,13 @@ function visibleView(text: string): VisibleView {
     const fenceOk = f !== null && w <= 3;
     if (fence === undefined) {
       if (fenceOk && !(f![1]![0] === "`" && f![2]!.includes("`"))) {
-        fence = { char: f![1]![0]!, length: f![1]!.length };
+        fence = { char: f![1]![0]!, length: f![1]!.length, shield: !inList && !htmlAbove };
         prevBlank = false;
         paragraphTick = true;
         continue;
       }
     } else {
+      if (!fence.shield && doubtfulOpener === undefined && raw.includes("<!--")) doubtfulOpener = i + 1;
       if (fenceOk && f![1]![0] === fence.char && f![1]!.length >= fence.length && f![2]!.trim() === "") fence = undefined;
       prevBlank = false;
       paragraphTick = true;
@@ -613,10 +621,10 @@ function visibleView(text: string): VisibleView {
       doubtful.push({ line: i + 1, text: raw });
       continue;
     }
-    const exactOpener = !inList && /^ {0,3}<!--/.test(raw);
+    const exactOpener = !inList && !htmlAbove && /^ {0,3}<!--/.test(raw);
     const tickAbove = paragraphTick;
     const htmlBefore = htmlAbove;
-    paragraphTick = blank ? false : paragraphTick || !ticksSelfContained(raw);
+    paragraphTick = blank ? false : paragraphTick || !ticksSelfContained(raw) || !opensNothing(raw);
     if (!exactOpener && HTML_START.test(raw)) htmlAbove = true;
     const at = raw.indexOf("<!--");
     if (at < 0) {
@@ -633,7 +641,7 @@ function visibleView(text: string): VisibleView {
         unterminatedCommentAt = i + 1;
         break;
       }
-      if (src[j]!.slice(end).trim() === "") {
+      if (src[j]!.slice(end).trim() === "" && !src[j]!.slice(0, end).endsWith("--!>")) {
         if (j === i) hide(i + 1, raw.slice(at, end));
         else {
           hide(i + 1, raw.slice(at));
@@ -647,7 +655,7 @@ function visibleView(text: string): VisibleView {
         continue;
       }
     }
-    if (!exactOpener && w < 4 && !tickAbove && !htmlBefore && anglesOnlyInSingleSpans(raw)) {
+    if (!exactOpener && w < 4 && !tickAbove && !htmlBefore && opensNothing(raw)) {
       out[i] = raw;
       continue;
     }
