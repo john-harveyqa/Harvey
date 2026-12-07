@@ -992,24 +992,6 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   let closes = "none";
   const record = (run: ReturnType<typeof gate>) => JSON.parse(run.stdout) as { tier: string; reviews_required: string[]; missing: string[]; ok: boolean; paths: { path: string; reason: string }[]; reviews: { pass: string; binding: string }[] };
 
-  // 480-S1-2: the base's CLAUDE.md is read through --repo when the running checkout lacks the base commit, as here. A
-  // `git replace` of the base's CLAUDE.md blob by the head's made the base read the head's weakened list, and an MR
-  // that drops the docs bullet and edits a runbook was gated Low with ok. The tool's reads ignore replacements, so the
-  // runbook is rated by the real list; with `--no-replace-objects` removed from them this row is Low and passes the gate.
-  it("reads the base's rule data past a git replace of its CLAUDE.md in the checkout under review", () => {
-    const weakened = read("CLAUDE.md").split("\n").filter((line) => !line.startsWith("- `docs/**/*.md`")).join("\n");
-    const mr = commit({ "CLAUDE.md": weakened, "docs/runbooks/zz-replace.md": "prose\n" });
-    const original = git("rev-parse", `${base}:CLAUDE.md`);
-    git("replace", original, git("rev-parse", `${mr}:CLAUDE.md`));
-    try {
-      const run = gate(mr);
-      expect(run.status).toBe(1);
-      expect(`${run.stdout}${run.stderr}`).not.toMatch(/"tier": "low"/);
-    } finally {
-      git("replace", "-d", original);
-    }
-  });
-
   it("computes the MR's full diff itself, and refuses a narrowed diff piped in", () => {
     const narrowed = gate(high, diffOf("MODULES.md", "+prose"));
     expect(narrowed.status).toBe(1);
@@ -1499,6 +1481,22 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         const gated = gateOf(mainSide, claude, head, "--repo", claude.path);
         expect(gated.status, gated.stderr).toBe(1);
         expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", ok: false, paths: expect.arrayContaining([listChange]) });
+      });
+
+      // 480-S1-2: a `git replace` of the base's CLAUDE.md blob by the head's, in the repository under review (worktrees
+      // share it with the running checkout here), made the base read the head's weakened list: an MR that drops the
+      // docs bullet and edits a runbook was gated Low with ok, and CLAUDE.md left the diff. The tool's reads ignore
+      // replacements, so the base's real list is read and the answer is refused, the list change having no file in the
+      // diff. With `--no-replace-objects` removed from the blob read this row gates Low with ok.
+      it("reads the base's rule data past a git replace of its CLAUDE.md", () => {
+        const mr = commitIn("mr-480-replace", head, { "CLAUDE.md": dropLine("- `docs/**/*.md`") }, { "docs/runbooks/zz-replace.md": "prose\n" });
+        const original = gitIn(tool, "rev-parse", `${head}:CLAUDE.md`);
+        gitIn(tool, "replace", original, gitIn(tool, "rev-parse", `${mr.sha}:CLAUDE.md`));
+        try {
+          refused("a replaced base CLAUDE.md", gateOf(mainSide, mr, head, "--repo", mr.path), "the MR changes the rule data sensitive but no changed file is among the files it was computed from");
+        } finally {
+          gitIn(tool, "replace", "-d", original);
+        }
       });
 
       // A stale MR: main has protected a path since the MR's base, with the rule code unchanged, so main's checkout runs.
