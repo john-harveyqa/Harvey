@@ -750,7 +750,8 @@ function uncheckedCredentialFilesFinding(report: JscpdReport, readings: Credenti
   const readUnconfirmed = readings.read.filter((name) => unconfirmed.has(name));
   const readSkipped = readings.read.filter((name) => !ignoredFiles.has(name));
   const unread = readings.unread;
-  const hidesAll = report.credentialFilesUnlisted === true || (ignored?.unreadable.length ?? 0) > 0;
+  // GitLab #2589 (457-R6-1): a listed file that was not read hides every preview value too, as clone-evidence hides every copy.
+  const hidesAll = report.credentialFilesUnlisted === true || (ignored?.unreadable.length ?? 0) > 0 || unread.length > 0;
   const consequence = "a credential value that such a file holds, and that two compared files copy, can appear in a clone preview in this report unless another check hides it";
   const files = (count: number): string => count === 1 ? "One credential-named file" : `${count} credential-named files`;
   // The sentences after which a credential value can still be shown in a preview: none while every preview value is hidden.
