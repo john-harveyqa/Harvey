@@ -19,6 +19,8 @@ const GITLAB_VENUES = [
   "ci/gitlab/deploy-production.sh",
   // #1873: daily Docker garbage collection inside the CI VMs.
   "ci/gitlab/docker-gc.sh",
+  // GitLab #2595: the effectiveness inventory digest check of light:push-digest.
+  "ci/gitlab/effectiveness-digest-gate.sh",
   "ci/gitlab/empty-store-install-falsifier.sh",
   "ci/gitlab/expect-failure.sh",
   // #1809: retry, cache and checksum rules for every pinned release asset the installers download.
@@ -38,10 +40,13 @@ const GITLAB_VENUES = [
   "ci/gitlab/migration-map.json",
   "ci/gitlab/pipeline-semantics.mjs",
   "ci/gitlab/prepare-unprivileged.sh",
+  // GitLab #2595: the one list of whole-tree gate files light:push-gates runs, and its runner.
+  "ci/gitlab/push-time-gates.json",
   "ci/gitlab/replay-before-script.mjs",
   "ci/gitlab/run-connected-gate.sh",
   "ci/gitlab/run-heavy-shard.sh",
   "ci/gitlab/run-macos-sandbox-tests.sh",
+  "ci/gitlab/run-push-time-gates.sh",
   "ci/gitlab/run-scored-source-gates.sh",
   "ci/gitlab/run-unprivileged.sh",
   "ci/gitlab/semantic-freshness-negative-control.sh",
