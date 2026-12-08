@@ -23,6 +23,24 @@ Read every pipeline schedule's last run and file or route any failure.
 
 ## Before a merge
 
+### Reader report
+
+Before each review round, and again at the head you play `ci:ready` on, check the executor's `reader_report` for that head (GitLab #2695). Run the check from your own clean checkout of main, never from the executor's worktree. `--repo` names a checkout that holds both the MR head and main's current commit, `--head` is the MR's full 40-character head sha, and `--base` is its `diff_refs.base_sha`:
+
+```bash
+glab api projects/:id/merge_requests/<iid> | jq -r '.sha, .diff_refs.base_sha'
+glab api user > /dev/null && GITLAB_TOKEN="$(glab config get token --host gitlab.com)" HARVEY_GITLAB_PROJECT_ID=87481294 \
+  tools/harvey-tsx src/cli/reader-report.ts check --repo <MR checkout> --head <sha> --base <base_sha> --main <origin/main sha> --report <the executor's report JSON> </dev/null
+```
+
+The token stays in the command's environment; never print it. The command fetches main's test-dependency manifest itself and uses it only when GitLab records it as published by main.
+
+- Exit 0: every reader of every changed file is accounted for. Read the `NOT RUN` lines it prints: a `NOT RUN (broadReason)` line is a broad reader covered by its row's one reason, and every other `NOT RUN` line is one reader with its own reason. Before you play `ci:ready`, run yourself, one at a time (`pnpm test:file <path>`), any reader whose reason does not hold up, or send the MR back.
+- Exit 1 with `FAIL` lines on stderr: send the MR back. Each line names a changed file with no row, a missing reader, a reader `run` without a positive count, or a reader `NOT RUN` without a reason.
+- Exit 1 without `FAIL` lines is a crash, for example a `--repo` that does not exist (GitLab #2699): fix the command and run it again.
+- Exit 2: it could not answer, and it says why: for example its own code is not HEAD's of the checkout it runs from, no manifest (no credential, a failed fetch, or one main did not publish), a ref that is not a commit in `--repo`, a base that is not an ancestor of the head or of `--main`, no changed file, or an unreadable report. Fix that and run it again; exit 2 is not a pass.
+- The command takes the report's counts as written and does not tie them to a head, so use the report the executor returned with that head.
+
 ### Starting the full pipeline
 
 A push to a merge request runs only the cheap jobs. Once the reviews are clean, play the pipeline's `ci:ready` job (`glab ci trigger <job id>`); `light:verify`, `light:delivery` and `light:site-build` start only then, and the merge request is not mergeable until they pass (GitLab #2375). Play one at a time, and not while main's post-merge `light:verify` is pending or running. A watcher reads a `manual` pipeline (GitLab displays it as "Blocked") as waiting for `ci:ready`. Cancelling an MR pipeline cancels its cheap jobs and `ci:ready` too; re-create one with `glab api -X POST projects/:id/merge_requests/<iid>/pipelines`, then play its `ci:ready`.
@@ -56,7 +74,7 @@ tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>
 ```
 
 - It computes the MR's full diff itself and adds the acceptance verifier when the MR closes an issue.
-- Every required verdict, the operator's sign-off included, must name the MR's head sha or a rebase of it that `git range-diff` pairs as identical, so a new commit voids it.
+- Every required verdict, the operator's sign-off included, must name the MR's head sha or a rebase of it whose every commit `git range-diff` pairs as identical, with no merge commit in either range and each pair's `git diff --text` the same byte for byte apart from blob ids, similarity lines and hunk-header line numbers, so a new commit voids it; a change moved to another place in the file can still bind (GitLab #2697).
 - The gate checks that each verdict is present and bound, not what it says: a bound `block` verdict still blocks the merge.
 - Record the gate's JSON in the sweep ledger.
 
