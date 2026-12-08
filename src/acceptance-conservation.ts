@@ -1064,6 +1064,14 @@ function criteriaHiddenLines(src: string[]): boolean[] {
       let blockEnd = i;
       while (blockEnd + 1 < src.length && !TYPE1_END.test(src[blockEnd]!)) blockEnd++;
       const start = l.search(/<script/i);
+      if (leftItem(i, blockEnd, w)) {
+        // The list item, and the block with it, may end sooner, leaving Markdown whose escaped text a browser never
+        // sees: hidden only through the first `</script`, the earliest the element can end.
+        let n = /<\/script/i.test(l.slice(start + 7)) ? i : i + 1;
+        while (n < src.length && !/<\/script/i.test(src[n]!)) n++;
+        hide(i, Math.min(n, src.length - 1));
+        return drop;
+      }
       const text = [l.slice(start), ...src.slice(i + 1, blockEnd + 1)].join("\n");
       const close = scriptCloseAt(text, text.indexOf(">") + 1);
       if (close < 0) {

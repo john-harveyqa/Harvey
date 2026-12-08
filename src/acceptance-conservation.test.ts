@@ -353,6 +353,10 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n<script>\n<!--\n</script>\nNotes:\n- two\n")).toEqual(["one"]);
     });
 
+    it("a script in a list item that ends early is hidden only to its first `</script`: escaped Markdown cannot keep it open", () => {
+      expect(texts("## Acceptance\n- a\n  <script>\nt `<!--` u\n`<script>`\n</script>\n- b\n</script>\n- c\n")).toEqual(["a", "b", "c"]);
+    });
+
     it("an inline comment is dropped only when nothing earlier in its paragraph can make it code or text", () => {
       expect(texts("## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
       expect(texts("## Acceptance\n- one\n\nan `x` then\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
