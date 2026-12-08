@@ -739,11 +739,13 @@ export async function checkLicenseCompliance(
   const baseCoordinate = (candidate: LicenseCandidate): string => candidate.version ? `${candidate.name}@${candidate.version}` : candidate.name;
   const coordinateCounts = new Map<string, number>();
   for (const candidate of ordered) coordinateCounts.set(baseCoordinate(candidate), (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) + 1);
-  // GitLab #2700: a manifest-only scope's versions are declared specifiers. They are counted raw above and printed stripped.
-  const printedVersion = (version: string): string => scope.source === "package.json" ? declaredSpecForReport(version) : version;
+  // GitLab #2700, 512-R1-1: a manifest-only scope's versions are declared specifiers. They are counted raw above and
+  // printed through the scope's printedVersion, which the SBOM prints through too; a scope built without one fails closed.
+  const printedVersion = (name: string, version: string): string =>
+    scope.printedVersion ? scope.printedVersion(name, version) : scope.source === "package.json" ? declaredSpecForReport(version) : version;
   const coordinateOf = (candidate: LicenseCandidate): string => {
     if (candidate.unresolvedAlias) return licenseCandidateIdentity(candidate);
-    const printed = candidate.version ? `${candidate.name}@${printedVersion(candidate.version)}` : candidate.name;
+    const printed = candidate.version ? `${candidate.name}@${printedVersion(candidate.name, candidate.version)}` : candidate.name;
     return candidate.localMetadata && (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) > 1 ? `${printed}@local:${candidate.localMetadata.manifest}` : printed;
   };
   type Resolved = { candidate: LicenseCandidate; licenseId?: string; source: string; outcome: DependencyMetadataEvidence["outcomes"][number]; installScript?: boolean };

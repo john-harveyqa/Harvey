@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inventoryOsvInputs } from "./dependencies.js";
-import { buildSbom, licenseScope, reportVersions } from "../sbom.js";
+import { buildSbom, declaredSpecForReport, licenseScope, reportVersions } from "../sbom.js";
+import { validateFindings } from "../findings.js";
 
 // GitLab #2688: a package-lock v1 entry records its source in the version slot. The OSV preflight listed each such
 // entry as `npm:<name>@<version slot>`, and DEP-OSV-00 and SUP-SCOPE-00 printed that list, credentials included, into
@@ -487,4 +488,81 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
       for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface} (rows ${findings.filter((f) => JSON.stringify(f).includes(canary)).map((f) => f.id).join(", ") || "none"})`).toBe(false);
     });
   }
+
+  // 512-R1-1: one package declared in dependencies and in devDependencies with two sources that print alike once
+  // stripped (two tokens; two branch fragments) is two declarations. They keep two identities, told apart by their
+  // manifest section, in the license coordinates and the SBOM, and the document still passes its own validator.
+  it("512-R1-1: a package declared in both sections with sources that strip alike keeps two identities, and the document validates", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t",
+      dependencies: { x: "git+https://dupetokenaaaa@github.com/acme/x.git", y: "acme/y#main", semver: "^7.5.4" },
+      devDependencies: { x: "git+https://dupetokenbbbb@github.com/acme/x.git", y: "acme/y#dev" } }));
+    const { findings, surfaces } = await scanAndRender();
+    for (const canary of ["dupetokenaaaa", "dupetokenbbbb"]) {
+      for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface}`).toBe(false);
+    }
+    const validation = validateFindings(JSON.parse(surfaces.document!));
+    expect(validation.errors, "validateFindings on the delivered document").toEqual([]);
+    const bom = JSON.parse(surfaces.sbom!).bom as { components: { name: string; version: string; "bom-ref": string; purl: string }[] };
+    const refs = bom.components.map((c) => c["bom-ref"]);
+    expect(new Set(refs).size, refs.join("\n")).toBe(refs.length);
+    for (const [name, printed] of [["x", "https://github.com/acme/x.git"], ["y", "acme/y"]] as const) {
+      expect(bom.components.filter((c) => c.name === name).map((c) => c.version).sort(), name).toEqual([`${printed} (dependencies)`, `${printed} (devDependencies)`]);
+    }
+    const coordinates = findings.find((f) => f.id === "SUP-METADATA-00")!.dependencyMetadataEvidence!.outcomes.map((o) => o.coordinate);
+    expect(coordinates).toEqual(expect.arrayContaining(["x@https://github.com/acme/x.git (dependencies)", "x@https://github.com/acme/x.git (devDependencies)", "semver@^7.5.4"]));
+    // The SBOM and the license coordinate print the one value.
+    for (const c of bom.components) expect(coordinates, c.name).toContain(`${c.name}@${c.version}`);
+  });
+
+  // 512-R1-2 and 512-S1-1: what a declared specifier prints as. A package-manager protocol that addresses no host is
+  // named as what it is, never "a URL source"; a one-word spec is kept unless it is the length of a bare token.
+  const CLASSIFIED: [string, string][] = [
+    ["catalog:", "catalog:"],
+    ["catalog:react18", "catalog:react18"],
+    ["catalog:0123456789abcdef0123456789abcdef01234567", "a pnpm catalog reference"],
+    ["jsr:@std/path@^1", "jsr:@std/path@^1"],
+    ["jsr:@std/path", "jsr:@std/path"],
+    ["jsr:@std/path@https://u:jsrcanary@host.example.com/x.tgz", "a specifier with the jsr: protocol"],
+    ["patch:next@npm%3A14.2.5#~/.yarn/patches/next-npm-14.2.5-abc.patch", "a Yarn patch of next"],
+    ["patch:@scope/pkg@npm%3A1.0.0#./patches/pkg.patch::version=1.0.0&hash=abc", "a Yarn patch of @scope/pkg"],
+    ["exec:./gen.js", "a specifier with the exec: protocol"],
+    ["ftp://u:ftpcanary@host.example.com/x.tgz", "a URL source"],
+    ["C:\\deps\\x", "an absolute path outside the project"],
+    ["workspace:*", "workspace:*"],
+    ["file:../x", "file:../x"],
+    ["latest", "latest"],
+    ["next", "next"],
+    ["beta", "beta"],
+    ["canary", "canary"],
+    ["^1.2.3", "^1.2.3"],
+    [">=1 <2 || >=3", ">=1 <2 || >=3"],
+    ["1.x", "1.x"],
+    ["v1.2.3", "v1.2.3"],
+    ["1.2.3-beta.1234567890123456+build.5", "1.2.3-beta.1234567890123456+build.5"],
+    ["ghp_0123456789abcdefghijABCDEFGHIJ012345", "a source that is not a URL"],
+    ["deadbeefcafe1223344556677889900aabbccdd", "a source that is not a URL"],
+    ["0123456789abcdef0123456789abcdef01234567", "a source that is not a URL"],
+    ["npm:real@ghp_0123456789abcdefghijABCDEFGHIJ012345", "npm:real@a source that is not a URL"],
+    ["npm:real@^1.2.0", "npm:real@^1.2.0"],
+  ];
+  for (const [spec, printed] of CLASSIFIED) {
+    it(`declaredSpecForReport(${JSON.stringify(spec)}) prints ${JSON.stringify(printed)}`, () => {
+      expect(declaredSpecForReport(spec)).toBe(printed);
+    });
+  }
+
+  // 512-R1-2 end to end: an app in a pnpm-catalog monorepo declares `"next": "catalog:"`. M1-MWSOLE-01 says so as written.
+  it("512-R1-2: M1-MWSOLE-01 for an app whose next comes from a pnpm catalog names the catalog, not a URL", async () => {
+    writeLayout([
+      ["package.json", JSON.stringify({ name: "mono", private: true })],
+      ["pnpm-workspace.yaml", "packages:\n  - apps/*\ncatalog:\n  next: 16.2.10\n"],
+      ["apps/web/middleware.ts", MW_GATE("middleware")],
+      ...Object.entries(MW_APP).map(([path, text]) => [`apps/web/${path}`, text] as [string, string]),
+      ["apps/web/package.json", JSON.stringify({ name: "web", dependencies: { next: "catalog:", "next-auth": "^4.24.11" } })],
+    ]);
+    const { findings, surfaces } = await scanAndRender();
+    const row = findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence ?? "";
+    expect(row, "M1-MWSOLE-01").toContain('apps/web/package.json declares next as "catalog:", which is not a registry version');
+    expect(surfaces.html).not.toContain("a URL source");
+  });
 });
