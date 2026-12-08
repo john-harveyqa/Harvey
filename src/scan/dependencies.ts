@@ -731,21 +731,20 @@ export function curatedRowVersion(finding: Finding): string | undefined {
 const CURATED_PACKAGES: ReadonlySet<string> = new Set(CURATED_DEP_CVES.map((cve) => cve.name));
 
 /**
- * The copies of a curated package, and of next, that these lockfiles (relative to `dir`) record without a
- * comparable version, and the lockfiles that were read to find them.
+ * The copies of a curated package, and of next, that these lockfiles record without a comparable version, and
+ * the lockfiles that were read to find them. `readText` is the scan context's `readAdmittedText`: it answers
+ * nothing for a path the context did not admit and for a link out of the target or a FIFO, which M1-ALIAS-00
+ * names, so such a lockfile is neither read nor counted as read.
  */
-export function readCuratedSourceGaps(dir: string, lockfiles: readonly string[]): { gaps: CuratedSourceGap[]; read: string[] } {
+export function readCuratedSourceGaps(readText: (path: string) => string | undefined, lockfiles: readonly string[]): { gaps: CuratedSourceGap[]; read: string[] } {
   const names = new Set([...CURATED_PACKAGES, "next"]);
   const gaps: CuratedSourceGap[] = [];
   const read: string[] = [];
   for (const lockfile of new Set(lockfiles)) {
-    try {
-      gaps.push(...curatedSourceGaps(lockfile, readFileInside(dir, join(dir, lockfile)), names));
-      read.push(lockfile);
-    } catch (error) {
-      // A lockfile that is a link out of the target or a FIFO is not read; the scan context names it (M1-ALIAS-00).
-      if (!(error instanceof RefusedTargetFileError)) throw error;
-    }
+    const text = readText(lockfile);
+    if (text === undefined) continue;
+    gaps.push(...curatedSourceGaps(lockfile, text, names));
+    read.push(lockfile);
   }
   return { gaps, read };
 }

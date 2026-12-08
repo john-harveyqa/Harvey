@@ -309,10 +309,10 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   // examined unit of both producers.
   const prepared = new Set(input.context.paths);
   const rootLockfile = ROOT_LOCKFILES.find((file) => prepared.has(file));
-  const { gaps: sourceGaps, read: sourceLockfiles } = stage === "early" ? readCuratedSourceGaps(input.context.legacyAdapterRoot(), [
+  const { gaps: sourceGaps, read: sourceLockfiles } = stage === "early" ? readCuratedSourceGaps((path) => input.context.readAdmittedText(path), [
     ...(rootLockfile ? [rootLockfile] : []),
     ...inventory.inputs.filter((entry) => entry.kind === "lockfile" && entry.disposition === "selected" && dirname(entry.path) !== ".").map((entry) => entry.path),
-  ].filter((path) => prepared.has(path))) : { gaps: [], read: [] };
+  ]) : { gaps: [], read: [] };
   return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
     nestedSupply: nested, sourceGaps, sourceLockfiles };
 }

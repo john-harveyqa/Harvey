@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +34,13 @@ const { toSarif } = await import("../sarif.js");
 const { buildHtml } = await import("../../report-template/render.mjs");
 const { esc } = await import("../../report-template/sections.mjs");
 const { runMechanicalScanDetailed } = await import("./mechanical.js");
+const { MechanicalScanContext } = await import("./mechanical-context.js");
+
+// The reader the registry hands readCuratedSourceGaps: the scan context's own bounded reader over a directory.
+function admittedReader(dir: string): (path: string) => string | undefined {
+  const context = new MechanicalScanContext(dir);
+  return (path) => context.readAdmittedText(path);
+}
 
 // GitLab #2672: a curated package installed from a git, file or URL source has no comparable version in
 // the lockfile, so the curated checks drew no row and the report said nothing about the copy.
@@ -187,7 +195,7 @@ describe("curatedSourceGaps names each copy the lockfile records without a compa
         "node_modules/jsonwebtoken": { resolved: "vendor/jwt", link: true }, "vendor/jwt": { name: "jsonwebtoken", version: "8.5.1" } } }));
       const rows = checkKnownDependencyCVEs({ jsonwebtoken: "file:vendor/jwt" }, "package.json", resolvedTree(dir));
       expect(rows.map((f) => f.id)).toContain("DEP-CVE-2022-23540");
-      expect(readCuratedSourceGaps(dir, ["package-lock.json"]).gaps).toEqual([]);
+      expect(readCuratedSourceGaps(admittedReader(dir), ["package-lock.json"]).gaps).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -550,9 +558,25 @@ describe("the disclosure reaches the rendered client report (#2672)", () => {
     expect(nextRecord.examinedUnitIdentities).toContainEqual({ producer: "next-curated-cves", kind: "target-path", identity: "svc/package-lock.json" });
   });
 
+  // The read goes through the context's reader, so a lockfile the context refuses is neither read nor listed as read.
+  it("a lockfile that is a link out of the target, and one that is a FIFO, is not read and not counted as read", () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-curated-outside-"));
+    try {
+      writeFileSync(join(outside, "lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "t" }, "node_modules/undici": { resolved: "git+ssh://git@github.com/acme/undici.git#abc1234" } } }));
+      symlinkSync(join(outside, "lock.json"), join(dir, "package-lock.json"));
+      mkdirSync(join(dir, "svc"));
+      execFileSync("mkfifo", [join(dir, "svc/package-lock.json")]);
+      const { gaps, read } = readCuratedSourceGaps(admittedReader(dir), ["package-lock.json", "svc/package-lock.json"]);
+      expect(read).toEqual([]);
+      expect(gaps).toEqual([]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("a lockfile whose every copy has a version draws neither disclosure", () => {
     writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 3, packages: { "": { name: "t" }, "node_modules/jsonwebtoken": { version: "8.5.1" }, "node_modules/next": { version: "13.0.0" } } }));
-    const { gaps, read } = readCuratedSourceGaps(dir, ["package-lock.json"]);
+    const { gaps, read } = readCuratedSourceGaps(admittedReader(dir), ["package-lock.json"]);
     expect(read).toEqual(["package-lock.json"]);
     expect(gaps).toEqual([]);
     expect([...curatedSourceDisclosure(gaps), ...nextEolSourceDisclosure(gaps)]).toEqual([]);
