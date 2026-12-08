@@ -206,6 +206,7 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     const printed = (raw: string): string => reportVersions([{ name: "x", raw, where: "node_modules/x" }])("x", raw);
     for (const kept of ["8.5.1", "v1.2.3", "1", "1.0.0-beta.1", "1.0.0+build.5", "0.0.0-use.local", "not-a-version", "latest"]) expect(printed(kept), kept).toBe(kept);
     expect(printed("1.0.0+https://u:buildmetacanary@host.example.com/x.tgz")).toBe("1.0.0…");
+    expect(printed("9.0.0-beta.1+https://u:buildmetacanary@host.example.com/x.tgz")).toBe("9.0.0-beta.1…");
     expect(printed("v1:vprefixcanary@host.example.com")).toBe("v1…");
     expect(printed("1234567890abcdef1234567890abcdef12345678")).toBe("1234567890…");
     expect(printed("deadbeefcafe1223344556677889900aabbccdd")).toBe("a source that is not a URL");
@@ -269,5 +270,55 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
       lib: { version: "https://github.com/acme/lib/archive/v1.0.0.tar.gz" }, a: { version: "1.0.0", dependencies: { lib: { version: "https://github.com/acme/lib/archive/v1.0.0.tar.gz" } } } } }));
     const bom = buildSbom(dir, { timestamp: "2026-12-08T00:00:00.000Z" }).bom as { components: { name: string; version: string }[] };
     expect(bom.components.filter((c) => c.name === "lib").map((c) => c.version)).toEqual(["https://github.com/…/v1.0.0.tar.gz"]);
+  });
+
+  // 509-R2-1: the alias declaration is matched raw and stripped only where it is printed. A Yarn alias whose registry
+  // range is long or carries a build part resolves exactly as on main (measured against main e754642e2 with the same
+  // lockfiles): the copy is renamed to its target and assessed, and no second candidate appears.
+  const YARN_ALIASES: { range: string; main: string[] }[] = [
+    { range: ">=1.0.0 <2.0.0 || >=3.0.0 <4.0.0 || >=5.0.0 <6.0.0 || >=7.0.0 <8.0.0", main: ["real@1.2.3 direct"] },
+    { range: "1.2.3+build.5", main: ["real@1.2.3 direct"] },
+    { range: "1.2.3-rc.1+build.5", main: ["unresolved npm:real@1.2.3-rc.1+build.5 at package.json"] },
+    { range: "^1.2.0", main: ["real@1.2.3 direct"] },
+  ];
+  const candidateText = (candidate: ReturnType<typeof licenseScope>["candidates"][number]): string => candidate.unresolvedAlias
+    ? `unresolved ${candidate.unresolvedAlias.declared} at ${candidate.unresolvedAlias.ownerPath ?? ""}`
+    : `${candidate.name}@${candidate.version}${candidate.direct ? " direct" : ""}`;
+  for (const { range, main } of YARN_ALIASES) {
+    it(`a yarn alias npm:real@${range} resolves as on main`, () => {
+      const spec = `npm:real@${range}`;
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { foo: spec } }));
+      writeFileSync(join(dir, "yarn.lock"), ["# yarn lockfile v1", "", `"foo@${spec}":`, "  version \"1.2.3\"", "  resolved \"https://registry.npmjs.org/real/-/real-1.2.3.tgz#abc\"", "  integrity sha512-AAAA", ""].join("\n"));
+      expect(licenseScope(dir).candidates.map(candidateText)).toEqual(main);
+    });
+  }
+
+  // 509-R2-1: a manifest alias and the lockfile entries that record the same declaration are one candidate, because both
+  // are compared raw; the credentialed target is printed stripped in the license rows and the SBOM.
+  it("a credentialed npm: alias declared in the manifest and recorded in the lockfile is one candidate and is printed stripped", async () => {
+    const spec = "npm:real@https://deploy:coexistcanaryvalue@host.example.com/real/-/real-1.0.0.tgz";
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { foo: spec, a: "1.0.0" } }));
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 1, dependencies: {
+      foo: { version: spec }, a: { version: "1.0.0", dependencies: { foo: { version: spec } } } } }));
+    expect(licenseScope(dir).candidates.filter((candidate) => candidate.unresolvedAlias).map((candidate) => candidate.name)).toEqual(["foo"]);
+    const { findings, surfaces } = await scanAndRender();
+    // The manifest's own declaration is also a lockfile-sync unit, and SUP-LOCKFILE-DRIFT prints it raw: that row is
+    // GitLab #2707 and is left out here; every other row, the SBOM and the requests are checked.
+    const rows = JSON.stringify(findings.filter((f) => !f.id.startsWith("SUP-LOCKFILE-DRIFT-")));
+    for (const [surface, text] of Object.entries({ rows, sbom: surfaces.sbom!, requests: surfaces.requests! })) expect(text.includes("coexistcanaryvalue"), `canary in ${surface}`).toBe(false);
+    expect(JSON.stringify(findings.find((f) => f.id === "SUP-METADATA-00") ?? {}), "the license population names the alias").toContain("npm:real@https://host.example.com/…/real-1.0.0.tgz");
+    expect(surfaces.sbom).toContain("npm:real@https://host.example.com/…/real-1.0.0.tgz");
+  });
+
+  // 509-R2-2: a slot that starts with a release and a prerelease keeps the prerelease, so the curated check still judges
+  // 9.0.0-beta.1 (affected by CVE-2022-23540, fixed in 9.0.0) as main judged the raw slot, and prints no credential.
+  it("jsonwebtoken at 9.0.0-beta.1 plus a credentialed URL still draws DEP-CVE-2022-23540, with no canary in any output", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { jsonwebtoken: "*", "pw-pkg": "*" } }));
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 1, dependencies: {
+      jsonwebtoken: { version: "9.0.0-beta.1+https://u:prereleasecanaryvalue@host.example.com/jsonwebtoken-9.0.0.tgz" },
+      "pw-pkg": { version: SHAPES[0].source } } }));
+    const { findings, surfaces } = await scanAndRender();
+    expect(findings.map((f) => f.id)).toContain("DEP-CVE-2022-23540");
+    for (const [surface, text] of Object.entries(surfaces)) expect(text.includes("prereleasecanaryvalue"), `canary in ${surface}`).toBe(false);
   });
 });

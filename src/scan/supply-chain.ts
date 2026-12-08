@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
-import { dependencyRangeEdge, licenseCandidateIdentity, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
+import { aliasForReport, aliasRangeForReport, dependencyRangeEdge, licenseCandidateIdentity, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { mechanicalFinding } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
@@ -744,7 +744,7 @@ export async function checkLicenseCompliance(
     const coordinate = coordinateOf(candidate);
     if (candidate.unresolvedAlias) {
       const { declared, targetName, range, ownerPath } = candidate.unresolvedAlias;
-      const detail = `Declares ${declared}${targetName ? `; target ${targetName}, range ${range}` : ""}${ownerPath ? `; owner ${ownerPath}` : ""}; declaration-to-installation resolution unproved.`;
+      const detail = `Declares ${aliasForReport(declared)}${targetName ? `; target ${targetName}, range ${aliasRangeForReport(range ?? "")}` : ""}${ownerPath ? `; owner ${ownerPath}` : ""}; declaration-to-installation resolution unproved.`;
       return { candidate, source: "the selected dependency inventory", outcome: { coordinate, status: "unresolved-identity", provenance: candidate.unresolvedAlias.ownerPath ?? scope.source, installScriptAssessment: "unsupported", detail } };
     }
     if (candidate.localMetadata) {

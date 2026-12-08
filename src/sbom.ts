@@ -179,9 +179,11 @@ function structurallyStripped(raw: string): string {
  * local package is kept as it is: the parsers and the OSV inventory recognise it by that text.
  *
  * A release version is numbers and dots with at most a prerelease or build part, and no `:`, `/`, `@` or space
- * (509-S1-3); a value that starts like one and goes on past it (`1.0.0+https://u:p@host/x.tgz`, `v1:p@host`, a
- * digest that starts with a digit) keeps only its leading numbers, followed by an ellipsis, so
- * it is still placed against an advisory range as before and prints nothing after them. A short single word with no
+ * (509-S1-3); a value that starts like one and goes on past it (`9.0.0-beta.1+https://u:p@host/x.tgz`, `v1:p@host`,
+ * a digest that starts with a digit) keeps its leading numbers and any prerelease part, followed by an ellipsis, and
+ * prints nothing after them. That kept part is exactly what the curated checks read of a version (`parseVersion` and
+ * `prerelease` in src/scan/dependencies.ts read `v?N.N.N` and a `-[0-9A-Za-z.-]+` prerelease, and stop there), so the
+ * copy is placed against an advisory range as main placed the raw slot (509-R2-2). A short single word with no
  * scheme, host, path, user or query (a dist-tag, a hand-written value such as `not-a-version`) addresses nothing a
  * credential could open and is part of a row id (`SUP-LICENSE-COPYLEFT-<name>@<version>`), so it is kept, through
  * redactSecrets. A word of 20 characters or more is not kept: no package manager writes one there, and that is the
@@ -189,7 +191,7 @@ function structurallyStripped(raw: string): string {
  */
 function lockfileVersionForReport(version: string): string {
   if (version === BERRY_LOCAL_VERSION || RELEASE_VERSION.test(version)) return version;
-  if (isComparableVersion(version)) return `${/^v?\d+(?:\.\d+)*/.exec(version)![0]}…`;
+  if (isComparableVersion(version)) return `${/^v?\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?/.exec(version)![0]}…`;
   return SHORT_WORD.test(version) ? redactSecrets(version) : lockfileSourceForReport(version);
 }
 
@@ -222,11 +224,24 @@ export function reportVersions(copies: readonly { name: string; raw: string; whe
   };
 }
 
-/** 509-R1-2: an `npm:<name>@<target>` alias as the report may print it. A registry range is kept; any other target goes through lockfileSourceForReport. */
-function aliasForReport(declared: string): string {
-  if (lockfileSourceForReport(declared) === declared) return declared;
+// A registry range: comparators, numbers, wildcards and `||`, with no scheme, host, path or user, so it addresses nothing.
+const REGISTRY_RANGE = /^[\w.^~<>=*|+ -]{0,512}$/;
+
+/** 509-R1-2: the target range of an `npm:` alias as the report may print it: a registry range whole, anything else through lockfileSourceForReport. */
+export function aliasRangeForReport(range: string): string {
+  return REGISTRY_RANGE.test(range) ? range : lockfileSourceForReport(range);
+}
+
+/**
+ * 509-R1-2: an `npm:<name>@<target>` alias declaration as the report may print it. A registry range is kept whatever its
+ * length; any other target goes through lockfileSourceForReport and keeps the package name. This is a print step only
+ * (509-R2-1): the parsers and licenseScope keep and match the raw declaration, and only the places that turn a
+ * declaration into text (licenseCandidateIdentity, the SUP-METADATA-00 detail, the SBOM alias note) call it.
+ */
+export function aliasForReport(declared: string): string {
   const alias = /^npm:((?:@[^/@\s]+\/)?[^/@\s]+)@([\s\S]*)$/.exec(declared);
-  return alias && validPackageName(alias[1]!) ? `npm:${alias[1]}@${lockfileSourceForReport(alias[2])}` : lockfileSourceForReport(declared);
+  if (alias && validPackageName(alias[1]!)) return `npm:${alias[1]}@${aliasRangeForReport(alias[2]!)}`;
+  return /^npm:(?:@[^/@\s]+\/)?[^/@\s]+$/.test(declared) ? declared : lockfileSourceForReport(declared);
 }
 
 const WHY_NO_VERSION = "the lockfile entry records no version";
@@ -682,7 +697,7 @@ export function parsePackageLock(text: string): ParsedLock {
       continue;
     }
     if (typeof meta.version === "string" && meta.version.startsWith("npm:")) {
-      unresolvedLockAliases.push({ name: pathName, declared: aliasForReport(meta.version), path });
+      unresolvedLockAliases.push({ name: pathName, declared: meta.version, path });
       uncomparable.push({ name: npmAliasTarget(meta.version)?.name ?? pathName, source: meta.version, why: WHY_ALIAS });
       unmatched++;
       continue;
@@ -700,7 +715,7 @@ export function parsePackageLock(text: string): ParsedLock {
       if (typeof meta.version === "string" && meta.version.startsWith("npm:")) {
         // A v1 alias descriptor is not a selected package version. Its target and
         // selected release remain unproved even when the string contains a version.
-        unresolvedLockAliases.push({ name, declared: aliasForReport(meta.version), path });
+        unresolvedLockAliases.push({ name, declared: meta.version, path });
         uncomparable.push({ name: npmAliasTarget(meta.version)?.name ?? name, source: meta.version, why: WHY_ALIAS });
         unmatched++;
       } else if (meta.version) {
@@ -893,7 +908,7 @@ export function parseYarnLock(text: string): ParsedLock {
       const range = name ? selector.slice(name.length + 1) : "";
       if (name) entry = { name, range };
       // Berry uses npm: for ordinary ranges/tags; classic also allows the shorthand npm:name alias.
-      aliasSpecifier = range.startsWith("npm:") && (!isBerry || /^npm:(?:@[^/,\s]+\/)?[^@,\s]+@/.test(range)) ? aliasForReport(range) : undefined;
+      aliasSpecifier = range.startsWith("npm:") && (!isBerry || /^npm:(?:@[^/,\s]+\/)?[^@,\s]+@/.test(range)) ? range : undefined;
       current = undefined;
       currentOrigin = undefined;
       if (!name) unmatched++;
@@ -1136,7 +1151,8 @@ export interface LicenseCandidate {
 /** Stable receipt identity for one metadata candidate, including proved local provenance. */
 export function licenseCandidateIdentity(candidate: LicenseCandidate): string {
   if (candidate.localMetadata) return `${candidate.name}@local:${candidate.localMetadata.manifest}`;
-  if (candidate.unresolvedAlias) return `${candidate.name}@unresolved:${JSON.stringify([candidate.unresolvedAlias.ownerPath ?? null, candidate.unresolvedAlias.declared])}`;
+  // The declaration is printed (SUP-METADATA-00, SUP-LICENSE-00), so it is shown through aliasForReport (509-R2-1).
+  if (candidate.unresolvedAlias) return `${candidate.name}@unresolved:${JSON.stringify([candidate.unresolvedAlias.ownerPath ?? null, aliasForReport(candidate.unresolvedAlias.declared)])}`;
   return `${candidate.name}@${candidate.version ?? "unresolved"}`;
 }
 
@@ -1417,7 +1433,7 @@ export function buildSbom(dir: string, opts: { targetName?: string; timestamp?: 
       const alias = candidate.unresolvedAlias!;
       const owner = alias.ownerPath ? ` at ${alias.ownerPath}` : "";
       const reach = candidate.direct ? "direct" : "transitive";
-      const value = `${reach} alias ${candidate.name} declares ${alias.declared}${owner}; published identity and selected version are unproved`;
+      const value = `${reach} alias ${candidate.name} declares ${aliasForReport(alias.declared)}${owner}; published identity and selected version are unproved`;
       return [`${candidate.name}\u0000${alias.declared}\u0000${alias.ownerPath ?? ""}`, value] as const;
     })).values()];
   const completeness: SbomCompleteness = aliasGaps.length > 0 && deps.completeness === "complete" ? "incomplete" : deps.completeness;
