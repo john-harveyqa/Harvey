@@ -158,8 +158,12 @@ interface VersionClaim {
 export interface ResolvedTree {
   versions: ReadonlyMap<string, string>;
   source: string;
-  /** Every distinct version the lockfile records per name (`versions` keeps only the first found). */
-  candidates?: ReadonlyMap<string, readonly string[]>;
+  /**
+   * Every distinct version the lockfile records per name (`versions` keeps only the first found).
+   * Required: the curated checks judge each installed version, and a tree built without it would
+   * silently fall back to the first one (GitLab #2664), so every builder must supply it.
+   */
+  candidates: ReadonlyMap<string, readonly string[]>;
   /** The root importer's own installation, where the lockfile records it by path (package-lock `node_modules/<name>`). */
   rootVersions?: ReadonlyMap<string, string>;
 }
@@ -175,13 +179,16 @@ function declaredFloor(declared: string): string | undefined {
   return EXACT_VERSION.test(stripped) ? stripped.replace(/^v/, "") : undefined;
 }
 
-function versionClaim(declared: string | undefined, resolved: ResolvedTree | undefined, name: string): VersionClaim | undefined {
-  const fromLock = resolved?.versions.get(name);
-  if (fromLock) return { version: fromLock, provenance: { kind: "resolved", source: resolved!.source } };
-  if (declared === undefined) return undefined;
-  if (EXACT_VERSION.test(declared.trim())) return { version: declared.trim().replace(/^v/, ""), provenance: { kind: "pinned" } };
+// GitLab #2664: one claim per version the lockfile records for the package, so a vulnerable copy
+// behind a safe first one is judged. The declared or pinned claim is only for a package the
+// lockfile does not list at all. `installed` is how many versions the lockfile records.
+function versionClaims(declared: string | undefined, resolved: ResolvedTree | undefined, name: string): { claims: VersionClaim[]; installed: number } {
+  const fromLock = resolved?.candidates.get(name) ?? [];
+  if (fromLock.length > 0) return { claims: fromLock.map((version) => ({ version, provenance: { kind: "resolved", source: resolved!.source } })), installed: fromLock.length };
+  if (declared === undefined) return { claims: [], installed: 0 };
+  if (EXACT_VERSION.test(declared.trim())) return { claims: [{ version: declared.trim().replace(/^v/, ""), provenance: { kind: "pinned" } }], installed: 0 };
   const floor = declaredFloor(declared);
-  return floor ? { version: floor, provenance: { kind: "range", declared: declared.trim() } } : undefined;
+  return { claims: floor ? [{ version: floor, provenance: { kind: "range", declared: declared.trim() } }] : [], installed: 0 };
 }
 
 // The subject of every evidence sentence below. The BODY ("is below the fixed version …") is
@@ -262,31 +269,33 @@ export function rootIdSuffix(manifestPath: string): string {
 }
 
 export function checkNextVersionCVEs(declared: string, manifestPath = "package.json", resolved?: ResolvedTree): Finding[] {
-  const claim = versionClaim(declared, resolved, "next");
-  if (!claim) return [];
+  const { claims, installed } = versionClaims(declared, resolved, "next");
   const findings: Finding[] = [];
-  const installedVersion = claim.version;
-  const [major] = parseVersion(installedVersion);
   const nextLocation = `${manifestPath} (next)`;
 
-  if (major > 0 && major < EOL_BELOW_MAJOR) {
-    findings.push(
-      mechanicalFinding({
-        id: `DEP-NEXT-EOL${rootIdSuffix(manifestPath)}`,
-        title: `next@${unresolved(claim) ? (claim.provenance as { declared: string }).declared : installedVersion} is on an end-of-life major version line`,
-        severity: "Medium",
-        category: "Dependency CVE",
-        taxonomy: "EOL framework version",
-        location: nextLocation,
-        dependency: "next",
-        // No unresolved-range caveat here, unlike the curated CVE rows below: a caret/tilde range stays
-        // inside one major, so the major this row concludes from holds whichever version resolves.
-        evidence: `${subject(claim, "next")} is on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches.`,
-        impact: "No security patches for newly-discovered CVEs on this line; confirm current EOL status before treating as a hard commitment.",
-        fix: `Upgrade to a supported next major (>= ${EOL_BELOW_MAJOR}).`,
-        precisionTier: "review",
-      }),
-    );
+  // GitLab #2664: every installed next is judged, so an end-of-life copy behind a current first one is not missed.
+  for (const claim of claims) {
+    const installedVersion = claim.version;
+    const [major] = parseVersion(installedVersion);
+    if (major > 0 && major < EOL_BELOW_MAJOR) {
+      findings.push(
+        mechanicalFinding({
+          id: `DEP-NEXT-EOL${rootIdSuffix(manifestPath)}${installed > 1 ? `#next@${installedVersion}` : ""}`,
+          title: `next@${unresolved(claim) ? (claim.provenance as { declared: string }).declared : installedVersion} is on an end-of-life major version line`,
+          severity: "Medium",
+          category: "Dependency CVE",
+          taxonomy: "EOL framework version",
+          location: nextLocation,
+          dependency: "next",
+          // No unresolved-range caveat here, unlike the curated CVE rows below: a caret/tilde range stays
+          // inside one major, so the major this row concludes from holds whichever version resolves.
+          evidence: `${subject(claim, "next")} is on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches.`,
+          impact: "No security patches for newly-discovered CVEs on this line; confirm current EOL status before treating as a hard commitment.",
+          fix: `Upgrade to a supported next major (>= ${EOL_BELOW_MAJOR}).`,
+          precisionTier: "review",
+        }),
+      );
+    }
   }
 
   return findings;
@@ -664,34 +673,52 @@ export function curatedAdvisoryIds(findingId: string): ReadonlySet<string> {
 export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestPath = "package.json", resolved?: ResolvedTree): Finding[] {
   const findings: Finding[] = [];
   for (const cve of CURATED_DEP_CVES) {
-    const claim = versionClaim(deps[cve.name], resolved, cve.name);
-    if (!claim) continue;
-    const version = claim.version;
-    // The ranges are disjoint, so at most one matches — the matching one names the fix to cite.
-    const hit = cve.ranges.find((r) => curatedRangeContains(r, version));
-    if (!hit) continue;
-    // #255: a curated severity that diverges from the advisory's own rating must say so in the
-    // finding text, never silently — assertDisclosedDivergence (run over CURATED_DEP_CVES above)
-    // already guarantees divergenceReason is set whenever osvSeverity differs from severity.
-    const disclosure = cve.osvSeverity !== undefined ? ` Harvey rates this ${cve.severity}; OSV rates ${cve.osvSeverity} because ${cve.divergenceReason}.` : "";
-    findings.push(
-      mechanicalFinding({
-        id: `DEP-${cve.id}${rootIdSuffix(manifestPath)}`,
-        title: titleFor(claim, cve.name, cve.id),
-        severity: cve.severity,
-        category: "Dependency CVE",
-        taxonomy: "Known-vulnerable dependency",
-        location: `${manifestPath} (${cve.name})`,
-        dependency: cve.name,
-        fixedBoundaries: cve.ranges.map((range) => ({ package: cve.name, version: range.fixed })),
-        evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedRange(hit)}), per ${cve.source}.${disclosure}`),
-        impact: cve.summary,
-        fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
-        precisionTier: tierFor(claim, cve.tier),
-      }),
-    );
+    // GitLab #2664: a lockfile may record one package at several versions, and the first found is
+    // not necessarily the vulnerable one. Judge every installed version; the declared or pinned
+    // claim is only the fallback for a name the tree does not list.
+    const { claims, installed } = versionClaims(deps[cve.name], resolved, cve.name);
+    for (const claim of claims) {
+      const version = claim.version;
+      // A lockfile can record a git, file or URL source in the version slot (package-lock v1); that is
+      // not a registry release, and read as 0.0.0 it would match every "introduced 0" range.
+      if (claim.provenance.kind === "resolved" && !/^v?\d/.test(version)) continue;
+      // The ranges are disjoint, so at most one matches — the matching one names the fix to cite.
+      const hit = cve.ranges.find((r) => curatedRangeContains(r, version));
+      if (!hit) continue;
+      // #255: a curated severity that diverges from the advisory's own rating must say so in the
+      // finding text, never silently — assertDisclosedDivergence (run over CURATED_DEP_CVES above)
+      // already guarantees divergenceReason is set whenever osvSeverity differs from severity.
+      const disclosure = cve.osvSeverity !== undefined ? ` Harvey rates this ${cve.severity}; OSV rates ${cve.osvSeverity} because ${cve.divergenceReason}.` : "";
+      const row = mechanicalFinding({
+          // Each installed version draws its own row, so when the package is listed more than once the
+          // id names the version the way an OSV row does (`name@version`); a single version keeps its id.
+          id: `DEP-${cve.id}${rootIdSuffix(manifestPath)}${installed > 1 ? `#${cve.name}@${version}` : ""}`,
+          title: titleFor(claim, cve.name, cve.id),
+          severity: cve.severity,
+          category: "Dependency CVE",
+          taxonomy: "Known-vulnerable dependency",
+          location: `${manifestPath} (${cve.name})`,
+          dependency: cve.name,
+          fixedBoundaries: cve.ranges.map((range) => ({ package: cve.name, version: range.fixed })),
+          evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedRange(hit)}), per ${cve.source}.${disclosure}`),
+          impact: cve.summary,
+          fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
+          precisionTier: tierFor(claim, cve.tier),
+        });
+      if (claim.provenance.kind === "resolved") CURATED_ROW_VERSIONS.set(row, version);
+      findings.push(row);
+    }
   }
   return findings;
+}
+
+// The installed version each resolved curated row was drawn for, stored when the row is emitted (the
+// way the registry stores each row's tree) rather than parsed back out of the id, which a version
+// containing `#` would defeat (GitLab #2664). A row with no entry was not drawn from a lockfile.
+const CURATED_ROW_VERSIONS = new WeakMap<Finding, string>();
+
+export function curatedRowVersion(finding: Finding): string | undefined {
+  return CURATED_ROW_VERSIONS.get(finding);
 }
 
 // OSV-Scanner --format json shape (subset used here). Verified against a captured

@@ -5,7 +5,7 @@ import { dirname, join, posix, sep } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { rootIdSuffix, checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { rootIdSuffix, checkKnownDependencyCVEs, curatedRowVersion, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -87,14 +87,18 @@ function nestedCuratedRoots(input: DependencyInput, lockfileLess: DeclaredManife
   // the root call below covers it, as it did before #1542.
   const lockRoots = (input.osv.assessment?.invocations ?? []).filter((invocation) => invocation.status !== "not-assessed" && dirname(invocation.path) !== ".").map((invocation): CuratedRoot => {
     const versions = new Map<string, string>();
+    const candidates = new Map<string, string[]>();
     for (const identity of invocation.examinedPackages) {
       const match = OSV_PACKAGE.exec(identity);
-      if (match && !versions.has(match[1]!)) versions.set(match[1]!, match[2]!);
+      if (!match) continue;
+      if (!versions.has(match[1]!)) versions.set(match[1]!, match[2]!);
+      const seen = candidates.get(match[1]!) ?? [];
+      if (!seen.includes(match[2]!)) candidates.set(match[1]!, [...seen, match[2]!]);
     }
     return {
       manifest: manifestAt(dirname(invocation.path)) ?? invocation.path,
       dependencies: {},
-      tree: { versions, source: invocation.path },
+      tree: { versions, candidates, source: invocation.path },
       units: invocation.examinedPackages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${invocation.path}#${identity}` })),
     };
   });
@@ -338,7 +342,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     }
     return findings;
   } }),
-  definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }, { file: "src/scan/dependencies.ts", exportName: "osvLockfileReader" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
+  definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }, { file: "src/scan/dependencies.ts", exportName: "osvLockfileReader" }, { file: "src/scan/dependencies.ts", exportName: "curatedRowVersion" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
     applicableFiles: population("OSV-selected source/package identities from validated --all-packages output", ({ osv }) => (osv.assessment?.invocations ?? []).flatMap((input) => input.examinedPackages.map((identity) => `${input.path}#${identity}`))),
     examinedUnitIdentities: (_state, selected) => semanticExaminedUnits("osv-advisories", "resolved-dependency", selected as string[]),
     invoke: async ({ osv, context, emittedFindings, curatedTrees, registryIntegrity, skipNetworkChecks }) => {
@@ -354,7 +358,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
       const representatives = curated.flatMap((finding) => {
         const tree = curatedTrees.has(finding) ? curatedTrees.get(finding) : context.dependencyTree;
         const name = finding.dependency;
-        const version = name ? tree?.versions.get(name) : undefined;
+        const version = curatedRowVersion(finding);
         const source = version ? osv.assessment?.invocations.find((input) => input.path === tree?.source && input.examinedPackages.includes(`npm:${name}@${version}`)) : undefined;
         return source && name && version ? [{ source: source.path, sourceSha256: source.sha256, name, version, finding }] : [];
       });

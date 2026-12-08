@@ -140,7 +140,7 @@ describe("checkNextVersionCVEs", () => {
 
   it("names the declared range, not a floor, when no lockfile resolves an EOL next", async () => {
     expect(checkNextVersionCVEs("^12.3.0")[0]?.title).toBe("next@^12.3.0 is on an end-of-life major version line");
-    expect(checkNextVersionCVEs("^12.3.0", "package.json", { versions: new Map([["next", "12.3.7"]]), source: "package-lock.json" })[0]?.evidence)
+    expect(checkNextVersionCVEs("^12.3.0", "package.json", { versions: new Map([["next", "12.3.7"]]), candidates: new Map([["next", ["12.3.7"]]]), source: "package-lock.json" })[0]?.evidence)
       .toContain("Installed next@12.3.7 (resolved from package-lock.json) is on major 12");
   });
 
@@ -341,7 +341,7 @@ describe("checkKnownDependencyCVEs", () => {
 // stripped the caret at the call site and the finding said "Installed next@14.2.5" about a manifest
 // range floor: a measurement word for something nothing had installed, at Critical/Confirmed.
 describe("curated version provenance (#1471)", () => {
-  const tree = (version: string): ResolvedTree => ({ versions: new Map([["jsonwebtoken", version]]), source: "package-lock.json" });
+  const tree = (version: string): ResolvedTree => ({ versions: new Map([["jsonwebtoken", version]]), candidates: new Map([["jsonwebtoken", [version]]]), source: "package-lock.json" });
   const row = (fs: Finding[]): Finding | undefined => fs.find((f) => f.id === "DEP-CVE-2022-23540");
 
   it("uses the LOCKFILE-resolved version, not the declared range floor, and cites the lockfile", async () => {

@@ -147,11 +147,55 @@ describe("OSV occurrences require emitted exact curated representatives (#2033)"
     expectDelivered(result, osvId("8.5.1", "pnpm-lock.yaml"));
   });
 
-  it("preserves an additional resolved version even when the advisory has a representative for another version", async () => {
+  // GitLab #2664: both installed versions are in the curated range, so each draws its own curated row
+  // (id keyed `name@version` like an OSV row) and each row represents only its own version's OSV
+  // occurrence: one advisory per version, never two rows for one version.
+  it("gives each vulnerable resolved version its own curated row, representing only that version's OSV occurrence", async () => {
     write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
     npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" }, "node_modules/host/node_modules/jsonwebtoken": { version: "7.4.3" } }, [pkg("jsonwebtoken", "8.5.1"), pkg("jsonwebtoken", "7.4.3")]);
     const result = await scan();
-    expectDelivered(result, osvId("7.4.3"));
+    for (const version of ["8.5.1", "7.4.3"]) {
+      expectDelivered(result, `DEP-CVE-2022-23540#jsonwebtoken@${version}`);
+      expect(result.early.findings.some((finding) => finding.id === osvId(version))).toBe(false);
+    }
+    expect(result.doc.findings.filter((finding: Finding) => finding.taxonomy === "Known-vulnerable dependency" && /23540|qwph/.test(`${finding.id} ${finding.evidence}`)).map((finding: Finding) => finding.id).sort()).toEqual(["DEP-CVE-2022-23540#jsonwebtoken@7.4.3", "DEP-CVE-2022-23540#jsonwebtoken@8.5.1"]);
+  });
+
+  // GitLab #2664 (497-R1-1): the same holds under a sub-project's lockfile, whose resolved tree the
+  // registry builds from osv-scanner's examined packages. Safe copy listed first, vulnerable second.
+  const subLockfiles: Record<string, (versions: string[]) => string> = {
+    "package-lock.json": (versions) => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...Object.fromEntries(versions.slice(0, -1).map((v, i) => [`node_modules/host${i}/node_modules/jsonwebtoken`, { version: v }])), "node_modules/jsonwebtoken": { version: versions[versions.length - 1] } } }),
+    "pnpm-lock.yaml": (versions) => ["lockfileVersion: '9.0'", "", "importers:", "  .:", "    dependencies:", "      jsonwebtoken:", "        specifier: '*'", `        version: ${versions[versions.length - 1]}`, "", "packages:", "", ...versions.flatMap((v) => [`  jsonwebtoken@${v}:`, "    resolution: {integrity: sha512-AAAA}", ""]), "snapshots:", "", ...versions.flatMap((v) => [`  jsonwebtoken@${v}: {}`, ""])].join("\n"),
+    "yarn.lock": (versions) => ["# yarn lockfile v1", "", ...versions.flatMap((v) => [`jsonwebtoken@^${v}:`, `  version "${v}"`, `  resolved "https://registry.npmjs.org/jsonwebtoken/-/jsonwebtoken-${v}.tgz#abc"`, ""])].join("\n"),
+  };
+  for (const [lockfile, text] of Object.entries(subLockfiles)) {
+    for (const order of [["9.0.2", "8.5.1"], ["8.5.1", "9.0.2"]]) {
+      it(`gives a sub-project ${lockfile} that lists ${order.join(" then ")} the vulnerable copy's curated row, which represents its OSV occurrence`, async () => {
+        write(dir, "package.json", { name: "workspace-root" });
+        write(dir, "services/api/package.json", { name: "api", dependencies: { jsonwebtoken: "*" } });
+        write(dir, `services/api/${lockfile}`, text(order));
+        provider.set(join(dir, `services/api/${lockfile}`), { results: [{ packages: order.map((v) => pkg("jsonwebtoken", v, v === "8.5.1" ? [qwph] : [])) }] });
+        const result = await scan();
+        const ids = result.early.findingsByDetector["curated-dependency-cves"]?.map((finding) => finding.id) ?? [];
+        const want = "DEP-CVE-2022-23540#services/api/package.json#jsonwebtoken@8.5.1";
+        expect(ids, lockfile).toContain(want);
+        expect(ids.filter((id) => id.includes("@9.0.2")), "the safe copy draws no row").toEqual([]);
+        expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1", `services/api/${lockfile}`)), "OSV duplicate not delivered").toBe(false);
+        expectDelivered(result, want);
+        const row = result.doc.findings.find((finding: Finding) => finding.id === want)!;
+        expect(row.evidence).toContain(`represented by this emitted ${want} finding`);
+      });
+    }
+  }
+
+  // The OSV occurrence of a version no curated row covers stays delivered (the patched copy has none to
+  // represent it), so a representative never swallows another version's advisory.
+  it("keeps an OSV occurrence of a version with no curated row", async () => {
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" }, "node_modules/host/node_modules/jsonwebtoken": { version: "9.0.2" } }, [pkg("jsonwebtoken", "8.5.1"), pkg("jsonwebtoken", "9.0.2")]);
+    const result = await scan();
+    expectDelivered(result, "DEP-CVE-2022-23540#jsonwebtoken@8.5.1");
+    expectDelivered(result, osvId("9.0.2"));
     expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
   });
 
