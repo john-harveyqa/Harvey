@@ -147,7 +147,7 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
 
   // Yarn writes the package's own version on the `version` line, so a source there comes from a hand-made or generated
   // lockfile; the parser takes it through the same strip, and keeps Berry's local-package placeholder as it is.
-  it("a yarn lockfile's version line is stripped the same way in the inventory, the rows and the SBOM, and Berry's placeholder is kept", async () => {
+  it("a yarn lockfile's version line is stripped the same way in the inventory, the rows and the SBOM, and Berry's placeholder and a single word are kept", async () => {
     writeFileSync(join(dir, "package.json"), manifest(SHAPES));
     writeFileSync(join(dir, "yarn.lock"), ["# yarn lockfile v1", "", ...SHAPES.flatMap((shape) => [`"${shape.name}@*":`, `  version "${shape.source}"`, ""]),
       "\"jsonwebtoken@8.5.1\":", "  version \"8.5.1\"", ""].join("\n"));
@@ -161,5 +161,8 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     }
     expect(lockfileVersionForReport("0.0.0-use.local")).toBe("0.0.0-use.local");
     expect(lockfileVersionForReport("8.5.1")).toBe("8.5.1");
+    // A single word addresses no host, so it is kept: it is also part of a license row's id.
+    expect(lockfileVersionForReport("not-a-version")).toBe("not-a-version");
+    expect(lockfileVersionForReport("latest")).toBe("latest");
   });
 });

@@ -176,10 +176,13 @@ function structurallyStripped(raw: string): string {
  * GitLab #2688: what a lockfile's version slot may be printed and carried as. A release version is kept; anything
  * else is a source (package-lock v1 writes `https://user:pass@host/pkg.tgz?token=…` there), so it goes through
  * lockfileSourceForReport before it becomes a component's version or a package identity. Yarn's placeholder for a
- * local package is kept as it is: the parsers and the OSV inventory recognise it by that text.
+ * local package is kept as it is: the parsers and the OSV inventory recognise it by that text. A single word with no
+ * scheme, host, path, user or query in it (a dist-tag, a hand-written value) addresses nothing a credential could
+ * open, so it is kept too, through redactSecrets; it also becomes part of a row id (`SUP-LICENSE-COPYLEFT-<name>@<version>`).
  */
 export function lockfileVersionForReport(version: string): string {
-  return isComparableVersion(version) || version === BERRY_LOCAL_VERSION ? version : lockfileSourceForReport(version);
+  if (isComparableVersion(version) || version === BERRY_LOCAL_VERSION) return version;
+  return /^[\w.+-]{1,64}$/.test(version) ? redactSecrets(version) : lockfileSourceForReport(version);
 }
 
 const WHY_NO_VERSION = "the lockfile entry records no version";
