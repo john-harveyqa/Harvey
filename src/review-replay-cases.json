@@ -4,11 +4,6 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
-      "issue": 2701,
-      "reason": "MEASURED 2026-12-08: GitLab #2701 (Introduced-by: !113, Should-have-caught: none) is the lockfile version-slot leak of GitLab #2688 in a second detector (src/scan/mw-sole-authz.ts lockedNext and packageProblem, commit 6694dd318, merge b3da5ae61). When !113 merged no reviewer could have been scored on it: `git show b3da5ae61:.claude/agents/security-reviewer.md` fails with `exists on disk, but not in 'b3da5ae61'`, so the security-reviewer profile did not exist, and the shape was first recorded as a defect class by GitLab #2688 on 2026-12-07. It was found by the widened source-text ratchet (GitLab #2694), not by a review. A positive case would score today's profile on a merge request that had no security review.",
-      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2701 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^Should-have-caught: none' && exit 1; exit 0"
-    },
-    {
       "issue": 2432,
       "reason": "MEASURED 2026-12-01: GitLab #2432 (Introduced-by: !393, Should-have-caught: defect-review) is the remainder of GitLab #2416 criterion 3, split off when #2416's fix covered the M8 artifact and left the child's own diagnostics (safeNativeDiagnostic, detectDryRunFailure, stubRunReceipt). It is the same escape from the same merge request, and the case m8-artifact-redaction-blanks-client-names (issue 2416) replays !393's head, where the reviewer must report that the held-value redaction blanks the client's own names; a second case on the same range would count one escape twice. Replay fixtures for the three diagnostic sites belong to the MR that fixes #2432.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2432 && c.kind === \"positive\") ? 0 : 1)'"
