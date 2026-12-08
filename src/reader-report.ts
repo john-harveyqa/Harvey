@@ -34,7 +34,7 @@ export type ReaderReport = FileReaders[];
 
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
 
-export interface ExpectedReader {
+interface ExpectedReader {
   test: string;
   broad: boolean;
 }
@@ -128,7 +128,7 @@ export interface ReaderReportDeps {
   readReport: (path: string) => string;
 }
 
-export interface ReaderReportOptions {
+interface ReaderReportOptions {
   mode: "check" | "template";
   base: string;
   head: string;
@@ -136,7 +136,7 @@ export interface ReaderReportOptions {
   report?: string;
 }
 
-export interface ReaderReportResult {
+interface ReaderReportResult {
   code: 0 | 1 | 2;
   stdout: string[];
   stderr: string[];
