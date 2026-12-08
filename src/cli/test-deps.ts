@@ -14,9 +14,11 @@ import "./sync-stdio.js";
 // The manifest is never committed. A run whose selection is FULL on main or a schedule (or with
 // HARVEY_TEST_DEPS_TRACE=1) traces the suite while running it, writes the manifest (the CI job also
 // uploads it as an artifact for review) and publishes it, gzipped, to the project's generic package
-// registry as test-deps-manifest/<version>/test-deps-manifest.json.gz. A selecting run with no
-// manifest on disk fetches it from there by job token (CI_JOB_TOKEN) or private token
-// (GITLAB_TOKEN); locally, `pnpm test-deps:fetch` does the same with glab's token. A fetched manifest
+// registry as test-deps-manifest/<version>/test-deps-manifest.json.gz. A selecting run in CI always
+// fetches it from there by job token (CI_JOB_TOKEN) and never selects from a copy already on disk
+// (GitLab #2676); a local run with no manifest on disk fetches it by private token (GITLAB_TOKEN), and
+// one with a manifest on disk prints where it came from and how old it is, from the record a fetch or
+// a trace writes beside it. `pnpm test-deps:fetch` fetches with glab's token. A fetched manifest
 // is used only when GitLab records its exact bytes as published by a pipeline on the default branch
 // at the commit the manifest names, and lists that commit on the default branch (GitLab #2647). The registry, not a
 // job artifact, because artifact download by job token is a Premium feature (MEASURED 2026-10-31:
@@ -30,7 +32,7 @@ import "./sync-stdio.js";
 // HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,13 +104,36 @@ function readManifest(path: string): Manifest | null {
 }
 
 /** Missing, unparseable or older-version manifests all read as "none", with the reason. */
-function readManifestOrReason(path: string): { manifest: Manifest } | { reason: string } {
+function readManifestOrReason(path: string): { manifest: Manifest; text: string } | { reason: string } {
   try {
-    const manifest = readManifest(path);
-    return manifest ? { manifest } : { reason: `${path} is missing` };
+    if (!existsSync(path)) return { reason: `${path} is missing` };
+    const text = readFileSync(path, "utf8");
+    return { manifest: parseManifest(text), text };
   } catch (error) {
     return { reason: `${path} is unreadable: ${error instanceof Error ? error.message : String(error)}` };
   }
+}
+
+// GitLab #2676: a fetch or a trace records, beside the manifest it wrote, the SHA-256 of the bytes and where they came
+// from, so a local run that selects from a manifest already on disk can say where it came from and how old it is.
+const provenancePath = (manifestPath: string): string => `${manifestPath}.provenance.json`;
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+function recordProvenance(manifestPath: string, text: string, source: string): void {
+  writeFileSync(provenancePath(manifestPath), `${JSON.stringify({ sha256: sha256(text), recordedAt: new Date().toISOString(), source }, null, 2)}\n`);
+}
+
+/** The line a local run prints before it selects from a manifest it did not fetch and verify itself. */
+function provenanceLine(manifestPath: string, text: string): string {
+  const age = (at: number): string => `${((Date.now() - at) / 3_600_000).toFixed(1)} h ago`;
+  let record: { sha256?: unknown; recordedAt?: unknown; source?: unknown } = {};
+  try {
+    record = JSON.parse(readFileSync(provenancePath(manifestPath), "utf8")) as typeof record;
+  } catch { /* no record: the bytes' origin is unknown, said below */ }
+  const head = `test selection: ${manifestPath} was already on disk and is not re-verified in this run`;
+  if (record.sha256 === sha256(text) && typeof record.recordedAt === "string" && typeof record.source === "string") return `${head}: ${record.source}, recorded ${record.recordedAt} (${age(Date.parse(record.recordedAt))})`;
+  const modified = lstatSync(manifestPath).mtime;
+  return `${head}: no fetch or trace record matches its bytes (written by hand, by an older Harvey, or edited since), so where it came from is unknown; last modified ${modified.toISOString()} (${age(modified.getTime())})`;
 }
 
 function isSuiteTestIn(suite: readonly string[]): (path: string) => boolean {
@@ -190,8 +215,8 @@ async function publicationProvenance(source: { project: string; version: string;
   return trusted;
 }
 
-/** Download the published manifest to `manifestPath`. Returns the reason when nothing was written. */
-async function fetchManifest(manifestPath: string): Promise<{ fetched: true } | { reason: string }> {
+/** Download the published manifest to `manifestPath` and return the verified manifest. Returns the reason when nothing was written. */
+async function fetchManifest(manifestPath: string): Promise<{ manifest: Manifest } | { reason: string }> {
   const source = registrySource(process.env);
   if ("reason" in source) return source;
   let response: Response;
@@ -214,8 +239,10 @@ async function fetchManifest(manifestPath: string): Promise<{ fetched: true } | 
   if ("reason" in provenance) return { reason: `UNTRUSTED manifest from GET ${source.url}, not used: ${provenance.reason}` };
   mkdirSync(dirname(manifestPath), { recursive: true });
   writeFileSync(manifestPath, text);
-  console.log(`test-deps: fetched ${manifestPath} (${text.length} bytes, ${body.length} gzipped) from GET ${source.url}, published by pipeline ${provenance.pipeline} on ${process.env.CI_DEFAULT_BRANCH ?? PUBLISHED_VERSION} at ${manifest.commit}`);
-  return { fetched: true };
+  const origin = `fetched from GET ${source.url}, published by pipeline ${provenance.pipeline} on ${process.env.CI_DEFAULT_BRANCH ?? PUBLISHED_VERSION} at ${manifest.commit}`;
+  recordProvenance(manifestPath, text, origin);
+  console.log(`test-deps: ${manifestPath} (${text.length} bytes, ${body.length} gzipped) ${origin}`);
+  return { manifest };
 }
 
 /** Upload the manifest on disk to the registry. Returns the reason when nothing was published. */
@@ -330,7 +357,9 @@ async function generate(root: string, manifestPath: string, full: boolean): Prom
   const problems = manifestControls(manifest);
   if (problems.length > 0) throw new Error(`test-deps: the traced manifest fails its controls, so nothing was written:\n${problems.join("\n")}`);
   mkdirSync(dirname(manifestPath), { recursive: true });
-  writeFileSync(manifestPath, manifestJson(manifest));
+  const text = manifestJson(manifest);
+  writeFileSync(manifestPath, text);
+  recordProvenance(manifestPath, text, `traced by ${GENERATOR} at ${manifest.commit}`);
   console.log(`test-deps: wrote ${manifestPath} at ${manifest.commit}: ${Object.keys(manifest.tests).length} tests, ${Object.keys(manifest.paths).length} files, ${Object.keys(manifest.listings).length} listings`);
 }
 
@@ -366,14 +395,26 @@ function changedPaths(root: string, base: string): ChangedPath[] | null {
 async function select(root: string, manifestPath: string, baseFlag: string | undefined): Promise<{ files: string[] | null; text: string }> {
   const where = baseFlag ? { base: baseFlag } : selectionBase(process.env);
   if ("full" in where) return { files: null, text: `test selection: FULL: ${where.full}` };
-  let read = readManifestOrReason(manifestPath);
-  if ("reason" in read) {
+  const notes: string[] = [];
+  let manifest: Manifest;
+  if (process.env.CI) {
+    // GitLab #2676: in CI only a manifest this run fetched and verified (GitLab #2647) selects tests. A copy already on
+    // disk can only be one the merge request committed past .gitignore, and it would choose the MR's own tests.
+    const onDisk = existsSync(manifestPath) ? `; the copy already at ${manifestPath} is not used` : "";
     const fetched = await fetchManifest(manifestPath);
-    if ("reason" in fetched) return { files: null, text: `test selection: FULL: ${read.reason}; ${fetched.reason}` };
-    read = readManifestOrReason(manifestPath);
-    if ("reason" in read) return { files: null, text: `test selection: FULL: ${read.reason}` };
+    if ("reason" in fetched) return { files: null, text: `test selection: FULL: in CI only a manifest fetched and verified in this run is used${onDisk}; ${fetched.reason}` };
+    manifest = fetched.manifest;
+  } else {
+    const read = readManifestOrReason(manifestPath);
+    if ("reason" in read) {
+      const fetched = await fetchManifest(manifestPath);
+      if ("reason" in fetched) return { files: null, text: `test selection: FULL: ${read.reason}; ${fetched.reason}` };
+      manifest = fetched.manifest;
+    } else {
+      manifest = read.manifest;
+      notes.push(provenanceLine(manifestPath, read.text));
+    }
   }
-  const manifest = read.manifest;
   const suite = lightSuite(root);
   const checked = checkManifest(manifest, root, gitUniverse(root), suite);
   // The manifest's own commit is the tree its receipts describe. When HEAD descends from it, the
@@ -383,7 +424,7 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   const base = ancestor ? manifest.commit : where.base;
   const changed = changedPaths(root, base);
   if (changed === null) return { files: null, text: `test selection: FULL: could not diff against ${base}` };
-  const notes = [`test selection: manifest traced at ${manifest.commit}; ${baseFlag ? `selecting against --base ${base}` : ancestor ? "an ancestor of HEAD, so selecting against it" : `not an ancestor of HEAD, so selecting against ${base}`}`];
+  notes.push(`test selection: manifest traced at ${manifest.commit}; ${baseFlag ? `selecting against --base ${base}` : ancestor ? "an ancestor of HEAD, so selecting against it" : `not an ancestor of HEAD, so selecting against ${base}`}`);
   if (!checked.ok) {
     // Stale only through dependencies this very change set names: every stale row is then a
     // selected row, so selection is sound. Stale through anything else, the manifest describes a

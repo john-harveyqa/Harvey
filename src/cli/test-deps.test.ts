@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -23,6 +23,9 @@ afterEach(() => { for (const dir of created.splice(0)) rmSync(dir, { recursive: 
 function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): { code: number | null; stdout: string; stderr: string } {
   const clean = { ...process.env };
   for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
+  // GitLab #2676: CI decides whether a manifest already on disk may select tests; a row that means CI sets it itself.
+  delete clean.CI;
+  delete clean.GITLAB_CI;
   delete clean.HARVEY_TEST_DEPS_TRACE;
   delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
   const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args], { cwd, encoding: "utf8", env: { ...clean, ...env } });
@@ -32,14 +35,15 @@ function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): { co
 /**
  * A one-commit git repo with one light test whose manifest row reads data.txt, so the selector's
  * diff is exercised against a tree this test controls. The node_modules symlink (how vitest is
- * reached) and the manifest are ignored, so neither shows up as an untracked path. The manifest is
+ * reached), the manifest and the provenance record a fetch writes beside it are ignored, so none
+ * shows up as an untracked path. The manifest is
  * traced "at" the fixture's own commit, as a published one is at main's.
  */
 function fixtureRepo(): { root: string; manifest: string; commit: string } {
   const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-fixture-"));
   created.push(root);
   symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
-  writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\n");
+  writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\nmanifest.json.provenance.json\n");
   writeFileSync(join(root, "data.txt"), "one\n");
   writeFileSync(join(root, "a.test.ts"), 'import { it } from "vitest";\nit("reads data.txt", () => {});\n');
   for (const args of [["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]]) {
@@ -87,6 +91,19 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(cli(["--check", "--manifest", old]).code).toBe(1);
   });
 
+  // GitLab #2676: the same manifest selects locally, and in CI is never read, so nothing fetchable makes the run FULL.
+  it("in CI never selects from a manifest already on disk: FULL when none can be fetched and verified", () => {
+    const { root, manifest } = fixtureRepo();
+    appendFileSync(join(root, "data.txt"), "two\n");
+    const args = ["select", "--base", "HEAD", "--root", root, "--manifest", manifest];
+    expect(cli(args).stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+    for (const env of [{ CI: "true" }, { CI: "true", CI_PIPELINE_SOURCE: "merge_request_event" }]) {
+      const ci = cli(args, env);
+      expect(ci.code).toBe(0);
+      expect(ci.stdout).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; the copy already at .*manifest\.json is not used; no project id \(CI_PROJECT_ID or HARVEY_GITLAB_PROJECT_ID\)\n$/);
+    }
+  });
+
   it("a fetch that reaches an unreachable or unauthorized artifact is full with the HTTP status, and `fetch` exits 1", () => {
     // A project id with a token that no GitLab accepts: the request is made and refused, never trusted.
     const env = { HARVEY_GITLAB_PROJECT_ID: "87481294", GITLAB_TOKEN: "not-a-real-token", CI_API_V4_URL: "https://gitlab.com/api/v4" };
@@ -113,7 +130,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
   // the fetch makes; the CLI runs asynchronously so this process can serve them.
   describe("a fetched manifest is used only when a default-branch pipeline published its bytes (GitLab #2647)", () => {
     type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number };
-    async function fetchThrough(fake: Fake, root: string, manifest: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
+    async function fetchThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
       const requests: string[] = [];
       const server = createServer((req, res) => {
         const url = new URL(req.url ?? "/", "http://fake");
@@ -134,7 +151,9 @@ describe("test-deps CLI (GitLab #1603)", () => {
         delete clean.HARVEY_TEST_DEPS_TRACE;
         delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
         delete clean.GITLAB_TOKEN;
-        const env = { ...clean, CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main" };
+        delete clean.CI;
+        delete clean.GITLAB_CI;
+        const env = { ...clean, CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", ...extraEnv };
         const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
         let stdout = "";
         let stderr = "";
@@ -187,6 +206,41 @@ describe("test-deps CLI (GitLab #1603)", () => {
       }
     });
 
+    // GitLab #2676: a manifest committed under .harvey-verify/ is on disk in the MR pipeline's checkout. It was used before
+    // any download, so the #2647 check never ran on it. In CI the run now fetches and verifies whatever is on disk.
+    it("in CI ignores a manifest already on disk and selects from the one it fetched and verified, in either file-list order", async () => {
+      const p = published();
+      appendFileSync(join(p.root, "data.txt"), "two\n");
+      for (const files of [p.files, [...p.files].reverse()]) {
+        writeFileSync(p.manifest, gunzipSync(p.forged));
+        const run = await fetchThrough({ served: p.honest, files, refs: p.onMain }, p.root, p.manifest, ["select", "--base", "HEAD"], { CI: "true" });
+        expect(run.stdout, run.stderr).toContain(`published by pipeline 11 on main at ${p.commit}`);
+        expect(run.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+        expect(run.stdout).not.toContain("was already on disk");
+        expect(run.requests).toHaveLength(4);
+        expect(readFileSync(p.manifest)).toEqual(gunzipSync(p.honest));
+      }
+    });
+
+    it("in CI is FULL, naming the copy on disk, when what it fetched is not verified", async () => {
+      const p = published();
+      appendFileSync(join(p.root, "data.txt"), "two\n");
+      writeFileSync(p.manifest, gunzipSync(p.honest));
+      const run = await fetchThrough({ served: p.forged, files: p.files, refs: p.onMain }, p.root, p.manifest, ["select", "--base", "HEAD"], { CI: "true" });
+      expect(run.stdout, run.stderr).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; the copy already at .*manifest\.json is not used; UNTRUSTED manifest from GET /);
+    });
+
+    // GitLab #2676 criterion 3: locally a manifest on disk is used without a network check, so the run says where it came from.
+    it("locally prints where a manifest on disk came from and how old it is, and says so when no record matches its bytes", async () => {
+      const p = published();
+      const fetched = await fetchThrough({ served: p.honest, files: p.files, refs: p.onMain }, p.root, p.manifest, ["fetch"]);
+      expect(fetched.code, fetched.stderr).toBe(0);
+      const args = ["select", "--base", "HEAD", "--root", p.root, "--manifest", p.manifest];
+      expect(cli(args).stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: fetched from GET http://127\\.0\\.0\\.1:\\d+/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest\\.json\\.gz, published by pipeline 11 on main at ${p.commit}, recorded \\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z \\(-?\\d+\\.\\d h ago\\)\\n`));
+      appendFileSync(p.manifest, "\n");
+      expect(cli(args).stdout).toMatch(/^test selection: .*manifest\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes \(written by hand, by an older Harvey, or edited since\), so where it came from is unknown; last modified \d{4}-\d\d-\d\dT[\d:.]+Z \(-?\d+\.\d h ago\)\n/);
+    });
+
     it("refuses main's bytes when GitLab does not list the commit on main, or the file list is not readable", async () => {
       const p = published();
       const offMain = await fetchThrough({ served: p.honest, files: p.files, refs: [{ type: "branch", name: "feature/x" }] }, p.root, p.manifest, ["fetch"]);
@@ -216,7 +270,9 @@ describe("test-deps CLI (GitLab #1603)", () => {
   it("diffs the working tree: an uncommitted edit and an untracked file are both changed paths", () => {
     const { root, manifest, commit } = fixtureRepo();
     const args = ["select", "--base", "HEAD", "--root", root, "--manifest", manifest];
-    expect(cli(args)).toMatchObject({ code: 0, stdout: `test selection: manifest traced at ${commit}; selecting against --base HEAD\ntest selection: FULL: no changed paths against the base\n` });
+    const unchanged = cli(args);
+    expect(unchanged.code).toBe(0);
+    expect(unchanged.stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes .*\\ntest selection: manifest traced at ${commit}; selecting against --base HEAD\\ntest selection: FULL: no changed paths against the base\\n$`));
     appendFileSync(join(root, "data.txt"), "two\n");
     const edited = cli(args).stdout;
     expect(edited).toContain("test selection: 1 of 1 light-suite files (base HEAD, 1 changed paths)");
@@ -556,6 +612,8 @@ function failFirstThenHold(name: string, runs: string, pidFile: string): string 
 function startEntry(fixture: { root: string; pidFile: string }, args: string[]) {
   const clean = { ...process.env };
   for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
+  delete clean.CI;
+  delete clean.GITLAB_CI;
   delete clean.HARVEY_TEST_DEPS_TRACE;
   const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", fixture.root], { cwd: fixture.root, env: clean, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let out = "";
