@@ -48,9 +48,10 @@ const TEST_SELECTION_REASONS: ReadonlyMap<string, string> = new Map([
 
 // GitLab #2674 (operator ruling 2026-12-07): the other files that decide which tests a merge request's light run collects,
 // which files leave it for the heavy job, and what main's traced run records as each test's inputs, which later merge
-// requests' test selection reads. Like the test-selection set, the `src/` modules each configuration below imports are
-// read from the tree (`testRoutingFiles`), so a module that takes over part of one is covered the day it lands; the files
-// named here stay in the set whether or not a configuration still imports them.
+// requests' test selection reads. Like the test-selection set, the modules each configuration below imports are read from
+// the tree (`testRoutingFiles`), in any folder of it (511-R1-2), so a module that takes over part of one is covered the day
+// it lands; the files named here stay in the set whether or not a configuration still imports them. Every `.gitignore` is
+// rated by file name instead (GITIGNORE below).
 const TEST_ROUTING_REASONS: ReadonlyMap<string, string> = new Map([
   ["vitest.config.ts", "the light suite's Vitest configuration: what it collects, its setup files, and which files it leaves to the heavy job"],
   ["src/suite-scope.ts", "the light suite's collection allowlist (`SUITE_INCLUDE`), which vitest.config.ts collects from"],
@@ -62,9 +63,14 @@ const TEST_ROUTING_REASONS: ReadonlyMap<string, string> = new Map([
   ["tools/test-deps.vitest.config.ts", "the configuration of main's traced light-suite run, whose record later merge requests' test selection reads"],
   ["tools/test-deps-trace-setup.ts", "the setup file that attaches the dependency tracer to main's traced light-suite run"],
   ["tools/test-deps-trace.mjs", "the dependency tracer: what main's traced run records as each test's inputs, which later merge requests' test selection reads"],
-  [".gitignore", "git's file universe, over which the test-dependency manifest's receipts are computed"],
 ]);
 const TEST_ROUTING_CONFIGS = ["vitest.config.ts", "vitest.guards.config.ts", "tools/test-deps.vitest.config.ts", "tools/test-deps-trace-setup.ts"] as const;
+
+// 511-R1-3: `git ls-files --exclude-standard`, the listing the test-dependency manifest's receipts are computed over
+// (src/cli/test-deps.ts), reads every .gitignore in the tree, not only the root one. Matched by file name at any depth
+// outside the calibration targets and test fixtures, as pnpm-workspace.yaml is.
+const GITIGNORE = ".gitignore";
+const GITIGNORE_REASON = "a .gitignore: git's file universe, over which the test-dependency manifest's receipts are computed (`git ls-files --exclude-standard` reads every .gitignore in the tree)";
 
 // GitLab #2673 (operator ruling 2026-12-07): pnpm's workspace file is its settings file too. `ignorePnpmfile: true` there
 // switched off the .pnpmfile.mjs launch guard for every later `pnpm exec` and `pnpm <script>` (MEASURED on the issue), and
@@ -79,9 +85,12 @@ const WORKSPACE_SETTINGS_REASON = "pnpm's workspace settings file: its `ignorePn
 // 2026-10-27). Decided from content: the manifest at the MR's base and at its head are parsed, and any top-level key
 // outside DEPENDENCY_KEYS that differs is High. Fail closed: a key no one listed (`pnpm`, `imports`, `type`, a new one) is
 // High; so is a manifest added, deleted, renamed, linked, or one that does not parse as one JSON object with unique keys
-// (Node's own package.json reader and JSON.parse may take different copies of a repeated key).
+// (Node's own package.json reader and JSON.parse may take different copies of a repeated key). `packageManager` is not a
+// version key here (511-R1-1, 511-S1-1): Corepack runs the pnpm it names, and pnpm 10 and 9 never load .pnpmfile.mjs
+// (MEASURED in the !511 reviews and again by the executor: pnpm@10.33.4 wrote no marker where pnpm@11.1.3 wrote one), the
+// harm GitLab #2673 rates High. The stricter reading is the supervisor's; the operator may relax it.
 const MANIFEST = "package.json";
-const DEPENDENCY_KEYS: ReadonlySet<string> = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bundleDependencies", "bundledDependencies", "version", "packageManager", "engines"]);
+const DEPENDENCY_KEYS: ReadonlySet<string> = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bundleDependencies", "bundledDependencies", "version", "engines"]);
 const MANIFEST_UNCOMPARED = "the change was not compared with the manifest at the MR's base";
 
 // GitLab #2678, #2676: directories git ignores whose files the guarded launch or the test step runs or reads. A file
@@ -177,14 +186,27 @@ export function securityNamedFiles(): ReadonlyMap<string, string> {
   return new Map([
     [WORKSPACE_SETTINGS, WORKSPACE_SETTINGS_REASON],
     [MANIFEST, `a package manifest, when the change is to anything but ${[...DEPENDENCY_KEYS].map((key) => `\`${key}\``).join(", ")} (GitLab #2674)`],
+    [GITIGNORE, GITIGNORE_REASON],
   ]);
 }
 
-/** The test-routing files (GitLab #2674): the named ones and every `src/` module the routing configurations import, each with why. */
+/**
+ * The test-routing files (GitLab #2674): the named ones and every module the routing configurations import, each with
+ * why. Unlike the rule-code and test-selection closures, an import is followed into any folder of the tree (511-R1-2):
+ * the configurations sit at the root and under tools/. A `.js` specifier names the `.ts` file beside it when the tree
+ * holds one, as tsx resolves it.
+ */
 function testRoutingFiles(reader: TreeReader): Map<string, string> {
+  const anyFolder = (from: string, specifier: string): string | undefined => {
+    if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
+    const target = posix.normalize(posix.join(posix.dirname(from), specifier));
+    if (target === ".." || target.startsWith("../")) return undefined;
+    const typed = target.replace(/\.js$/, ".ts");
+    return typed !== target && reader.read(typed) !== undefined ? typed : target;
+  };
   const files = new Map(TEST_ROUTING_REASONS);
   for (const entry of TEST_ROUTING_CONFIGS) {
-    for (const path of importClosure(entry, (p) => reader.read(p))) if (!files.has(path)) files.set(path, `a module ${entry} imports, so part of what decides which tests the light suite collects or what its traced run records`);
+    for (const path of importClosure(entry, (p) => reader.read(p), anyFolder)) if (!files.has(path)) files.set(path, `a module ${entry} imports, so part of what decides which tests the light suite collects or what its traced run records`);
   }
   return files;
 }
@@ -397,9 +419,10 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
  * The source files a TypeScript entry point is made of (254-R1-1): `entry` and every `src/` module it reaches
  * through a relative import, export-from, dynamic `import()` or type `import()`, transitively. `read` returns a
  * path's content or undefined. Package and `node:` imports are not followed. The CLI uses it to name the rule
- * code it is running, so a list of those files never has to be kept by hand.
+ * code it is running, so a list of those files never has to be kept by hand. `resolve` maps an importing file and a
+ * specifier to a tree path; the default keeps `src/` modules only (the test-routing closure passes one that keeps any).
  */
-export function importClosure(entry: string, read: (path: string) => string | undefined): string[] {
+export function importClosure(entry: string, read: (path: string) => string | undefined, resolve: (from: string, specifier: string) => string | undefined = resolveSpecifier): string[] {
   const seen = new Set<string>();
   const queue = [entry];
   for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
@@ -407,13 +430,13 @@ export function importClosure(entry: string, read: (path: string) => string | un
     const source = read(path);
     if (source === undefined) continue;
     seen.add(path);
-    queue.push(...moduleImports(path, source));
+    queue.push(...moduleImports(path, source, resolve));
   }
   return [...seen].sort();
 }
 
-/** The `src/` modules one file names through a relative import, export-from, dynamic `import()` or type `import()`. */
-function moduleImports(path: string, source: string): string[] {
+/** The modules one file names through a relative import, export-from, dynamic `import()` or type `import()`, as `resolve` maps them (`src/` ones by default). */
+function moduleImports(path: string, source: string, resolve: (from: string, specifier: string) => string | undefined = resolveSpecifier): string[] {
   const targets: string[] = [];
   const visit = (n: ts.Node): void => {
     const specifier =
@@ -421,7 +444,7 @@ function moduleImports(path: string, source: string): string[] {
       : ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0]) ? n.arguments[0].text
       : ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal) ? n.argument.literal.text
       : undefined;
-    const target = specifier === undefined ? undefined : resolveSpecifier(path, specifier);
+    const target = specifier === undefined ? undefined : resolve(path, specifier);
     if (target) targets.push(target);
     ts.forEachChild(n, visit);
   };
@@ -476,6 +499,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   }
   const routing = ruleMatch(testRouting, paths);
   if (routing) reasons.push({ kind: "guard", path: routing.path, reason: `${testRouting.get(routing.key)!}${variantOf(routing.path, routing.key)}` });
+  const ignoreFile = paths.find((p) => namedFile(GITIGNORE, p));
+  if (ignoreFile) reasons.push({ kind: "guard", path: ignoreFile, reason: `${GITIGNORE_REASON}${variantOf(posix.basename(ignoreFile), GITIGNORE)}` });
   const workspace = paths.find((p) => namedFile(WORKSPACE_SETTINGS, p));
   if (workspace) reasons.push({ kind: "guard", path: workspace, reason: `${WORKSPACE_SETTINGS_REASON}${variantOf(posix.basename(workspace), WORKSPACE_SETTINGS)}` });
   // Without verdicts read from the base and the head (reviewAnswer computes them), a manifest change is not known to be

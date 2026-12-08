@@ -24,7 +24,7 @@ export const ALWAYS_FULL: readonly PathPolicy[] = [
   { pattern: /^pnpm-workspace\.yaml$/, reason: "workspace membership and build allowlist" },
   { pattern: /^\.npmrc$/, reason: "pnpm configuration" },
   { pattern: /^\.pnpmfile\.mjs$/, reason: "launch guard applied to every pnpm child" },
-  { pattern: /^\.gitignore$/, reason: "defines git's file universe, which every listing and content receipt is computed over" },
+  { pattern: /(?:^|\/)\.gitignore$/, reason: "defines git's file universe, which every listing and content receipt is computed over (every .gitignore in the tree, 511-R1-3)" },
   { pattern: /^vitest(?:\..*)?\.config\.ts$/, reason: "vitest configuration: collection, pools, timeouts" },
   { pattern: /^vitest\.[^/]+\.ts$/, reason: "root vitest setup or reporter loaded by every test file" },
   { pattern: /^src\/vitest-event-loop-probe\.ts$/, reason: "setupFiles entry in vitest.config.ts: loaded by every light test file, so every row depends on it whether or not the trace recorded it (GitLab #1683)" },

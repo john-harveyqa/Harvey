@@ -859,7 +859,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(tierWith(noPolicy, diffOf(path, "+ignorePnpmfile: true")).tier).toBe("medium");
   });
 
-  const ROUTING = ["vitest.config.ts", "src/suite-scope.ts", "src/heavy-cli-tests.ts", "src/heavy-test-workloads.json", "src/heavy-test-plan.mjs", "vitest.guards.config.ts", "src/guard-shard-vitest.ts", "tools/test-deps.vitest.config.ts", "tools/test-deps-trace-setup.ts", "tools/test-deps-trace.mjs", ".gitignore"];
+  const ROUTING = ["vitest.config.ts", "src/suite-scope.ts", "src/heavy-cli-tests.ts", "src/heavy-test-workloads.json", "src/heavy-test-plan.mjs", "vitest.guards.config.ts", "src/guard-shard-vitest.ts", "tools/test-deps.vitest.config.ts", "tools/test-deps-trace-setup.ts", "tools/test-deps-trace.mjs"];
   it.each(ROUTING)("rates the test-routing file %s High with the security pass, with no help from the spawn policy", (path) => {
     expect(existsSync(join(ROOT, path)), path).toBe(true);
     const diff = diffOf(path, "+// zz");
@@ -881,6 +881,38 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(answerOf(diffOf("src/zz-collect.ts", "+x"), fsReader).tier).toBe("medium");
   });
 
+  // 511-R1-2: the configurations sit at the root and under tools/, so a helper one imports from there is followed too: a
+  // later edit to a landed tools/ helper, to a `.js` specifier's `.ts` file and to a module the helper imports in turn.
+  it("follows a routing configuration's imports into tools/ and the root, and rates a later edit to such a helper High", () => {
+    const config = read("vitest.config.ts");
+    const landed = withFiles({
+      "vitest.config.ts": `${config}\nimport { EXTRA } from "./tools/zz-collect.mjs";\nimport "./zz-root-extra.js";\nimport "../zz-outside.js";\n`,
+      "tools/zz-collect.mjs": 'export { MORE } from "./zz-more.js";\nexport const EXTRA = 1;\n',
+      "tools/zz-more.ts": "export const MORE = 1;\n",
+      "tools/zz-more.js": "export const MORE = 0;\n",
+      "zz-root-extra.ts": "export {};\n",
+    });
+    const set = tierInputs(landed).inputs.testRouting;
+    for (const path of ["tools/zz-collect.mjs", "tools/zz-more.ts", "zz-root-extra.ts"]) expect(set.get(path), path).toBe("a module vitest.config.ts imports, so part of what decides which tests the light suite collects or what its traced run records");
+    expect([...set.keys()].filter((path) => path.includes("zz-outside") || path === "tools/zz-more.js")).toEqual([]);
+    for (const path of ["tools/zz-collect.mjs", "tools/zz-more.ts", "zz-root-extra.ts"]) {
+      expect(answerOf(diffOf(path, "+export const EXTRA = 2;"), landed, landed), path).toMatchObject({ tier: "high", securityPass: true, paths: [{ path, tier: "high" }] });
+    }
+    // The rule-code closure other callers read keeps its src/-only reading.
+    expect(importClosure("vitest.config.ts", (path) => landed.read(path))).not.toContain("tools/zz-collect.mjs");
+    expect(answerOf(diffOf("tools/zz-collect.mjs", "+x"), fsReader, fsReader).tier).toBe("medium");
+  });
+
+  // 511-R1-3: `git ls-files --exclude-standard`, which the manifest's receipts are computed over, reads every .gitignore.
+  it.each([".gitignore", "src/.gitignore", "site/.gitignore", "epic-builder-web/.gitignore", "src/.GITIGNORE"])("rates a change to %s High with the security pass", (path) => {
+    const result = tierWith(noPolicy, diffOf(path, "+zz-probe.ts"));
+    expect(result).toMatchObject({ tier: "high", reviews: SECURITY, operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(/^security pass: a \.gitignore: git's file universe/) }] });
+  });
+
+  it.each(["targets/calibration/.gitignore", "src/__fixtures__/zz/.gitignore", "src/zz.gitignore"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
+    expect(tierWith(noPolicy, diffOf(path, "+zz-probe.ts")).tier).toBe("medium");
+  });
+
   // GitLab #2674, criterion 1 of the scripts case: !502's security review (502-S1-4) pointed test:select at a committed manifest.
   const PKG = JSON.parse(read("package.json")) as Record<string, unknown> & { scripts: Record<string, string>; devDependencies: Record<string, string> };
   const manifestWith = (edit: (pkg: typeof PKG) => void): string => {
@@ -900,6 +932,9 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["a pnpm settings key added", manifestWith((pkg) => void (pkg.pnpm = { ignorePnpmfile: true })), "changes `pnpm`"],
     ["an imports map added", manifestWith((pkg) => void (pkg.imports = { "#zz": "./zz.mjs" })), "changes `imports`"],
     ["the module type changed", manifestWith((pkg) => void (pkg.type = "commonjs")), "changes `type`"],
+    // 511-R1-1, 511-S1-1: Corepack runs the pnpm packageManager names, and pnpm 10 never loads .pnpmfile.mjs.
+    ["packageManager downgraded to pnpm 10", manifestWith((pkg) => void (pkg.packageManager = "pnpm@10.33.4")), "changes `packageManager`"],
+    ["packageManager bumped within its major version", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.99.0")), "changes `packageManager`"],
   ])("rates a package.json change, %s, High with the security pass", (_label, text, detail) => {
     const result = answerOf(diffOf("package.json", STEER_LINE), withFiles({ "package.json": text }));
     expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, operatorSignoff: "not-required", paths: [{ path: "package.json", tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: ${MANIFEST(detail).source.slice(1)}`)) }] });
@@ -911,7 +946,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["a devDependency added", manifestWith((pkg) => void (pkg.devDependencies["zz-dep"] = "^1.0.0"))],
     ["a devDependency bumped", manifestWith((pkg) => void (pkg.devDependencies.vitest = "^99.0.0"))],
     ["a dependency removed", manifestWith((pkg) => void delete (pkg.dependencies as Record<string, string>)[Object.keys(pkg.dependencies as object)[0]!])],
-    ["the version, packageManager and engines bumped", manifestWith((pkg) => Object.assign(pkg, { version: "9.9.9", packageManager: "pnpm@99.0.0", engines: { node: ">=99" } }))],
+    ["the version and engines bumped", manifestWith((pkg) => Object.assign(pkg, { version: "9.9.9", engines: { node: ">=99" } }))],
     ["the keys reordered, scripts untouched", `${JSON.stringify(Object.fromEntries(Object.entries(PKG).reverse()), null, 2)}\n`],
   ])("keeps a package.json change that is dependencies or versions only, %s, at Medium", (_label, text) => {
     expect(text).not.toBe(read("package.json"));
