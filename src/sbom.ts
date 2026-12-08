@@ -95,7 +95,7 @@ interface UnresolvedLockAlias {
 // range. Each parser reports the ones it met, so the curated checks and the not-assessed row that names
 // what they left out are decided from one reading of the lockfile (a second reader disagreed with the
 // first on a link that has a target entry and on a pnpm source entry that records a version).
-export interface UncomparableCopy {
+interface UncomparableCopy {
   name: string;
   /** The git, file or URL source or specifier as the lockfile wrote it, which can carry a credential; undefined when none is recorded. */
   source?: string;
