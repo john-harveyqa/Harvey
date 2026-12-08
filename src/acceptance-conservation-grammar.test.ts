@@ -254,10 +254,14 @@ describe("acceptance sections — where the bar starts and stops (#1237)", () =>
     expect(section("## Acceptance", line)).toEqual([]);
   });
 
-  it("keeps only the least-indented bullets as criteria and counts the rest as folded elaboration", () => {
+  // BEHAVIOUR CHANGE (GitLab #2680, fix round 1 of !503). This row used to expect that a LATER, less-indented
+  // bullet folded every earlier one: [shallower] with 4 folded. CommonMark lists `- a`, `- b` and
+  // `- shallower` as top-level items, and the old rule let a bullet the section reaches past a code block
+  // drop real criteria from grading. A bullet now nests only under an EARLIER, less-indented one.
+  it("keeps the bullets that no earlier bullet nests as criteria and counts the rest as folded elaboration", () => {
     const parsed = parseAcceptanceCriteria(["## Acceptance", "  - a", "    - nested", "  - b", "      - deeper", "- shallower"].join("\n"));
-    expect(parsed.criteria).toEqual([{ index: 1, text: "shallower" }]);
-    expect(parsed.nestedFolded).toBe(4);
+    expect(parsed.criteria).toEqual([{ index: 1, text: "a" }, { index: 2, text: "b" }, { index: 3, text: "shallower" }]);
+    expect(parsed.nestedFolded).toBe(2);
     expect(parsed.source).toBe("acceptance-section");
     const flat = parseAcceptanceCriteria("## Acceptance\n- a\n    - n\n- b");
     expect(flat.criteria.map((c) => c.index)).toEqual([1, 2]);
