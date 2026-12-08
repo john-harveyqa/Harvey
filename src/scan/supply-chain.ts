@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
-import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
+import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionsForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { mechanicalFinding } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
@@ -740,12 +740,13 @@ export async function checkLicenseCompliance(
   const coordinateCounts = new Map<string, number>();
   for (const candidate of ordered) coordinateCounts.set(baseCoordinate(candidate), (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) + 1);
   // GitLab #2700, 512-R1-1: a manifest-only scope's versions are declared specifiers. They are counted raw above and
-  // printed through the scope's printedVersion, which the SBOM prints through too; a scope built without one fails closed.
-  const printedVersion = (name: string, version: string): string =>
-    scope.printedVersion ? scope.printedVersion(name, version) : scope.source === "package.json" ? declaredSpecForReport(version) : version;
+  // printed through manifestVersionsForReport, as the SBOM prints them; a candidate built without a section fails closed.
+  const manifestPrinted = manifestVersionsForReport(scope.candidates);
+  const printedVersion = (candidate: LicenseCandidate, version: string): string =>
+    manifestPrinted(candidate) ?? (scope.source === "package.json" ? declaredSpecForReport(version) : version);
   const coordinateOf = (candidate: LicenseCandidate): string => {
     if (candidate.unresolvedAlias) return licenseCandidateIdentity(candidate);
-    const printed = candidate.version ? `${candidate.name}@${printedVersion(candidate.name, candidate.version)}` : candidate.name;
+    const printed = candidate.version ? `${candidate.name}@${printedVersion(candidate, candidate.version)}` : candidate.name;
     return candidate.localMetadata && (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) > 1 ? `${printed}@local:${candidate.localMetadata.manifest}` : printed;
   };
   type Resolved = { candidate: LicenseCandidate; licenseId?: string; source: string; outcome: DependencyMetadataEvidence["outcomes"][number]; installScript?: boolean };
