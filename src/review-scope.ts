@@ -90,14 +90,16 @@ const WORKSPACE_SETTINGS_REASON = "pnpm's workspace settings file: its `ignorePn
 // `packageManager` (511-R1-1, 511-S1-1; operator ruling 2026-12-08, "2 only on major"): Corepack runs the pnpm it names, and
 // an older major skips the launch guard (MEASURED in the !511 reviews and by the executor: pnpm@10.33.4 loaded no
 // .pnpmfile.mjs where pnpm@11.1.3 did). A change keeps its rating only when base and head are both `pnpm@<semver>` of one
-// major; a major change, an added or removed key, another package manager, a URL or anything else is High. A same-major
-// version is trusted to load the guard: the reviewers measured 11.1.3 and 11.18.0 only.
+// major; a major change, an added or removed key, another package manager, a URL or anything else is High. A pre-release
+// version on either side is High too (operator ruling 2026-12-08, "yes"; the security reviewer measured 11.0.0-alpha.0 and
+// 11.0.0-dev.1001 skipping the guard). A same-major release is trusted to load it: the reviewers measured 11.1.3 and 11.18.0.
 const MANIFEST = "package.json";
 const DEPENDENCY_KEYS: ReadonlySet<string> = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bundleDependencies", "bundledDependencies", "version", "engines"]);
 const PACKAGE_MANAGER = "packageManager";
 // Corepack 0.35.0 (parseSpec) takes `<name>@<range>` with `semver.valid(range)`, whose build metadata carries the
-// `+sha512.<hex>` hash. Strict SemVer 2.0.0 here, so the looser spellings semver.valid also takes (`v11.1.3`) fail closed.
-const PNPM_SPEC = /^pnpm@(0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// `+sha512.<hex>` hash. A release version only: no pre-release part after `-`, and the looser spellings semver.valid also
+// takes (`v11.1.3`) fail closed.
+const PNPM_SPEC = /^pnpm@(0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const pnpmMajor = (value: unknown): string | undefined => (typeof value === "string" ? PNPM_SPEC.exec(value)?.[1] : undefined);
 const MANIFEST_UNCOMPARED = "the change was not compared with the manifest at the MR's base";
 

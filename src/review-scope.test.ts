@@ -1004,10 +1004,19 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["packageManager given a v-prefixed version semver.valid also takes", manifestWith((pkg) => void (pkg.packageManager = "pnpm@v11.2.0")), "changes `packageManager`"],
     ["packageManager made not a string", manifestWith((pkg) => void (pkg.packageManager = { name: "pnpm", version: "11.2.0" })), "changes `packageManager`"],
     ["packageManager removed", manifestWith((pkg) => void delete pkg.packageManager), "changes `packageManager`"],
+    // Operator ruling 2026-12-08 ("yes"): a pre-release pnpm skips the launch guard (11.0.0-alpha.0 and 11.0.0-dev.1001 measured).
+    ["packageManager moved to a same-major pre-release", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.0.0-alpha.0")), "changes `packageManager`"],
+    ["packageManager moved to a release candidate", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.18.0-rc.1")), "changes `packageManager`"],
+    ["packageManager moved to a numeric pre-release", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.0.0-0")), "changes `packageManager`"],
   ])("rates a package.json change, %s, High with the security pass", (_label, text, detail) => {
     const result = answerOf(diffOf("package.json", STEER_LINE), withFiles({ "package.json": text }));
     expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, operatorSignoff: "not-required", paths: [{ path: "package.json", tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: ${MANIFEST(detail).source.slice(1)}`)) }] });
     expect(result.matches).toEqual([{ path: "package.json", reason: expect.stringMatching(MANIFEST(detail)) }]);
+  });
+
+  it("rates a packageManager change High when the base side is a pre-release, even to a release of its major", () => {
+    const preBase = withFiles({ "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.0.0-dev.1001")) });
+    expect(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.1.3",'), fsReader, preBase)).toMatchObject({ tier: "high", matches: [{ path: "package.json", reason: expect.stringMatching(MANIFEST("changes `packageManager`")) }] });
   });
 
   it("rates a packageManager added to a manifest that had none High, and one compared against a base value it cannot parse", () => {
