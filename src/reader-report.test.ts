@@ -86,23 +86,38 @@ describe("reader report check (GitLab #2695)", () => {
     for (const changed of [[REGISTRY, SECOND], [SECOND, REGISTRY]]) expect(checkReaderReport(manifest, changed, covered).failures).toEqual([]);
   });
 
-  it("a new file is read by the tests that list its directory, which a blanket reason may cover; one that imports it may not", () => {
-    const fresh = "src/scan/brand-new.ts";
-    const withLister = parseManifest(JSON.stringify({ ...manifest, tests: { ...manifest.tests, "src/listing.test.ts": row({ lists: ["src/scan"] }), "src/scan/brand-new.test.ts": row({ imports: [fresh] }) } }));
-    const covered = checkReaderReport(withLister, [fresh], [{ file: fresh, readers: [ok("src/scan/brand-new.test.ts")], broadReason: "hosted" }]);
+  it("a new file is read by the tests that list its directory: a top-level listing is broad, a deeper one is narrow and must be named", () => {
+    const fresh = "src/cli/brand-new.ts";
+    const withListers = parseManifest(JSON.stringify({ ...manifest, tests: { ...manifest.tests, "src/top-listing.test.ts": row({ lists: ["src"] }), "src/cli/cli-listing.test.ts": row({ lists: ["src/cli"] }), "src/cli/cli-content.test.ts": row({ content: ["src/cli"] }) } }));
+    const named = [ok("src/cli/cli-listing.test.ts"), ok("src/cli/cli-content.test.ts")];
+    const covered = checkReaderReport(withListers, [fresh], [{ file: fresh, readers: named, broadReason: "hosted" }]);
     expect(covered.failures).toEqual([]);
-    expect(covered.notRun.join("\n")).toContain("src/listing.test.ts");
-    const missing = checkReaderReport(withLister, [fresh], [{ file: fresh, readers: [], broadReason: "hosted" }]);
-    expect(missing.failures).toEqual([`${fresh} <- src/scan/brand-new.test.ts: reader not in the report`]);
+    expect(covered.notRun.join("\n")).toContain("src/top-listing.test.ts");
+    const lister = checkReaderReport(withListers, [fresh], [{ file: fresh, readers: [ok("src/cli/cli-content.test.ts")], broadReason: "everything left to the hosted run" }]);
+    expect(lister.failures).toEqual([`${fresh} <- src/cli/cli-listing.test.ts: reader not in the report`]);
+    expect(reportTemplate(withListers, [fresh])[0]!.readers.map((r) => r.test)).toEqual(["src/cli/cli-content.test.ts", "src/cli/cli-listing.test.ts"]);
   });
 
-  it("requires a row for every changed non-test file and skips test files", () => {
-    expect(checkReaderReport(manifest, [REGISTRY], []).failures).toEqual([`${REGISTRY}: no reader_report row for a changed non-test file`]);
-    expect(checkReaderReport(manifest, [MEMBRANE, "src/new.test.ts"], []).failures).toEqual([]);
+  it("an every-change reader is broad wherever the file is", () => {
+    const spawner = checkReaderReport(manifest, [SECOND], [{ file: SECOND, readers: [ok(SECOND_TEST)] }]);
+    expect(spawner.failures.join("\n")).toContain(`${SECOND} <- ${SPAWNER}: reader not in the report (a broad reader`);
+  });
+
+  it("a changed test file needs a row, and is its own narrow reader whether or not the manifest knows it", () => {
+    const fresh = "src/scan/brand-new.test.ts";
+    expect(checkReaderReport(manifest, [fresh], []).failures).toEqual([`${fresh}: no reader_report row for a changed file`]);
+    expect(checkReaderReport(manifest, [fresh], [{ file: fresh, readers: [], broadReason: "hosted" }]).failures).toEqual([`${fresh} <- ${fresh}: reader not in the report`]);
+    expect(checkReaderReport(manifest, [fresh], [{ file: fresh, readers: [ok(fresh)], broadReason: "hosted" }]).failures).toEqual([]);
+    const known = checkReaderReport(manifest, [MEMBRANE], [{ file: MEMBRANE, readers: [], broadReason: "hosted" }]);
+    expect(known.failures).toEqual([`${MEMBRANE} <- ${MEMBRANE}: reader not in the report`]);
+  });
+
+  it("requires a row for every changed non-test file", () => {
+    expect(checkReaderReport(manifest, [REGISTRY], []).failures).toEqual([`${REGISTRY}: no reader_report row for a changed file`]);
   });
 
   it("the template lists the narrow readers as unfilled NOT RUN rows that fail the check", () => {
-    const template = reportTemplate(manifest, [REGISTRY, MEMBRANE]);
+    const template = reportTemplate(manifest, [REGISTRY]);
     expect(template).toEqual([{ file: REGISTRY, readers: [{ test: MEMBRANE, status: "NOT RUN", reason: "" }, { test: OTHER, status: "NOT RUN", reason: "" }], broadReason: "" }]);
     expect(checkReaderReport(manifest, [REGISTRY], template).failures).toHaveLength(4);
   });
