@@ -245,7 +245,10 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
       if (id !== undefined && !cache.has(id)) cache.set(id, gitFn(["cat-file", "blob", id]));
       return id === undefined ? undefined : cache.get(id);
     },
-    list: (dir) => [...new Set([...files().keys()].filter((path) => path.startsWith(`${dir}/`)).map((path) => path.slice(dir.length + 1).split("/")[0]!))],
+    list: (dir) => {
+      const prefix = dir === "" ? "" : `${dir}/`;
+      return [...new Set([...files().keys()].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length).split("/")[0]!))];
+    },
     // 498-S1-1: the path itself or any directory above it is a symbolic link in the tree.
     linked: (path) => {
       files();
