@@ -919,7 +919,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(result).toMatchObject({ tier: "medium", reviews: ["acceptance"], securityPass: false, paths: [{ path: "package.json", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
   });
 
-  // Fail closed: a manifest whose base and head cannot be compared key by key.
+  // Fail closed: a manifest whose base and head do not compare key by key.
   const dupScripts = read("package.json").replace('"scripts": {', '"scripts": { "verify": "true" },\n  "scripts": {');
   it.each([
     ["deleted", [`diff --git a/package.json b/package.json`, "deleted file mode 100644", "--- a/package.json", "+++ /dev/null", "@@ -1 +0,0 @@", "-{", ""].join("\n"), withFiles({ "package.json": undefined }), fsReader, "deleted"],
