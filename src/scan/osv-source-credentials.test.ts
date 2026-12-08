@@ -70,8 +70,9 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
 
   async function scanAndRender(): Promise<{ findings: Awaited<ReturnType<typeof runMechanicalScanDetailed>>["findings"]; surfaces: Record<string, string>; requests: string[] }> {
     const requests: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
-      requests.push(input instanceof Request ? input.url : String(input));
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      // A POST body (the OSV query) leaves the machine as well as the URL.
+      requests.push(`${input instanceof Request ? input.url : String(input)}${typeof init?.body === "string" ? ` body=${init.body}` : ""}`);
       throw new TypeError("fetch failed: this test makes no network request");
     }));
     let scan: Awaited<ReturnType<typeof runMechanicalScanDetailed>>;
@@ -115,8 +116,9 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
         writeFileSync(join(dir, file), text);
       }
       const { findings, surfaces, requests } = await scanAndRender();
-      // Per-version registry lookups of the source copies ran, so a regression that sends the raw slot would be seen here.
-      expect(requests.filter((url) => /registry\.npmjs\.org\/[^/]+\/https?%3A/.test(url)).length, requests.join("\n")).toBeGreaterThan(0);
+      // GitLab #2700: a source copy is not looked up by version at all, stripped or raw; the release copy still is.
+      expect(requests.filter((url) => /registry\.npmjs\.org\/[^/]+\/(?!8\.5\.1(?:\s|$))/.test(url)), requests.join("\n")).toEqual([]);
+      expect(requests.some((url) => url.startsWith("https://registry.npmjs.org/jsonwebtoken/8.5.1")), requests.join("\n")).toBe(true);
       for (const shape of SHAPES) {
         for (const [surface, text] of Object.entries(surfaces)) {
           const rows = findings.filter((f) => JSON.stringify(f).includes(shape.canary)).map((f) => f.id);
@@ -321,4 +323,155 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     expect(findings.map((f) => f.id)).toContain("DEP-CVE-2022-23540");
     for (const [surface, text] of Object.entries(surfaces)) expect(text.includes("prereleasecanaryvalue"), `canary in ${surface}`).toBe(false);
   });
+
+  // GitLab #2700: a project with no lockfile lists the manifest's declared specifiers as its components. A git, tarball
+  // or alias specifier with a credential in it was printed whole in DEP-OSVQ-00, SUP-LICENSE-00, SUP-METADATA-00 and the
+  // SBOM, and sent to the npm registry as the version of a license lookup. Each is printed through the structural strip
+  // of src/sbom.ts; a registry range is printed exactly as declared.
+  const SPECS = [
+    { name: "git-dep", spec: "git+https://usertokencanaryaa@github.com/acme/git-dep.git", canary: "usertokencanaryaa", printed: "https://github.com/acme/git-dep.git" },
+    { name: "pw-dep", spec: "git+https://deploy:passwordcanarybb@github.com/acme/pw-dep.git#abc1234", canary: "passwordcanarybb", printed: "https://github.com/acme/pw-dep.git#abc1234" },
+    { name: "xat-dep", spec: "git+https://x-access-token:xaccesscanarycc@github.com/acme/xat-dep.git", canary: "xaccesscanarycc", printed: "https://github.com/acme/xat-dep.git" },
+    { name: "tar-dep", spec: "https://deploy:tarballcanarydd@host.example.com/tar-dep/-/tar-dep-1.0.0.tgz", canary: "tarballcanarydd", printed: "https://host.example.com/…/tar-dep-1.0.0.tgz" },
+    { name: "query-dep", spec: "https://host.example.com/query-dep.tgz?token=querycanaryee", canary: "querycanaryee", printed: "https://host.example.com/…/query-dep.tgz" },
+    { name: "scp-dep", spec: "scpcanaryff@github.com:acme/scp-dep.git", canary: "scpcanaryff", printed: "a git source" },
+    { name: "path-dep", spec: "https://npm-proxy.fury.io/pathsegmentcanarygg/acme/path-dep/-/path-dep-1.0.0.tgz", canary: "pathsegmentcanarygg", printed: "https://npm-proxy.fury.io/…/path-dep-1.0.0.tgz" },
+    { name: "alias-dep", spec: "npm:real@https://deploy:aliascanaryhh@host.example.com/real/-/real-1.0.0.tgz", canary: "aliascanaryhh", printed: "npm:real@https://host.example.com/…/real-1.0.0.tgz" },
+    // Curated names, so the curated tables read the same declaration in the same run.
+    { name: "undici", spec: "https://deploy:curatedcanaryii@host.example.com/undici/-/undici-5.0.0.tgz", canary: "curatedcanaryii", printed: "https://host.example.com/…/undici-5.0.0.tgz" },
+    { name: "jsonwebtoken", spec: "git+ssh://sshcanaryjj@github.com/auth0/node-jsonwebtoken.git#0123456789abcdef", canary: "sshcanaryjj", printed: "ssh://github.com/auth0/node-jsonwebtoken.git#0123456789abcdef" },
+  ] as const;
+  // Registry ranges and a dist-tag, printed as declared and never sent as a version.
+  const RANGES: Record<string, string> = { lodash: ">=1 <2 || >=3", ms: "1.x", chalk: "latest", debug: "~4.3.0", semver: "^7.5.4" };
+  const declaring = (specs: readonly (typeof SPECS)[number][], dev: readonly (typeof SPECS)[number][] = []): string => JSON.stringify({ name: "t",
+    dependencies: { ...Object.fromEntries(specs.map((s) => [s.name, s.spec])), ...RANGES },
+    devDependencies: Object.fromEntries(dev.map((s) => [s.name, s.spec])) });
+  // A root manifest alone, and a root with a nested manifest-only service holding the shapes in the other order and some
+  // as devDependencies: several manifests in one run, so a strip remembered per manifest would leave one unstripped.
+  const MANIFEST_LAYOUTS: { label: string; files: [string, string][] }[] = [
+    { label: "one manifest with no lockfile", files: [["package.json", declaring(SPECS)]] },
+    { label: "a root manifest and a nested one, other order, half as devDependencies", files: [["package.json", declaring(SPECS.slice(0, 5), SPECS.slice(5))], ["svc/package.json", declaring([...SPECS].reverse())]] },
+  ];
+  const writeLayout = (files: readonly [string, string][]): void => {
+    for (const [file, text] of files) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    }
+  };
+
+  for (const layout of MANIFEST_LAYOUTS) {
+    it(`#2700, ${layout.label}: no canary in the findings, the document, the page, the SARIF export or the SBOM; the rows name each package and where it comes from, and a range prints as declared`, async () => {
+      writeLayout(layout.files);
+      const { findings, surfaces } = await scanAndRender();
+      const delivered = Object.entries(surfaces).filter(([surface]) => surface !== "requests");
+      for (const shape of SPECS) {
+        const rows = findings.filter((f) => JSON.stringify(f).includes(shape.canary)).map((f) => f.id);
+        // GitLab #2709: SUP-NON-REGISTRY redacts a declared range by credential pattern, which keeps a token placed in a
+        // tarball path segment. Until it is fixed, that one shape is checked on every row but those and on the SBOM.
+        if (shape.name === "path-dep") {
+          expect(rows.filter((id) => !id.startsWith("SUP-NON-REGISTRY")), "path-dep canary outside SUP-NON-REGISTRY").toEqual([]);
+          expect(surfaces.sbom!.includes(shape.canary), "path-dep canary in the SBOM").toBe(false);
+          continue;
+        }
+        for (const [surface, text] of delivered) {
+          expect(text.includes(shape.canary), `${shape.name} canary in ${surface} (rows ${rows.join(", ") || "none"})`).toBe(false);
+        }
+      }
+      const osvq = findings.find((f) => f.id === "DEP-OSVQ-00");
+      expect(osvq, "DEP-OSVQ-00").toBeDefined();
+      for (const shape of SPECS) expect(osvq!.evidence, shape.name).toContain(`package.json#${shape.name}: "${shape.spec.startsWith("npm:") ? shape.printed.replace(/^npm:real@/, "") : shape.printed}" is not a registry version range`);
+      expect(osvq!.evidence).toContain('package.json#chalk: "latest" is not a semver range');
+      const metadata = findings.find((f) => f.id === "SUP-METADATA-00")?.dependencyMetadataEvidence;
+      expect(metadata, "SUP-METADATA-00").toBeDefined();
+      const ordinary = SPECS.filter((shape) => !shape.spec.startsWith("npm:"));
+      for (const shape of ordinary) {
+        const outcome = metadata!.outcomes.find((o) => o.coordinate === `${shape.name}@${shape.printed}`);
+        expect(outcome, `${shape.name} outcome`).toBeDefined();
+        expect(outcome!.status, shape.name).toBe("unresolved-identity");
+        expect(outcome!.detail, shape.name).toMatch(/not a published release/);
+      }
+      expect(JSON.stringify(metadata), "alias declaration").toContain("npm:real@https://host.example.com/…/real-1.0.0.tgz");
+      const bom = JSON.parse(surfaces.sbom!).bom as { components: { name: string; version: string; purl: string; "bom-ref": string }[] };
+      for (const shape of ordinary) {
+        const component = bom.components.find((c) => c.name === shape.name);
+        expect(component?.version, shape.name).toBe(shape.printed);
+        expect(component!.purl, shape.name).toBe(`pkg:npm/${shape.name}@${encodeURIComponent(shape.printed)}`);
+        expect(component!["bom-ref"], shape.name).toBe(`${shape.name}@${shape.printed}`);
+      }
+      for (const [name, range] of Object.entries(RANGES)) {
+        expect(bom.components.find((c) => c.name === name), name).toMatchObject({ version: range, "bom-ref": `${name}@${range}` });
+        expect(metadata!.outcomes.some((o) => o.coordinate === `${name}@${range}`), `${name}@${range} in SUP-METADATA-00`).toBe(true);
+      }
+    });
+
+    it(`#2700, ${layout.label}: no request to the npm registry or OSV carries a credential or a version that is not a release`, async () => {
+      writeLayout(layout.files);
+      const { surfaces, requests } = await scanAndRender();
+      for (const shape of SPECS) expect(surfaces.requests!.includes(shape.canary), `${shape.name} canary in a request`).toBe(false);
+      const versions = requests.flatMap((url) => /^https:\/\/registry\.npmjs\.org\/(?:@[^/]+(?:\/|%2F)[^/]+|[^@/][^/]*)\/([^/\s]+)/.exec(url)?.[1] ?? []).map(decodeURIComponent);
+      expect(versions.filter((version) => !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)), requests.join("\n")).toEqual([]);
+      // The license lookup still runs: each package with a release-free version is recorded, not silently dropped.
+      expect(requests.some((url) => url.startsWith("https://api.osv.dev/")), "an OSV query was made").toBe(true);
+    });
+  }
+
+  // GitLab #2700 on the lockfile side: a copy whose version slot held a source is listed by its stripped source, and that
+  // stripped text (a private registry host and file name) is not sent to the registry as a version either.
+  it("#2700: a lockfile copy whose version is a source is not looked up as /<name>/<source>, and its row says so", async () => {
+    writeFileSync(join(dir, "package.json"), manifest(SHAPES));
+    writeFileSync(join(dir, "package-lock.json"), v1Lock(SHAPES));
+    const { findings, requests } = await scanAndRender();
+    const versions = requests.flatMap((url) => /^https:\/\/registry\.npmjs\.org\/[^/@][^/]*\/([^/\s]+)/.exec(url)?.[1] ?? []).map(decodeURIComponent);
+    expect(versions.filter((version) => !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)), requests.join("\n")).toEqual([]);
+    expect(versions, "the release copy is still looked up by its version").toContain("8.5.1");
+    const metadata = findings.find((f) => f.id === "SUP-METADATA-00")!.dependencyMetadataEvidence!;
+    for (const shape of SHAPES) {
+      const outcome = metadata.outcomes.find((o) => o.coordinate === shape.printed.replace(/^npm:/, ""));
+      expect(outcome, shape.shape).toMatchObject({ status: "unresolved-identity" });
+      expect(outcome!.detail, shape.shape).toMatch(/not a published release/);
+    }
+  });
+
+  // GitLab #2707: with a lockfile, a manifest declaration the lockfile does not record draws SUP-LOCKFILE-DRIFT, which
+  // printed the declared range whole. An npm: alias with a URL target and an scp-style address are not skipped as
+  // source specifiers, so the row prints them through the strip; a registry alias and a range print as declared.
+  it("#2707: a credentialed npm: alias and an scp-style address the lockfile does not record are printed stripped in SUP-LOCKFILE-DRIFT, and a registry alias as declared", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: {
+      foo: "npm:real@https://deploy:driftaliascanary@host.example.com/real/-/real-1.0.0.tgz",
+      scp: "driftscpcanary@github.com:acme/scp.git",
+      bar: "npm:real2@^1.2.0", baz: ">=1 <2 || >=3", a: "1.0.0" } }));
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 3, packages: { "": { name: "t" }, "node_modules/a": { version: "1.0.0" } } }));
+    const { findings, surfaces } = await scanAndRender();
+    for (const canary of ["driftaliascanary", "driftscpcanary"]) {
+      for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface} (rows ${findings.filter((f) => JSON.stringify(f).includes(canary)).map((f) => f.id).join(", ") || "none"})`).toBe(false);
+    }
+    const drift = (name: string): string => findings.find((f) => f.id === `SUP-LOCKFILE-DRIFT-package.json#${name}`)?.evidence ?? "";
+    expect(drift("foo")).toContain("package.json declares foo `npm:real@https://host.example.com/…/real-1.0.0.tgz` in dependencies");
+    expect(drift("scp")).toContain("package.json declares scp `a git source` in dependencies");
+    expect(drift("bar")).toContain("package.json declares bar `npm:real2@^1.2.0` in dependencies");
+    expect(drift("baz")).toContain("package.json declares baz `>=1 <2 || >=3` in dependencies");
+    expect(drift("a"), "a recorded declaration draws no row").toBe("");
+  });
+
+  // GitLab #2701, the package.json half: M1-MWSOLE-01 says why a confirmed middleware or proxy gate is not proven, and
+  // printed the declared next range and a gate library's specifier whole. The range is still judged raw.
+  const MW_HEADER = `import { NextResponse } from "next/server";\nimport { getToken } from "next-auth/jwt";\n`;
+  const MW_GATE = (name: string): string => `${MW_HEADER}export async function ${name}(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL("/login", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: ["/((?!api|_next/static|favicon.ico).*)"] };\n`;
+  const MW_APP: Record<string, string> = {
+    "lib/admin.ts": `import { createClient } from "@supabase/supabase-js";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);`,
+    "app/admin/page.tsx": `import { admin } from "../../lib/admin";\nexport default async function Page() {\n  const { data } = await admin.from("admin_metrics").select("metric");\n  return <pre>{JSON.stringify(data)}</pre>;\n}`,
+  };
+  const MW_CASES: { label: string; gate: [string, string]; deps: Record<string, string>; canary: string; printed: string }[] = [
+    { label: "middleware.ts and a credentialed next", gate: ["middleware.ts", MW_GATE("middleware")], deps: { next: "git+https://deploy:mwnextcanary@github.com/vercel/next.js.git#abc1234", "next-auth": "^4.24.11" }, canary: "mwnextcanary", printed: 'package.json declares next as "https://github.com/vercel/next.js.git#abc1234", which is not a registry version' },
+    { label: "proxy.ts and a credentialed next", gate: ["proxy.ts", MW_GATE("proxy")], deps: { next: "https://deploy:proxynextcanary@host.example.com/next/-/next-16.0.0.tgz", "next-auth": "^4.24.11" }, canary: "proxynextcanary", printed: 'package.json declares next "https://host.example.com/…/next-16.0.0.tgz"' },
+    { label: "middleware.ts and a credentialed gate library", gate: ["middleware.ts", MW_GATE("middleware")], deps: { next: "^16.2.10", "next-auth": "git+https://mwlibrarycanary@github.com/nextauthjs/next-auth.git" }, canary: "mwlibrarycanary", printed: 'package.json declares next-auth as "https://github.com/nextauthjs/next-auth.git"' },
+  ];
+  for (const { label, gate, deps, canary, printed } of MW_CASES) {
+    it(`#2701, ${label}: M1-MWSOLE-01 names the declaration stripped, and no canary reaches any output`, async () => {
+      writeLayout([[gate[0], gate[1]], ...Object.entries(MW_APP), ["package.json", JSON.stringify({ name: "t", dependencies: deps })]]);
+      const { findings, surfaces } = await scanAndRender();
+      expect(findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence ?? "", "M1-MWSOLE-01").toContain(printed);
+      for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface} (rows ${findings.filter((f) => JSON.stringify(f).includes(canary)).map((f) => f.id).join(", ") || "none"})`).toBe(false);
+    });
+  }
 });

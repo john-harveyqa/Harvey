@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
-import { aliasForReport, aliasRangeForReport, dependencyRangeEdge, licenseCandidateIdentity, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
+import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { mechanicalFinding } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
@@ -268,6 +268,12 @@ export const NETWORK_SKIPPED_REASON =
 // disclosed, instead of the whole tier going silent.
 const REGISTRY_SKIPPED_REASON =
   "the live npm-registry fallback was deliberately skipped for this pass (skipNetworkChecks), so packages whose license the lockfile does not record could not be classified";
+
+// GitLab #2700: a registry lookup carries a package name and an exact release version, nothing else. A version that is
+// a declared range, a dist-tag or a git, tarball or file source names no single published release, and its text can
+// name a private host or carry a credential, so it is not sent.
+const NOT_A_RELEASE_REASON =
+  "the inventory records this copy at a version that is not a published release (a declared range, a dist-tag, or a git, tarball or file source), so no registry lookup was made and its license and install scripts were not assessed";
 
 // Live npm-registry existence cross-check (P-SLOPSQUAT): an AI coding assistant can hallucinate
 // a plausible-looking package name that was never published. A 404 from the registry is
@@ -733,10 +739,12 @@ export async function checkLicenseCompliance(
   const baseCoordinate = (candidate: LicenseCandidate): string => candidate.version ? `${candidate.name}@${candidate.version}` : candidate.name;
   const coordinateCounts = new Map<string, number>();
   for (const candidate of ordered) coordinateCounts.set(baseCoordinate(candidate), (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) + 1);
+  // GitLab #2700: a manifest-only scope's versions are declared specifiers. They are counted raw above and printed stripped.
+  const printedVersion = (version: string): string => scope.source === "package.json" ? declaredSpecForReport(version) : version;
   const coordinateOf = (candidate: LicenseCandidate): string => {
-    const base = baseCoordinate(candidate);
     if (candidate.unresolvedAlias) return licenseCandidateIdentity(candidate);
-    return candidate.localMetadata && (coordinateCounts.get(base) ?? 0) > 1 ? `${base}@local:${candidate.localMetadata.manifest}` : base;
+    const printed = candidate.version ? `${candidate.name}@${printedVersion(candidate.version)}` : candidate.name;
+    return candidate.localMetadata && (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) > 1 ? `${printed}@local:${candidate.localMetadata.manifest}` : printed;
   };
   type Resolved = { candidate: LicenseCandidate; licenseId?: string; source: string; outcome: DependencyMetadataEvidence["outcomes"][number]; installScript?: boolean };
   const resolveCandidate = async (candidate: LicenseCandidate): Promise<Resolved> => {
@@ -758,6 +766,7 @@ export async function checkLicenseCompliance(
     if (candidate.license !== undefined) return { candidate, licenseId: candidate.license, source: "the lockfile", installScript: candidate.hasInstallScript,
       outcome: { coordinate, status: "lockfile", provenance: scope.source, license: candidate.license, ...(candidate.hasInstallScript !== undefined ? { hasInstallScript: candidate.hasInstallScript } : {}), installScriptAssessment: candidate.hasInstallScript === undefined ? "unsupported" : candidate.hasInstallScript ? "present" : "absent" } };
     if (opts.skipRegistry) return { candidate, source: "the scan's registry policy", outcome: { coordinate, status: "network-denied", provenance: "registry lookup skipped", installScriptAssessment: "unsupported", detail: REGISTRY_SKIPPED_REASON } };
+    if (version !== undefined && !isPublishedRelease(version)) return { candidate, source: "the selected dependency inventory", outcome: { coordinate, status: "unresolved-identity", provenance: scope.source, installScriptAssessment: "unsupported", detail: NOT_A_RELEASE_REASON } };
     const meta = await fetchLicenseMeta(fetchImpl, cacheDir, name, version);
     registryRequests += meta.requests;
     if (meta.status === "cache") cacheHits++;
@@ -957,7 +966,7 @@ export function checkLockfileSync(units: readonly LockfileSyncUnit[]): Finding[]
     category: "Supply chain",
     taxonomy: "Lockfile out of sync with manifest",
     location: unit.manifest,
-    evidence: `${unit.manifest} declares ${unit.name} \`${unit.range}\` in ${unit.section}, but ${unit.lockfile} has no entry for it. The lockfile is out of sync with its manifest.`,
+    evidence: `${unit.manifest} declares ${unit.name} \`${declaredSpecForReport(unit.range)}\` in ${unit.section}, but ${unit.lockfile} has no entry for it. The lockfile is out of sync with its manifest.`,
     impact: `${unit.lockfile} does not describe what an install of ${unit.manifest} produces: ${frozen.refuses} refuses to install from it, and a fresh install resolves ${unit.name} to whatever version the registry serves that day. The vulnerability, license and metadata assessments of ${unit.name} therefore rest on an unlocked version, and no version of it was assessed.`,
     fix: `Regenerate ${unit.lockfile} with the package manager (${frozen.regenerate}) so it records ${unit.name}, commit it, and install with a frozen lockfile in CI.`,
     precisionTier: "high",

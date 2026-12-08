@@ -157,6 +157,9 @@ function structurallyStripped(raw: string): string {
   if (shorthand) return `${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`;
   const alias = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@([\w.^~<>=*| -]{0,64}))?$/.exec(raw);
   if (alias) return `npm:${alias[1]}${alias[2] === undefined ? "" : `@${alias[2]}`}`;
+  // A manifest's bare `owner/repo` is npm's GitHub shorthand (GitLab #2700); it keeps its fragment on the same terms.
+  const bare = /^([\w.-]+\/[\w.-]+)(?:#([\s\S]*))?$/.exec(raw);
+  if (bare) return `${bare[1]}${safeFragment(bare[2] ?? "")}`;
   const gitPrefixed = /^git\+/i.test(raw);
   let url: URL;
   try {
@@ -242,6 +245,21 @@ export function aliasForReport(declared: string): string {
   const alias = /^npm:((?:@[^/@\s]+\/)?[^/@\s]+)@([\s\S]*)$/.exec(declared);
   if (alias && validPackageName(alias[1]!)) return `npm:${alias[1]}@${aliasRangeForReport(alias[2]!)}`;
   return /^npm:(?:@[^/@\s]+\/)?[^/@\s]+$/.test(declared) ? declared : lockfileSourceForReport(declared);
+}
+
+/**
+ * GitLab #2700: a specifier a package.json declares, as the report may print it. A registry range or dist-tag is
+ * printed exactly as declared, an `npm:` alias through aliasForReport, and any other specifier (a git, tarball or file
+ * source, which can carry a credential) through lockfileSourceForReport. This is a print step only: the scan matches,
+ * compares and dedups the raw declaration, and calls this where a declaration becomes text (a finding, an SBOM field).
+ */
+export function declaredSpecForReport(spec: string): string {
+  return spec.startsWith("npm:") ? aliasForReport(spec) : aliasRangeForReport(spec);
+}
+
+/** The version text a registry lookup may carry (GitLab #2700): an exact semantic version, never a range or a source. */
+export function isPublishedRelease(version: string): boolean {
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version);
 }
 
 const WHY_NO_VERSION = "the lockfile entry records no version";
@@ -1438,7 +1456,9 @@ export function buildSbom(dir: string, opts: { targetName?: string; timestamp?: 
     })).values()];
   const completeness: SbomCompleteness = aliasGaps.length > 0 && deps.completeness === "complete" ? "incomplete" : deps.completeness;
   const note = aliasGaps.length > 0 ? `${deps.note} Unresolved alias identity: ${aliasGaps.join("; ")}.` : deps.note;
-  const ref = (c: SbomComponent): string => `${c.name}@${c.version}`;
+  // GitLab #2700: a manifest-only inventory's versions are the declared specifiers, matched above raw and printed stripped.
+  const shown = (c: SbomComponent): SbomComponent => deps.source === "package.json" ? { ...c, version: declaredSpecForReport(c.version) } : c;
+  const ref = (c: SbomComponent): string => `${c.name}@${shown(c).version}`;
   const componentHashes = new Map(components.map((component) => [component, hashes(component)]));
 
   const bom = {
@@ -1466,8 +1486,8 @@ export function buildSbom(dir: string, opts: { targetName?: string; timestamp?: 
       type: "library",
       "bom-ref": ref(c),
       name: c.name,
-      version: c.version,
-      purl: purl(c),
+      version: shown(c).version,
+      purl: purl(shown(c)),
       // CycloneDX scope: dev-only dependencies are not part of the shipped artifact.
       ...(c.dev ? { scope: "optional" as const } : {}),
       ...(licenses(c) ? { licenses: licenses(c) } : {}),
