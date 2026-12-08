@@ -932,13 +932,29 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["a pnpm settings key added", manifestWith((pkg) => void (pkg.pnpm = { ignorePnpmfile: true })), "changes `pnpm`"],
     ["an imports map added", manifestWith((pkg) => void (pkg.imports = { "#zz": "./zz.mjs" })), "changes `imports`"],
     ["the module type changed", manifestWith((pkg) => void (pkg.type = "commonjs")), "changes `type`"],
-    // 511-R1-1, 511-S1-1: Corepack runs the pnpm packageManager names, and pnpm 10 never loads .pnpmfile.mjs.
+    // 511-R1-1, 511-S1-1, operator ruling 2026-12-08 ("2 only on major"): Corepack runs the pnpm packageManager names, and
+    // an older major never loads .pnpmfile.mjs. Each row starts from the tree's pnpm@11.1.3.
     ["packageManager downgraded to pnpm 10", manifestWith((pkg) => void (pkg.packageManager = "pnpm@10.33.4")), "changes `packageManager`"],
-    ["packageManager bumped within its major version", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.99.0")), "changes `packageManager`"],
+    ["packageManager downgraded to pnpm 9", manifestWith((pkg) => void (pkg.packageManager = "pnpm@9.15.9")), "changes `packageManager`"],
+    ["packageManager moved to the next major", manifestWith((pkg) => void (pkg.packageManager = "pnpm@12.0.0")), "changes `packageManager`"],
+    ["packageManager switched to npm", manifestWith((pkg) => void (pkg.packageManager = "npm@11.1.3")), "changes `packageManager`"],
+    ["packageManager switched to yarn", manifestWith((pkg) => void (pkg.packageManager = "yarn@4.5.0")), "changes `packageManager`"],
+    ["packageManager pointed at a URL", manifestWith((pkg) => void (pkg.packageManager = "pnpm@https://example.invalid/pnpm-11.2.0.tgz")), "changes `packageManager`"],
+    ["packageManager given a range", manifestWith((pkg) => void (pkg.packageManager = "pnpm@^11.2.0")), "changes `packageManager`"],
+    ["packageManager given a v-prefixed version semver.valid also takes", manifestWith((pkg) => void (pkg.packageManager = "pnpm@v11.2.0")), "changes `packageManager`"],
+    ["packageManager made not a string", manifestWith((pkg) => void (pkg.packageManager = { name: "pnpm", version: "11.2.0" })), "changes `packageManager`"],
+    ["packageManager removed", manifestWith((pkg) => void delete pkg.packageManager), "changes `packageManager`"],
   ])("rates a package.json change, %s, High with the security pass", (_label, text, detail) => {
     const result = answerOf(diffOf("package.json", STEER_LINE), withFiles({ "package.json": text }));
     expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, operatorSignoff: "not-required", paths: [{ path: "package.json", tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: ${MANIFEST(detail).source.slice(1)}`)) }] });
     expect(result.matches).toEqual([{ path: "package.json", reason: expect.stringMatching(MANIFEST(detail)) }]);
+  });
+
+  it("rates a packageManager added to a manifest that had none High, and one compared against a base value it cannot parse", () => {
+    const without = withFiles({ "package.json": manifestWith((pkg) => void delete pkg.packageManager) });
+    expect(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.1.3",'), fsReader, without)).toMatchObject({ tier: "high", matches: [{ path: "package.json", reason: expect.stringMatching(MANIFEST("changes `packageManager`")) }] });
+    const garbled = withFiles({ "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11")) });
+    expect(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.1.3",'), fsReader, garbled)).toMatchObject({ tier: "high", matches: [{ path: "package.json", reason: expect.stringMatching(MANIFEST("changes `packageManager`")) }] });
   });
 
   // Criterion 2 of the scripts case: the operator rulings of 2026-07-27 and 2026-10-27 keep a dependency change ordinary.
@@ -947,6 +963,9 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["a devDependency bumped", manifestWith((pkg) => void (pkg.devDependencies.vitest = "^99.0.0"))],
     ["a dependency removed", manifestWith((pkg) => void delete (pkg.dependencies as Record<string, string>)[Object.keys(pkg.dependencies as object)[0]!])],
     ["the version and engines bumped", manifestWith((pkg) => Object.assign(pkg, { version: "9.9.9", engines: { node: ">=99" } }))],
+    // Operator ruling 2026-12-08: a pnpm bump within one major keeps its rating, with or without corepack's hash suffix.
+    ["packageManager bumped within pnpm 11", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.18.0"))],
+    ["packageManager bumped within pnpm 11 with corepack's hash", manifestWith((pkg) => void (pkg.packageManager = `pnpm@11.18.0+sha512.${"ab".repeat(64)}`))],
     ["the keys reordered, scripts untouched", `${JSON.stringify(Object.fromEntries(Object.entries(PKG).reverse()), null, 2)}\n`],
   ])("keeps a package.json change that is dependencies or versions only, %s, at Medium", (_label, text) => {
     expect(text).not.toBe(read("package.json"));

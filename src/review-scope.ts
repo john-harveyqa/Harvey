@@ -85,12 +85,20 @@ const WORKSPACE_SETTINGS_REASON = "pnpm's workspace settings file: its `ignorePn
 // 2026-10-27). Decided from content: the manifest at the MR's base and at its head are parsed, and any top-level key
 // outside DEPENDENCY_KEYS that differs is High. Fail closed: a key no one listed (`pnpm`, `imports`, `type`, a new one) is
 // High; so is a manifest added, deleted, renamed, linked, or one that does not parse as one JSON object with unique keys
-// (Node's own package.json reader and JSON.parse may take different copies of a repeated key). `packageManager` is not a
-// version key here (511-R1-1, 511-S1-1): Corepack runs the pnpm it names, and pnpm 10 and 9 never load .pnpmfile.mjs
-// (MEASURED in the !511 reviews and again by the executor: pnpm@10.33.4 wrote no marker where pnpm@11.1.3 wrote one), the
-// harm GitLab #2673 rates High. The stricter reading is the supervisor's; the operator may relax it.
+// (Node's own package.json reader and JSON.parse may take different copies of a repeated key).
+//
+// `packageManager` (511-R1-1, 511-S1-1; operator ruling 2026-12-08, "2 only on major"): Corepack runs the pnpm it names, and
+// an older major skips the launch guard (MEASURED in the !511 reviews and by the executor: pnpm@10.33.4 loaded no
+// .pnpmfile.mjs where pnpm@11.1.3 did). A change keeps its rating only when base and head are both `pnpm@<semver>` of one
+// major; a major change, an added or removed key, another package manager, a URL or anything else is High. A same-major
+// version is trusted to load the guard: the reviewers measured 11.1.3 and 11.18.0 only.
 const MANIFEST = "package.json";
 const DEPENDENCY_KEYS: ReadonlySet<string> = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bundleDependencies", "bundledDependencies", "version", "engines"]);
+const PACKAGE_MANAGER = "packageManager";
+// Corepack 0.35.0 (parseSpec) takes `<name>@<range>` with `semver.valid(range)`, whose build metadata carries the
+// `+sha512.<hex>` hash. Strict SemVer 2.0.0 here, so the looser spellings semver.valid also takes (`v11.1.3`) fail closed.
+const PNPM_SPEC = /^pnpm@(0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const pnpmMajor = (value: unknown): string | undefined => (typeof value === "string" ? PNPM_SPEC.exec(value)?.[1] : undefined);
 const MANIFEST_UNCOMPARED = "the change was not compared with the manifest at the MR's base";
 
 // GitLab #2678, #2676: directories git ignores whose files the guarded launch or the test step runs or reads. A file
@@ -185,7 +193,7 @@ export function securityDecidingPaths(): ReadonlyMap<string, string> {
 export function securityNamedFiles(): ReadonlyMap<string, string> {
   return new Map([
     [WORKSPACE_SETTINGS, WORKSPACE_SETTINGS_REASON],
-    [MANIFEST, `a package manifest, when the change is to anything but ${[...DEPENDENCY_KEYS].map((key) => `\`${key}\``).join(", ")} (GitLab #2674)`],
+    [MANIFEST, `a package manifest, when the change is to anything but ${[...DEPENDENCY_KEYS].map((key) => `\`${key}\``).join(", ")} or a \`${PACKAGE_MANAGER}\` pnpm version within one major (GitLab #2674)`],
     [GITIGNORE, GITIGNORE_REASON],
   ]);
 }
@@ -255,7 +263,8 @@ function manifestChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked"
   if (after === undefined) return "deleted";
   const [was, now] = [manifestFields(file.path, before), manifestFields(file.path, after)];
   if (!was || !now) return "does not parse as one JSON object with unique keys at the base or the head, so what changed is not known";
-  const changed = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !DEPENDENCY_KEYS.has(key) && sortedJson(was[key]) !== sortedJson(now[key])).sort();
+  const sameMajor = (key: string): boolean => key === PACKAGE_MANAGER && pnpmMajor(was[key]) !== undefined && pnpmMajor(was[key]) === pnpmMajor(now[key]);
+  const changed = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !DEPENDENCY_KEYS.has(key) && !sameMajor(key) && sortedJson(was[key]) !== sortedJson(now[key])).sort();
   return changed.length > 0 ? `changes ${changed.map((key) => `\`${key}\``).join(", ")}` : undefined;
 }
 
