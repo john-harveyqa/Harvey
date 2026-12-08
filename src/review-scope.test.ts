@@ -2194,7 +2194,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     // through the index alone and rated through the CLI's own commit reader (its root listing included). Each was Medium.
     it("rates a committed case variant, a case collision and a tracked node_modules/.bin/node High with the security pass from main", () => {
       const path = checkoutAt("mr-case-variants", head);
-      const entries = [["Package.json", "{}\n", "100644"], ["TSCONFIG.json", '{ "compilerOptions": { "paths": { "typescript": ["./zz.mjs"] } } }\n', "100644"], ["node_modules/.bin/node", '#!/bin/sh\nexec /usr/bin/env node "$@"\n', "100755"]] as const;
+      // GitLab #2674: a variant of package.json is rated by the manifest rule first, so the collision is CLAUDE.md's.
+      const entries = [["CLAUDE.MD", "prose\n", "100644"], ["TSCONFIG.json", '{ "compilerOptions": { "paths": { "typescript": ["./zz.mjs"] } } }\n', "100644"], ["node_modules/.bin/node", '#!/bin/sh\nexec /usr/bin/env node "$@"\n', "100755"]] as const;
       for (const [name, text, mode] of entries) {
         const file = join(dir, `blob-${name.replace(/\W+/g, "-")}`);
         writeFileSync(file, text);
@@ -2209,7 +2210,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         tier: "high",
         securityPass: true,
         matches: [
-          { path: "Package.json", reason: expect.stringMatching(/^collides with `package\.json` in the head tree/) },
+          { path: "CLAUDE.MD", reason: expect.stringMatching(/^collides with `CLAUDE\.md` in the head tree/) },
           { path: "TSCONFIG.json", reason: expect.stringMatching(/differs only in letter case or Unicode form from `tsconfig\.json`/) },
           { path: "node_modules/.bin/node", reason: expect.stringMatching(/^a file under `node_modules\/`/) },
         ],
