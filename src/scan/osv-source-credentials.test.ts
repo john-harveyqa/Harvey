@@ -145,6 +145,28 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     expect(bom.components.find((c) => c.name === "jsonwebtoken")).toMatchObject({ version: "8.5.1", purl: "pkg:npm/jsonwebtoken@8.5.1" });
   });
 
+  // Criterion 5 of #2688: a release entry whose `resolved` URL carries a credential (a private registry). The SBOM
+  // prints no `resolved`, and no row may print it either; one source entry keeps osv-scanner from being started.
+  it("a credentialed resolved URL on a release entry, v1 and v3, is in no output and the SBOM keeps the release version", async () => {
+    const resolved = (name: string, canary: string): string => `https://deploy:${canary}@npm.example.com/${name}/-/${name}-1.0.0.tgz?token=${canary}q`;
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { "v1-pkg": "1.0.0", "pw-pkg": "*" } }));
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 1, dependencies: {
+      "v1-pkg": { version: "1.0.0", resolved: resolved("v1-pkg", "resolvedvonecanary"), integrity: "sha512-AAAA" },
+      "pw-pkg": { version: SHAPES[0].source },
+    } }));
+    mkdirSync(join(dir, "svc"));
+    writeFileSync(join(dir, "svc/package.json"), JSON.stringify({ name: "svc", dependencies: { "v3-pkg": "1.0.0", "pw-pkg": "*" } }));
+    writeFileSync(join(dir, "svc/package-lock.json"), JSON.stringify({ name: "svc", lockfileVersion: 3, packages: { "": { name: "svc" },
+      "node_modules/v3-pkg": { version: "1.0.0", resolved: resolved("v3-pkg", "resolvedvthreecanary"), integrity: "sha512-AAAA" },
+      "node_modules/pw-pkg": { version: SHAPES[0].source } } }));
+    const { surfaces } = await scanAndRender();
+    for (const canary of ["resolvedvonecanary", "resolvedvthreecanary", SHAPES[0].canary]) {
+      for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface}`).toBe(false);
+    }
+    const bom = buildSbom(dir, { timestamp: "2026-12-08T00:00:00.000Z" }).bom as { components: { name: string; version: string }[] };
+    expect(bom.components.find((c) => c.name === "v1-pkg")).toMatchObject({ version: "1.0.0" });
+  });
+
   // Yarn writes the package's own version on the `version` line, so a source there comes from a hand-made or generated
   // lockfile; the parser takes it through the same strip, and keeps Berry's local-package placeholder as it is.
   it("a yarn lockfile's version line is stripped the same way in the inventory, the rows and the SBOM, and Berry's placeholder and a single word are kept", async () => {
