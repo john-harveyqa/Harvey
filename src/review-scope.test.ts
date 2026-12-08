@@ -630,17 +630,23 @@ describe("files that decide what a guarded launch loads or which tests an MR run
 // the Kelvin sign to `k`, `ß` to `ss`, and a decomposed `é` to the composed one) writes a path that differs from another
 // only in letter case or Unicode form over that other file. Each row was Medium when the rules matched exact spellings.
 describe("a path that differs only in letter case or Unicode form from a rule path or a tree path (GitLab #2677)", () => {
-  /** fsReader with `files` added (or, as undefined, removed), each also listed in its parent directory. */
-  const treeWith = (files: Readonly<Record<string, string | undefined>>): TreeReader => ({
-    read: (path) => (path in files ? files[path] : fsReader.read(path)),
-    list: (dir) => {
-      const prefix = dir === "" ? "" : `${dir}/`;
-      const added = Object.keys(files).filter((p) => files[p] !== undefined && p.startsWith(prefix)).map((p) => p.slice(prefix.length).split("/")[0]!);
-      return [...new Set([...fsReader.list(dir), ...added])];
-    },
-    linked: fsReader.linked,
-  });
-  const answerOf = (diff: string, head: TreeReader = fsReader) => reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: fsReader }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+  // The tree these rows rate is this checkout's tracked files with `files` added (or, as undefined, removed), read the way
+  // the CLI's commit reader reads a commit: every path compared exactly, and a directory the tree does not hold lists
+  // nothing. A working-tree listing answered `Tools/` with `tools/` on APFS and threw on the Linux runner (ENOENT), so a
+  // row passed only on the host it was written on.
+  const TRACKED_PATHS = new Set(spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\0").filter(Boolean));
+  const treeWith = (files: Readonly<Record<string, string | undefined>>): TreeReader => {
+    const paths = [...new Set([...TRACKED_PATHS, ...Object.keys(files)])].filter((p) => (p in files ? files[p] !== undefined : true));
+    return {
+      read: (path) => (path in files ? files[path] : TRACKED_PATHS.has(path) ? fsReader.read(path) : undefined),
+      list: (dir) => {
+        const prefix = dir === "" ? "" : `${dir}/`;
+        return [...new Set(paths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length).split("/")[0]!))];
+      },
+      linked: fsReader.linked,
+    };
+  };
+  const answerOf = (diff: string, head: TreeReader) => reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: fsReader }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
   const addedFile = (path: string): string => [`diff --git a/${path} b/${path}`, "new file mode 100644", "--- /dev/null", `+++ b/${path}`, "@@ -0,0 +1 @@", "+an ordinary line", ""].join("\n");
   const SECURITY = ["defect", "security", "acceptance"];
   const VARIANT = (of: string) => new RegExp(`differs only in letter case or Unicode form from \`${of.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\``);
