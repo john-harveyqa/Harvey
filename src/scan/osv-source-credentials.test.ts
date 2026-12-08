@@ -426,7 +426,7 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { odd: "npm:https://u:aliasnamecanary@1.2.3", semver: "^7.5.4" } }));
     const { findings, surfaces } = await scanAndRender();
     for (const [surface, text] of Object.entries(surfaces)) expect(text.includes("aliasnamecanary"), `canary in ${surface} (rows ${findings.filter((f) => JSON.stringify(f).includes("aliasnamecanary")).map((f) => f.id).join(", ") || "none"})`).toBe(false);
-    expect(findings.find((f) => f.id === "DEP-OSVQ-00")?.evidence).toContain('package.json#odd: "a URL source" is not a semver range');
+    expect(findings.find((f) => f.id === "DEP-OSVQ-00")?.evidence).toContain('package.json#odd: "a URL source" is a package-manager protocol specifier');
   });
 
   // GitLab #2700 on the lockfile side: a copy whose version slot held a source is listed by its stripped source, and that
@@ -563,6 +563,7 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     const { findings, surfaces } = await scanAndRender();
     const row = findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence ?? "";
     expect(row, "M1-MWSOLE-01").toContain('apps/web/package.json declares next as "catalog:", which is not a registry version');
+    expect(findings.find((f) => f.id === "DEP-OSVQ-00")?.evidence ?? "", "DEP-OSVQ-00").toContain('apps/web/package.json#next: "catalog:" is a package-manager protocol specifier, not an npm registry version range');
     expect(surfaces.html).not.toContain("a URL source");
   });
 });

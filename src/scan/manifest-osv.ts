@@ -170,6 +170,8 @@ const NOT_A_RANGE = /^(?:workspace:|file:|link:|portal:|git[+:]|github:|gitlab:|
 function parseDeclaredRange(spec: string): DeclaredRange | { reason: string } {
   const trimmed = spec.trim();
   if (NOT_A_RANGE.test(trimmed)) return { reason: `"${declaredSpecForReport(spec)}" is not a registry version range (workspace/file/git/URL source)` };
+  // 512-R1-2: any other `<scheme>:` (pnpm `catalog:`, `jsr:`, Yarn `patch:` or `exec:`) is a protocol, not a dist-tag.
+  if (/^[a-z][a-z+.-]{1,15}:/i.test(trimmed)) return { reason: `"${declaredSpecForReport(spec)}" is a package-manager protocol specifier, not an npm registry version range` };
   const normalized = trimmed.replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1");
   const intervals: Interval[] = [];
   for (const alternative of normalized.split(/\s*\|\|\s*/)) {
