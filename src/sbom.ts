@@ -205,14 +205,14 @@ const SHORT_WORD = /^[\w.+-]{1,19}$/;
  * which names no credential, so each stays its own component, identity and bom-ref.
  */
 export function reportVersions(copies: readonly { name: string; raw: string; where: string }[]): (name: string, raw: string) => string {
-  const first = new Map<string, { where: string; printed: string }>();
+  const first = new Map<string, { name: string; where: string; printed: string }>();
   for (const copy of copies) {
     const key = JSON.stringify([copy.name, copy.raw]);
-    if (!first.has(key)) first.set(key, { where: copy.where, printed: lockfileVersionForReport(copy.raw) });
+    if (!first.has(key)) first.set(key, { name: copy.name, where: copy.where, printed: lockfileVersionForReport(copy.raw) });
   }
   const sharing = new Map<string, number>();
-  for (const [key, copy] of first) {
-    const printedKey = JSON.stringify([JSON.parse(key)[0], copy.printed]);
+  for (const copy of first.values()) {
+    const printedKey = JSON.stringify([copy.name, copy.printed]);
     sharing.set(printedKey, (sharing.get(printedKey) ?? 0) + 1);
   }
   return (name, raw) => {
