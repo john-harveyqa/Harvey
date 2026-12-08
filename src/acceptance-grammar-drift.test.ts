@@ -44,9 +44,12 @@ function dispositionSection(text: string): string {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-// One entry per rule sentence the three copies must carry. Wording differs between the template
+const ALL_COPIES = Object.keys(COPIES) as Copy[];
+
+// One entry per rule sentence the copies must carry. Wording differs between the template
 // (a comment block) and the profiles (bullets); each pattern names the rule, not the sentence.
-const RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
+// `copies` limits a rule to the copies that carry it; the template has no pre-MR form, since the MR exists when it is read.
+const RULES: ReadonlyArray<{ rule: string; pattern: RegExp; copies?: ReadonlyArray<Copy> }> = [
   { rule: "criteria are numbered positionally by the Acceptance bullets", pattern: /positionally.*## acceptance/ },
   { rule: "one line per disposition", pattern: /disposition on one line|one line each/ },
   { rule: "a colon, not an em-dash, after the verdict", pattern: /colon \(not an em-dash\)/ },
@@ -60,6 +63,8 @@ const RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
   { rule: "Gate 2 lives in src/acceptance-conservation.ts", pattern: /src\/acceptance-conservation\.ts/ },
   { rule: "a split names its remainder as `to #N` or `remainder #N`", pattern: /to #n or remainder #n \(gitlab #1772\)/ },
   { rule: "pnpm validate-acceptance is not run", pattern: /do not run (?:it|pnpm validate-acceptance)/ },
+  { rule: "GitLab pre-flight before the MR exists (--body-file form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --body-file/, copies: ["claude", "codex"] },
+  { rule: "GitLab pre-flight after the MR exists (--mr form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --mr/ },
 ];
 
 const EXPECTED_VERBS = ["met", "no-stated-criteria", "relayed", "split"];
@@ -67,17 +72,17 @@ const EXPECTED_VERBS = ["met", "no-stated-criteria", "relayed", "split"];
 describe("ACCEPTANCE grammar copies (GitLab #1730)", () => {
   const texts = Object.fromEntries(Object.entries(COPIES).map(([k, p]) => [k, read(p)])) as Record<Copy, string>;
 
-  it.each(Object.keys(COPIES) as Copy[])("%s carries the full disposition verb set", (copy) => {
+  it.each(ALL_COPIES)("%s carries the full disposition verb set", (copy) => {
     expect(verbsOf(texts[copy])).toEqual(EXPECTED_VERBS);
   });
 
-  it.each(Object.keys(COPIES) as Copy[])("%s carries every rule sentence", (copy) => {
+  it.each(ALL_COPIES)("%s carries every rule sentence", (copy) => {
     const flat = plain(texts[copy]);
-    const missing = RULES.filter((r) => !r.pattern.test(flat)).map((r) => r.rule);
+    const missing = RULES.filter((r) => (r.copies ?? ALL_COPIES).includes(copy) && !r.pattern.test(flat)).map((r) => r.rule);
     expect(missing).toEqual([]);
   });
 
-  it.each(Object.keys(COPIES) as Copy[])("%s forbids closing keywords", (copy) => {
+  it.each(ALL_COPIES)("%s forbids closing keywords", (copy) => {
     expect(plain(texts[copy])).toMatch(/never write (?:a closing keyword|closes #n)/);
   });
 
