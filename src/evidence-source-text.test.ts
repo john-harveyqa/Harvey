@@ -665,7 +665,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   // property, no destructuring of a value typed outside first-party code; the recognised strips end it as
   // the shared step does), and by the wide walk, every rule. A source the strict walk reaches keeps its row as
   // before (sink function and source), so a leak the narrower check saw fails here exactly as it did there:
-  // the wider walk's joins cannot hide it behind an already-listed row. A source only the wide walk reaches
+  // the wider walk's joins leave it a row of its own, never an already-listed one. A source only the wide walk reaches
   // is a row marked `[wider walk]`, naming, where the trail went through an escaped helper, the producer
   // expression nearest the sink that it entered that helper by (`copy.source`, `app.path`), so a raw value
   // put where a strip was, or a new path into the same helper, is a new row.
@@ -923,7 +923,7 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
 
   // 510-R1-1: a read through the shared file reader put into a finding function that already has listed rows
   // from that reader must be a row the list does not hold. The wider walk's rows for the function are marked,
-  // so they cannot stand in for the read the narrower walk sees.
+  // so the read the narrower walk sees keeps a row of its own.
   it("makes an unlisted row for a shared-reader read put into a finding function with listed rows from that reader", () => {
     const file = join(ROOT, "src", "scan", "supply-chain.ts");
     const text = ts.sys.readFile(file);
