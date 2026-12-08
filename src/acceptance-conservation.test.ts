@@ -310,6 +310,13 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts(`${real}\n## Example\n\n${tmpl("```", "```")}`)).toEqual(["real one", "real two", "real three"]);
     });
 
+    it("a first section outside a code block is the criteria even when a later unfenced Acceptance section has bullets", () => {
+      // The #1491 shape: `## Acceptance criteria still unmet` (numbered list), a later `##` heading, then `## Acceptance`.
+      const body = "## What shipped\n\n- a\n\n## Acceptance criteria still unmet\n\n1. first unmet\n2. second unmet\n\n## Evidence\n\nprose\n\n## Acceptance\n\n- later one\n- later two\n- later three\n";
+      expect(texts(body)).toEqual(["first unmet", "second unmet"]);
+      expect(texts(`${tmpl("```", "```")}${body}`)).toEqual(["first unmet", "second unmet"]);
+    });
+
     it("a template with no real section after it is read as before", () => {
       expect(texts(`Use this:\n\n${tmpl("```", "```")}`)).toEqual(["template a", "template b"]);
     });
