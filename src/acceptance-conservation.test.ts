@@ -268,6 +268,72 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n[x]: https://e.com \"title\n- two\"\n- three\n")).toEqual(["one", "two\"", "three"]);
     });
   });
+
+  // GitLab #2669. A body that SHOWS an `## Acceptance` example in a code block ahead of its real
+  // section used to be read as the example, so the real criteria were never graded. Each row that
+  // names several units (two templates, either order) is there because a verdict kept from one
+  // section must not decide another's.
+  describe("a fenced Acceptance template ahead of the real section (#2669)", () => {
+    const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
+    const real = "## Acceptance\n\n- real one\n- real two\n- real three\n";
+    const tmpl = (open: string, close: string, head = "## Acceptance"): string => `${open}\n${head}\n\n- template a\n- template b\n${close}\n\n`;
+
+    it("reads the real section, not the template, when a backtick fence precedes it", () => {
+      expect(texts(`Write it like this:\n\n${tmpl("```md", "```")}${real}`)).toEqual(["real one", "real two", "real three"]);
+    });
+
+    it("reads the real section after a tilde fence, a longer fence, and an indented fence", () => {
+      expect(texts(`${tmpl("~~~", "~~~")}${real}`)).toEqual(["real one", "real two", "real three"]);
+      expect(texts(`${tmpl("````text", "````")}${real}`)).toEqual(["real one", "real two", "real three"]);
+      expect(texts(`${tmpl("   ```", "   ```")}${real}`)).toEqual(["real one", "real two", "real three"]);
+    });
+
+    it("reads a plain `Acceptance:` label as the real section too", () => {
+      expect(texts(`${tmpl("```", "```")}Acceptance:\n- real one\n- real two\n`)).toEqual(["real one", "real two"]);
+    });
+
+    it("reads the real section when a template with a plain label precedes a Markdown heading", () => {
+      expect(texts(`${tmpl("```", "```", "Acceptance:")}${real}`)).toEqual(["real one", "real two", "real three"]);
+    });
+
+    it("several fenced templates before the real section, in either shape order, still give the real section", () => {
+      const two = `${tmpl("```md", "```")}${tmpl("~~~", "~~~", "### Acceptance criteria")}`;
+      expect(texts(`${two}${real}`)).toEqual(["real one", "real two", "real three"]);
+      expect(texts(`${tmpl("~~~", "~~~", "### Acceptance criteria")}${tmpl("```md", "```")}${real}`)).toEqual(["real one", "real two", "real three"]);
+    });
+
+    it("the real section is read from its own start to its own end, with a template after it left out", () => {
+      expect(texts(`${tmpl("```", "```")}${real}\n## Notes\n\n${tmpl("```", "```")}`)).toEqual(["real one", "real two", "real three"]);
+    });
+
+    it("a real section first leaves a later template alone", () => {
+      expect(texts(`${real}\n## Example\n\n${tmpl("```", "```")}`)).toEqual(["real one", "real two", "real three"]);
+    });
+
+    it("a first section outside a code block is the criteria even when a later unfenced Acceptance section has bullets", () => {
+      // The #1491 shape: `## Acceptance criteria still unmet` (numbered list), a later `##` heading, then `## Acceptance`.
+      const body = "## What shipped\n\n- a\n\n## Acceptance criteria still unmet\n\n1. first unmet\n2. second unmet\n\n## Evidence\n\nprose\n\n## Acceptance\n\n- later one\n- later two\n- later three\n";
+      expect(texts(body)).toEqual(["first unmet", "second unmet"]);
+      expect(texts(`${tmpl("```", "```")}${body}`)).toEqual(["first unmet", "second unmet"]);
+    });
+
+    it("a template with no real section after it is read as before", () => {
+      expect(texts(`Use this:\n\n${tmpl("```", "```")}`)).toEqual(["template a", "template b"]);
+    });
+
+    it("a later unfenced Acceptance heading with no bullets leaves the fenced section as the criteria (an execution contract after the fenced original)", () => {
+      const migrated = `${tmpl("````text", "````")}<!-- execution-readiness:v1 -->\n## Execution contract\n\n### Acceptance evidence map\n\n| Criterion | Evidence |\n| --- | --- |\n| one | x |\n`;
+      expect(texts(migrated)).toEqual(["template a", "template b"]);
+    });
+
+    it("the closing gate grades the real criteria: dispositioning only the template's count leaves the real ones unmapped", () => {
+      const record = issue({ number: 10, body: `${tmpl("```md", "```")}${real}` });
+      const two = "Closes #10\n\nACCEPTANCE #10.1 met: `pnpm verify` — green\nACCEPTANCE #10.2 met: src/foo.ts:12 now throws\n";
+      expect(problems(two, lookupOf(record))).toEqual([expect.stringContaining("UNMAPPED")]);
+      const three = `${two}ACCEPTANCE #10.3 met: src/bar.ts:3 throws too\n`;
+      expect(checkAcceptance(three, lookupOf(record)).ok).toBe(true);
+    });
+  });
 });
 
 describe("closing-keyword detection", () => {

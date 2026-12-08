@@ -351,13 +351,20 @@ function withoutHiddenLines(body: string): { all: string[]; removed: boolean } {
   return { all: raw.filter((_, k) => !dropped[k]), removed: changes };
 }
 
-export function parseAcceptanceCriteria(body: string): ParsedCriteria {
-  const { all, removed } = withoutHiddenLines(body);
+interface Section {
+  /** Index of the first line after the Acceptance heading or label. */
+  start: number;
+  /** Index of the line that ends the section (exclusive), or the end of the body. */
+  end: number;
+}
+
+/** The first Acceptance section that starts at or after line `from`, bounded as main always bounded it. */
+function acceptanceSectionFrom(all: string[], from: number): Section | undefined {
   let start = -1;
   let startLevel = 0;
   let plainStart = false;
   let end = all.length;
-  for (let i = 0; i < all.length; i++) {
+  for (let i = from; i < all.length; i++) {
     const h = heading(all[i]!);
     const label = plainSectionLabel(all[i]!);
     if (start === -1) {
@@ -372,8 +379,62 @@ export function parseAcceptanceCriteria(body: string): ParsedCriteria {
       break;
     }
   }
+  return start === -1 ? undefined : { start, end };
+}
 
-  if (start === -1) {
+/** Which lines sit inside a fenced code block, fence lines included. Same opener and closer rules as visibleView. */
+function fencedLineFlags(all: string[]): boolean[] {
+  let fence: { char: string; length: number } | undefined;
+  return all.map((raw) => {
+    const f = FENCE_LINE.exec(raw);
+    const fenceOk = f !== null && leadingWidth(raw) <= 3;
+    if (fence === undefined) {
+      if (!fenceOk || (f![1]![0] === "`" && f![2]!.includes("`"))) return false;
+      fence = { char: f![1]![0]!, length: f![1]!.length };
+      return true;
+    }
+    if (fenceOk && f![1]![0] === fence.char && f![1]!.length >= fence.length && f![2]!.trim() === "") fence = undefined;
+    return true;
+  });
+}
+
+const bulletsIn = (all: string[], s: Section): { indent: number; text: string }[] =>
+  all.slice(s.start, s.end).flatMap((l) => {
+    const m = BULLET.exec(l);
+    return m ? [{ indent: m[1]!.length, text: m[2]! }] : [];
+  });
+
+/**
+ * GitLab #2669. A body that SHOWS an Acceptance example in a code block before its real section used to
+ * list the example, because main's reader starts at the first heading it meets. INVARIANT: the reader
+ * returns main's section, except when that section STARTS inside a code block and a later Acceptance
+ * heading or label outside every code block has at least one bullet under it: then the later one is read
+ * (the nearest such section, bounded exactly as main bounds any section). A later unfenced section with
+ * no bullet (the table under `### Acceptance evidence map` of an execution contract that follows a fenced
+ * original) changes nothing: replacing real criteria with an empty list would let an issue close under
+ * `no-stated-criteria`. MEASURED 2026-12-07 over the issue archive and the live issues: bodies whose
+ * first Acceptance heading is in a code block exist, and none has an unfenced Acceptance heading after it,
+ * so the bullet condition is the safe direction for a shape the corpus has not produced yet.
+ */
+function chosenSection(all: string[]): Section | undefined {
+  const first = acceptanceSectionFrom(all, 0);
+  if (first === undefined) return undefined;
+  const fenced = fencedLineFlags(all);
+  if (!fenced[first.start - 1]) return first;
+  for (let from = first.start; from < all.length; from++) {
+    const later = acceptanceSectionFrom(all, from);
+    if (later === undefined) break;
+    if (!fenced[later.start - 1] && bulletsIn(all, later).length > 0) return later;
+    from = later.start - 1;
+  }
+  return first;
+}
+
+export function parseAcceptanceCriteria(body: string): ParsedCriteria {
+  const { all, removed } = withoutHiddenLines(body);
+  const section = chosenSection(all);
+
+  if (section === undefined) {
     // No Acceptance section. A checklist anywhere in the body is the other convention this repo
     // uses; an issue with neither has NO stated criteria, which is where this failure is easiest,
     // so it is reported as such rather than passing on an empty set.
@@ -385,10 +446,7 @@ export function parseAcceptanceCriteria(body: string): ParsedCriteria {
     };
   }
 
-  const bullets = all.slice(start, end).flatMap((l) => {
-    const m = BULLET.exec(l);
-    return m ? [{ indent: m[1]!.length, text: m[2]! }] : [];
-  });
+  const bullets = bulletsIn(all, section);
   if (bullets.length === 0) return { criteria: [], nestedFolded: 0, source: "none" };
   const top = removed ? 3 : Math.min(...bullets.map((b) => b.indent));
   const criteria = bullets.filter((b) => (removed ? b.indent <= top : b.indent === top)).map((b, i) => ({ index: i + 1, text: b.text }));
