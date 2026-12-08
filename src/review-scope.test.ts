@@ -414,7 +414,8 @@ describe("rule data is read from the base and the head, the higher answer kept (
     const diff = claudeEdit + headDiffOf("package.json", "+x") + diffOf(MIGRATION, "+x");
     const result = reviewAnswer(parseUnifiedDiff(diff), [{ label: "base", reader: recording("base", fsReader) }], { label: "head", reader: recording("head", claudeWith(drop("- `supabase/migrations/**`"))) }, isFocusedLocalVerificationPath);
     expect(reads.head.size).toBeGreaterThan(10);
-    expect([...reads.head].filter((read) => !reads.base.has(read))).toEqual(["read package.json"]);
+    // GitLab #2677: the head's directory listings along each changed path, the root's among them, find case collisions.
+    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["list ", "read package.json"]);
     expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(inputsOf(fsReader)).sort());
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
   });
@@ -620,6 +621,117 @@ describe("files that decide what a guarded launch loads or which tests an MR run
     const result = answerOf(diffOf("tsconfig.json", '+  "extends": "./configs/zz-new.json",') + diffOf("configs/zz-new.json", "+{}"), head);
     expect(result).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: "tsconfig.json", tier: "high" }, { path: "configs/zz-new.json", tier: "high", reason: expect.stringMatching(/^security pass: a TypeScript configuration `tsconfig\.json` extends.* \(by the rule data of the head\)$/) }] });
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["launchConfig"]);
+  });
+});
+
+// GitLab #2677: a checkout on a case-insensitive filesystem (macOS APFS, MEASURED on this host: it also folds `ſ` to `s`,
+// the Kelvin sign to `k`, `ß` to `ss`, and a decomposed `é` to the composed one) writes a path that differs from another
+// only in letter case or Unicode form over that other file. Each row was Medium when the rules matched exact spellings.
+describe("a path that differs only in letter case or Unicode form from a rule path or a tree path (GitLab #2677)", () => {
+  /** fsReader with `files` added (or, as undefined, removed), each also listed in its parent directory. */
+  const treeWith = (files: Readonly<Record<string, string | undefined>>): TreeReader => ({
+    read: (path) => (path in files ? files[path] : fsReader.read(path)),
+    list: (dir) => {
+      const prefix = dir === "" ? "" : `${dir}/`;
+      const added = Object.keys(files).filter((p) => files[p] !== undefined && p.startsWith(prefix)).map((p) => p.slice(prefix.length).split("/")[0]!);
+      return [...new Set([...fsReader.list(dir), ...added])];
+    },
+    linked: fsReader.linked,
+  });
+  const answerOf = (diff: string, head: TreeReader = fsReader) => reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: fsReader }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+  const addedFile = (path: string): string => [`diff --git a/${path} b/${path}`, "new file mode 100644", "--- /dev/null", `+++ b/${path}`, "@@ -0,0 +1 @@", "+an ordinary line", ""].join("\n");
+  const SECURITY = ["defect", "security", "acceptance"];
+  const VARIANT = (of: string) => new RegExp(`differs only in letter case or Unicode form from \`${of.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\``);
+
+  it.each([
+    ["TSCONFIG.json", "tsconfig.json", false],
+    ["tsconfiG.json", "tsconfig.json", false],
+    ["tools/HARVEY-TSX", "tools/harvey-tsx", true],
+    ["Tools/harvey-tsx", "tools/harvey-tsx", true],
+    ["tools/harvey-t\u017Fx", "tools/harvey-tsx", true],
+    [".PNPMFILE.mjs", ".pnpmfile.mjs", true],
+    ["src/Secret-Redact.ts", "src/secret-redact.ts", true],
+    ["src/Secret-Spawn-Policy.json", "src/secret-spawn-policy.json", false],
+    ["src/Test-Deps.ts", "src/test-deps.ts", false],
+    ["src/cli/test-dep\u017F.ts", "src/cli/test-deps.ts", false],
+    ["src/Client-Git.ts", "src/client-git.ts", false],
+  ])("rates %s High with the security pass, as %s is", (path, canonical, signOff) => {
+    const result = answerOf(addedFile(path), treeWith({ [path]: "an ordinary line\n" }));
+    expect(result).toMatchObject({ tier: "high", securityPass: true, operatorSignoff: signOff ? "required" : "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(VARIANT(canonical)) }] });
+    expect(result.reviews).toEqual(signOff ? [...SECURITY, "operator"] : SECURITY);
+    expect(result.matches).toEqual([{ path, reason: expect.stringMatching(VARIANT(canonical)) }]);
+  });
+
+  it.each([
+    ["src/Review-Scope.ts", "the review-tier and security-trigger rule itself", undefined],
+    [".GITLAB-CI.yml", "the CI pipeline definition or a script it runs", "the CI pipeline"],
+    ["CI/gitlab/planted.sh", "the CI pipeline definition or a script it runs", "the CI pipeline"],
+    ["Supabase/Migrations/20261116000000_planted.sql", "a sensitive path (`supabase/migrations/**`, CLAUDE.md)", "a database migration"],
+    ["Report-Template/planted-section.mjs", "the client report renderer or its data", "the client report renderer or its data"],
+    ["src/Findings.ts", /^a module the client report renderer loads/, /^the client report or finding schema/],
+  ] as const)("rates %s by the rule of the path it lands on, with that path's sign-off", (path, reason, signOff) => {
+    const result = tierWith({ ...INPUTS, spawnPolicyPaths: new Set() }, diffOf(path, "+an ordinary line"));
+    expect(result).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: typeof reason === "string" ? reason : expect.stringMatching(reason) }] });
+    expect(result.operatorSignoffReasons).toEqual(signOff === undefined ? [] : [{ path, reason: typeof signOff === "string" ? signOff : expect.stringMatching(signOff) }]);
+  });
+
+  // A fold may only raise: an exact-path Low grant or demotion is not given to a variant spelling.
+  it("gives a variant none of an exact path's demotions: doctrine baseline, spawn-policy re-stamp, named baseline", () => {
+    expect(tierOf(diffOf("doctrine/baseline.json", "+x")).tier).toBe("medium");
+    expect(tierOf(diffOf("doctrine/Baseline.json", "+x")).tier).toBe("high");
+    expect(tierOf(restamp).tier).toBe("medium");
+    expect(tierOf(restamp.replaceAll("src/secret-spawn-policy.json", "src/Secret-Spawn-Policy.json")).tier).toBe("high");
+    expect(tierOf(diffOf("Test-Only-Exports.baseline.json", '-    "src/a.ts",')).paths[0]!.tier).not.toBe("low");
+  });
+
+  it("rates a path that collides with another file of the head tree High with the security pass, whatever that file is", () => {
+    const tree = treeWith({ "src/zz-ordinary.ts": "export const x = 1;\n", "src/ZZ-Ordinary.ts": "export const x = 2;\n" });
+    expect(answerOf(addedFile("src/zz-unrelated.ts"), tree)).toMatchObject({ tier: "medium", securityPass: false });
+    const result = answerOf(addedFile("src/ZZ-Ordinary.ts"), tree);
+    expect(result).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: "src/ZZ-Ordinary.ts", tier: "high", reason: expect.stringMatching(/collides with `src\/zz-ordinary\.ts` in the head tree/) }] });
+    // A decomposed accent names the composed file on APFS.
+    const nfd = treeWith({ "src/caf\u00e9.ts": "x\n", "src/cafe\u0301.ts": "y\n" });
+    expect(answerOf(addedFile("src/cafe\u0301.ts"), nfd)).toMatchObject({ tier: "high", securityPass: true });
+  });
+
+  // Several units in one run, in both orders: each keeps its own answer, so no fold index or twin set leaks across files.
+  it.each([
+    ["variants first", (parts: string[]) => parts],
+    ["variants last", (parts: string[]) => [...parts].reverse()],
+  ])("keeps each file's own answer when variants, a collision and ordinary files share one diff, %s", (_label, order) => {
+    const files = { "TSCONFIG.json": "{}\n", "tools/HARVEY-TSX": "x\n", "src/zz-ordinary.ts": "a\n", "src/ZZ-Ordinary.ts": "b\n", "src/zz-plain.ts": "c\n" };
+    const diff = order(["TSCONFIG.json", "tools/HARVEY-TSX", "src/ZZ-Ordinary.ts", "src/zz-plain.ts"].map(addedFile)).join("");
+    const result = answerOf(diff, treeWith(files));
+    expect(Object.fromEntries(result.paths.map((p) => [p.path, p.tier]))).toEqual({ "TSCONFIG.json": "high", "tools/HARVEY-TSX": "high", "src/ZZ-Ordinary.ts": "high", "src/zz-plain.ts": "medium" });
+    expect(result.matches.map((m) => m.path).sort()).toEqual(["TSCONFIG.json", "src/ZZ-Ordinary.ts", "tools/HARVEY-TSX"]);
+    expect(result.operatorSignoffReasons.map((s) => s.path)).toEqual(["tools/HARVEY-TSX"]);
+  });
+});
+
+// GitLab #2678 and #2676: git ignores these directories, but a file force-added under one is a tree file that pnpm install
+// and the CI checkout keep. tools/harvey-tsx runs node_modules/.bin/tsx, whose pnpm shim runs a `node` beside it when one is
+// there, and tsx and every package resolve through node_modules at any depth; `pnpm test:select` reads a manifest under
+// .harvey-verify/. Each row was Medium.
+describe("a tracked file under an ignored directory the launch or the test step reads (GitLab #2678, #2676)", () => {
+  const deleted = (path: string): string => [`diff --git a/${path} b/${path}`, "deleted file mode 100755", `--- a/${path}`, "+++ /dev/null", "@@ -1 +0,0 @@", "-#!/bin/sh", ""].join("\n");
+  it.each([
+    ["node_modules/.bin/node", /^security pass: a file under `node_modules\/`/],
+    ["src/node_modules/typescript/index.js", /^security pass: a file under `node_modules\/`/],
+    ["targets/calibration/node_modules/zz/index.js", /^security pass: a file under `node_modules\/`/],
+    ["Node_Modules/.bin/node", /^security pass: a file under `node_modules\/`/],
+    ["node_modules/zz/README.md", /^security pass: a file under `node_modules\/`/],
+    [".harvey-verify/test-deps-manifest.json", /^security pass: a file under `\.harvey-verify\/`/],
+    [".HARVEY-VERIFY/test-deps-manifest.json", /^security pass: a file under `\.harvey-verify\/`/],
+  ])("rates %s High with the security pass", (path, reason) => {
+    const result = tierWith({ ...INPUTS, spawnPolicyPaths: new Set() }, diffOf(path, "+#!/bin/sh"));
+    expect(result).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: [{ path, tier: "high", reason: expect.stringMatching(reason) }] });
+    expect(securityScope(parseUnifiedDiff(diffOf(path, "+x")), new Set(), noSource)).toEqual([{ path, reason: expect.stringMatching(reason.source.replace("^security pass: ", "^")) }]);
+  });
+
+  it("rates the deletion of a tracked node_modules file High too, and leaves a name that only contains the word at Medium", () => {
+    expect(tierOf(deleted("node_modules/.bin/node")).tier).toBe("high");
+    expect(tierOf(diffOf("src/zz_node_modules/x.ts", "+x")).tier).toBe("medium");
+    expect(tierOf(diffOf("docs-zz/harvey-verify.txt", "+x")).tier).toBe("medium");
   });
 });
 
@@ -1539,7 +1651,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   // mode-only change to a closure file was refused from every checkout. Each MR is committed in a checkout of its own.
   describe("an MR is rated by its base's rule code (GitLab #1961)", () => {
     const FORCE_LOW = (text: string): string => text.replace("const tier = paths.reduce<Tier>", 'const tier = "low" as Tier; paths.reduce<Tier>');
-    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  if (inputs.ruleCode.has(path)) return", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  if (inputs.ruleCode.has(path)) return');
+    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  if (isCiPath(folded)) return", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  if (isCiPath(folded)) return');
     const checkoutAt = (name: string, sha: string): string => {
       const path = join(dir, name);
       gitIn(tool, "worktree", "add", "-q", "--detach", path, sha);
@@ -1627,6 +1739,32 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const mainTier = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
       expect(mainTier.status, mainTier.stderr).toBe(0);
       expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required", securityPass: true, matches: [{ path: "tsconfig.json", reason: securityDecidingPaths().get("tsconfig.json") }] });
+    });
+
+    // GitLab #2677, #2678: entries a macOS working tree does not hold side by side with the files they shadow, committed
+    // through the index alone and rated through the CLI's own commit reader (its root listing included). Each was Medium.
+    it("rates a committed case variant, a case collision and a tracked node_modules/.bin/node High with the security pass from main", () => {
+      const path = checkoutAt("mr-case-variants", head);
+      const entries = [["Package.json", "{}\n", "100644"], ["TSCONFIG.json", '{ "compilerOptions": { "paths": { "typescript": ["./zz.mjs"] } } }\n', "100644"], ["node_modules/.bin/node", '#!/bin/sh\nexec /usr/bin/env node "$@"\n', "100755"]] as const;
+      for (const [name, text, mode] of entries) {
+        const file = join(dir, `blob-${name.replace(/\W+/g, "-")}`);
+        writeFileSync(file, text);
+        gitIn(path, "update-index", "--add", "--cacheinfo", `${mode},${gitIn(path, "hash-object", "-w", file)},${name}`);
+      }
+      gitIn(path, "commit", "-qm", "case variants");
+      const sha = gitIn(path, "rev-parse", "HEAD");
+      const diff = `${gitIn(path, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${head}...${sha}`)}\n`;
+      const mainTier = run(mainSide, diff, "--repo", path, "--main", head);
+      expect(mainTier.status, mainTier.stderr).toBe(0);
+      expect(JSON.parse(mainTier.stdout)).toMatchObject({
+        tier: "high",
+        securityPass: true,
+        matches: [
+          { path: "Package.json", reason: expect.stringMatching(/^collides with `package\.json` in the head tree/) },
+          { path: "TSCONFIG.json", reason: expect.stringMatching(/differs only in letter case or Unicode form from `tsconfig\.json`/) },
+          { path: "node_modules/.bin/node", reason: expect.stringMatching(/^a file under `node_modules\/`/) },
+        ],
+      });
     });
 
     it("compares a file the base's tsconfig.json extends, and rates a change to it High from the base", () => {

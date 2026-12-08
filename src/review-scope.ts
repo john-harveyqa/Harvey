@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import ts from "typescript";
+import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 
 type SecurityMatch = { path: string; reason: string };
 
@@ -34,6 +35,7 @@ const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
 // the files its `extends` chain names (`launchConfigChain`), and the test-selection CLI with every module it imports
 // (`testSelectionModules`). The two names below are the ones the launcher and package.json's `test:select` name.
 const LAUNCH_CONFIG = "tsconfig.json";
+const LAUNCH_CONFIG_SET: ReadonlySet<string> = new Set([LAUNCH_CONFIG]);
 const LAUNCH_CONFIG_REASON = "the TypeScript configuration tools/harvey-tsx hands to tsx for every Harvey CLI (TSX_TSCONFIG_PATH): its `paths`, `baseUrl` and `extends` decide which file an import loads, before the CLI's own code runs";
 const TEST_SELECTION_ENTRY = "src/cli/test-deps.ts";
 // Wording only: every module of the entry's import closure is in the set, named here or not.
@@ -42,6 +44,62 @@ const TEST_SELECTION_REASONS: ReadonlyMap<string, string> = new Map([
   ["src/test-deps.ts", "the test-selection rule: whether a downloaded dependency manifest may deselect a merge request's light-suite tests"],
   ["src/test-selection-policy.ts", "the reviewed path policy that sends a changed path to the full light suite, or lets it select no test"],
 ]);
+
+// GitLab #2678, #2676: directories git ignores whose files the guarded launch or the test step runs or reads. A file
+// force-added under one is a tree file that `pnpm install` and the CI checkout keep. tools/harvey-tsx runs
+// node_modules/.bin/tsx, whose pnpm shim runs a `node` beside it when one is there, and tsx and every package a CLI
+// imports resolve through the nearest node_modules at any depth; `pnpm test:select` reads its manifest from
+// .harvey-verify/. Matched as a path segment at any depth, letter case folded. Named here rather than read from
+// .gitignore: the other ignored directories hold output nothing on these paths runs or reads.
+const IGNORED_RUNTIME_DIRECTORIES: ReadonlyMap<string, string> = new Map([
+  ["node_modules", "a file under `node_modules/`, which git ignores but keeps once tracked: the guarded launch runs node_modules/.bin/tsx (its pnpm shim runs a `node` beside it) and resolves every package it imports through the nearest node_modules (GitLab #2678)"],
+  [VERIFY_ARTIFACT_DIR, `a file under \`${VERIFY_ARTIFACT_DIR}/\`, which git ignores but keeps once tracked: \`pnpm test:select\` reads the test-dependency manifest from there, and it decides which tests a merge request runs (GitLab #2676)`],
+]);
+
+// GitLab #2677: a checkout on a case-insensitive filesystem (macOS APFS) writes a path that differs from another only in
+// letter case or Unicode form over that other file; APFS also folds `ß` to `ss`, `ſ` to `s` and the Kelvin sign to `k`,
+// and a decomposed accent to the composed one (MEASURED on the sweep host, 2026-12-07). This fold is at least as wide as
+// APFS's (it also merges the dotless and the dotted i), so a rule matched through it can only match more.
+const fold = (path: string): string => path.normalize("NFD").toUpperCase().toLowerCase().normalize("NFD");
+const foldIndexes = new WeakMap<object, Map<string, string>>();
+
+/** The key of `keys` that `path` names, exactly or by letter case and Unicode form only; exact wins. */
+function foldedKey(keys: ReadonlyMap<string, unknown> | ReadonlySet<string>, path: string): string | undefined {
+  if (keys.has(path)) return path;
+  let index = foldIndexes.get(keys);
+  if (!index) {
+    index = new Map([...keys.keys()].map((key) => [fold(key), key]));
+    foldIndexes.set(keys, index);
+  }
+  return index.get(fold(path));
+}
+
+/** The first of `paths` that names a key of `keys` (see foldedKey), with that key. */
+function ruleMatch(keys: ReadonlyMap<string, unknown> | ReadonlySet<string>, paths: readonly string[]): { path: string; key: string } | undefined {
+  for (const path of paths) {
+    const key = foldedKey(keys, path);
+    if (key !== undefined) return { path, key };
+  }
+  return undefined;
+}
+
+/** Said after a rule's reason when the changed path is a spelling of the rule's path rather than the path itself. */
+const variantOf = (path: string, key: string): string => (path === key ? "" : `: \`${path}\` differs only in letter case or Unicode form from \`${key}\`, and a case-insensitive checkout (macOS APFS) writes one over the other`);
+
+/**
+ * GitLab #2677: the other paths of `reader`'s tree that `path` names on a case-insensitive checkout, found by walking
+ * its directories with `list` and keeping every entry whose folded name matches, so a variant spelling of a directory
+ * counts too. `list` is asked only for directories the tree holds under the spelling it listed them by.
+ */
+function caseTwins(path: string, list: (dir: string) => string[]): string[] {
+  let found = [""];
+  for (const part of path.split("/")) {
+    const want = fold(part);
+    found = found.flatMap((dir) => list(dir).filter((name) => fold(name) === want).map((name) => (dir === "" ? name : `${dir}/${name}`)));
+    if (found.length === 0) return [];
+  }
+  return [...new Set(found)].filter((other) => other !== path).sort();
+}
 
 // A changed line in ANY file that spawns, reads a credential, or touches redaction. The policy names
 // only the call sites that exist on the head, so a removed spawn or a new redaction call elsewhere
@@ -300,16 +358,25 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map()): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map()): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
-  const guardPath = paths.find((p) => GUARD_PATHS.has(p));
-  if (guardPath) reasons.push({ kind: "guard", path: guardPath, reason: GUARD_PATHS.get(guardPath)! });
-  const deciding = paths.find((p) => p === LAUNCH_CONFIG || launchConfig.has(p) || testSelection.has(p));
-  if (deciding) reasons.push({ kind: "guard", path: deciding, reason: deciding === LAUNCH_CONFIG ? LAUNCH_CONFIG_REASON : launchConfig.has(deciding) ? `a TypeScript configuration \`${launchConfig.get(deciding)}\` extends, so tsx reads it with ${LAUNCH_CONFIG} for every Harvey CLI tools/harvey-tsx starts` : testSelection.get(deciding)! });
-  if (paths.some((p) => spawnPolicyPaths.has(p))) reasons.push({ kind: "policy", path: file.path, reason: "an input of an audited child-process policy row" });
-  const isolation = paths.find((p) => CLIENT_ISOLATION.has(p));
-  if (isolation) reasons.push({ kind: "isolation", path: isolation, reason: `a client-isolation module: ${CLIENT_ISOLATION.get(isolation)}` });
+  // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
+  // checkout writes over the rule's path is rated as that path is.
+  const guard = ruleMatch(GUARD_PATHS, paths);
+  if (guard) reasons.push({ kind: "guard", path: guard.path, reason: `${GUARD_PATHS.get(guard.key)!}${variantOf(guard.path, guard.key)}` });
+  const deciding = ruleMatch(LAUNCH_CONFIG_SET, paths) ??ruleMatch(launchConfig, paths) ?? ruleMatch(testSelection, paths);
+  if (deciding) {
+    const key = deciding.key;
+    const why = key === LAUNCH_CONFIG ? LAUNCH_CONFIG_REASON : launchConfig.has(key) ? `a TypeScript configuration \`${launchConfig.get(key)}\` extends, so tsx reads it with ${LAUNCH_CONFIG} for every Harvey CLI tools/harvey-tsx starts` : testSelection.get(key)!;
+    reasons.push({ kind: "guard", path: deciding.path, reason: `${why}${variantOf(deciding.path, key)}` });
+  }
+  const ignored = paths.flatMap((p) => p.split("/").slice(0, -1).map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
+  if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
+  const policy = ruleMatch(spawnPolicyPaths, paths);
+  if (policy) reasons.push({ kind: "policy", path: file.path, reason: `an input of an audited child-process policy row${variantOf(policy.path, policy.key)}` });
+  const isolation = ruleMatch(CLIENT_ISOLATION, paths);
+  if (isolation) reasons.push({ kind: "isolation", path: isolation.path, reason: `a client-isolation module: ${CLIENT_ISOLATION.get(isolation.key)}${variantOf(isolation.path, isolation.key)}` });
   else if (CODE_PATH.test(file.path) && !paths.some(isTestSource)) {
     // The head source, and the removed lines too (413-R1-2): the edit that drops a file's isolation import and hands its
     // child another environment is the one this rule exists for, and a deletion has no head source at all. A removed line
@@ -317,9 +384,12 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     // A removed line is resolved against the path it was removed from, a rename's old path (413-R2-1).
     const removedSpecifiers = file.removed.flatMap((line) => [...line.matchAll(/["'`](\.\.?\/[^"'`\s]+)["'`]/g)].map((m) => resolveSpecifier(file.oldPath ?? file.path, m[1]!)));
     const imports = [...(source === undefined ? [] : moduleImports(file.path, source)), ...removedSpecifiers];
-    const imported = imports.find((target) => target !== undefined && CLIENT_ISOLATION.has(target));
+    const imported = imports.find((target) => target !== undefined && foldedKey(CLIENT_ISOLATION, target) !== undefined);
     if (imported) reasons.push({ kind: "isolation", path: file.path, reason: `imports the client-isolation module \`${imported}\`, so it builds the environment of, or holds a refusal for, a child that runs client code or reads a client checkout` });
   }
+  // After the path rules, so a variant of a rule path is named by that rule first.
+  const twin = paths.map((p) => ({ p, others: twins.get(p) ?? [] })).find((t) => t.others.length > 0);
+  if (twin) reasons.push({ kind: "guard", path: twin.p, reason: `collides with ${twin.others.map((o) => `\`${o}\``).join(", ")} in the head tree: the paths differ only in letter case or Unicode form, so a case-insensitive checkout (macOS APFS) writes one over the other (GitLab #2677)` });
   const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
   if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
   SENSITIVE_LINE.forEach(([pattern, label], i) => {
@@ -448,8 +518,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection">> = { guardExports: new Map(), guardMethods: new Map() }): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map()): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -472,7 +542,7 @@ const TIER_REVIEWS: Readonly<Record<Tier, readonly Review[]>> = {
 };
 const TIER_RANK: Readonly<Record<Tier, number>> = { low: 0, medium: 1, high: 2 };
 
-/** Read a file of the tree under review (undefined when absent), list a directory's file names, and say whether a path is a symbolic link or lies under one. */
+/** Read a file of the tree under review (undefined when absent), list a directory's entry names (`""` lists the root), and say whether a path is a symbolic link or lies under one. */
 export type TreeReader = { read(path: string): string | undefined; list(dir: string): string[]; linked(path: string): boolean };
 
 /**
@@ -841,23 +911,30 @@ function onlyRemovesRows(file: FileDiff): boolean {
 
 type PathTier = { path: string; tier: Tier; reason: string };
 
+// GitLab #2677: each rule that raises a path matches its folded spelling (`fold`, `foldedKey`); the Low grants (a named
+// baseline, focused prose) and the Medium demotions (Markdown on a sensitive path, the doctrine baseline, a spawn-policy
+// re-stamp, a test file's lines) stay exact, so a fold only ever raises a variant.
+const isCiPath = (folded: string): boolean => folded === ".gitlab-ci.yml" || folded.startsWith("ci/gitlab/");
+
 function pathTier(path: string, file: FileDiff, inputs: TierInputs, focusedProse: (path: string) => boolean): Omit<PathTier, "path"> {
-  if (inputs.ruleCode.has(path)) return { tier: "high", reason: TIER_RULE_REASONS.get(path) ?? "a module the review-tier CLI imports, so part of the rule code that rates every MR" };
-  if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/")) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
-  if (isBaseline(path)) {
+  const folded = fold(path);
+  const ruleCode = foldedKey(inputs.ruleCode, path);
+  if (ruleCode !== undefined) return { tier: "high", reason: TIER_RULE_REASONS.get(ruleCode) ?? "a module the review-tier CLI imports, so part of the rule code that rates every MR" };
+  if (isCiPath(folded)) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
+  if (isBaseline(folded)) {
     if (!onlyRemovesRows(file)) return { tier: "high", reason: "a baseline edit other than a pure decrease (CLAUDE.md, Sensitive paths: an increase, a hand edit or a format change needs authorization)" };
     return inputs.namedBaselines.has(path)
       ? { tier: "low", reason: "a generated baseline that only decreases" }
       : { tier: "medium", reason: "a baseline that only loses rows, not one CLAUDE.md names as tightened by a decrease" };
   }
-  const sensitive = inputs.sensitive.find((glob) => globMatches(glob, path));
+  const sensitive = inputs.sensitive.find((glob) => globMatches(fold(glob), folded));
   // Operator ruling on GitLab #1921 (note 4249312881): a docs-only edit to a Sensitive path is Medium.
   if (sensitive && path.endsWith(".md")) return { tier: "medium", reason: `Markdown on a sensitive path (\`${sensitive}\`, CLAUDE.md)` };
   if (sensitive) return { tier: "high", reason: `a sensitive path (\`${sensitive}\`, CLAUDE.md)` };
   if (path.endsWith(".md") && focusedProse(path) && !file.symlink) return { tier: "low", reason: "Markdown on the focused prose path" };
-  if (path.startsWith("report-template/")) return { tier: "high", reason: "the client report renderer or its data" };
-  const loader = inputs.rendererModules.get(path);
-  if (loader) return { tier: "high", reason: `a module the client report renderer loads (\`${loader}\`)` };
+  if (folded.startsWith("report-template/")) return { tier: "high", reason: "the client report renderer or its data" };
+  const module = foldedKey(inputs.rendererModules, path);
+  if (module !== undefined) return { tier: "high", reason: `a module the client report renderer loads (\`${inputs.rendererModules.get(module)}\`)` };
   return { tier: "medium", reason: "no Low or High rule matched (the default)" };
 }
 
@@ -892,12 +969,14 @@ const DOCTRINE_BASELINE = "doctrine/baseline.json";
 const SIGN_OFF_GUARDS: ReadonlySet<string> = new Set([...GUARD_PATHS.keys()].filter((p) => p !== SPAWN_POLICY && p !== "src/secret-spawn-guard.test.ts"));
 
 function signOffReason(path: string, inputs: TierInputs): string | undefined {
-  if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/") || globMatches(".github/workflows/**", path)) return "the CI pipeline";
-  if (globMatches("supabase/migrations/**", path)) return "a database migration";
-  if (path.startsWith("report-template/") && !path.endsWith(".md")) return "the client report renderer or its data";
-  if (SIGN_OFF_GUARDS.has(path)) return `a launch or redaction guard: ${GUARD_PATHS.get(path)}`;
-  const loader = inputs.rendererModules.get(path);
-  if (loader) return `the client report or finding schema (a module \`${loader}\` loads)`;
+  const folded = fold(path);
+  if (isCiPath(folded) || globMatches(".github/workflows/**", folded)) return "the CI pipeline";
+  if (globMatches("supabase/migrations/**", folded)) return "a database migration";
+  if (folded.startsWith("report-template/") && !path.endsWith(".md")) return "the client report renderer or its data";
+  const guard = foldedKey(SIGN_OFF_GUARDS, path);
+  if (guard !== undefined) return `a launch or redaction guard: ${GUARD_PATHS.get(guard)}${variantOf(path, guard)}`;
+  const module = foldedKey(inputs.rendererModules, path);
+  if (module !== undefined) return `the client report or finding schema (a module \`${inputs.rendererModules.get(module)}\` loads)`;
   return undefined;
 }
 
@@ -915,9 +994,10 @@ function securityHigh(reason: SecurityReason, path: string, file: FileDiff, rest
 /**
  * The MR's tier: the highest tier of any changed path (both paths of a rename), with each path's reason,
  * and whether the operator's sign-off is required, with the paths that require it.
- * `headSource` returns a changed file's content at the diff's head, as for `securityScope`.
+ * `headSource` returns a changed file's content at the diff's head, as for `securityScope`. `twins` maps a changed path
+ * to the other paths of the head tree it collides with on a case-insensitive checkout (`caseTwins`, GitLab #2677).
  */
-export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean) {
+export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map()) {
   if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
   const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
   const namedSourceChanged = files.some((f) => [f.path, f.oldPath].some((p) => p !== undefined && p !== SPAWN_POLICY && inputs.spawnPolicyPaths.has(p) && !isTestSource(p)));
@@ -925,7 +1005,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -1002,9 +1082,13 @@ export type TierSource = { label: string; reader: TreeReader };
  */
 export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [TierSource, ...TierSource[]], head: TierSource, focusedProse: (path: string) => boolean) {
   const headSource = (file: FileDiff): string | undefined => (file.postImage && !file.symlink ? head.reader.read(file.path) : undefined);
+  // GitLab #2677: which changed paths collide with another path of the head tree, read once for every tree's answer.
+  const listed = new Map<string, string[]>();
+  const list = (dir: string): string[] => listed.get(dir) ?? (listed.set(dir, head.reader.list(dir)), listed.get(dir)!);
+  const twins = new Map(files.flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path])).map((path) => [path, caseTwins(path, list)] as const).filter(([, others]) => others.length > 0));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
-    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs)) };
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins)) };
   });
   const base = rated[0]!;
   const own = rated.at(-1)!;
