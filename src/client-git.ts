@@ -450,7 +450,7 @@ const run = (argv: string[], env: Record<string, string>, options: ClientGitOpti
     return execFileSync(GIT, argv, {
       cwd: neutralCwd(),
       env,
-      encoding: "utf8",
+      encoding: options.encoding ?? "utf8",
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.stderr ?? "pipe"],
       ...(options.input === undefined ? {} : { input: options.input }),
       ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }),
@@ -530,6 +530,8 @@ interface ClientGitOptions {
   timeout?: number;
   /** stderr is captured by default (it is on a thrown error's `stderr`); "ignore" drops it. */
   stderr?: "pipe" | "ignore";
+  /** GitLab #2665: "latin1" returns each byte of stdout as one character, so output that is not UTF-8 compares byte for byte. */
+  encoding?: "latin1";
 }
 
 /**
@@ -605,18 +607,19 @@ function storedObjectsEnv(env: Record<string, string>): Record<string, string> {
  * gate's reads of a merge request's checkout, and of the main checkout it runs from, which as a worktree shares that
  * `.git`. The same refusals, environment and overrides as a client checkout, and every object read as it is stored
  * (STORED_OBJECTS); it also takes GATE_READS, a diff only between two commits. The runner reads the repository's configuration on its first command and keeps that environment for
- * the rest. Each command returns stdout, or undefined when git exits non-zero; a refusal, or no git installed, throws.
+ * the rest. Each command returns stdout (decoded as UTF-8, or one character per byte with `{ encoding: "latin1" }`), or
+ * undefined when git exits non-zero; a refusal, or no git installed, throws.
  */
-export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "maxBuffer"> = {}): (args: readonly string[]) => string | undefined {
+export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "maxBuffer"> = {}): (args: readonly string[], read?: Pick<ClientGitOptions, "encoding">) => string | undefined {
   const root = resolve(repo);
   let env: Record<string, string> | undefined;
-  return (args) => {
+  return (args, read = {}) => {
     const refused = gateDiffRefusal(args);
     if (refused) throw new Error(refused);
     const argv = reviewedArgv(root, args, GATE_READS);
     env ??= storedObjectsEnv(repositoryEnv(root));
     try {
-      return run(argv, env, options);
+      return run(argv, env, { ...options, ...read });
     } catch (error) {
       if (typeof (error as { status?: unknown }).status === "number") return undefined;
       throw error;
