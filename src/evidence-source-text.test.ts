@@ -40,8 +40,10 @@
 // does not carry a folder's text into the names a directory listing returns. A value whose type holds no
 // text (a boolean, a number, a node) is not followed, so a `.test(text)` predicate is clean. A call to the
 // shared step ends the trail; in the wide walk only, so does a call to a recognised structural strip
-// (STRIP_STEPS), whatever value it carries: lockfileSourceForReport keeps a URL's host and last path
-// segment, so a token in a URL path prints through it (GitLab #2672's rule for lockfile sources). What this reads as one path
+// (STRIP_STEPS), whatever value it carries: lockfileSourceForReport drops a URL's user name, password and
+// query, keeps an http(s) URL's host and last path segment, a git URL's host and whole path, and a relative
+// `file:`, `link:`, `portal:` or `workspace:` path or `github:` shorthand whole (up to 160 characters), with
+// only the shared credential patterns run over what it keeps (GitLab #2672's rule for lockfile sources). What this reads as one path
 // can be two values the code keeps apart, so a row can be a value that never prints (the row's reason then
 // says so).
 //
@@ -84,10 +86,12 @@ const SINK_FLOOR = ["title", "evidence", "impact", "fix", "location", "taxonomy"
 const COMPUTED = "(computed)";
 const SHARED_STEP_FILE = join(ROOT, "src", "scan", "evidence-label.ts");
 // Structural strips the wide walk accepts as ending a trail, each pinned to its declaring file as the shared
-// step is (510-R2-1): a same-named function anywhere else ends nothing. lockfileSourceForReport prints a
-// lockfile source as its scheme, host and path (a URL's host and last path segment), never the user name,
-// password, query or a fragment that is not a commit hash or semver range (GitLab #2672). It is accepted for
-// whatever value reaches it. The strict walk does not honour it, so it stays main's walk.
+// step is (510-R2-1): a same-named function anywhere else ends nothing. lockfileSourceForReport drops a URL's
+// user name, password, query and any fragment that is not a commit hash or semver range; it keeps an http(s)
+// URL's host and last path segment, a git URL's host and whole path, and a relative file:/link:/portal:/
+// workspace: path or github: shorthand whole (up to 160 characters), with only the shared credential patterns
+// run over what it keeps (GitLab #2672). It is accepted for whatever value reaches it. The strict walk does not
+// honour it, so it stays main's walk.
 const STRIP_STEPS = new Map([["lockfileSourceForReport", join(ROOT, "src", "scan", "curated-source-gaps.ts").split(sep).join("/")]]);
 // Node types whose text is an identifier, keyword or number: quoting one prints no written text.
 const IDENTIFIER_LIKE = new Set(["Identifier", "PrivateIdentifier", "JsxNamespacedName", "JsxTagNamePropertyAccess", "ThisExpression", "SuperExpression", "QualifiedName", "NumericLiteral", "BigIntLiteral", "TrueLiteral", "FalseLiteral", "NullLiteral", "KeywordTypeNode", "ThisTypeNode"]);
@@ -987,7 +991,7 @@ const REASONS = {
   version: "GitLab #2688: a package-lock v1 version slot holds the install source and can carry a credential, and DEP-OSV-00 and SUP-SCOPE-00 print it as recorded; given to the rows entered through a version slot (`component.version`, `parsed.components`) and to the rows of the route GitLab #2698 found (packageIdentity of meta.version), which passes no escaped helper and so names no entry. When lockfileVersionForReport lands (merge request !509) it joins STRIP_STEPS and these rows change",
   licenseVersion: "GitLab #2688 and GitLab #2700: the license rows (SUP-LICENSE-00 from licenseCoverageFinding, SUP-LICENSE-UNKNOWN-* and SUP-LICENSE-COPYLEFT-* from checkLicenseCompliance, SUP-METADATA-00 from metadataAssessmentFinding) print a component version taken from a lockfile's version slot or a manifest's dependency spec as recorded; given only to the rows entered through a version or spec slot (`candidate.version`, `unresolvedAlias.declared`, `resolveCandidate: version`, `declared`)",
   manifestSpec: "GitLab #2700: a manifest-only project's dependency spec (a git or tarball URL with a token) is printed as recorded by DEP-OSVQ and the license lookup; given only to the rows entered through a version or spec slot",
-  nextVersion: "GitLab #2701: M1-MWSOLE-01 prints the next version a package-lock records and the range package.json declares as recorded",
+  nextVersion: "GitLab #2701: M1-MWSOLE-01 prints the next version as recorded: through the resolved dependency tree (an sbom component version, a package-lock v1 version-slot source kept raw; rows entered through `c.version` or `component.version`) and through lockedNext's lockfile fallback, and the range package.json declares",
   script: "GitLab #2703: SUP-INSTALL-SCRIPT prints each preinstall, install and postinstall command verbatim, tokens and URL passwords included; given only to the rows entered through the manifest objects that carry the scripts",
   callee: "GitLab #2605: TESTINT-01 quotes a call's callee as written (`client.from(\"t\").select`) with getText, so a string literal in it prints; printing it through redactedSourceText removes the row",
 } as const;
@@ -1996,16 +2000,16 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/detectors/load-sources.ts#walk: full]", "unread"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: component.name]", "unread"],
-    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: component.version]", "unread"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: component.version]", "nextVersion"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/dependencies.ts#resolvedTree: c.name]", "unread"],
-    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/dependencies.ts#resolvedTree: c.version]", "unread"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/dependencies.ts#resolvedTree: c.version]", "nextVersion"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/framework-detect.ts#detectWorkspaceFrameworks: app.path]", "unread"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/detectors/load-sources.ts#walk: full]", "unread"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: component.name]", "unread"],
-    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: component.version]", "unread"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: component.version]", "nextVersion"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/dependencies.ts#resolvedTree: c.name]", "unread"],
-    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/dependencies.ts#resolvedTree: c.version]", "unread"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/dependencies.ts#resolvedTree: c.version]", "nextVersion"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/framework-detect.ts#detectWorkspaceFrameworks: app.path]", "unread"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"],
     ["src/scan/path-identity-coverage.ts#checkUnadmittedTargetPaths <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/scan/scan-scope.ts#resolveScanScope: path]", "unread"],
