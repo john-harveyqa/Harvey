@@ -198,26 +198,42 @@ export function securityNamedFiles(): ReadonlyMap<string, string> {
   ]);
 }
 
+// 511-R2-1: Vitest loads its configuration through Vite's esbuild bundle, which resolves an extensionless specifier and a
+// folder's index file with these extensions, in this order, and a `.js`, `.mjs` or `.cjs` specifier to the TypeScript file
+// beside it.
+const LOADER_EXTENSIONS = [".ts", ".mts", ".js", ".mjs", ".tsx", ".cts", ".cjs", ".json"] as const;
+const TYPED_SIBLINGS: readonly (readonly [RegExp, readonly string[]])[] = [[/\.js$/, [".ts", ".tsx"]], [/\.mjs$/, [".mts"]], [/\.cjs$/, [".cts"]]];
+
 /**
  * The test-routing files (GitLab #2674): the named ones and every module the routing configurations import, each with
- * why. Unlike the rule-code and test-selection closures, an import is followed into any folder of the tree (511-R1-2):
- * the configurations sit at the root and under tools/. A `.js` specifier names the `.ts` file beside it when the tree
- * holds one, as tsx resolves it.
+ * why, and the relative imports among them that name no file of the tree (`unplaced`). Unlike the rule-code and
+ * test-selection closures, an import is followed into any folder of the tree (511-R1-2), to every file the configuration
+ * loader could take for it (511-R2-1): the literal path, its TypeScript sibling, and the extension and index-file
+ * candidates. Every candidate the tree holds is kept, so where the loader would pick one of several, the set holds them all.
  */
-function testRoutingFiles(reader: TreeReader): Map<string, string> {
-  const anyFolder = (from: string, specifier: string): string | undefined => {
+function testRoutingRead(reader: TreeReader): { files: Map<string, string>; unplaced: string[] } {
+  const unplaced = new Set<string>();
+  const anyFolder = (from: string, specifier: string): string[] | undefined => {
     if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
     const target = posix.normalize(posix.join(posix.dirname(from), specifier));
-    if (target === ".." || target.startsWith("../")) return undefined;
-    const typed = target.replace(/\.js$/, ".ts");
-    return typed !== target && reader.read(typed) !== undefined ? typed : target;
+    const candidates = target === ".." || target.startsWith("../") ? [] : [
+      target,
+      ...TYPED_SIBLINGS.flatMap(([pattern, exts]) => (pattern.test(target) ? exts.map((ext) => target.replace(pattern, ext)) : [])),
+      ...LOADER_EXTENSIONS.map((ext) => `${target}${ext}`),
+      ...LOADER_EXTENSIONS.map((ext) => `${target === "." ? "" : `${target}/`}index${ext}`),
+    ];
+    const found = candidates.filter((path) => reader.read(path) !== undefined);
+    if (found.length === 0) unplaced.add(`${from} imports ${JSON.stringify(specifier)}`);
+    return found;
   };
   const files = new Map(TEST_ROUTING_REASONS);
   for (const entry of TEST_ROUTING_CONFIGS) {
     for (const path of importClosure(entry, (p) => reader.read(p), anyFolder)) if (!files.has(path)) files.set(path, `a module ${entry} imports, so part of what decides which tests the light suite collects or what its traced run records`);
   }
-  return files;
+  return { files, unplaced: [...unplaced].sort() };
 }
+
+const unplacedReason = (unplaced: readonly string[]): string => `a test-routing module's relative import names no file of the tree (${unplaced.join("; ")}), so the file the suite loads for it is not known and every change is reviewed until the import names one (511-R2-1)`;
 
 /** A file named `name` (letter case and Unicode form folded) at any depth, outside the calibration targets and test fixtures. */
 const namedFile = (name: string, path: string): boolean => fold(posix.basename(path)) === fold(name) && !path.startsWith("targets/") && !isTestSource(path);
@@ -431,7 +447,7 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
  * code it is running, so a list of those files never has to be kept by hand. `resolve` maps an importing file and a
  * specifier to a tree path; the default keeps `src/` modules only (the test-routing closure passes one that keeps any).
  */
-export function importClosure(entry: string, read: (path: string) => string | undefined, resolve: (from: string, specifier: string) => string | undefined = resolveSpecifier): string[] {
+export function importClosure(entry: string, read: (path: string) => string | undefined, resolve: Resolver = resolveSpecifier): string[] {
   const seen = new Set<string>();
   const queue = [entry];
   for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
@@ -445,7 +461,10 @@ export function importClosure(entry: string, read: (path: string) => string | un
 }
 
 /** The modules one file names through a relative import, export-from, dynamic `import()` or type `import()`, as `resolve` maps them (`src/` ones by default). */
-function moduleImports(path: string, source: string, resolve: (from: string, specifier: string) => string | undefined = resolveSpecifier): string[] {
+/** Maps an importing file and a specifier to the tree paths it may name. */
+type Resolver = (from: string, specifier: string) => string | readonly string[] | undefined;
+
+function moduleImports(path: string, source: string, resolve: Resolver = resolveSpecifier): string[] {
   const targets: string[] = [];
   const visit = (n: ts.Node): void => {
     const specifier =
@@ -454,7 +473,8 @@ function moduleImports(path: string, source: string, resolve: (from: string, spe
       : ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal) ? n.argument.literal.text
       : undefined;
     const target = specifier === undefined ? undefined : resolve(path, specifier);
-    if (target) targets.push(target);
+    if (typeof target === "string") targets.push(target);
+    else if (target) targets.push(...target);
     ts.forEachChild(n, visit);
   };
   visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
@@ -493,7 +513,7 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = []): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
@@ -508,6 +528,9 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   }
   const routing = ruleMatch(testRouting, paths);
   if (routing) reasons.push({ kind: "guard", path: routing.path, reason: `${testRouting.get(routing.key)!}${variantOf(routing.path, routing.key)}` });
+  // 511-R2-1: with a routing import placed nowhere in this tree, the file the suite loads for it may be any file (an
+  // untracked one some step writes, or one behind a linked folder), so no changed path is known to be outside it.
+  if (routingUnplaced.length > 0) reasons.push({ kind: "guard", path: file.path, reason: unplacedReason(routingUnplaced) });
   const ignoreFile = paths.find((p) => namedFile(GITIGNORE, p));
   if (ignoreFile) reasons.push({ kind: "guard", path: ignoreFile, reason: `${GITIGNORE_REASON}${variantOf(posix.basename(ignoreFile), GITIGNORE)}` });
   const workspace = paths.find((p) => namedFile(WORKSPACE_SETTINGS, p));
@@ -670,8 +693,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -742,6 +765,8 @@ type TierInputs = {
   testSelection: ReadonlyMap<string, string>;
   /** The test-routing files and every module the routing configurations import, each mapped to why (`testRoutingFiles`). */
   testRouting: ReadonlyMap<string, string>;
+  /** The relative imports of the test-routing modules that name no file of the tree, as `<file> imports "<specifier>"` (511-R2-1). */
+  testRoutingUnplaced: readonly string[];
 };
 
 /**
@@ -1039,10 +1064,10 @@ export function tierInputs(reader: TreeReader): { inputs: TierInputs; reads: { r
   const [ruleCode, ruleCodeReads] = traced(ruleCodeFiles);
   const [launchConfig, launchConfigReads] = traced(launchConfigChain);
   const [testSelection, testSelectionReads] = traced(testSelectionModules);
-  const [testRouting, testRoutingReads] = traced(testRoutingFiles);
+  const [routing, testRoutingReads] = traced(testRoutingRead);
   return {
-    inputs: { spawnPolicyPaths, ...claude, rendererModules: renderer, ...guards, ruleCode, launchConfig, testSelection, testRouting },
-    reads: { spawnPolicyPaths: policyReads, sensitive: claudeReads, namedBaselines: claudeReads, rendererModules: rendererReads, guardExports: guardReads, guardMethods: guardReads, ruleCode: ruleCodeReads, launchConfig: launchConfigReads, testSelection: testSelectionReads, testRouting: testRoutingReads },
+    inputs: { spawnPolicyPaths, ...claude, rendererModules: renderer, ...guards, ruleCode, launchConfig, testSelection, testRouting: routing.files, testRoutingUnplaced: routing.unplaced },
+    reads: { spawnPolicyPaths: policyReads, sensitive: claudeReads, namedBaselines: claudeReads, rendererModules: rendererReads, guardExports: guardReads, guardMethods: guardReads, ruleCode: ruleCodeReads, launchConfig: launchConfigReads, testSelection: testSelectionReads, testRouting: testRoutingReads, testRoutingUnplaced: testRoutingReads },
   };
 }
 
@@ -1177,7 +1202,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -1233,6 +1258,7 @@ const RULE_DATA: { readonly [K in TierInput]: string } = {
   launchConfig: "tsconfig.json and the files its extends chain names",
   testSelection: "src/cli/test-deps.ts and its import closure",
   testRouting: "the test-routing files, and the import closures of vitest.config.ts, vitest.guards.config.ts and the traced run's configuration",
+  testRoutingUnplaced: "the relative imports of those closures that name no file of the tree",
 };
 
 /** Whether `path` is among `reads`: a file read, or a path under a directory listed. */

@@ -886,21 +886,61 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
   it("follows a routing configuration's imports into tools/ and the root, and rates a later edit to such a helper High", () => {
     const config = read("vitest.config.ts");
     const landed = withFiles({
-      "vitest.config.ts": `${config}\nimport { EXTRA } from "./tools/zz-collect.mjs";\nimport "./zz-root-extra.js";\nimport "../zz-outside.js";\n`,
+      "vitest.config.ts": `${config}\nimport { EXTRA } from "./tools/zz-collect.mjs";\nimport "./zz-root-extra.js";\n`,
       "tools/zz-collect.mjs": 'export { MORE } from "./zz-more.js";\nexport const EXTRA = 1;\n',
       "tools/zz-more.ts": "export const MORE = 1;\n",
       "tools/zz-more.js": "export const MORE = 0;\n",
       "zz-root-extra.ts": "export {};\n",
     });
-    const set = tierInputs(landed).inputs.testRouting;
-    for (const path of ["tools/zz-collect.mjs", "tools/zz-more.ts", "zz-root-extra.ts"]) expect(set.get(path), path).toBe("a module vitest.config.ts imports, so part of what decides which tests the light suite collects or what its traced run records");
-    expect([...set.keys()].filter((path) => path.includes("zz-outside") || path === "tools/zz-more.js")).toEqual([]);
+    const { testRouting: set, testRoutingUnplaced } = tierInputs(landed).inputs;
+    expect(testRoutingUnplaced).toEqual([]);
+    // 511-R2-1: a `.js` specifier with a `.ts` beside it may load either, so both are kept.
+    for (const path of ["tools/zz-collect.mjs", "tools/zz-more.ts", "tools/zz-more.js", "zz-root-extra.ts"]) expect(set.get(path), path).toBe("a module vitest.config.ts imports, so part of what decides which tests the light suite collects or what its traced run records");
     for (const path of ["tools/zz-collect.mjs", "tools/zz-more.ts", "zz-root-extra.ts"]) {
       expect(answerOf(diffOf(path, "+export const EXTRA = 2;"), landed, landed), path).toMatchObject({ tier: "high", securityPass: true, paths: [{ path, tier: "high" }] });
     }
     // The rule-code closure other callers read keeps its src/-only reading.
     expect(importClosure("vitest.config.ts", (path) => landed.read(path))).not.toContain("tools/zz-collect.mjs");
     expect(answerOf(diffOf("tools/zz-collect.mjs", "+x"), fsReader, fsReader).tier).toBe("medium");
+  });
+
+  // 511-R2-1: Vitest loads its configuration through Vite's esbuild bundle, which resolves an extensionless specifier, a
+  // folder's index file and `.mjs` to `.mts`. Each helper below is imported on the base and edited alone by the MR.
+  it.each([
+    ["an extensionless specifier", "./tools/zz-collect", "tools/zz-collect.ts"],
+    ["a folder's index file", "./tools/zz-dir", "tools/zz-dir/index.ts"],
+    ["a .mjs specifier with only a .mts file", "./tools/zz-m.mjs", "tools/zz-m.mts"],
+    ["a .cjs specifier with only a .cts file", "./tools/zz-c.cjs", "tools/zz-c.cts"],
+    ["a JSON file named without its extension", "./tools/zz-data", "tools/zz-data.json"],
+  ])("follows %s to the file the configuration loader takes, and rates a later edit to it High", (_label, specifier, file) => {
+    const tree = withFiles({ "vitest.config.ts": `${read("vitest.config.ts")}\nimport "${specifier}";\n`, [file]: "export const X = 1;\n" });
+    expect(tierInputs(tree).inputs).toMatchObject({ testRoutingUnplaced: [] });
+    expect(tierInputs(tree).inputs.testRouting.has(file)).toBe(true);
+    expect(answerOf(diffOf(file, "+export const X = 2;"), tree, tree)).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: file, tier: "high", reason: expect.stringMatching(/^security pass: a module vitest\.config\.ts imports/) }] });
+  });
+
+  // 511-R2-1, fail closed: a routing import that names no file of the tree may load a file some step writes, or one behind
+  // a linked folder, so while one exists on any tree read, every changed path is High, named by the import. Several files
+  // in one diff, in both orders, each carry it; the same diff with no such import is not raised.
+  it.each([
+    ["on the base and the head", true, true],
+    ["on the base only (the MR removes it)", true, false],
+    ["on the head only (the MR adds it)", false, true],
+  ])("rates every changed path High while a routing import names no file of the tree, %s", (_label, onBase, onHead) => {
+    const config = read("vitest.config.ts");
+    const unplaced = withFiles({ "vitest.config.ts": `${config}\nimport "./tools/zz-missing";\nimport "../zz-outside.js";\n` });
+    expect(tierInputs(unplaced).inputs.testRoutingUnplaced).toEqual(['vitest.config.ts imports "../zz-outside.js"', 'vitest.config.ts imports "./tools/zz-missing"']);
+    const [base, head] = [onBase ? unplaced : fsReader, onHead ? unplaced : fsReader];
+    for (const files of [["tools/zz-other.mjs", "src/zz-plain.ts", "MODULES.md"], ["MODULES.md", "src/zz-plain.ts", "tools/zz-other.mjs"]]) {
+      const diff = files.map((path) => diffOf(path, "+x")).join("") + (onBase === onHead ? "" : diffOf("vitest.config.ts", '+import "./tools/zz-missing";'));
+      const result = answerOf(diff, head, base);
+      for (const path of files) expect(result.paths.find((p) => p.path === path), path).toMatchObject({ tier: "high", reason: expect.stringMatching(/a test-routing module's relative import names no file of the tree \(vitest\.config\.ts imports "\.\.\/zz-outside\.js"; vitest\.config\.ts imports "\.\/tools\/zz-missing"\)/) });
+    }
+    expect(answerOf(diffOf("tools/zz-other.mjs", "+x") + diffOf("src/zz-plain.ts", "+x"), fsReader, fsReader).paths.map((p) => p.tier)).toEqual(["medium", "medium"]);
+  });
+
+  it("finds every relative import of this checkout's routing closure in the tree", () => {
+    expect(INPUTS.testRoutingUnplaced).toEqual([]);
   });
 
   // 511-R1-3: `git ls-files --exclude-standard`, which the manifest's receipts are computed over, reads every .gitignore.
