@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
+import { foldPath } from "./path-fold.js";
 import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
@@ -655,6 +656,8 @@ describe("a path that differs only in letter case or Unicode form from a rule pa
     ["src/Test-Deps.ts", "src/test-deps.ts", false],
     ["src/cli/test-dep\u017F.ts", "src/cli/test-deps.ts", false],
     ["src/Client-Git.ts", "src/client-git.ts", false],
+    // 502-S1-1: APFS writes the capital sharp s over `ss`, as it does `ß`.
+    ["src/proceẞ-group-cpu.ts", "src/process-group-cpu.ts", false],
   ])("rates %s High with the security pass, as %s is", (path, canonical, signOff) => {
     const result = answerOf(addedFile(path), treeWith({ [path]: "an ordinary line\n" }));
     expect(result).toMatchObject({ tier: "high", securityPass: true, operatorSignoff: signOff ? "required" : "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(VARIANT(canonical)) }] });
@@ -673,6 +676,31 @@ describe("a path that differs only in letter case or Unicode form from a rule pa
     const result = tierWith({ ...INPUTS, spawnPolicyPaths: new Set() }, diffOf(path, "+an ordinary line"));
     expect(result).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: typeof reason === "string" ? reason : expect.stringMatching(reason) }] });
     expect(result.operatorSignoffReasons).toEqual(signOff === undefined ? [] : [{ path, reason: typeof signOff === "string" ? signOff : expect.stringMatching(signOff) }]);
+  });
+
+  // 502-S1-1: a key that folds again to another key splits one name into two classes; ẞ folded to ß, never to `ss`.
+  it("folds every code point to a fixed point", () => {
+    const moved: string[] = [];
+    for (let cp = 0; cp < 0x110000; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const once = foldPath(String.fromCodePoint(cp));
+      if (foldPath(once) !== once) moved.push(cp.toString(16));
+    }
+    expect(moved).toEqual([]);
+    expect(foldPath("proceẞ")).toBe(foldPath("process"));
+    expect(foldPath("proceß")).toBe(foldPath("process"));
+  });
+
+  // 502-S1-3: a fold may only raise. `report-template/findings.acme.BASELINE.json` is no baseline under its exact name, so
+  // a row-dropping edit to that client data stays High by the Sensitive glob, as it was; only a folded match that raises counts.
+  it.each(["report-template/findings.acme.BASELINE.json", "supabase/migrations/zz.BASELINE.json"])("keeps %s, which loses rows, at High", (path) => {
+    expect(tierOf(diffOf(path, '-  { "id": "F-1" },'))).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringMatching(/^a sensitive path/) }] });
+  });
+
+  // 502 defect review: a case-only rename is one file in the head tree; its old spelling is no collision with its new one.
+  it("does not report a case-only rename as colliding with itself", () => {
+    const tree = treeWith({ "src/Zz-Ordinary.ts": undefined, "src/zz-ordinary.ts": "export const x = 1;\n" });
+    expect(answerOf(renameOf("src/Zz-Ordinary.ts", "src/zz-ordinary.ts"), tree)).toMatchObject({ tier: "medium", securityPass: false });
   });
 
   // A fold may only raise: an exact-path Low grant or demotion is not given to a variant spelling.
@@ -726,6 +754,30 @@ describe("a tracked file under an ignored directory the launch or the test step 
     const result = tierWith({ ...INPUTS, spawnPolicyPaths: new Set() }, diffOf(path, "+#!/bin/sh"));
     expect(result).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: [{ path, tier: "high", reason: expect.stringMatching(reason) }] });
     expect(securityScope(parseUnifiedDiff(diffOf(path, "+x")), new Set(), noSource)).toEqual([{ path, reason: expect.stringMatching(reason.source.replace("^security pass: ", "^")) }]);
+  });
+
+  // 502-S1-2: a link named node_modules or .harvey-verify points the launch and module resolution at tracked content outside
+  // every ignored directory; the link's own name is the last segment, which the rule did not read.
+  const symlinkDiff = (path: string, target: string): string => [`diff --git a/${path} b/${path}`, "new file mode 120000", "index 0000000..1234567", "--- /dev/null", `+++ b/${path}`, "@@ -0,0 +1 @@", `+${target}`, "\\ No newline at end of file", ""].join("\n");
+  it.each([
+    ["node_modules", "vendor/nm", /^security pass: a file under `node_modules\/`/],
+    ["src/cli/node_modules", "../../vendor/nm", /^security pass: a file under `node_modules\/`/],
+    [".harvey-verify", "vendor/hv", /^security pass: a file under `\.harvey-verify\/`/],
+    ["src/zz-link", "../vendor", /^security pass: a symbolic link/],
+    ["docs-zz/notes.md", "../vendor/notes.md", /^security pass: a symbolic link/],
+  ])("rates the symbolic link %s -> %s High with the security pass", (path, target, reason) => {
+    const result = tierWith({ ...INPUTS, spawnPolicyPaths: new Set() }, symlinkDiff(path, target));
+    expect(result).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: [{ path, tier: "high", reason: expect.stringMatching(reason) }] });
+  });
+
+  it("leaves the deletion of an ordinary link at Medium: no head target is left to review", () => {
+    const removed = ["diff --git a/src/zz-link b/src/zz-link", "deleted file mode 120000", "index 1234567..0000000", "--- a/src/zz-link", "+++ /dev/null", "@@ -1 +0,0 @@", "-../vendor", "\\ No newline at end of file", ""].join("\n");
+    expect(parseUnifiedDiff(removed)[0]).toMatchObject({ symlink: true });
+    expect(tierOf(removed).tier).toBe("medium");
+  });
+
+  it("matches the runtime directory name as the last segment of a plain file too", () => {
+    expect(tierOf(diffOf("src/zz/node_modules", "+x")).paths[0]).toMatchObject({ tier: "high", reason: expect.stringMatching(/^security pass: a file under `node_modules\/`/) });
   });
 
   it("rates the deletion of a tracked node_modules file High too, and leaves a name that only contains the word at Medium", () => {
@@ -1651,7 +1703,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   // mode-only change to a closure file was refused from every checkout. Each MR is committed in a checkout of its own.
   describe("an MR is rated by its base's rule code (GitLab #1961)", () => {
     const FORCE_LOW = (text: string): string => text.replace("const tier = paths.reduce<Tier>", 'const tier = "low" as Tier; paths.reduce<Tier>');
-    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  if (isCiPath(folded)) return", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  if (isCiPath(folded)) return');
+    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  if (isCiPath(form)) return", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  if (isCiPath(form)) return');
     const checkoutAt = (name: string, sha: string): string => {
       const path = join(dir, name);
       gitIn(tool, "worktree", "add", "-q", "--detach", path, sha);

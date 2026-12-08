@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import ts from "typescript";
+import { foldPath } from "./path-fold.js";
 import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 
 type SecurityMatch = { path: string; reason: string };
@@ -56,11 +57,8 @@ const IGNORED_RUNTIME_DIRECTORIES: ReadonlyMap<string, string> = new Map([
   [VERIFY_ARTIFACT_DIR, `a file under \`${VERIFY_ARTIFACT_DIR}/\`, which git ignores but keeps once tracked: \`pnpm test:select\` reads the test-dependency manifest from there, and it decides which tests a merge request runs (GitLab #2676)`],
 ]);
 
-// GitLab #2677: a checkout on a case-insensitive filesystem (macOS APFS) writes a path that differs from another only in
-// letter case or Unicode form over that other file; APFS also folds `ß` to `ss`, `ſ` to `s` and the Kelvin sign to `k`,
-// and a decomposed accent to the composed one (MEASURED on the sweep host, 2026-12-07). This fold is at least as wide as
-// APFS's (it also merges the dotless and the dotted i), so a rule matched through it can only match more.
-const fold = (path: string): string => path.normalize("NFD").toUpperCase().toLowerCase().normalize("NFD");
+// GitLab #2677: the path rules below match a changed path through `fold` (src/path-fold.ts) as well as exactly.
+const fold = foldPath;
 const foldIndexes = new WeakMap<object, Map<string, string>>();
 
 /** The key of `keys` that `path` names, exactly or by letter case and Unicode form only; exact wins. */
@@ -371,8 +369,13 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     const why = key === LAUNCH_CONFIG ? LAUNCH_CONFIG_REASON : launchConfig.has(key) ? `a TypeScript configuration \`${launchConfig.get(key)}\` extends, so tsx reads it with ${LAUNCH_CONFIG} for every Harvey CLI tools/harvey-tsx starts` : testSelection.get(key)!;
     reasons.push({ kind: "guard", path: deciding.path, reason: `${why}${variantOf(deciding.path, key)}` });
   }
-  const ignored = paths.flatMap((p) => p.split("/").slice(0, -1).map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
+  // Every segment, the last one too: a link named node_modules is the directory the launch resolves through (502-S1-2).
+  const ignored = paths.flatMap((p) => p.split("/").map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
+  // 502-S1-2: a link added or changed anywhere can stand in for a directory the launch or test selection reads (a link
+  // `src/cli/node_modules -> ../../vendor/nm` hands every bare import under src/cli/ to tracked vendor/ code), and the
+  // files behind it then carry no rule of their own. A deleted link has no head target.
+  if (file.symlink && file.postImage) reasons.push({ kind: "guard", path: file.path, reason: "a symbolic link added or changed: it can stand in for a directory the launch or test selection reads (a link named node_modules resolves every bare import beneath it to the files it points at), so what it points at is reviewed with it (502-S1-2)" });
   const policy = ruleMatch(spawnPolicyPaths, paths);
   if (policy) reasons.push({ kind: "policy", path: file.path, reason: `an input of an audited child-process policy row${variantOf(policy.path, policy.key)}` });
   const isolation = ruleMatch(CLIENT_ISOLATION, paths);
@@ -911,29 +914,40 @@ function onlyRemovesRows(file: FileDiff): boolean {
 
 type PathTier = { path: string; tier: Tier; reason: string };
 
-// GitLab #2677: each rule that raises a path matches its folded spelling (`fold`, `foldedKey`); the Low grants (a named
-// baseline, focused prose) and the Medium demotions (Markdown on a sensitive path, the doctrine baseline, a spawn-policy
-// re-stamp, a test file's lines) stay exact, so a fold only ever raises a variant.
-const isCiPath = (folded: string): boolean => folded === ".gitlab-ci.yml" || folded.startsWith("ci/gitlab/");
+const isCiPath = (form: string): boolean => form === ".gitlab-ci.yml" || form.startsWith("ci/gitlab/");
 
+/**
+ * GitLab #2677: a path's own rule is the higher of two readings of the same rules, one with every path compared exactly
+ * (the rules as they were) and one with the changed path and each rule path folded (`fold`, `foldedKey`). The Low grants
+ * (a named baseline, focused prose) read the exact path in both. So a fold can only raise: a folded match that lands in a
+ * branch with a Low or Medium outcome (a baseline that loses rows, Markdown on a sensitive path) never replaces the exact
+ * reading's High (502-S1-3: `report-template/findings.acme.BASELINE.json` losing rows read as a baseline and fell to Medium).
+ */
 function pathTier(path: string, file: FileDiff, inputs: TierInputs, focusedProse: (path: string) => boolean): Omit<PathTier, "path"> {
-  const folded = fold(path);
-  const ruleCode = foldedKey(inputs.ruleCode, path);
+  const exact = pathTierRead(path, file, inputs, focusedProse, false);
+  const folded = pathTierRead(path, file, inputs, focusedProse, true);
+  return TIER_RANK[folded.tier] > TIER_RANK[exact.tier] ? folded : exact;
+}
+
+function pathTierRead(path: string, file: FileDiff, inputs: TierInputs, focusedProse: (path: string) => boolean, folding: boolean): Omit<PathTier, "path"> {
+  const form = folding ? fold(path) : path;
+  const keyOf = (keys: ReadonlyMap<string, unknown> | ReadonlySet<string>): string | undefined => (folding ? foldedKey(keys, path) : keys.has(path) ? path : undefined);
+  const ruleCode = keyOf(inputs.ruleCode);
   if (ruleCode !== undefined) return { tier: "high", reason: TIER_RULE_REASONS.get(ruleCode) ?? "a module the review-tier CLI imports, so part of the rule code that rates every MR" };
-  if (isCiPath(folded)) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
-  if (isBaseline(folded)) {
+  if (isCiPath(form)) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
+  if (isBaseline(form)) {
     if (!onlyRemovesRows(file)) return { tier: "high", reason: "a baseline edit other than a pure decrease (CLAUDE.md, Sensitive paths: an increase, a hand edit or a format change needs authorization)" };
     return inputs.namedBaselines.has(path)
       ? { tier: "low", reason: "a generated baseline that only decreases" }
       : { tier: "medium", reason: "a baseline that only loses rows, not one CLAUDE.md names as tightened by a decrease" };
   }
-  const sensitive = inputs.sensitive.find((glob) => globMatches(fold(glob), folded));
+  const sensitive = inputs.sensitive.find((glob) => globMatches(folding ? fold(glob) : glob, form));
   // Operator ruling on GitLab #1921 (note 4249312881): a docs-only edit to a Sensitive path is Medium.
   if (sensitive && path.endsWith(".md")) return { tier: "medium", reason: `Markdown on a sensitive path (\`${sensitive}\`, CLAUDE.md)` };
   if (sensitive) return { tier: "high", reason: `a sensitive path (\`${sensitive}\`, CLAUDE.md)` };
   if (path.endsWith(".md") && focusedProse(path) && !file.symlink) return { tier: "low", reason: "Markdown on the focused prose path" };
-  if (folded.startsWith("report-template/")) return { tier: "high", reason: "the client report renderer or its data" };
-  const module = foldedKey(inputs.rendererModules, path);
+  if (form.startsWith("report-template/")) return { tier: "high", reason: "the client report renderer or its data" };
+  const module = keyOf(inputs.rendererModules);
   if (module !== undefined) return { tier: "high", reason: `a module the client report renderer loads (\`${inputs.rendererModules.get(module)}\`)` };
   return { tier: "medium", reason: "no Low or High rule matched (the default)" };
 }
@@ -1085,7 +1099,11 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
   // GitLab #2677: which changed paths collide with another path of the head tree, read once for every tree's answer.
   const listed = new Map<string, string[]>();
   const list = (dir: string): string[] => listed.get(dir) ?? (listed.set(dir, head.reader.list(dir)), listed.get(dir)!);
-  const twins = new Map(files.flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path])).map((path) => [path, caseTwins(path, list)] as const).filter(([, others]) => others.length > 0));
+  // A rename's two spellings are one file, so a case-only rename collides with nothing.
+  const twins = new Map(files.flatMap((file) => {
+    const own = file.oldPath ? [file.path, file.oldPath] : [file.path];
+    return own.map((path) => [path, caseTwins(path, list).filter((other) => !own.includes(other))] as const);
+  }).filter(([, others]) => others.length > 0));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
     return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins)) };
