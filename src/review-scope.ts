@@ -31,8 +31,8 @@ const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
 // GitLab #2613, #2662: files that are not guards themselves but decide what a guarded launch loads before the CLI's own
 // code runs, or which tests a merge request runs. A change to one takes the security pass by path (operator ruling on
 // GitLab #2613, 2026-12-07). Unlike GUARD_PATHS, their exports are not followed as guard names, and they are outside the
-// GitLab #1929 sign-off set, which names the guards themselves. The dependency manifest and lockfile are left out by the
-// same ruling, as ordinary changes. Both sets are read from each tree rather than listed (498-R1-1): tsconfig.json with
+// GitLab #1929 sign-off set, which names the guards themselves. The lockfile, and a manifest change to dependencies or
+// versions alone, are left out by the same ruling, as ordinary changes (a manifest's other keys: GitLab #2674, below). Both sets are read from each tree rather than listed (498-R1-1): tsconfig.json with
 // the files its `extends` chain names (`launchConfigChain`), and the test-selection CLI with every module it imports
 // (`testSelectionModules`). The two names below are the ones the launcher and package.json's `test:select` name.
 const LAUNCH_CONFIG = "tsconfig.json";
@@ -45,6 +45,63 @@ const TEST_SELECTION_REASONS: ReadonlyMap<string, string> = new Map([
   ["src/test-deps.ts", "the test-selection rule: whether a downloaded dependency manifest may deselect a merge request's light-suite tests"],
   ["src/test-selection-policy.ts", "the reviewed path policy that sends a changed path to the full light suite, or lets it select no test"],
 ]);
+
+// GitLab #2674 (operator ruling 2026-12-07): the other files that decide which tests a merge request's light run collects,
+// which files leave it for the heavy job, and what main's traced run records as each test's inputs, which later merge
+// requests' test selection reads. Like the test-selection set, the modules each configuration below imports are read from
+// the tree (`testRoutingFiles`), in any folder of it (511-R1-2), so a module that takes over part of one is covered the day
+// it lands; the files named here stay in the set whether or not a configuration still imports them. Every `.gitignore` is
+// rated by file name instead (GITIGNORE below).
+const TEST_ROUTING_REASONS: ReadonlyMap<string, string> = new Map([
+  ["vitest.config.ts", "the light suite's Vitest configuration: what it collects, its setup files, and which files it leaves to the heavy job"],
+  ["src/suite-scope.ts", "the light suite's collection allowlist (`SUITE_INCLUDE`), which vitest.config.ts collects from"],
+  ["src/heavy-cli-tests.ts", "the heavy test files vitest.config.ts leaves out of a merge request's light run, read from src/heavy-test-workloads.json"],
+  ["src/heavy-test-workloads.json", "the heavy-test registry: which test files leave a merge request's light run for the heavy job"],
+  ["src/heavy-test-plan.mjs", "heavy-test routing: the plan and shards the heavy job runs from the registry"],
+  ["vitest.guards.config.ts", "the guard-mutation shards' Vitest configuration"],
+  ["src/guard-shard-vitest.ts", "the tests the guard-mutation shards leave out"],
+  ["tools/test-deps.vitest.config.ts", "the configuration of main's traced light-suite run, whose record later merge requests' test selection reads"],
+  ["tools/test-deps-trace-setup.ts", "the setup file that attaches the dependency tracer to main's traced light-suite run"],
+  ["tools/test-deps-trace.mjs", "the dependency tracer: what main's traced run records as each test's inputs, which later merge requests' test selection reads"],
+]);
+const TEST_ROUTING_CONFIGS = ["vitest.config.ts", "vitest.guards.config.ts", "tools/test-deps.vitest.config.ts", "tools/test-deps-trace-setup.ts"] as const;
+
+// 511-R1-3: `git ls-files --exclude-standard`, the listing the test-dependency manifest's receipts are computed over
+// (src/cli/test-deps.ts), reads every .gitignore in the tree, not only the root one. Matched by file name at any depth
+// outside the calibration targets and test fixtures, as pnpm-workspace.yaml is.
+const GITIGNORE = ".gitignore";
+const GITIGNORE_REASON = "a .gitignore: git's file universe, over which the test-dependency manifest's receipts are computed (`git ls-files --exclude-standard` reads every .gitignore in the tree)";
+
+// GitLab #2673 (operator ruling 2026-12-07): pnpm's workspace file is its settings file too. `ignorePnpmfile: true` there
+// switched off the .pnpmfile.mjs launch guard for every later `pnpm exec` and `pnpm <script>` (MEASURED on the issue), and
+// `pnpmfile`, `nodeOptions` and `allowBuilds` decide what pnpm loads and runs. Any change to it is High, at any depth (pnpm
+// reads the nearest one above the directory it starts in), outside the calibration targets and test fixtures.
+const WORKSPACE_SETTINGS = "pnpm-workspace.yaml";
+const WORKSPACE_SETTINGS_REASON = "pnpm's workspace settings file: its `ignorePnpmfile`, `pnpmfile` and `nodeOptions` settings decide whether the .pnpmfile.mjs launch guard runs and how every `pnpm` command starts Node, and `allowBuilds` which install scripts run (GitLab #2673)";
+
+// GitLab #2674 (operator ruling 2026-12-08): a package manifest's `scripts` decide what CI runs (`pnpm verify` runs
+// `verify:steps`, which runs `test:select`; `pnpm install` runs the lifecycle scripts), so a change to them is High with
+// the security pass, while a change to dependencies or versions alone keeps its rating (operator rulings 2026-07-27 and
+// 2026-10-27). Decided from content: the manifest at the MR's base and at its head are parsed, and any top-level key
+// outside DEPENDENCY_KEYS that differs is High. Fail closed: a key no one listed (`pnpm`, `imports`, `type`, a new one) is
+// High; so is a manifest added, deleted, renamed, linked, or one that does not parse as one JSON object with unique keys
+// (Node's own package.json reader and JSON.parse may take different copies of a repeated key).
+//
+// `packageManager` (511-R1-1, 511-S1-1; operator ruling 2026-12-08, "2 only on major"): Corepack runs the pnpm it names, and
+// an older major skips the launch guard (MEASURED in the !511 reviews and by the executor: pnpm@10.33.4 loaded no
+// .pnpmfile.mjs where pnpm@11.1.3 did). A change keeps its rating only when base and head are both `pnpm@<semver>` of one
+// major; a major change, an added or removed key, another package manager, a URL or anything else is High. A pre-release
+// version on either side is High too (operator ruling 2026-12-08, "yes"; the security reviewer measured 11.0.0-alpha.0 and
+// 11.0.0-dev.1001 skipping the guard). A same-major release is trusted to load it: the reviewers measured 11.1.3 and 11.18.0.
+const MANIFEST = "package.json";
+const DEPENDENCY_KEYS: ReadonlySet<string> = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bundleDependencies", "bundledDependencies", "version", "engines"]);
+const PACKAGE_MANAGER = "packageManager";
+// Corepack 0.35.0 (parseSpec) takes `<name>@<range>` with `semver.valid(range)`, whose build metadata carries the
+// `+sha512.<hex>` hash. A release version only: no pre-release part after `-`, and the looser spellings semver.valid also
+// takes (`v11.1.3`) fail closed.
+const PNPM_SPEC = /^pnpm@(0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const pnpmMajor = (value: unknown): string | undefined => (typeof value === "string" ? PNPM_SPEC.exec(value)?.[1] : undefined);
+const MANIFEST_UNCOMPARED = "the change was not compared with the manifest at the MR's base";
 
 // GitLab #2678, #2676: directories git ignores whose files the guarded launch or the test step runs or reads. A file
 // force-added under one is a tree file that `pnpm install` and the CI checkout keep. tools/harvey-tsx runs
@@ -129,10 +186,111 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
   return GUARD_PATHS;
 }
 
-/** The paths the launch and test-selection rules name, with why (GitLab #2613, #2662); `--list` prints them too. */
+/** The paths the launch, test-selection and test-routing rules name, with why (GitLab #2613, #2662, #2674); `--list` prints them too. */
 export function securityDecidingPaths(): ReadonlyMap<string, string> {
-  return new Map([[LAUNCH_CONFIG, LAUNCH_CONFIG_REASON], ...TEST_SELECTION_REASONS]);
+  return new Map([[LAUNCH_CONFIG, LAUNCH_CONFIG_REASON], ...TEST_SELECTION_REASONS, ...TEST_ROUTING_REASONS]);
 }
+
+/** The rules matched by file name at any depth outside targets/ and test fixtures (GitLab #2673, #2674), with why; `--list` prints them too. */
+export function securityNamedFiles(): ReadonlyMap<string, string> {
+  return new Map([
+    [WORKSPACE_SETTINGS, WORKSPACE_SETTINGS_REASON],
+    [MANIFEST, `a package manifest, when the change is to anything but ${[...DEPENDENCY_KEYS].map((key) => `\`${key}\``).join(", ")} or a \`${PACKAGE_MANAGER}\` pnpm version within one major (GitLab #2674)`],
+    [GITIGNORE, GITIGNORE_REASON],
+  ]);
+}
+
+// 511-R2-1: Vitest loads its configuration through Vite's esbuild bundle, which resolves an extensionless specifier and a
+// folder's index file with these extensions, in this order, and a `.js`, `.mjs` or `.cjs` specifier to the TypeScript file
+// beside it. The declaration file beside one is a candidate too (511-R3), so a type-only import of it is placed, not
+// recorded as naming nothing.
+const LOADER_EXTENSIONS = [".ts", ".mts", ".js", ".mjs", ".tsx", ".cts", ".cjs", ".json"] as const;
+const TYPED_SIBLINGS: readonly (readonly [RegExp, readonly string[]])[] = [[/\.js$/, [".ts", ".tsx", ".d.ts"]], [/\.mjs$/, [".mts", ".d.mts"]], [/\.cjs$/, [".cts", ".d.cts"]]];
+
+/**
+ * The test-routing files (GitLab #2674): the named ones and every module the routing configurations import, each with
+ * why, and the relative imports among them that name no file of the tree (`unplaced`). Unlike the rule-code and
+ * test-selection closures, an import is followed into any folder of the tree (511-R1-2), to every file the configuration
+ * loader could take for it (511-R2-1): the literal path, its TypeScript sibling, and the extension and index-file
+ * candidates. Every candidate the tree holds is kept, so where the loader would pick one of several, the set holds them all.
+ */
+function testRoutingRead(reader: TreeReader): { files: Map<string, string>; unplaced: string[] } {
+  const unplaced = new Set<string>();
+  const anyFolder = (from: string, specifier: string): string[] | undefined => {
+    if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
+    const target = posix.normalize(posix.join(posix.dirname(from), specifier));
+    const candidates = target === ".." || target.startsWith("../") ? [] : [
+      target,
+      ...TYPED_SIBLINGS.flatMap(([pattern, exts]) => (pattern.test(target) ? exts.map((ext) => target.replace(pattern, ext)) : [])),
+      ...LOADER_EXTENSIONS.map((ext) => `${target}${ext}`),
+      ...LOADER_EXTENSIONS.map((ext) => `${target === "." ? "" : `${target}/`}index${ext}`),
+    ];
+    // 511-S3-1: a candidate that is a symbolic link, or lies under one, holds the link's text, not the file the loader
+    // follows it to, so it places nothing; as launchConfigChain refuses one, an import with any linked candidate is unplaced.
+    const held = candidates.filter((path) => reader.read(path) !== undefined || reader.linked(path));
+    const found = held.filter((path) => !reader.linked(path));
+    if (found.length === 0 || found.length < held.length) unplaced.add(`${from} imports ${JSON.stringify(specifier)}`);
+    return found;
+  };
+  const files = new Map(TEST_ROUTING_REASONS);
+  for (const entry of TEST_ROUTING_CONFIGS) {
+    for (const path of importClosure(entry, (p) => reader.read(p), anyFolder)) if (!files.has(path)) files.set(path, `a module ${entry} imports, so part of what decides which tests the light suite collects or what its traced run records`);
+  }
+  return { files, unplaced: [...unplaced].sort() };
+}
+
+const unplacedReason = (unplaced: readonly string[]): string => `a test-routing module's relative import names no file of the tree (${unplaced.join("; ")}), so the file the suite loads for it is not known and every change is reviewed until the import names one (511-R2-1)`;
+
+/** A file named `name` (letter case and Unicode form folded) at any depth, outside the calibration targets and test fixtures. */
+const namedFile = (name: string, path: string): boolean => fold(posix.basename(path)) === fold(name) && !path.startsWith("targets/") && !isTestSource(path);
+
+/** A JSON value with every object's keys sorted, so two manifests compare by content, not by key order. */
+function sortedJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
+  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${sortedJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+
+/** A manifest's top-level fields, or undefined when it is not one JSON object or repeats a key in any object. */
+function manifestFields(path: string, text: string): Record<string, unknown> | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  let repeated = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const names = node.properties.map((p) => (p.name && (ts.isStringLiteral(p.name) || ts.isIdentifier(p.name)) ? p.name.text : undefined));
+      if (names.includes(undefined) || new Set(names).size !== names.length) repeated = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.parseJsonText(path, text));
+  return repeated ? undefined : (parsed as Record<string, unknown>);
+}
+
+/**
+ * GitLab #2674: why a changed package manifest is High, or undefined when only dependencies or versions changed. The
+ * manifest is read from the MR's base and its head trees, not from the diff, which shows no key a changed line sits under.
+ */
+function manifestChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked">, head: Pick<TreeReader, "read" | "linked">): string | undefined {
+  if (file.oldPath !== undefined) return `renamed from \`${file.oldPath}\``;
+  if (base.linked(file.path) || head.linked(file.path)) return "a symbolic link, or under one, at the base or the head";
+  const before = base.read(file.path);
+  const after = head.read(file.path);
+  if (before === undefined) return "added";
+  if (after === undefined) return "deleted";
+  const [was, now] = [manifestFields(file.path, before), manifestFields(file.path, after)];
+  if (!was || !now) return "does not parse as one JSON object with unique keys at the base or the head, so what changed is not known";
+  const sameMajor = (key: string): boolean => key === PACKAGE_MANAGER && pnpmMajor(was[key]) !== undefined && pnpmMajor(was[key]) === pnpmMajor(now[key]);
+  const changed = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !DEPENDENCY_KEYS.has(key) && !sameMajor(key) && sortedJson(was[key]) !== sortedJson(now[key])).sort();
+  return changed.length > 0 ? `changes ${changed.map((key) => `\`${key}\``).join(", ")}` : undefined;
+}
+
+const manifestReason = (detail: string): string => `a package manifest change that is not to dependencies or versions alone (${detail}): its \`scripts\` and settings decide what \`pnpm install\` and CI's \`pnpm verify\` run (GitLab #2674)`;
 
 /**
  * GitLab #2613: tsconfig.json and every file its `extends` chain names, each mapped to the file that names it
@@ -292,9 +450,10 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
  * The source files a TypeScript entry point is made of (254-R1-1): `entry` and every `src/` module it reaches
  * through a relative import, export-from, dynamic `import()` or type `import()`, transitively. `read` returns a
  * path's content or undefined. Package and `node:` imports are not followed. The CLI uses it to name the rule
- * code it is running, so a list of those files never has to be kept by hand.
+ * code it is running, so a list of those files never has to be kept by hand. `resolve` maps an importing file and a
+ * specifier to a tree path; the default keeps `src/` modules only (the test-routing closure passes one that keeps any).
  */
-export function importClosure(entry: string, read: (path: string) => string | undefined): string[] {
+export function importClosure(entry: string, read: (path: string) => string | undefined, resolve: Resolver = resolveSpecifier): string[] {
   const seen = new Set<string>();
   const queue = [entry];
   for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
@@ -302,13 +461,16 @@ export function importClosure(entry: string, read: (path: string) => string | un
     const source = read(path);
     if (source === undefined) continue;
     seen.add(path);
-    queue.push(...moduleImports(path, source));
+    queue.push(...moduleImports(path, source, resolve));
   }
   return [...seen].sort();
 }
 
-/** The `src/` modules one file names through a relative import, export-from, dynamic `import()` or type `import()`. */
-function moduleImports(path: string, source: string): string[] {
+/** The modules one file names through a relative import, export-from, dynamic `import()` or type `import()`, as `resolve` maps them (`src/` ones by default). */
+/** Maps an importing file and a specifier to the tree paths it may name. */
+type Resolver = (from: string, specifier: string) => string | readonly string[] | undefined;
+
+function moduleImports(path: string, source: string, resolve: Resolver = resolveSpecifier): string[] {
   const targets: string[] = [];
   const visit = (n: ts.Node): void => {
     const specifier =
@@ -316,8 +478,9 @@ function moduleImports(path: string, source: string): string[] {
       : ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0]) ? n.arguments[0].text
       : ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal) ? n.argument.literal.text
       : undefined;
-    const target = specifier === undefined ? undefined : resolveSpecifier(path, specifier);
-    if (target) targets.push(target);
+    const target = specifier === undefined ? undefined : resolve(path, specifier);
+    if (typeof target === "string") targets.push(target);
+    else if (target) targets.push(...target);
     ts.forEachChild(n, visit);
   };
   visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
@@ -356,7 +519,7 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set()): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = []): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
@@ -369,6 +532,20 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     const why = key === LAUNCH_CONFIG ? LAUNCH_CONFIG_REASON : launchConfig.has(key) ? `a TypeScript configuration \`${launchConfig.get(key)}\` extends, so tsx reads it with ${LAUNCH_CONFIG} for every Harvey CLI tools/harvey-tsx starts` : testSelection.get(key)!;
     reasons.push({ kind: "guard", path: deciding.path, reason: `${why}${variantOf(deciding.path, key)}` });
   }
+  const routing = ruleMatch(testRouting, paths);
+  if (routing) reasons.push({ kind: "guard", path: routing.path, reason: `${testRouting.get(routing.key)!}${variantOf(routing.path, routing.key)}` });
+  // 511-R2-1: with a routing import placed nowhere in this tree, the file the suite loads for it may be any file (an
+  // untracked one some step writes, or one behind a linked folder), so no changed path is known to be outside it.
+  if (routingUnplaced.length > 0) reasons.push({ kind: "guard", path: file.path, reason: unplacedReason(routingUnplaced) });
+  const ignoreFile = paths.find((p) => namedFile(GITIGNORE, p));
+  if (ignoreFile) reasons.push({ kind: "guard", path: ignoreFile, reason: `${GITIGNORE_REASON}${variantOf(posix.basename(ignoreFile), GITIGNORE)}` });
+  const workspace = paths.find((p) => namedFile(WORKSPACE_SETTINGS, p));
+  if (workspace) reasons.push({ kind: "guard", path: workspace, reason: `${WORKSPACE_SETTINGS_REASON}${variantOf(posix.basename(workspace), WORKSPACE_SETTINGS)}` });
+  // Without verdicts read from the base and the head (reviewAnswer computes them), a manifest change is not known to be
+  // dependencies only, so it is High.
+  const manifest = paths.find((p) => namedFile(MANIFEST, p));
+  const manifestWhy = manifest === undefined ? undefined : manifests === undefined ? MANIFEST_UNCOMPARED : manifests.get(file.path) ?? (manifests.has(file.path) ? undefined : MANIFEST_UNCOMPARED);
+  if (manifest && manifestWhy !== undefined) reasons.push({ kind: "guard", path: manifest, reason: `${manifestReason(manifestWhy)}${variantOf(posix.basename(manifest), MANIFEST)}` });
   // Every segment, the last one too: a link named node_modules is the directory the launch resolves through (502-S1-2).
   const ignored = paths.flatMap((p) => p.split("/").map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
@@ -522,8 +699,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set()): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -592,7 +769,17 @@ type TierInputs = {
   launchConfig: ReadonlyMap<string, string>;
   /** The test-selection CLI and every module it imports, each mapped to why it is in the security pass (`testSelectionModules`). */
   testSelection: ReadonlyMap<string, string>;
+  /** The test-routing files and every module the routing configurations import, each mapped to why (`testRoutingFiles`). */
+  testRouting: ReadonlyMap<string, string>;
+  /** The relative imports of the test-routing modules that name no file of the tree, as `<file> imports "<specifier>"` (511-R2-1). */
+  testRoutingUnplaced: readonly string[];
 };
+
+/**
+ * GitLab #2674: each changed package manifest's path mapped to why it is High (`manifestChange`), or to undefined when
+ * only dependencies or versions changed. A manifest path that is not a key is High as not compared.
+ */
+type ManifestVerdicts = ReadonlyMap<string, string | undefined>;
 
 // The code that computes the tier: a change to it can lower every later MR's review, so it takes the heaviest one
 // itself. Operator ruling on GitLab #2608 (2026-12-06): the rule covers every file of the CLI's import closure, the
@@ -883,9 +1070,10 @@ export function tierInputs(reader: TreeReader): { inputs: TierInputs; reads: { r
   const [ruleCode, ruleCodeReads] = traced(ruleCodeFiles);
   const [launchConfig, launchConfigReads] = traced(launchConfigChain);
   const [testSelection, testSelectionReads] = traced(testSelectionModules);
+  const [routing, testRoutingReads] = traced(testRoutingRead);
   return {
-    inputs: { spawnPolicyPaths, ...claude, rendererModules: renderer, ...guards, ruleCode, launchConfig, testSelection },
-    reads: { spawnPolicyPaths: policyReads, sensitive: claudeReads, namedBaselines: claudeReads, rendererModules: rendererReads, guardExports: guardReads, guardMethods: guardReads, ruleCode: ruleCodeReads, launchConfig: launchConfigReads, testSelection: testSelectionReads },
+    inputs: { spawnPolicyPaths, ...claude, rendererModules: renderer, ...guards, ruleCode, launchConfig, testSelection, testRouting: routing.files, testRoutingUnplaced: routing.unplaced },
+    reads: { spawnPolicyPaths: policyReads, sensitive: claudeReads, namedBaselines: claudeReads, rendererModules: rendererReads, guardExports: guardReads, guardMethods: guardReads, ruleCode: ruleCodeReads, launchConfig: launchConfigReads, testSelection: testSelectionReads, testRouting: testRoutingReads, testRoutingUnplaced: testRoutingReads },
   };
 }
 
@@ -1012,7 +1200,7 @@ function securityHigh(reason: SecurityReason, path: string, file: FileDiff, rest
  * `headSource` returns a changed file's content at the diff's head, as for `securityScope`. `twins` maps a changed path
  * to the other paths of the head tree it collides with on a case-insensitive checkout (`caseTwins`, GitLab #2677).
  */
-export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set()) {
+export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts) {
   if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
   const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
   const namedSourceChanged = files.some((f) => [f.path, f.oldPath].some((p) => p !== undefined && p !== SPAWN_POLICY && inputs.spawnPolicyPaths.has(p) && !isTestSource(p)));
@@ -1020,7 +1208,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -1075,6 +1263,8 @@ const RULE_DATA: { readonly [K in TierInput]: string } = {
   ruleCode: "src/cli/review-scope.ts and its import closure",
   launchConfig: "tsconfig.json and the files its extends chain names",
   testSelection: "src/cli/test-deps.ts and its import closure",
+  testRouting: "the test-routing files, and the import closures of vitest.config.ts, vitest.guards.config.ts and the traced run's configuration",
+  testRoutingUnplaced: "the relative imports of those closures that name no file of the tree",
 };
 
 /** Whether `path` is among `reads`: a file read, or a path under a directory listed. */
@@ -1108,9 +1298,11 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
   // 502-S2-1: which changed paths are symbolic links in the head tree (mode 120000), whatever the diff's header printed; a
   // path the head does not hold (a deletion) is none.
   const headLinks = new Set(files.map((file) => file.path).filter((path) => head.reader.linked(path) && head.reader.read(path) !== undefined));
+  // GitLab #2674: each changed package manifest compared between the MR's base and its head, once for every tree's answer.
+  const manifests: ManifestVerdicts = new Map(files.filter((file) => [file.path, file.oldPath].some((p) => p !== undefined && namedFile(MANIFEST, p))).map((file) => [file.path, manifestChange(file, trusted[0].reader, head.reader)]));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
-    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks)) };
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests)) };
   });
   const base = rated[0]!;
   const own = rated.at(-1)!;

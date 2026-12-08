@@ -238,7 +238,7 @@ const tierOf = (diff: string) => tierWith(INPUTS, diff);
 const renameOf = (from: string, to: string): string => [`diff --git a/${from} b/${to}`, "similarity index 100%", `rename from ${from}`, `rename to ${to}`, ""].join("\n");
 
 describe("riskTier (GitLab #1921)", () => {
-  it.each(["zz-planted/thing.xyz", "briefs/planted-brief.md", ".claude/agents/planted.md", "MEMORY.md", "Makefile", "src/planted-module.ts", "tools/planted-tool", "package.json"])(
+  it.each(["zz-planted/thing.xyz", "briefs/planted-brief.md", ".claude/agents/planted.md", "MEMORY.md", "Makefile", "src/planted-module.ts", "tools/planted-tool", "pnpm-lock.yaml"])(
     "puts a path no rule names, %s, at Medium and never Low",
     (path) => {
       expect(tierOf(diffOf(path, "+an ordinary line")).tier).toBe("medium");
@@ -418,7 +418,9 @@ describe("rule data is read from the base and the head, the higher answer kept (
     expect(reads.head.size).toBeGreaterThan(10);
     // GitLab #2677: the head's directory listings along each changed path, the root's among them, find case collisions;
     // 502-S2-1: whether each changed path is a link in the head tree.
-    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["linked CLAUDE.md", "linked package.json", `linked ${MIGRATION}`, "list ", "read package.json"]);
+    // GitLab #2674: a changed package manifest is read from the base as well as the head, to compare the two.
+    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["linked CLAUDE.md", `linked ${MIGRATION}`, "list "]);
+    expect(reads.base).toContain("read package.json");
     expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(inputsOf(fsReader)).sort());
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
   });
@@ -529,9 +531,10 @@ describe("files that decide what a guarded launch loads or which tests an MR run
     expect(result).toMatchObject({ tier: "high", securityPass: true, operatorSignoff: "not-required", matches: [{ path: "tsconfig.json", reason: TSCONFIG_REASON }] });
   });
 
-  // The operator's ruling on GitLab #2613 (2026-12-07): dependency manifests and lockfiles stay ordinary changes.
-  it.each(["package.json", "pnpm-lock.yaml"])("leaves %s at Medium", (path) => {
-    expect(tierOf(diffOf(path, "+  zz: 1.0.0"))).toMatchObject({ tier: "medium", reviews: ["acceptance"] });
+  // The operator's ruling on GitLab #2613 (2026-12-07): the lockfile stays an ordinary change; a manifest's dependency
+  // change too, through reviewAnswer, which compares it with the base (GitLab #2674, rows below).
+  it("leaves pnpm-lock.yaml at Medium", () => {
+    expect(tierOf(diffOf("pnpm-lock.yaml", "+  zz: 1.0.0"))).toMatchObject({ tier: "medium", reviews: ["acceptance"] });
   });
 
   // 498-R1-1: the names the rules still type out exist, and the test-selection set is read from the tree.
@@ -539,7 +542,7 @@ describe("files that decide what a guarded launch loads or which tests an MR run
     for (const path of securityDecidingPaths().keys()) expect(existsSync(join(ROOT, path)), path).toBe(true);
     expect(SELECTION).toEqual(expect.arrayContaining([SELECTION_ENTRY, "src/test-deps.ts", "src/test-selection-policy.ts", "src/verify-artifacts.ts"]));
     expect([...INPUTS.testSelection.keys()].sort()).toEqual([...SELECTION].sort());
-    for (const path of [...securityDecidingPaths().keys()].filter((p) => p !== "tsconfig.json")) expect(INPUTS.testSelection.get(path), path).toBe(securityDecidingPaths().get(path));
+    for (const path of [...securityDecidingPaths().keys()].filter((p) => p !== "tsconfig.json")) expect(INPUTS.testSelection.get(path) ?? INPUTS.testRouting.get(path), path).toBe(securityDecidingPaths().get(path));
   });
 
   it.each(SELECTION)("rates the test-selection module %s High, with no help from the spawn policy", (path) => {
@@ -814,6 +817,273 @@ describe("a tracked file under an ignored directory the launch or the test step 
     expect(tierOf(deleted("node_modules/.bin/node")).tier).toBe("high");
     expect(tierOf(diffOf("src/zz_node_modules/x.ts", "+x")).tier).toBe("medium");
     expect(tierOf(diffOf("docs-zz/harvey-verify.txt", "+x")).tier).toBe("medium");
+  });
+});
+
+// GitLab #2673 (operator ruling 2026-12-07): `ignorePnpmfile: true` in pnpm-workspace.yaml switched off the .pnpmfile.mjs
+// launch guard and was rated Medium. GitLab #2674 (rulings 2026-12-07 and 2026-12-08): the files that decide which tests a
+// merge request's light run collects were Medium, and so was a package.json change to the scripts CI runs, while a change
+// to dependencies or versions alone stays Medium. Each row empties the spawn policy, which names some of these files.
+describe("pnpm's workspace settings, the test-routing files and a package manifest's scripts (GitLab #2673, #2674)", () => {
+  const noPolicy = { ...INPUTS, spawnPolicyPaths: new Set<string>() };
+  const SECURITY = ["defect", "security", "acceptance"];
+  const withFiles = (files: Readonly<Record<string, string | undefined>>, links: readonly string[] = []): TreeReader => ({
+    read: (path) => (path in files ? files[path] : fsReader.read(path)),
+    list: fsReader.list,
+    linked: (path) => linkedIn(new Set(links))(path) || fsReader.linked(path),
+  });
+  const answerOf = (diff: string, head: TreeReader, base: TreeReader = fsReader) => reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: base }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+  const WORKSPACE = /^pnpm's workspace settings file: its `ignorePnpmfile`, `pnpmfile` and `nodeOptions` settings decide whether the \.pnpmfile\.mjs launch guard runs/;
+  const MANIFEST = (detail: string) => new RegExp(`^a package manifest change that is not to dependencies or versions alone \\(${detail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`);
+
+  it.each([
+    ["pnpm-workspace.yaml", "+ignorePnpmfile: true"],
+    ["pnpm-workspace.yaml", "+pnpmfile: ./zz-hooks.cjs"],
+    ["pnpm-workspace.yaml", "+nodeOptions: --require ./zz.cjs"],
+    ["pnpm-workspace.yaml", "+  zz-native: true"],
+    ["epic-builder-web/pnpm-workspace.yaml", "+ignorePnpmfile: true"],
+    ["site/pnpm-workspace.yaml", "+ignorePnpmfile: true"],
+    ["PNPM-Workspace.yaml", "+ignorePnpmfile: true"],
+  ])("rates any change to %s (%s) High with the security pass and no operator sign-off", (path, line) => {
+    const diff = diffOf(path, line);
+    expect(tierWith(noPolicy, diff)).toMatchObject({ tier: "high", reviews: SECURITY, operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: ${WORKSPACE.source.slice(1)}`)) }] });
+    expect(securityScope(parseUnifiedDiff(diff), new Set(), noSource)).toEqual([{ path, reason: expect.stringMatching(WORKSPACE) }]);
+  });
+
+  it("answers securityPass for an ignorePnpmfile line through reviewAnswer, as the CLI does", () => {
+    const head = withFiles({ "pnpm-workspace.yaml": `${read("pnpm-workspace.yaml")}ignorePnpmfile: true\n` });
+    expect(answerOf(diffOf("pnpm-workspace.yaml", "+ignorePnpmfile: true"), head)).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: "pnpm-workspace.yaml", reason: expect.stringMatching(WORKSPACE) }] });
+  });
+
+  it.each(["targets/calibration/pnpm-workspace.yaml", "src/__fixtures__/zz/pnpm-workspace.yaml", "docs-zz/pnpm-workspace.yaml.txt"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
+    expect(tierWith(noPolicy, diffOf(path, "+ignorePnpmfile: true")).tier).toBe("medium");
+  });
+
+  const ROUTING = ["vitest.config.ts", "src/suite-scope.ts", "src/heavy-cli-tests.ts", "src/heavy-test-workloads.json", "src/heavy-test-plan.mjs", "vitest.guards.config.ts", "src/guard-shard-vitest.ts", "tools/test-deps.vitest.config.ts", "tools/test-deps-trace-setup.ts", "tools/test-deps-trace.mjs"];
+  it.each(ROUTING)("rates the test-routing file %s High with the security pass, with no help from the spawn policy", (path) => {
+    expect(existsSync(join(ROOT, path)), path).toBe(true);
+    const diff = diffOf(path, "+// zz");
+    expect(tierWith(noPolicy, diff)).toMatchObject({ tier: "high", reviews: SECURITY, operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(/^security pass: /) }] });
+    expect(securityScope(parseUnifiedDiff(diff), new Set(), noSource, noPolicy)).toEqual([{ path, reason: expect.any(String) }]);
+  });
+
+  it("reads the modules the routing configurations import from the tree: src/coverage-census.ts, and a module an MR adds", () => {
+    expect(INPUTS.testRouting.get("src/coverage-census.ts")).toBe("a module vitest.config.ts imports, so part of what decides which tests the light suite collects or what its traced run records");
+    expect(tierWith(noPolicy, diffOf("src/coverage-census.ts", "+// zz")).tier).toBe("high");
+    const config = read("vitest.config.ts");
+    const head = withFiles({ "vitest.config.ts": `${config}\nimport "./src/zz-collect.js";\n`, "src/zz-collect.ts": "export {};\n" });
+    const result = answerOf(diffOf("vitest.config.ts", '+import "./src/zz-collect.js";') + diffOf("src/zz-collect.ts", "+export {};"), head);
+    expect(result.paths).toEqual([
+      { path: "vitest.config.ts", tier: "high", reason: expect.any(String) },
+      { path: "src/zz-collect.ts", tier: "high", reason: "security pass: a module vitest.config.ts imports, so part of what decides which tests the light suite collects or what its traced run records (by the rule data of the head)" },
+    ]);
+    expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["testRouting"]);
+    expect(answerOf(diffOf("src/zz-collect.ts", "+x"), fsReader).tier).toBe("medium");
+  });
+
+  // 511-R1-2: the configurations sit at the root and under tools/, so a helper one imports from there is followed too: a
+  // later edit to a landed tools/ helper, to a `.js` specifier's `.ts` file and to a module the helper imports in turn.
+  it("follows a routing configuration's imports into tools/ and the root, and rates a later edit to such a helper High", () => {
+    const config = read("vitest.config.ts");
+    const landed = withFiles({
+      "vitest.config.ts": `${config}\nimport { EXTRA } from "./tools/zz-collect.mjs";\nimport "./zz-root-extra.js";\n`,
+      "tools/zz-collect.mjs": 'export { MORE } from "./zz-more.js";\nexport const EXTRA = 1;\n',
+      "tools/zz-more.ts": "export const MORE = 1;\n",
+      "tools/zz-more.js": "export const MORE = 0;\n",
+      "zz-root-extra.ts": "export {};\n",
+    });
+    const { testRouting: set, testRoutingUnplaced } = tierInputs(landed).inputs;
+    expect(testRoutingUnplaced).toEqual([]);
+    // 511-R2-1: a `.js` specifier with a `.ts` beside it may load either, so both are kept.
+    for (const path of ["tools/zz-collect.mjs", "tools/zz-more.ts", "tools/zz-more.js", "zz-root-extra.ts"]) expect(set.get(path), path).toBe("a module vitest.config.ts imports, so part of what decides which tests the light suite collects or what its traced run records");
+    for (const path of ["tools/zz-collect.mjs", "tools/zz-more.ts", "zz-root-extra.ts"]) {
+      expect(answerOf(diffOf(path, "+export const EXTRA = 2;"), landed, landed), path).toMatchObject({ tier: "high", securityPass: true, paths: [{ path, tier: "high" }] });
+    }
+    // The rule-code closure other callers read keeps its src/-only reading.
+    expect(importClosure("vitest.config.ts", (path) => landed.read(path))).not.toContain("tools/zz-collect.mjs");
+    expect(answerOf(diffOf("tools/zz-collect.mjs", "+x"), fsReader, fsReader).tier).toBe("medium");
+  });
+
+  // 511-R2-1: Vitest loads its configuration through Vite's esbuild bundle, which resolves an extensionless specifier, a
+  // folder's index file and `.mjs` to `.mts`. Each helper below is imported on the base and edited alone by the MR.
+  it.each([
+    ["an extensionless specifier", "./tools/zz-collect", "tools/zz-collect.ts"],
+    ["a folder's index file", "./tools/zz-dir", "tools/zz-dir/index.ts"],
+    ["a .mjs specifier with only a .mts file", "./tools/zz-m.mjs", "tools/zz-m.mts"],
+    ["a .cjs specifier with only a .cts file", "./tools/zz-c.cjs", "tools/zz-c.cts"],
+    ["a JSON file named without its extension", "./tools/zz-data", "tools/zz-data.json"],
+  ])("follows %s to the file the configuration loader takes, and rates a later edit to it High", (_label, specifier, file) => {
+    const tree = withFiles({ "vitest.config.ts": `${read("vitest.config.ts")}\nimport "${specifier}";\n`, [file]: "export const X = 1;\n" });
+    expect(tierInputs(tree).inputs).toMatchObject({ testRoutingUnplaced: [] });
+    expect(tierInputs(tree).inputs.testRouting.has(file)).toBe(true);
+    expect(answerOf(diffOf(file, "+export const X = 2;"), tree, tree)).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: file, tier: "high", reason: expect.stringMatching(/^security pass: a module vitest\.config\.ts imports/) }] });
+  });
+
+  // 511-R2-1, fail closed: a routing import that names no file of the tree may load a file some step writes, or one behind
+  // a linked folder, so while one exists on any tree read, every changed path is High, named by the import. Several files
+  // in one diff, in both orders, each carry it; the same diff with no such import is not raised.
+  it.each([
+    ["on the base and the head", true, true],
+    ["on the base only (the MR removes it)", true, false],
+    ["on the head only (the MR adds it)", false, true],
+  ])("rates every changed path High while a routing import names no file of the tree, %s", (_label, onBase, onHead) => {
+    const config = read("vitest.config.ts");
+    const unplaced = withFiles({ "vitest.config.ts": `${config}\nimport "./tools/zz-missing";\nimport "../zz-outside.js";\n` });
+    expect(tierInputs(unplaced).inputs.testRoutingUnplaced).toEqual(['vitest.config.ts imports "../zz-outside.js"', 'vitest.config.ts imports "./tools/zz-missing"']);
+    const [base, head] = [onBase ? unplaced : fsReader, onHead ? unplaced : fsReader];
+    for (const files of [["tools/zz-other.mjs", "src/zz-plain.ts", "MODULES.md"], ["MODULES.md", "src/zz-plain.ts", "tools/zz-other.mjs"]]) {
+      const diff = files.map((path) => diffOf(path, "+x")).join("") + (onBase === onHead ? "" : diffOf("vitest.config.ts", '+import "./tools/zz-missing";'));
+      const result = answerOf(diff, head, base);
+      for (const path of files) expect(result.paths.find((p) => p.path === path), path).toMatchObject({ tier: "high", reason: expect.stringMatching(/a test-routing module's relative import names no file of the tree \(vitest\.config\.ts imports "\.\.\/zz-outside\.js"; vitest\.config\.ts imports "\.\/tools\/zz-missing"\)/) });
+    }
+    expect(answerOf(diffOf("tools/zz-other.mjs", "+x") + diffOf("src/zz-plain.ts", "+x"), fsReader, fsReader).paths.map((p) => p.tier)).toEqual(["medium", "medium"]);
+  });
+
+  // 511-S3-1: a committed link holds its target's path as text, so following it parsed nothing and the file the suite loads
+  // (src/zz-target.ts here) left the routing set. A candidate that is a link, or lies under one, places nothing.
+  it.each([
+    ["a linked file", "./tools/routing-link.ts", { "tools/routing-link.ts": "../src/zz-target.ts" }, ["tools/routing-link.ts"]],
+    ["a file under a linked folder", "./tools/zz-linked/helper.ts", {}, ["tools/zz-linked"]],
+    ["a linked file beside a plain candidate", "./tools/zz-both.js", { "tools/zz-both.js": "../src/zz-target.ts", "tools/zz-both.ts": "export {};\n" }, ["tools/zz-both.js"]],
+  ] as const)("rates every changed path High when a routing import resolves to %s", (_label, specifier, files, links) => {
+    const tree = withFiles({ "vitest.config.ts": `${read("vitest.config.ts")}\nimport "${specifier}";\n`, "src/zz-target.ts": "export const X = 1;\n", ...files }, links);
+    expect(tierInputs(tree).inputs.testRoutingUnplaced).toEqual([`vitest.config.ts imports ${JSON.stringify(specifier)}`]);
+    expect(answerOf(diffOf("src/zz-target.ts", "+export const X = 2;"), tree, tree)).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: "src/zz-target.ts", tier: "high", reason: expect.stringMatching(/a test-routing module's relative import names no file of the tree/) }] });
+  });
+
+  // 511-R3 (cost): a type-only import of a declaration file is placed, so it does not rate every later MR High.
+  it.each([["./tools/zz-types.js", "tools/zz-types.d.ts"], ["./tools/zz-types.mjs", "tools/zz-types.d.mts"], ["./tools/zz-types.cjs", "tools/zz-types.d.cts"]])("places a type-only import of %s at its declaration file %s", (specifier, file) => {
+    const tree = withFiles({ "vitest.config.ts": `${read("vitest.config.ts")}\nimport type { X } from "${specifier}";\n`, [file]: "export type X = 1;\n" });
+    expect(tierInputs(tree).inputs).toMatchObject({ testRoutingUnplaced: [] });
+    expect(tierInputs(tree).inputs.testRouting.has(file)).toBe(true);
+    expect(answerOf(diffOf("src/zz-plain.ts", "+x"), tree, tree).tier).toBe("medium");
+  });
+
+  it("finds every relative import of this checkout's routing closure in the tree", () => {
+    expect(INPUTS.testRoutingUnplaced).toEqual([]);
+  });
+
+  // 511-R1-3: `git ls-files --exclude-standard`, which the manifest's receipts are computed over, reads every .gitignore.
+  it.each([".gitignore", "src/.gitignore", "site/.gitignore", "epic-builder-web/.gitignore", "src/.GITIGNORE"])("rates a change to %s High with the security pass", (path) => {
+    const result = tierWith(noPolicy, diffOf(path, "+zz-probe.ts"));
+    expect(result).toMatchObject({ tier: "high", reviews: SECURITY, operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(/^security pass: a \.gitignore: git's file universe/) }] });
+  });
+
+  it.each(["targets/calibration/.gitignore", "src/__fixtures__/zz/.gitignore", "src/zz.gitignore"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
+    expect(tierWith(noPolicy, diffOf(path, "+zz-probe.ts")).tier).toBe("medium");
+  });
+
+  // GitLab #2674, criterion 1 of the scripts case: !502's security review (502-S1-4) pointed test:select at a committed manifest.
+  const PKG = JSON.parse(read("package.json")) as Record<string, unknown> & { scripts: Record<string, string>; devDependencies: Record<string, string> };
+  const manifestWith = (edit: (pkg: typeof PKG) => void): string => {
+    const copy = structuredClone(PKG);
+    edit(copy);
+    return `${JSON.stringify(copy, null, 2)}\n`;
+  };
+  const STEERED = manifestWith((pkg) => {
+    pkg.scripts["test:select"] = "CI= tools/harvey-tsx src/cli/test-deps.ts run --manifest ci-fixtures/selection.json";
+  });
+  const STEER_LINE = '+    "test:select": "CI= tools/harvey-tsx src/cli/test-deps.ts run --manifest ci-fixtures/selection.json",';
+
+  it.each([
+    ["test:select pointed at a committed manifest", STEERED, "changes `scripts`"],
+    ["a step dropped from verify:steps", manifestWith((pkg) => void (pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" && pnpm knip", ""))), "changes `scripts`"],
+    ["a postinstall script added", manifestWith((pkg) => void (pkg.scripts.postinstall = "node zz.mjs")), "changes `scripts`"],
+    ["a pnpm settings key added", manifestWith((pkg) => void (pkg.pnpm = { ignorePnpmfile: true })), "changes `pnpm`"],
+    ["an imports map added", manifestWith((pkg) => void (pkg.imports = { "#zz": "./zz.mjs" })), "changes `imports`"],
+    ["the module type changed", manifestWith((pkg) => void (pkg.type = "commonjs")), "changes `type`"],
+    // 511-R1-1, 511-S1-1, operator ruling 2026-12-08 ("2 only on major"): Corepack runs the pnpm packageManager names, and
+    // an older major never loads .pnpmfile.mjs. Each row starts from the tree's pnpm@11.1.3.
+    ["packageManager downgraded to pnpm 10", manifestWith((pkg) => void (pkg.packageManager = "pnpm@10.33.4")), "changes `packageManager`"],
+    ["packageManager downgraded to pnpm 9", manifestWith((pkg) => void (pkg.packageManager = "pnpm@9.15.9")), "changes `packageManager`"],
+    ["packageManager moved to the next major", manifestWith((pkg) => void (pkg.packageManager = "pnpm@12.0.0")), "changes `packageManager`"],
+    ["packageManager switched to npm", manifestWith((pkg) => void (pkg.packageManager = "npm@11.1.3")), "changes `packageManager`"],
+    ["packageManager switched to yarn", manifestWith((pkg) => void (pkg.packageManager = "yarn@4.5.0")), "changes `packageManager`"],
+    ["packageManager pointed at a URL", manifestWith((pkg) => void (pkg.packageManager = "pnpm@https://example.invalid/pnpm-11.2.0.tgz")), "changes `packageManager`"],
+    ["packageManager given a range", manifestWith((pkg) => void (pkg.packageManager = "pnpm@^11.2.0")), "changes `packageManager`"],
+    ["packageManager given a v-prefixed version semver.valid also takes", manifestWith((pkg) => void (pkg.packageManager = "pnpm@v11.2.0")), "changes `packageManager`"],
+    ["packageManager made not a string", manifestWith((pkg) => void (pkg.packageManager = { name: "pnpm", version: "11.2.0" })), "changes `packageManager`"],
+    ["packageManager removed", manifestWith((pkg) => void delete pkg.packageManager), "changes `packageManager`"],
+    // Operator ruling 2026-12-08 ("yes"): a pre-release pnpm skips the launch guard (11.0.0-alpha.0 and 11.0.0-dev.1001 measured).
+    ["packageManager moved to a same-major pre-release", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.0.0-alpha.0")), "changes `packageManager`"],
+    ["packageManager moved to a release candidate", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.18.0-rc.1")), "changes `packageManager`"],
+    ["packageManager moved to a numeric pre-release", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.0.0-0")), "changes `packageManager`"],
+  ])("rates a package.json change, %s, High with the security pass", (_label, text, detail) => {
+    const result = answerOf(diffOf("package.json", STEER_LINE), withFiles({ "package.json": text }));
+    expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, operatorSignoff: "not-required", paths: [{ path: "package.json", tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: ${MANIFEST(detail).source.slice(1)}`)) }] });
+    expect(result.matches).toEqual([{ path: "package.json", reason: expect.stringMatching(MANIFEST(detail)) }]);
+  });
+
+  it("rates a packageManager change High when the base side is a pre-release, even to a release of its major", () => {
+    const preBase = withFiles({ "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.0.0-dev.1001")) });
+    expect(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.1.3",'), fsReader, preBase)).toMatchObject({ tier: "high", matches: [{ path: "package.json", reason: expect.stringMatching(MANIFEST("changes `packageManager`")) }] });
+  });
+
+  it("rates a packageManager added to a manifest that had none High, and one compared against a base value it cannot parse", () => {
+    const without = withFiles({ "package.json": manifestWith((pkg) => void delete pkg.packageManager) });
+    expect(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.1.3",'), fsReader, without)).toMatchObject({ tier: "high", matches: [{ path: "package.json", reason: expect.stringMatching(MANIFEST("changes `packageManager`")) }] });
+    const garbled = withFiles({ "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11")) });
+    expect(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.1.3",'), fsReader, garbled)).toMatchObject({ tier: "high", matches: [{ path: "package.json", reason: expect.stringMatching(MANIFEST("changes `packageManager`")) }] });
+  });
+
+  // Criterion 2 of the scripts case: the operator rulings of 2026-07-27 and 2026-10-27 keep a dependency change ordinary.
+  it.each([
+    ["a devDependency added", manifestWith((pkg) => void (pkg.devDependencies["zz-dep"] = "^1.0.0"))],
+    ["a devDependency bumped", manifestWith((pkg) => void (pkg.devDependencies.vitest = "^99.0.0"))],
+    ["a dependency removed", manifestWith((pkg) => void delete (pkg.dependencies as Record<string, string>)[Object.keys(pkg.dependencies as object)[0]!])],
+    ["the version and engines bumped", manifestWith((pkg) => Object.assign(pkg, { version: "9.9.9", engines: { node: ">=99" } }))],
+    // Operator ruling 2026-12-08: a pnpm bump within one major keeps its rating, with or without corepack's hash suffix.
+    ["packageManager bumped within pnpm 11", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.18.0"))],
+    ["packageManager bumped within pnpm 11 with corepack's hash", manifestWith((pkg) => void (pkg.packageManager = `pnpm@11.18.0+sha512.${"ab".repeat(64)}`))],
+    ["the keys reordered, scripts untouched", `${JSON.stringify(Object.fromEntries(Object.entries(PKG).reverse()), null, 2)}\n`],
+  ])("keeps a package.json change that is dependencies or versions only, %s, at Medium", (_label, text) => {
+    expect(text).not.toBe(read("package.json"));
+    const result = answerOf(diffOf("package.json", '+    "zz-dep": "^1.0.0",'), withFiles({ "package.json": text }));
+    expect(result).toMatchObject({ tier: "medium", reviews: ["acceptance"], securityPass: false, paths: [{ path: "package.json", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
+  });
+
+  // Fail closed: a manifest whose base and head do not compare key by key.
+  const dupScripts = read("package.json").replace('"scripts": {', '"scripts": { "verify": "true" },\n  "scripts": {');
+  it.each([
+    ["deleted", [`diff --git a/package.json b/package.json`, "deleted file mode 100644", "--- a/package.json", "+++ /dev/null", "@@ -1 +0,0 @@", "-{", ""].join("\n"), withFiles({ "package.json": undefined }), fsReader, "deleted"],
+    ["added", diffOf("tools/zz-pkg/package.json", "+{}"), withFiles({ "tools/zz-pkg/package.json": "{}\n" }), fsReader, "added"],
+    ["renamed", renameOf("package.json", "tools/package.json"), withFiles({ "package.json": undefined, "tools/package.json": read("package.json") }), fsReader, "renamed from `package.json`"],
+    ["a symbolic link at the head", diffOf("package.json", "+x"), withFiles({}, ["package.json"]), fsReader, "a symbolic link, or under one, at the base or the head"],
+    ["a symbolic link at the base", diffOf("package.json", "+x"), fsReader, withFiles({}, ["package.json"]), "a symbolic link, or under one, at the base or the head"],
+    ["unparseable", diffOf("package.json", "+x"), withFiles({ "package.json": "{ not json" }), fsReader, "does not parse as one JSON object with unique keys at the base or the head, so what changed is not known"],
+    ["a repeated scripts key whose last copy is the base's", diffOf("package.json", "+x"), withFiles({ "package.json": dupScripts }), fsReader, "does not parse as one JSON object with unique keys at the base or the head, so what changed is not known"],
+  ] as const)("rates a package.json that is %s High with the security pass", (_label, diff, head, base, detail) => {
+    if (_label.startsWith("a repeated")) expect((JSON.parse(dupScripts) as typeof PKG).scripts).toEqual(PKG.scripts);
+    const result = answerOf(diff, head, base);
+    expect(result).toMatchObject({ tier: "high", securityPass: true });
+    expect(result.matches[0]).toEqual({ path: expect.stringMatching(/package\.json$/), reason: expect.stringMatching(MANIFEST(detail)) });
+  });
+
+  it("rates a package.json change High when no base was compared, as riskTier is called without reviewAnswer", () => {
+    expect(tierOf(diffOf("package.json", '+    "zz-dep": "^1.0.0",'))).toMatchObject({ tier: "high", paths: [{ path: "package.json", reason: expect.stringMatching(new RegExp(`^security pass: ${MANIFEST("the change was not compared with the manifest at the MR's base").source.slice(1)}`)) }] });
+  });
+
+  // Several manifests in one run, in both orders: each is compared on its own, so no verdict carries to another file.
+  const SITE = JSON.parse(read("site/package.json")) as { scripts: Record<string, string>; dependencies: Record<string, string> };
+  const siteWith = (edit: (pkg: typeof SITE) => void): string => {
+    const copy = structuredClone(SITE);
+    edit(copy);
+    return `${JSON.stringify(copy, null, 2)}\n`;
+  };
+  const FIXTURE = "targets/calibration/zz-app/package.json";
+  it.each([
+    ["the root first", (parts: string[]) => parts],
+    ["the root last", (parts: string[]) => [...parts].reverse()],
+  ])("keeps each manifest's own answer when several share one diff, %s", (_label, order) => {
+    const base = withFiles({ [FIXTURE]: '{ "scripts": { "test": "vitest" } }\n' });
+    const head = withFiles({ "package.json": STEERED, "site/package.json": siteWith((pkg) => void (pkg.dependencies.next = "^99.0.0")), [FIXTURE]: '{ "scripts": { "test": "true" } }\n', "MODULES.md": "prose\n" });
+    const diff = order([diffOf("package.json", STEER_LINE), diffOf("site/package.json", '+    "next": "^99.0.0",'), diffOf(FIXTURE, '+    "test": "true"'), diffOf("MODULES.md", "+prose")]).join("");
+    const result = answerOf(diff, head, base);
+    expect(Object.fromEntries(result.paths.map((p) => [p.path, p.tier]))).toEqual({ "package.json": "high", "site/package.json": "medium", [FIXTURE]: "medium", "MODULES.md": "low" });
+    expect(result.matches.map((m) => m.path)).toEqual(["package.json"]);
+    // The workspace member's scripts are read the same way.
+    const siteScripts = withFiles({ "site/package.json": siteWith((pkg) => void (pkg.scripts.postinstall = "node zz.mjs")) });
+    expect(answerOf(order([diffOf("site/package.json", "+x"), diffOf("package.json", "+x")]).join(""), siteScripts)).toMatchObject({ tier: "high", matches: [{ path: "site/package.json", reason: expect.stringMatching(MANIFEST("changes `scripts`")) }] });
   });
 });
 
@@ -1697,6 +1967,29 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     expect(nothing.stderr).toContain("changes nothing, so there is no merge request diff to rate");
   });
 
+  // GitLab #2674: the CLI compares a changed package.json with the one at the MR's base commit, read through its commit
+  // reader. Relies only on the git behaviour the rows above use (merge-base, diff --unified=0, ls-tree, cat-file).
+  it("rates a package.json scripts change High and a dependency bump Medium, against the manifest at the MR's base", () => {
+    const manifest = (scripts: string, vitest: string): string => `${JSON.stringify({ name: "zz", scripts: { "test:select": scripts }, devDependencies: { vitest } }, null, 2)}\n`;
+    const withManifest = commit({ "package.json": manifest("tools/harvey-tsx src/cli/test-deps.ts run", "^3.2.7") });
+    const on = (text: string): string => {
+      git("checkout", "-q", "--detach", withManifest);
+      put("package.json", text);
+      git("commit", "-qam", "manifest change");
+      return git("rev-parse", "HEAD");
+    };
+    const rows = [
+      [on(manifest("CI= tools/harvey-tsx src/cli/test-deps.ts run --manifest ci-fixtures/selection.json", "^3.2.7")), "high", true],
+      [on(manifest("tools/harvey-tsx src/cli/test-deps.ts run", "^3.3.0")), "medium", false],
+    ] as const;
+    for (const [sha, tier, securityPass] of rows) {
+      git("checkout", "-q", "--detach", sha);
+      const run = cli("", "--repo", repo, "--main", withManifest);
+      expect(run.status, run.stderr).toBe(0);
+      expect(JSON.parse(run.stdout), tier).toMatchObject({ tier, securityPass, paths: [{ path: "package.json", tier }] });
+    }
+  });
+
   it("refuses to gate a checkout that is not --head, and a flag the mode does not read", () => {
     git("checkout", "-q", "--detach", low);
     const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base, "--closes", "none");
@@ -2024,7 +2317,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     // through the index alone and rated through the CLI's own commit reader (its root listing included). Each was Medium.
     it("rates a committed case variant, a case collision and a tracked node_modules/.bin/node High with the security pass from main", () => {
       const path = checkoutAt("mr-case-variants", head);
-      const entries = [["Package.json", "{}\n", "100644"], ["TSCONFIG.json", '{ "compilerOptions": { "paths": { "typescript": ["./zz.mjs"] } } }\n', "100644"], ["node_modules/.bin/node", '#!/bin/sh\nexec /usr/bin/env node "$@"\n', "100755"]] as const;
+      // GitLab #2674: a variant of package.json is rated by the manifest rule first, so the collision is CLAUDE.md's.
+      const entries = [["CLAUDE.MD", "prose\n", "100644"], ["TSCONFIG.json", '{ "compilerOptions": { "paths": { "typescript": ["./zz.mjs"] } } }\n', "100644"], ["node_modules/.bin/node", '#!/bin/sh\nexec /usr/bin/env node "$@"\n', "100755"]] as const;
       for (const [name, text, mode] of entries) {
         const file = join(dir, `blob-${name.replace(/\W+/g, "-")}`);
         writeFileSync(file, text);
@@ -2039,7 +2333,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         tier: "high",
         securityPass: true,
         matches: [
-          { path: "Package.json", reason: expect.stringMatching(/^collides with `package\.json` in the head tree/) },
+          { path: "CLAUDE.MD", reason: expect.stringMatching(/^collides with `CLAUDE\.md` in the head tree/) },
           { path: "TSCONFIG.json", reason: expect.stringMatching(/differs only in letter case or Unicode form from `tsconfig\.json`/) },
           { path: "node_modules/.bin/node", reason: expect.stringMatching(/^a file under `node_modules\/`/) },
         ],

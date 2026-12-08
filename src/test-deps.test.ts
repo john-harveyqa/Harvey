@@ -384,6 +384,10 @@ describe("policy", () => {
   it("every rule carries a reason and the two lists do not overlap", () => {
     for (const rule of [...ALWAYS_FULL, ...AFFECTS_NOTHING]) expect(rule.reason.length).toBeGreaterThan(10);
     expect(alwaysFullReason(".gitignore")).not.toBeNull();
+    // 511-R1-3: `git ls-files --exclude-standard` reads a nested .gitignore as it reads the root one.
+    expect(alwaysFullReason("src/.gitignore")).not.toBeNull();
+    expect(alwaysFullReason("site/.gitignore")).not.toBeNull();
+    expect(alwaysFullReason("src/zz.gitignore")).toBeNull();
     expect(alwaysFullReason("src/test-deps.test.ts")).not.toBeNull();
     expect(alwaysFullReason("src/testing-helpers.ts")).toBeNull();
     expect(affectsNothingReason("src/findings.ts")).toBeNull();
