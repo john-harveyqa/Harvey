@@ -361,9 +361,11 @@ interface Section {
 /**
  * The first Acceptance section that starts at or after line `from`. GitLab #2680: a section whose heading
  * line is outside every code block ends at the first structural line OUTSIDE one, so a `#` comment or a
- * `Label:` line in a flush-left code block no longer cuts the later criteria off. A section that starts
- * INSIDE a code block (the original text a migrated issue keeps in a block) is bounded as main always
- * bounded it, on every line, fenced or not.
+ * `Label:` line in a flush-left code block no longer cuts the later criteria off. A `Label:` line indented
+ * 4 or more spaces is no boundary either: it is the text of a code block nested in a list item (a fence
+ * indented 4-6 spaces under `1.`), which `fencedLineFlags` does not model, or plain continuation text.
+ * A section that starts INSIDE a code block (the original text a migrated issue keeps in a block) is
+ * bounded as main always bounded it, on every line, fenced or not.
  */
 function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[]): Section | undefined {
   let start = -1;
@@ -382,7 +384,10 @@ function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[]): 
         plainStart = label !== undefined && h === undefined;
         startFenced = fenced[i]!;
       }
-    } else if ((startFenced || !fenced[i]) && (label !== undefined || (h !== undefined && (plainStart || h.level <= startLevel)))) {
+    } else if (
+      (startFenced || !fenced[i])
+      && ((label !== undefined && (startFenced || leadingWidth(all[i]!) <= 3)) || (h !== undefined && (plainStart || h.level <= startLevel)))
+    ) {
       end = i;
       break;
     }
@@ -390,10 +395,29 @@ function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[]): 
   return start === -1 ? undefined : { start, end };
 }
 
-/** Which lines sit inside a fenced code block, fence lines included. Same opener and closer rules as visibleView. */
+// A line that starts with `<!--` after any quote or list markers begins a raw HTML block, which runs to
+// the line holding `-->`: a fence-like line inside it is text, never a code block.
+const COMMENT_BLOCK_START = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*[ \t]*<!--/;
+
+/**
+ * Which lines sit inside a fenced code block, fence lines included. Same opener and closer rules as
+ * visibleView, except that a fence-like line inside a comment block opens nothing (GitLab #2680): the
+ * view leaves a comment after a list item unread, and a phantom fence inside it would hold a section open.
+ */
 function fencedLineFlags(all: string[]): boolean[] {
   let fence: { char: string; length: number } | undefined;
+  let inComment = false;
   return all.map((raw) => {
+    if (fence === undefined) {
+      if (inComment) {
+        inComment = closerEnd(raw, 0) < 0;
+        return false;
+      }
+      if (COMMENT_BLOCK_START.test(raw)) {
+        inComment = commentEnd(raw, raw.indexOf("<!--")) < 0;
+        return false;
+      }
+    }
     const f = FENCE_LINE.exec(raw);
     const fenceOk = f !== null && leadingWidth(raw) <= 3;
     if (fence === undefined) {
@@ -456,8 +480,17 @@ export function parseAcceptanceCriteria(body: string): ParsedCriteria {
 
   const bullets = bulletsIn(all, section);
   if (bullets.length === 0) return { criteria: [], nestedFolded: 0, source: "none" };
-  const top = removed ? 3 : Math.min(...bullets.map((b) => b.indent));
-  const criteria = bullets.filter((b) => (removed ? b.indent <= top : b.indent === top)).map((b, i) => ({ index: i + 1, text: b.text }));
+  // A bullet is nested only under an EARLIER, less-indented one. Taking the least indent of the whole
+  // section let a bullet further down (GitLab #2680: one the section now reaches past a code block)
+  // fold every earlier criterion indented 1-3 spaces, and CommonMark lists those as top-level items.
+  let least = Infinity;
+  const criteria = bullets
+    .filter((b) => {
+      const nested = removed ? b.indent > 3 : b.indent > least;
+      least = Math.min(least, b.indent);
+      return !nested;
+    })
+    .map((b, i) => ({ index: i + 1, text: b.text }));
   return { criteria, nestedFolded: bullets.length - criteria.length, source: "acceptance-section" };
 }
 

@@ -173,6 +173,13 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n  - one\n  - two\n\n## Later\n\n- unrelated\n")).toEqual(["one", "two"]);
     });
 
+    // BEHAVIOUR CHANGE (GitLab #2680), not a rewording. This row's original input put `## Later` inside a code
+    // block and expected [one, two], because main ended the section at that fenced heading. The heading is code,
+    // so `- unrelated` is a bullet of the section and is now a criterion too. one and two must stay graded.
+    it("indented bullets stay graded when a code block holding a heading is followed by an unindented bullet", () => {
+      expect(texts("## Acceptance\n  - one\n  - two\n\n```\n## Later\n```\n- unrelated\n")).toEqual(["one", "two", "unrelated"]);
+    });
+
     it("a section that starts inside a code block may end inside it, as before", () => {
       const body = "```md\n## Acceptance\n- one\n- two\n\n## Notes\n- other\n```\n\n## Execution contract\n- contract\n";
       expect(texts(body)).toEqual(["one", "two"]);
@@ -434,6 +441,93 @@ describe("parseAcceptanceCriteria", () => {
       expect(problems(one, lookupOf(record))).toEqual([expect.stringContaining("#11.2"), expect.stringContaining("#11.3")]);
       const three = `${one}ACCEPTANCE #11.2 met: src/foo.ts:12 now throws\nACCEPTANCE #11.3 met: src/bar.ts:3 throws too\n`;
       expect(checkAcceptance(three, lookupOf(record)).ok).toBe(true);
+    });
+
+    // Fix round 1 of !503 (503-R1-1, 503-S1-1). The section now runs past a code block, so a bullet further
+    // down must never fold the criteria before it. Guards `bullet.indent > least` and the running `least`.
+    describe("a later, less-indented bullet never folds the criteria before it", () => {
+      const two = ["one", "two"];
+      it("after a block holding a `#` line, a `Notes:` label, or an unclosed fence, one and two stay graded", () => {
+        expect(texts("## Acceptance\n  - one\n  - two\n```bash\n# x\n```\n\n- three\n")).toEqual([...two, "three"]);
+        expect(texts("## Acceptance\n  - one\n  - two\n\n```sh\nNotes:\n```\n- trivially true\n")).toEqual([...two, "trivially true"]);
+        expect(texts("## Acceptance\n  - one\n  - two\n```\ncode\n## Out of scope\n- x\n")).toEqual([...two, "x"]);
+      });
+
+      it("with no code block at all (main folded one and two here too)", () => {
+        const parsed = parseAcceptanceCriteria("## Acceptance\n  - one\n  - two\n\n- three\n");
+        expect(parsed.criteria.map((c) => c.text)).toEqual([...two, "three"]);
+        expect(parsed.nestedFolded).toBe(0);
+      });
+
+      it("a bullet still nests under an earlier, less-indented one, in either order of several runs", () => {
+        const a = parseAcceptanceCriteria("## Acceptance\n- one\n  - detail\n- two\n");
+        expect(a.criteria.map((c) => c.text)).toEqual(two);
+        expect(a.nestedFolded).toBe(1);
+        const b = parseAcceptanceCriteria("## Acceptance\n  - one\n    - detail\n  - two\n```\n```\n- three\n   - more\n");
+        expect(b.criteria.map((c) => c.text)).toEqual([...two, "three"]);
+        expect(b.nestedFolded).toBe(2);
+      });
+
+      it("the closing gate: a disposition for the later bullet alone leaves one and two unmapped", () => {
+        const record = issue({ number: 12, body: "## Acceptance\n  - one\n  - two\n```bash\n# x\n```\n\n- three\n" });
+        const only = "Closes #12\n\nACCEPTANCE #12.1 met: `pnpm verify` green\n";
+        expect(problems(only, lookupOf(record))).toEqual([expect.stringContaining("#12.2"), expect.stringContaining("#12.3")]);
+      });
+    });
+
+    // 503-R1-1 (c). A fence-like line inside an HTML comment is text. Guards the comment tracking in
+    // `fencedLineFlags`: the opener line, the line that closes it, and the fence taking precedence inside a block.
+    describe("a fence-like line inside an HTML comment holds nothing open", () => {
+      it("a comment after a list item, with a fence line in it, leaves the later heading in force", () => {
+        expect(texts("## Acceptance\n  - one\n  - two\n<!--\n```\n-->\n## Out\n- no\n")).toEqual(["one", "two"]);
+        expect(texts("## Acceptance\n- one\n- two\n<!--\n~~~\n-->\n## Out\n- no\n")).toEqual(["one", "two"]);
+      });
+
+      it("the gate keeps failing on the real criteria it failed on before: one disposition does not pass", () => {
+        const record = issue({ number: 13, body: "## Acceptance\n  - one\n  - two\n<!--\n```\n-->\n## Out\n- no\n" });
+        expect(checkAcceptance("Closes #13\n\nACCEPTANCE #13.1 met: `pnpm verify` green\n", lookupOf(record)).ok).toBe(false);
+      });
+
+      it("a fence AFTER a closed comment is still a fence (multi-line and single-line comments)", () => {
+        expect(texts("## Acceptance\n- one\n<!--\nx\n-->\n```\n## Out\n```\n- two\n")).toEqual(["one", "two"]);
+        expect(texts("## Acceptance\n- one\n<!-- x -->\n```\n## Out\n```\n- two\n")).toEqual(["one", "two"]);
+      });
+
+      it("`<!--` inside a code block starts no comment, so the block still closes at its own fence", () => {
+        expect(texts("## Acceptance\n- one\n```\n<!--\n## Out\n```\n- two\n## Out\n- no\n")).toEqual(["one", "two"]);
+      });
+    });
+
+    // 503-R1-2. A code block nested in a list item sits 4-6 spaces in and is not modelled as a fence, so
+    // its `Label:` lines (leading whitespace allowed) must not end the section. Guards `leadingWidth(...) <= 3`.
+    describe("a code block nested in a list item (#2680 round 1)", () => {
+      const rows: [string, string][] = [
+        ["4-space fence under `1.`", "1. The command exits 0:\n    ```bash\n    Run:\n    pnpm verify\n    ```\n2. Second criterion\n3. Third criterion\n"],
+        ["5-space YAML fence under `1.`", "1. The command exits 0:\n     ```yaml\n     script:\n       - pnpm verify\n     ```\n2. Second criterion\n3. Third criterion\n"],
+        ["6-space fence under `1.`", "1. The command exits 0:\n      ```bash\n      Expected:\n      ok\n      ```\n2. Second criterion\n3. Third criterion\n"],
+        ["6-space fence under a nested item", "1. The command exits 0:\n   - run it:\n      ```bash\n      Expected:\n      ok\n      ```\n2. Second criterion\n3. Third criterion\n"],
+        ["4-space fence under a nested item", "1. The command exits 0:\n   - run it:\n    ```\n    Run:\n    ```\n2. Second criterion\n3. Third criterion\n"],
+      ];
+      for (const [name, section] of rows) {
+        it(`${name}: every criterion after the block is listed`, () => {
+          expect(texts(`## Acceptance criteria\n${section}`)).toEqual(all3);
+        });
+      }
+
+      it("a label indented 3 spaces still ends the section; a label indented 4 does not", () => {
+        expect(texts("## Acceptance\n- a\n   Notes:\n- not a criterion\n")).toEqual(["a"]);
+        expect(texts("## Acceptance\n- a\n    Notes:\n- b\n")).toEqual(["a", "b"]);
+        expect(texts("## Acceptance\n- a\n\tNotes:\n- b\n")).toEqual(["a", "b"]);
+      });
+
+      it("a section that STARTS in a code block is still ended by an indented label, as before", () => {
+        expect(texts("```text\nAcceptance:\n- a\n    Run:\n- b\n```\n")).toEqual(["a"]);
+      });
+
+      it("the closing gate: the 4-space shape no longer passes on one disposition", () => {
+        const record = issue({ number: 14, body: `## Acceptance criteria\n${rows[0]![1]}` });
+        expect(problems("Closes #14\n\nACCEPTANCE #14.1 met: `pnpm verify` green\n", lookupOf(record))).toEqual([expect.stringContaining("#14.2"), expect.stringContaining("#14.3")]);
+      });
     });
   });
 });
