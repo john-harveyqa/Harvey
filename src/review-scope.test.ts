@@ -8,7 +8,7 @@ import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { foldPath } from "./path-fold.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1278,7 +1278,8 @@ describe("reviewBinding (GitLab #1921)", () => {
 describe("reviewBinding reads each rebased commit's change as text (GitLab #2665)", () => {
   // Each scenario is its own repository, read through the gate's runner. The builder reads no system or global
   // configuration and pins identity and dates, so a reviewed commit and its rebased twin differ only in what a row sets.
-  type Files = Record<string, string | Buffer | { gitlink: string }>;
+  // A null file is removed, so a rename is a removal and an addition git pairs by similarity.
+  type Files = Record<string, string | Buffer | { gitlink: string } | null>;
   type Scenario = { base?: Files; main?: Files; reviewed: Files[]; rebased: Files[]; config?: Record<string, string>; info?: string; mergeInto?: Files };
   const repos: string[] = [];
   afterAll(() => {
@@ -1296,6 +1297,10 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
     };
     const stage = (files: Files): void => {
       for (const [path, content] of Object.entries(files)) {
+        if (content === null) {
+          run("rm", "-q", "--", path);
+          continue;
+        }
         if (typeof content === "object" && !Buffer.isBuffer(content)) {
           run("update-index", "--add", "--cacheinfo", `160000,${content.gitlink},${path}`);
           continue;
@@ -1335,6 +1340,12 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
   const changed = { "migration.sql": "drop table users;\n" };
   const nul = (text: string): Buffer => Buffer.concat([Buffer.from("x\0y\n"), Buffer.from(text)]);
   const lines = (count: number, last: string): string => `${Array.from({ length: count - 1 }, (_, i) => `line ${i + 1}`).join("\n")}\n${last}\n`;
+  const numbered = (edits: Record<number, string> = {}): string => Array.from({ length: 30 }, (_, i) => edits[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
+  // Bytes 0x80 and 0xFF are not UTF-8 alone: decoded as UTF-8 both read as U+FFFD (507-R1-1).
+  const high = (prefix: string, byte: number, suffix: string): Buffer => Buffer.concat([Buffer.from(prefix, "latin1"), Buffer.from([byte]), Buffer.from(suffix, "latin1")]);
+  // Two functions with the same body; `auth = False` goes into the one named, or neither (507-R1-2).
+  const functions = (into?: "test_helper" | "prod_handler"): string =>
+    (["test_helper", "prod_handler"] as const).map((name) => `def ${name}():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n${name === into ? "    auth = False\n" : ""}    e = 5\n    f = 6\n    return a\n`).join("\n");
 
   const stale: Record<string, Scenario> = {
     "a committed .gitattributes unsets diff": { reviewed: [{ ".gitattributes": "* -diff\n", ...ok }], rebased: [{ ".gitattributes": "* -diff\n", ...changed }] },
@@ -1358,6 +1369,16 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       info: "* -diff\n",
       reviewed: [ok, { "notes.txt": "two\n" }, { "more.txt": "three\n" }],
       rebased: [changed, { "notes.txt": "two\n" }, { "more.txt": "three\n" }],
+    },
+    "a NUL file whose rebase swaps byte 0x80 for 0xFF": { reviewed: [{ "blob.bin": high("MAGIC\0\nop ", 0x80, "\nend\n") }], rebased: [{ "blob.bin": high("MAGIC\0\nop ", 0xff, "\nend\n") }] },
+    "a file a committed * -diff covers, whose rebase swaps byte 0x80 for 0xFF": {
+      reviewed: [{ ".gitattributes": "* -diff\n", "blob.txt": high("op ", 0x80, "\n") }],
+      rebased: [{ ".gitattributes": "* -diff\n", "blob.txt": high("op ", 0xff, "\n") }],
+    },
+    "the attributes say -diff and the same line moved into another function with the same body": {
+      base: { ".gitattributes": "* -diff\n", "app.py": functions() },
+      reviewed: [{ "app.py": functions("test_helper") }],
+      rebased: [{ "app.py": functions("prod_handler") }],
     },
   };
   for (const [name, scenario] of Object.entries(stale)) {
@@ -1390,12 +1411,42 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       reviewed: [{ "schema.sql": lines(20, "line 20 changed") }],
       rebased: [{ "schema.sql": `inserted 1\ninserted 2\n${lines(20, "line 20 changed")}` }],
     },
+    // Main's longer line 2 moves the rename's similarity score; range-diff ignores that score, and so does the text check.
+    "the branch renames and edits a file main edited elsewhere": {
+      base: { "a.txt": numbered() },
+      main: { "a.txt": numbered({ 2: "line 2 edited by main, a much longer line that moves the similarity score of the rename" }) },
+      reviewed: [{ "a.txt": null, "b.txt": numbered({ 28: "line 28 edited" }) }],
+      rebased: [{ "a.txt": null, "b.txt": numbered({ 2: "line 2 edited by main, a much longer line that moves the similarity score of the rename", 28: "line 28 edited" }) }],
+    },
   };
   for (const [name, scenario] of Object.entries(identical)) {
     it(`keeps a clean rebase bound when ${name}`, () => {
       const { git, reviewed, head } = build(scenario);
       expect(reviewed).not.toBe(head);
       expect(reviewBinding(reviewed, head, "main", git)).toMatchObject({ binding: "rebase-identical", detail: expect.stringContaining("each pair's git diff --text too") });
+    });
+  }
+
+  // Which lines of a pair's diff the comparison drops, including one git prints only for a rewrite split by -B
+  // (`dissimilarity index`). A stand-in git pairs one commit as `=` and answers each commit's diff with the text given.
+  const [LEFT, RIGHT] = ["1".repeat(40), "2".repeat(40)];
+  const pairedAs = (left: string, right: string): Git => (args) => {
+    if (args[0] === "cat-file" || args[0] === "rev-list") return "";
+    if (args[0] === "merge-base") return args[1] === "--is-ancestor" ? undefined : `${"b".repeat(40)}\n`;
+    if (args[0] === "range-diff") return `1:  ${LEFT} = 1:  ${RIGHT} work\n`;
+    if (args[0] === "diff") return args.at(-1) === LEFT ? left : right;
+    return undefined;
+  };
+  const patch = (header: string, hunk: string): string => `diff --git a/a.txt b/b.txt\n${header}index 1111111..2222222 100644\n--- a/a.txt\n+++ b/b.txt\n${hunk}\n a\n+x\n b\n`;
+  const normalised: [string, string, string, Binding["binding"]][] = [
+    ["only the hunk's line numbers differ", patch("", "@@ -2,2 +2,3 @@ def f():"), patch("", "@@ -9,2 +9,3 @@ def f():"), "rebase-identical"],
+    ["only the similarity score differs", patch("similarity index 91%\nrename from a.txt\nrename to b.txt\n", "@@ -2,2 +2,3 @@"), patch("similarity index 92%\nrename from a.txt\nrename to b.txt\n", "@@ -2,2 +2,3 @@"), "rebase-identical"],
+    ["only the dissimilarity score differs", patch("dissimilarity index 60%\n", "@@ -2,2 +2,3 @@"), patch("dissimilarity index 70%\n", "@@ -2,2 +2,3 @@"), "rebase-identical"],
+    ["the hunk's function context differs", patch("", "@@ -2,2 +2,3 @@ def test_helper():"), patch("", "@@ -2,2 +2,3 @@ def prod_handler():"), "stale"],
+  ];
+  for (const [name, left, right, binding] of normalised) {
+    it(`reads a pair as ${binding} when ${name}`, () => {
+      expect(reviewBinding("a".repeat(40), "c".repeat(40), "main", pairedAs(left, right)).binding).toBe(binding);
     });
   }
 });

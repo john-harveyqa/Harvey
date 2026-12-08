@@ -1149,8 +1149,11 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
 // checks the two together. A conflict resolution, a dropped or added commit, or a hunk whose context moved
 // shows as `!`, `<` or `>`, and the review runs again.
 
-/** Runs a read-only git query in the repository under review; undefined when git exits non-zero. */
-export type Git = (args: readonly string[]) => string | undefined;
+/**
+ * Runs a read-only git query in the repository under review; undefined when git exits non-zero. `latin1` returns each
+ * byte of stdout as one character instead of decoding it as UTF-8.
+ */
+export type Git = (args: readonly string[], read?: { encoding: "latin1" }) => string | undefined;
 export type Binding = { binding: "exact" | "rebase-identical" | "stale"; detail: string };
 
 /** The two shas of each pair when range-diff output pairs at least one commit and pairs every commit as identical (`=`). */
@@ -1165,13 +1168,17 @@ function rangeDiffPairs(output: string): (readonly [string, string])[] | undefin
 // .git/info/attributes), a diff driver's `binary`, core.bigFileThreshold, or a submodule's `ignore` setting each made
 // both versions print one summary line (MEASURED on git 2.54.0), and range-diff skips merge commits. So each pair is
 // compared again as the text of its own diff: --text here, and the gate runner's --ignore-submodules=none. Not
-// `git patch-id`, which ignores whitespace and reads stdin, which the runner does not pass.
-/** The commit's change as text, without what a rebase moves: blob ids, line numbers and hunk context. */
+// `git patch-id`, which ignores whitespace and reads stdin, which the runner does not pass. 507-R1-1: read byte for
+// byte, since a UTF-8 decode turns every invalid byte into U+FFFD, so 0x80 and 0xFF in a binary file read the same.
+/**
+ * The commit's change as text, without what a rebase moves and range-diff also drops: blob ids, a rename's similarity
+ * score (507-R1-3) and the hunks' line numbers. The function context after them stays (507-R1-2), as range-diff keeps it.
+ */
 function textPatch(commit: string, git: Git): string | undefined {
-  return git(["diff", "--text", `${commit}^`, commit])
+  return git(["diff", "--text", `${commit}^`, commit], { encoding: "latin1" })
     ?.split("\n")
-    .filter((line) => !line.startsWith("index "))
-    .map((line) => (line.startsWith("@@ ") ? "@@" : line))
+    .filter((line) => !/^(index|similarity index|dissimilarity index) /.test(line))
+    .map((line) => line.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/, "@@"))
     .join("\n");
 }
 
