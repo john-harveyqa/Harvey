@@ -343,8 +343,10 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
   ] as const;
   // Registry ranges and a dist-tag, printed as declared and never sent as a version.
   const RANGES: Record<string, string> = { lodash: ">=1 <2 || >=3", ms: "1.x", chalk: "latest", debug: "~4.3.0", semver: "^7.5.4" };
+  // npm's bare GitHub shorthand names its repository, which is the locating part, and keeps a commit fragment only.
+  const SHORTHAND = { name: "bare-dep", spec: "acme/bare-dep#main", printed: "acme/bare-dep" };
   const declaring = (specs: readonly (typeof SPECS)[number][], dev: readonly (typeof SPECS)[number][] = []): string => JSON.stringify({ name: "t",
-    dependencies: { ...Object.fromEntries(specs.map((s) => [s.name, s.spec])), ...RANGES },
+    dependencies: { ...Object.fromEntries(specs.map((s) => [s.name, s.spec])), ...RANGES, [SHORTHAND.name]: SHORTHAND.spec },
     devDependencies: Object.fromEntries(dev.map((s) => [s.name, s.spec])) });
   // A root manifest alone, and a root with a nested manifest-only service holding the shapes in the other order and some
   // as devDependencies: several manifests in one run, so a strip remembered per manifest would leave one unstripped.
@@ -402,6 +404,8 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
         expect(bom.components.find((c) => c.name === name), name).toMatchObject({ version: range, "bom-ref": `${name}@${range}` });
         expect(metadata!.outcomes.some((o) => o.coordinate === `${name}@${range}`), `${name}@${range} in SUP-METADATA-00`).toBe(true);
       }
+      expect(bom.components.find((c) => c.name === SHORTHAND.name)?.version, "shorthand").toBe(SHORTHAND.printed);
+      expect(osvq!.evidence, "shorthand").toContain(`package.json#${SHORTHAND.name}: "${SHORTHAND.printed}" is not a registry version range`);
     });
 
     it(`#2700, ${layout.label}: no request to the npm registry or OSV carries a credential or a version that is not a release`, async () => {
@@ -414,6 +418,15 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
       expect(requests.some((url) => url.startsWith("https://api.osv.dev/")), "an OSV query was made").toBe(true);
     });
   }
+
+  // GitLab #2700: the OSV query sends an npm: alias's target name, so text that is not a package name (here a URL whose
+  // password sits before the version's `@`) is not read as one; the declaration is reported unassessed instead.
+  it("#2700: an npm: alias whose target is not a package name sends no part of it to OSV, and prints it stripped", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { odd: "npm:https://u:aliasnamecanary@1.2.3", semver: "^7.5.4" } }));
+    const { findings, surfaces } = await scanAndRender();
+    for (const [surface, text] of Object.entries(surfaces)) expect(text.includes("aliasnamecanary"), `canary in ${surface} (rows ${findings.filter((f) => JSON.stringify(f).includes("aliasnamecanary")).map((f) => f.id).join(", ") || "none"})`).toBe(false);
+    expect(findings.find((f) => f.id === "DEP-OSVQ-00")?.evidence).toContain('package.json#odd: "a URL source" is not a semver range');
+  });
 
   // GitLab #2700 on the lockfile side: a copy whose version slot held a source is listed by its stripped source, and that
   // stripped text (a private registry host and file name) is not sent to the registry as a version either.
