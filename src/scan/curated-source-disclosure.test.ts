@@ -377,6 +377,59 @@ describe("a pnpm source entry that records a version is counted once (#2672)", (
   });
 });
 
+// GitLab #2672 fix round 3, finding 504-R2-2 for older lockfiles: versions 5 and 6 key a git entry `github.com/<owner>/<repo>/<commit>`,
+// with no `name@`, and an importer selects it by that text. The same copy must be counted once there too.
+describe("a pnpm lockfile 5 or 6 git entry that records a version is counted once (#2672)", () => {
+  const GIT_KEY = "github.com/stevemao/left-pad/abc1234";
+  const TARBALL = "{tarball: https://codeload.github.com/stevemao/left-pad/tar.gz/abc1234}";
+  const lockfile6 = (pkg: string, versionLine: string[]): string => ["lockfileVersion: '6.0'", "", "dependencies:", "  ms:", "    specifier: 2.1.3", "    version: 2.1.3", `  ${pkg}:`, "    specifier: github:stevemao/left-pad#abc1234", `    version: ${GIT_KEY}`, "",
+    "packages:", "", "  /ms@2.1.3:", "    resolution: {integrity: sha512-AAAA}", "    dev: false", "", `  ${GIT_KEY}:`, `    resolution: ${TARBALL}`, `    name: ${pkg}`, ...versionLine, "    dev: false", ""].join("\n");
+  const lockfile5 = (pkg: string, versionLine: string[]): string => ["lockfileVersion: 5.4", "", "specifiers:", "  ms: 2.1.3", "  " + pkg + ": github:stevemao/left-pad#abc1234", "", "dependencies:", "  ms: 2.1.3", `  ${pkg}: ${GIT_KEY}`, "",
+    "packages:", "", "  /ms/2.1.3:", "    resolution: {integrity: sha512-AAAA}", "    dev: false", "", `  ${GIT_KEY}:`, `    resolution: ${TARBALL}`, `    name: ${pkg}`, ...versionLine, "    dev: false", ""].join("\n");
+  const VARIANTS: [string, (pkg: string, versionLine: string[]) => string][] = [["lockfile 6.0", lockfile6], ["lockfile 5.4", lockfile5]];
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-pnpm-old-source-count-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { ms: "2.1.3", "left-pad": "github:stevemao/left-pad#abc1234", undici: "github:stevemao/left-pad#abc1234" } }));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  for (const [label, build] of VARIANTS) {
+    it(`${label}: the parser counts nothing missing and one source component`, () => {
+      const parsed = parsePnpmLock(build("left-pad", ["    version: 1.3.0"]));
+      expect(parsed.components.map((c) => `${c.name}@${c.version}`).sort()).toEqual(["left-pad@1.3.0", "ms@2.1.3"]);
+      expect(parsed.unmatched).toBe(0);
+      expect(parsed.sourceComponents).toBe(1);
+    });
+
+    it(`${label}: the SBOM note does not call a listed package missing`, () => {
+      writeFileSync(join(dir, "pnpm-lock.yaml"), build("left-pad", ["    version: 1.3.0"]));
+      const { note, completeness } = collectDependencies(dir);
+      expect(note).not.toMatch(/MISSING|could not be resolved/);
+      expect(completeness).toBe("complete");
+      expect(note).toContain("1 installed from a git, tarball or file source");
+    });
+
+    it(`${label}: the OSV preflight still skips the lockfile, and its reason counts no package as missing`, () => {
+      writeFileSync(join(dir, "pnpm-lock.yaml"), build("left-pad", ["    version: 1.3.0"]));
+      const { execution, assessment } = runOsvScanner(dir);
+      expect(execution.inputs[0]).toMatchObject({ status: "input-not-assessed", inputGap: { code: "incomplete-parse", unmatched: 0, sourceComponents: 1, resolved: 2 } });
+      const reason = assessment.invocations[0]!.reason!;
+      expect(reason).toContain("0 unresolved entries and 1 resolved packages");
+      expect(reason).toContain("1 installed from a git, tarball or file source");
+    });
+
+    it(`${label}: an entry that records no version is still missing, and a curated one is disclosed as before`, () => {
+      const parsed = parsePnpmLock(build("undici", []));
+      expect(parsed.sourceComponents).toBe(0);
+      expect(parsed.unmatched).toBe(2);
+      writeFileSync(join(dir, "pnpm-lock.yaml"), build("undici", []));
+      expect(collectDependencies(dir).note).toMatch(/2 of 3 entries could not be resolved/);
+      expect(curatedSourceGaps("pnpm-lock.yaml", build("undici", []), NAMES)).toMatchObject([{ name: "undici", source: "https://codeload.github.com/…/abc1234" }]);
+    });
+  }
+});
+
 describe("the disclosure reaches the rendered client report (#2672)", () => {
   let dir: string;
   beforeEach(() => {

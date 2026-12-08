@@ -654,7 +654,7 @@ export function parsePnpmLock(text: string): ParsedLock {
   // component, judged the way package-lock and Yarn judge a source copy that records one (GitLab #2672), and
   // it is counted in `sourceComponents`, not in `unmatched`: nothing is missing from the BOM, but the lockfile
   // still holds a copy osv-scanner is not run on. Otherwise the entry is a missing one and is uncomparable.
-  let sourceEntry: { name?: string; spec?: string; version?: string; source?: string } | undefined;
+  let sourceEntry: { name?: string; spec?: string; key: string; version?: string; source?: string } | undefined;
   let sourceComponents = 0;
   const sourceComponentKeys = new Set<string>();
   const closeSourceEntry = (): void => {
@@ -664,7 +664,8 @@ export function parsePnpmLock(text: string): ParsedLock {
     if (entry.name && entry.version !== undefined && isComparableVersion(entry.version)) {
       out.set(`${entry.name}@${entry.version}`, { name: entry.name, version: entry.version });
       sourceComponents++;
-      if (entry.spec !== undefined) sourceComponentKeys.add(`${entry.name}@${entry.spec}`);
+      // Lockfiles 5 and 6 key a git entry `github.com/<owner>/<repo>/<commit>`, with no `name@`, and an importer selects it by that text.
+      sourceComponentKeys.add(`${entry.name}@${entry.spec ?? entry.key}`);
       return;
     }
     unmatched++;
@@ -702,8 +703,8 @@ export function parsePnpmLock(text: string): ParsedLock {
       out.set(`${key[1]}@${key[2]}`, current);
     } else {
       current = undefined;
-      const loose =/^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)@(.+?)'?:\s*$/.exec(line);
-      sourceEntry = { name: loose?.[1], spec: loose?.[2] === undefined ? undefined : stripTrailingComment(loose[2], "(") };
+      const loose = /^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)@(.+?)'?:\s*$/.exec(line);
+      sourceEntry = { name: loose?.[1], spec: loose?.[2] === undefined ? undefined : stripTrailingComment(loose[2], "("), key: line.trim().replace(/:$/, "").replace(/^'|'$/g, "").replace(/^\//, "") };
     }
   }
   closeSourceEntry();
