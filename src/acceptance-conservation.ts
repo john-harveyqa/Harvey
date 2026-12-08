@@ -395,29 +395,15 @@ function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[]): 
   return start === -1 ? undefined : { start, end };
 }
 
-// A line that starts with `<!--` after any quote or list markers begins a raw HTML block, which runs to
-// the line holding `-->`: a fence-like line inside it is text, never a code block.
-const COMMENT_BLOCK_START = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*[ \t]*<!--/;
-
 /**
  * Which lines sit inside a fenced code block, fence lines included. Same opener and closer rules as
- * visibleView, except that a fence-like line inside a comment block opens nothing (GitLab #2680): the
- * view leaves a comment after a list item unread, and a phantom fence inside it would hold a section open.
+ * visibleView. A fence-like line inside an HTML comment the view leaves unread is flagged as a fence
+ * (GitLab #2680): over-reading a section only adds criteria, whereas treating text as a comment would
+ * skip a real fence, flip the pairing of the fences after it and change which section is graded.
  */
 function fencedLineFlags(all: string[]): boolean[] {
   let fence: { char: string; length: number } | undefined;
-  let inComment = false;
   return all.map((raw) => {
-    if (fence === undefined) {
-      if (inComment) {
-        inComment = closerEnd(raw, 0) < 0;
-        return false;
-      }
-      if (COMMENT_BLOCK_START.test(raw)) {
-        inComment = commentEnd(raw, raw.indexOf("<!--")) < 0;
-        return false;
-      }
-    }
     const f = FENCE_LINE.exec(raw);
     const fenceOk = f !== null && leadingWidth(raw) <= 3;
     if (fence === undefined) {

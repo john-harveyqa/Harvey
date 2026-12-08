@@ -475,26 +475,42 @@ describe("parseAcceptanceCriteria", () => {
       });
     });
 
-    // 503-R1-1 (c). A fence-like line inside an HTML comment is text. Guards the comment tracking in
-    // `fencedLineFlags`: the opener line, the line that closes it, and the fence taking precedence inside a block.
-    describe("a fence-like line inside an HTML comment holds nothing open", () => {
-      it("a comment after a list item, with a fence line in it, leaves the later heading in force", () => {
-        expect(texts("## Acceptance\n  - one\n  - two\n<!--\n```\n-->\n## Out\n- no\n")).toEqual(["one", "two"]);
-        expect(texts("## Acceptance\n- one\n- two\n<!--\n~~~\n-->\n## Out\n- no\n")).toEqual(["one", "two"]);
+    // Fix round 2 of !503 (503-S2-1, 503-R2-1, round-1 case c). `fencedLineFlags` reads a fence-like line
+    // as a fence wherever it is, comment or not. A rule that skipped fence-like lines inside a `<!--` block
+    // dropped criteria (a `<!--` indented 4+ spaces, a tab, in a list item or quote, or one that never closes
+    // is text or code in GitLab) and flipped which Acceptance section was graded. Over-reading only ADDS
+    // criteria, so every row below asserts that the criteria main graded are still graded, extras allowed.
+    describe("a `<!--` line never makes the reader skip a fence or grade a decoy (#2680 round 2)", () => {
+      const graded = (body: string, want: string[]): void => expect(texts(body)).toEqual(expect.arrayContaining(want));
+      const decoy = "```\n## Acceptance\n- decoy\n```\n";
+      const real = "## Acceptance\n- real1\n- real2\n";
+      const realBoth = ["real1", "real2"];
+
+      it("a 4-space, tab or paragraph-continuation `<!--` before a decoy template: real1 and real2 stay graded, the decoy never the only criterion", () => {
+        for (const lead of ["Intro.\n\n    <!--\n\n", "Intro.\n\n\t<!--\n\n", "Intro text\n    <!--\n"]) {
+          graded(`${lead}${decoy}${real}`, realBoth);
+          expect(texts(`${lead}${decoy}${real}`)).not.toEqual(["decoy"]);
+        }
       });
 
-      it("the gate keeps failing on the real criteria it failed on before: one disposition does not pass", () => {
-        const record = issue({ number: 13, body: "## Acceptance\n  - one\n  - two\n<!--\n```\n-->\n## Out\n- no\n" });
+      it("a real section followed by a decoy: real1 and real2 stay graded", () => {
+        graded(`Intro.\n\n    <!--\n\n\`\`\`\n-->\n\`\`\`\n${real}\`\`\`\n## Acceptance\n- decoy\n`, realBoth);
+      });
+
+      it("a `<!--` that opens a bullet, sits in a list item, a quote or indented code, or never closes: the later criterion is listed", () => {
+        graded("## Acceptance\n- one\n- <!-- x\n```\n# y\n```\n- two\n", ["one", "two"]);
+        graded("## Acceptance criteria\n1. First\n2. Run:\n   <!-- TODO add flags\n```bash\n# from the repo root\npnpm verify\n```\n3. Third criterion\n", ["Third criterion"]);
+        graded("## Acceptance criteria\n1. First\n\n        <!-- an example\n\n```bash\n# from the repo root\n```\n2. Second criterion\n", ["Second criterion"]);
+        graded("## Acceptance criteria\n1. First\n> <!-- quoted\n\n```bash\n# from the repo root\n```\n2. Second criterion\n", ["Second criterion"]);
+        graded("## Acceptance criteria\n1. First\n\n<!-- hidden\n```bash\n# x\n```\n2. Second criterion\n", ["Second criterion"]);
+        graded("## Acceptance\n- one <!-- x\n```\n# y\n```\n- two\n-->\n- three\n## Out\n- no\n", ["two", "three"]);
+      });
+
+      it("round-1 case c, a fence-like line inside a comment after a list item: one and two stay graded, and one disposition does not pass the gate", () => {
+        const c = "## Acceptance\n  - one\n  - two\n<!--\n```\n-->\n## Out\n- no\n";
+        graded(c, ["one", "two"]);
+        const record = issue({ number: 13, body: c });
         expect(checkAcceptance("Closes #13\n\nACCEPTANCE #13.1 met: `pnpm verify` green\n", lookupOf(record)).ok).toBe(false);
-      });
-
-      it("a fence AFTER a closed comment is still a fence (multi-line and single-line comments)", () => {
-        expect(texts("## Acceptance\n- one\n<!--\nx\n-->\n```\n## Out\n```\n- two\n")).toEqual(["one", "two"]);
-        expect(texts("## Acceptance\n- one\n<!-- x -->\n```\n## Out\n```\n- two\n")).toEqual(["one", "two"]);
-      });
-
-      it("`<!--` inside a code block starts no comment, so the block still closes at its own fence", () => {
-        expect(texts("## Acceptance\n- one\n```\n<!--\n## Out\n```\n- two\n## Out\n- no\n")).toEqual(["one", "two"]);
       });
     });
 
