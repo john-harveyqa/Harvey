@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
+import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -994,14 +994,20 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
           if (record(raw) && record(raw.packages)) {
             resolvedPackages = [];
             unresolvedPackages = [];
+            // The slot can hold a credentialed source, and this list is printed in DEP-OSV-00 and SUP-SCOPE-00 (GitLab #2688);
+            // reportVersions keeps two sources that print alike apart (509-R1-1).
+            const sourceSlots: { name: string; raw: string; where: string }[] = [];
             for (const [installPath, meta] of Object.entries(raw.packages)) {
               if (!record(meta) || !installPath) continue;
               if (!installPath.includes("node_modules/")) { if (typeof meta.name === "string") workspacePackages.push(packageIdentity(meta.name, typeof meta.version === "string" && meta.version ? meta.version : "unresolved")); continue; }
               const name = typeof meta.name === "string" ? meta.name : installPath.replace(/^(?:.*\/)?node_modules\//, "");
               if (meta.link) { workspacePackages.push(packageIdentity(name, "unresolved")); continue; }
               if (typeof meta.version === "string" && OSV_RESOLVED_VERSION.test(meta.version)) resolvedPackages.push(packageIdentity(name, meta.version));
-              else unresolvedPackages.push(packageIdentity(name, typeof meta.version === "string" ? meta.version : "unresolved"));
+              else if (typeof meta.version === "string") sourceSlots.push({ name, raw: meta.version, where: installPath });
+              else unresolvedPackages.push(packageIdentity(name, "unresolved"));
             }
+            const printed = reportVersions(sourceSlots);
+            unresolvedPackages.push(...sourceSlots.map((slot) => packageIdentity(slot.name, printed(slot.name, slot.raw))));
           }
         }
         if (basename(path) === "yarn.lock") {
