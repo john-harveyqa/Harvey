@@ -98,6 +98,25 @@ describe("reader report check (GitLab #2695)", () => {
     expect(reportTemplate(withListers, [fresh])[0]!.readers.map((r) => r.test)).toEqual(["src/cli/cli-content.test.ts", "src/cli/cli-listing.test.ts"]);
   });
 
+  it("a guard that lists a top-level directory and reads its files is narrow for a new file there; one that reads none of them stays broad", () => {
+    const fresh = "src/brand-new.ts";
+    const withGuards = parseManifest(JSON.stringify({ ...manifest, tests: { ...manifest.tests, "src/sibling-guard.test.ts": row({ lists: ["src"], reads: ["src/alpha.ts", "src/beta.ts"] }), "src/blind-lister.test.ts": row({ lists: ["src"], reads: ["docs/readme.md"] }), "src/test-only-sibling.test.ts": row({ lists: ["src"], imports: ["src/helper.test.ts"] }) } }));
+    const v = checkReaderReport(withGuards, [fresh], [{ file: fresh, readers: [], broadReason: "hosted" }]);
+    expect(v.failures).toEqual([`${fresh} <- src/sibling-guard.test.ts: reader not in the report`]);
+    expect(v.notRun.join("\n")).toContain("src/blind-lister.test.ts");
+    expect(v.notRun.join("\n")).toContain("src/test-only-sibling.test.ts");
+    expect(reportTemplate(withGuards, [fresh])[0]!.readers.map((r) => r.test)).toEqual(["src/sibling-guard.test.ts"]);
+    expect(checkReaderReport(withGuards, [fresh], [{ file: fresh, readers: [ok("src/sibling-guard.test.ts")], broadReason: "hosted" }]).failures).toEqual([]);
+  });
+
+  it("a deleted path keeps the readers the manifest lists for it and needs no self-reader", () => {
+    const deleted = new Set([REGISTRY, MEMBRANE]);
+    const v = checkReaderReport(manifest, [REGISTRY], [{ file: REGISTRY, readers: [ok(OTHER)], broadReason: "hosted" }], deleted);
+    expect(v.failures).toEqual([`${REGISTRY} <- ${MEMBRANE}: reader not in the report`]);
+    expect(checkReaderReport(manifest, [MEMBRANE], [{ file: MEMBRANE, readers: [], broadReason: "hosted" }], deleted).failures).toEqual([]);
+    expect(reportTemplate(manifest, [REGISTRY], deleted)[0]!.readers.map((r) => r.test)).toEqual([MEMBRANE, OTHER]);
+  });
+
   it("an every-change reader is broad wherever the file is", () => {
     const spawner = checkReaderReport(manifest, [SECOND], [{ file: SECOND, readers: [ok(SECOND_TEST)] }]);
     expect(spawner.failures.join("\n")).toContain(`${SECOND} <- ${SPAWNER}: reader not in the report (a broad reader`);

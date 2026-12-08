@@ -1,4 +1,7 @@
-import { testReaders, type Manifest } from "./test-deps.js";
+import { lstatSync, readFileSync } from "node:fs";
+import { posix, resolve } from "node:path";
+import { importClosure, launchConfigChain, type Git } from "./review-scope.js";
+import { testReaders, type Manifest, type TestRow } from "./test-deps.js";
 
 // GitLab #2695. A sweep executor's report carries a `reader_report` field: for every changed
 // file, the light-suite readers `test-deps readers <path>` lists, each run (with the number of
@@ -39,19 +42,30 @@ interface ExpectedReader {
   broad: boolean;
 }
 
-/** One manifest reason: an every-change marker, or a listing or content edge on a prefix, is broad at the root and at a top-level directory. */
-function isBroadReason(why: string): boolean {
+/**
+ * One manifest reason of one test: an every-change marker, or a listing or content edge on the repository root or a
+ * top-level directory, is broad, unless the same test also reads or imports a non-test file directly under that
+ * directory (a guard that lists `src` and judges each `src/x.ts` it names is a reader of a new `src/y.ts`). A listing
+ * or content edge on a directory below the top level is always narrow.
+ */
+function isBroadReason(why: string, row: TestRow | undefined, path: string): boolean {
   if (why.includes("(every change)") || why.includes("in the repo")) return true;
   const edge = /^(?:(?:added|removed) under listed|under content-dependent) (.+)\/$/.exec(why);
   if (!edge) return false;
-  return edge[1] === "<repo root>" || !edge[1]!.includes("/");
+  const prefix = edge[1] === "<repo root>" ? "" : edge[1]!;
+  if (prefix.includes("/")) return false;
+  const siblings = [...(row?.imports ?? []), ...(row?.reads ?? [])].filter((file) => file !== path && !TEST_FILE.test(file) && posix.dirname(file) === (prefix === "" ? "." : prefix));
+  return siblings.length === 0;
 }
 
-/** Every light-suite reader of `path`, from main's manifest; a changed test file is also its own narrow reader, known to the manifest or not. */
-function expectedReaders(manifest: Manifest, path: string): ExpectedReader[] {
+/**
+ * Every light-suite reader of `path`, from main's manifest; a changed test file that still exists is also its own narrow
+ * reader, known to the manifest or not. A deleted path keeps the readers the manifest lists for it and has no self-reader.
+ */
+function expectedReaders(manifest: Manifest, path: string, deleted: boolean): ExpectedReader[] {
   const found = new Map<string, boolean>();
-  for (const [test, why] of testReaders(manifest, path)) found.set(test, why.every(isBroadReason));
-  if (TEST_FILE.test(path)) found.set(path, false);
+  for (const [test, why] of testReaders(manifest, path)) found.set(test, why.every((reason) => isBroadReason(reason, manifest.tests[test], path)));
+  if (TEST_FILE.test(path) && !deleted) found.set(path, false);
   return [...found].map(([test, broad]) => ({ test, broad })).sort((a, b) => a.test.localeCompare(b.test));
 }
 
@@ -82,8 +96,8 @@ interface ReaderReportVerdict {
   run: string[];
 }
 
-/** Whether `report` accounts for every reader of every changed file in `changed` (deleted files are not in the list). */
-export function checkReaderReport(manifest: Manifest, changed: readonly string[], report: ReaderReport): ReaderReportVerdict {
+/** Whether `report` accounts for every reader of every changed file in `changed`; `deleted` names the ones removed, which need no self-reader. */
+export function checkReaderReport(manifest: Manifest, changed: readonly string[], report: ReaderReport, deleted: ReadonlySet<string> = new Set()): ReaderReportVerdict {
   const verdict: ReaderReportVerdict = { failures: [], notRun: [], run: [] };
   for (const file of [...new Set(changed)].sort()) {
     const row = report.find((r) => r.file === file);
@@ -93,7 +107,7 @@ export function checkReaderReport(manifest: Manifest, changed: readonly string[]
     }
     const named = new Map(row.readers.map((e) => [e.test, e]));
     const blanket = row.broadReason?.trim() ?? "";
-    for (const { test, broad } of expectedReaders(manifest, file)) {
+    for (const { test, broad } of expectedReaders(manifest, file, deleted.has(file))) {
       const entry = named.get(test);
       const label = `${file} <- ${test}`;
       if (!entry) {
@@ -111,10 +125,10 @@ export function checkReaderReport(manifest: Manifest, changed: readonly string[]
 }
 
 /** The report skeleton for `changed`: every narrow reader NOT RUN with an empty reason, for the executor to fill in. */
-export function reportTemplate(manifest: Manifest, changed: readonly string[]): ReaderReport {
+export function reportTemplate(manifest: Manifest, changed: readonly string[], deleted: ReadonlySet<string> = new Set()): ReaderReport {
   return [...new Set(changed)].sort().map((file) => ({
     file,
-    readers: expectedReaders(manifest, file).filter((r) => !r.broad).map((r): ReaderEntry => ({ test: r.test, status: "NOT RUN", reason: "" })),
+    readers: expectedReaders(manifest, file, deleted.has(file)).filter((r) => !r.broad).map((r): ReaderEntry => ({ test: r.test, status: "NOT RUN", reason: "" })),
     broadReason: "",
   }));
 }
@@ -167,14 +181,16 @@ export async function runReaderReport(options: ReaderReportOptions, deps: Reader
   if (deps.git(["merge-base", "--is-ancestor", base, head]) === undefined) {
     return refuse(`--base ${options.base} (${base}) is not an ancestor of --head ${options.head} (${head}); swapped refs or a head that has not been rebased would diff the wrong change`);
   }
-  const listed = deps.git(["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", base, head]);
-  if (listed === undefined) return refuse(`git could not diff ${base} ${head}`);
+  const listed = deps.git(["diff", "--name-only", "--no-renames", "-z", base, head]);
+  const removed = deps.git(["diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", base, head]);
+  if (listed === undefined || removed === undefined) return refuse(`git could not diff ${base} ${head}`);
   const changed = listed.split("\0").filter(Boolean);
+  const deleted = new Set(removed.split("\0").filter(Boolean));
   if (changed.length === 0) return refuse(`no changed files between --base ${options.base} (${base}) and --head ${options.head} (${head}); nothing was examined`);
   const fetched = await deps.manifest();
   if ("reason" in fetched) return refuse(`no manifest: ${fetched.reason}`);
   if (options.mode === "template") {
-    out.stdout.push(JSON.stringify({ reader_report: reportTemplate(fetched.manifest, changed) }, null, 2));
+    out.stdout.push(JSON.stringify({ reader_report: reportTemplate(fetched.manifest, changed, deleted) }, null, 2));
     return out;
   }
   let parsed: ReaderReport;
@@ -183,11 +199,35 @@ export async function runReaderReport(options: ReaderReportOptions, deps: Reader
   } catch (error) {
     return refuse(`${options.report} is unreadable: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const verdict = checkReaderReport(fetched.manifest, changed, parsed);
+  const verdict = checkReaderReport(fetched.manifest, changed, parsed, deleted);
   for (const line of verdict.run) out.stdout.push(`run      ${line}`);
   for (const line of verdict.notRun) out.stdout.push(`NOT RUN  ${line}`);
   for (const line of verdict.failures) out.stderr.push(`FAIL     ${line}`);
   out.stdout.push(`reader-report: ${changed.length} changed file(s) ${base.slice(0, 12)}..${head.slice(0, 12)}, ${verdict.run.length} reader(s) run, ${verdict.notRun.length} NOT RUN with a reason, ${verdict.failures.length} unmet`);
   out.code = verdict.failures.length === 0 ? 0 : 1;
   return out;
+}
+
+/**
+ * GitLab #2695 (508-S2-1), the rule of src/cli/review-scope.ts (254-R1-1, GitLab #1961): the answer is only as good as the
+ * code that gives it, so that code, the CLI and the `src/` modules it imports (found from the imports) with this checkout's
+ * tsconfig.json chain, must be what HEAD of the checkout it runs from holds. An edited, staged, untracked or ignored copy
+ * is refused, as the supervisor's credential would otherwise go to code no reviewer bound. Returns the refusal, or undefined.
+ */
+export function runningCodeRefusal(root: string, entry: string, git: Git): string | undefined {
+  const readHere = (path: string): string | undefined => {
+    try {
+      return readFileSync(resolve(root, path), "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+  if (git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim() === undefined) return `the checkout ${root} this tool runs from has no readable HEAD commit`;
+  const chain = launchConfigChain({ read: readHere, linked: (path) => { try { return lstatSync(resolve(root, path)).isSymbolicLink(); } catch { return false; } } });
+  const files = [...new Set([entry, "src/reader-report.ts", ...importClosure(entry, readHere), ...chain.keys()])].sort();
+  const status = git(["status", "--porcelain", "--untracked-files=all", "--ignored", "--", ...files]);
+  if (status === undefined) return "git status of the tool's own code failed, so it is not known to match HEAD";
+  const edited = status.split("\n").filter(Boolean).map((line) => line.slice(3));
+  if (edited.length === 0) return undefined;
+  return `the code this tool runs is not HEAD's of ${root}; differing: ${edited.join(", ")}. An edited copy can pass any report. Commit or restore it, or run the tool from a clean checkout of main with --repo naming the checkout under review`;
 }

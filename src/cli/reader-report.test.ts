@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { storedObjectsGit } from "../client-git.js";
-import { runReaderReport, type ReaderReportDeps } from "../reader-report.js";
+import { runningCodeRefusal, runReaderReport, type ReaderReportDeps } from "../reader-report.js";
+import { importClosure } from "../review-scope.js";
 import { parseManifest, type Manifest } from "../test-deps.js";
 
 // GitLab #2695, the run the CLI makes: refs resolved to commits in a real repository through the audited git runner,
@@ -40,6 +41,10 @@ writeFileSync(join(repo, NEW_TEST), "import \"./brand-new.js\";\n");
 git("add", "-A");
 git("commit", "-q", "-m", "add a file and its test");
 const addsHead = git("rev-parse", "HEAD");
+git("checkout", "-q", "-b", "deletes", base);
+git("rm", "-q", REGISTRY);
+git("commit", "-q", "-m", "delete the registry");
+const deletesHead = git("rev-parse", "HEAD");
 git("checkout", "-q", "main");
 
 const row = (edges: Record<string, string[]>) => ({ imports: [], reads: [], children: [], lists: [], content: [], repo: [], opaque: [], digest: "d", ...edges });
@@ -77,6 +82,14 @@ describe("reader-report run (GitLab #2695)", () => {
     expect(without.stderr).toEqual([`FAIL     ${NEW_TEST} <- ${NEW_TEST}: reader not in the report`]);
     expect((await check(addsHead, [{ file: NEW_FILE, readers: [] }])).stderr).toContain(`FAIL     ${NEW_TEST}: no reader_report row for a changed file`);
     expect((await check(addsHead, [{ file: NEW_FILE, readers: [] }, { file: NEW_TEST, readers: [ok(NEW_TEST)] }])).code).toBe(0);
+  });
+
+  it("fails a branch that deletes a file an unchanged test reads when that test is missing from the report, and needs no self-reader for the deleted path", async () => {
+    const without = await check(deletesHead, [{ file: REGISTRY, readers: [] }]);
+    expect(without.code).toBe(1);
+    expect(without.stderr).toEqual([`FAIL     ${REGISTRY} <- ${MEMBRANE}: reader not in the report`]);
+    expect((await check(deletesHead, [])).stderr).toEqual([`FAIL     ${REGISTRY}: no reader_report row for a changed file`]);
+    expect((await check(deletesHead, [{ file: REGISTRY, readers: [ok(MEMBRANE)] }])).code).toBe(0);
   });
 
   it("exits 2, not 0, when the change list is empty (--base equal to --head) in check and in template", async () => {
@@ -134,5 +147,75 @@ describe("reader-report CLI usage (GitLab #2695)", () => {
     expect(second.status).toBe(2);
     expect(second.stderr).toContain("Unexpected positional argument: stray-positional-path");
     expect(cli("check", "--manifest", "m.json").status).toBe(2);
+  });
+});
+
+describe("the code the tool runs must be HEAD's of its checkout (GitLab #2695, 508-S2-1)", () => {
+  // A scratch checkout holding a copy of the tool's closure: the CLI, the library it imports, and a tsconfig.
+  const gate = join(scratch, "gate");
+  const gateGit = (...args: string[]): string =>
+    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args], { cwd: gate, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  mkdirSync(join(gate, "src/cli"), { recursive: true });
+  gateGit("init", "-q");
+  writeFileSync(join(gate, "src/cli/tool.ts"), 'import "../lib.js";\n');
+  writeFileSync(join(gate, "src/lib.ts"), "export const x = 1;\n");
+  writeFileSync(join(gate, "tsconfig.json"), "{}\n");
+  gateGit("add", "-A");
+  gateGit("commit", "-q", "-m", "tool");
+  const refusal = (): string | undefined => runningCodeRefusal(gate, "src/cli/tool.ts", storedObjectsGit(gate));
+
+  it("is silent for a clean checkout, and names an uncommitted edit, a staged edit and an untracked imported file", () => {
+    expect(refusal()).toBeUndefined();
+    writeFileSync(join(gate, "src/lib.ts"), "export const x = 2;\n");
+    expect(refusal()).toContain("differing: src/lib.ts");
+    gateGit("add", "src/lib.ts");
+    expect(refusal()).toContain("differing: src/lib.ts");
+    gateGit("commit", "-q", "-m", "commit the edit");
+    expect(refusal()).toBeUndefined();
+    writeFileSync(join(gate, "src/extra.ts"), "export const y = 1;\n");
+    writeFileSync(join(gate, "src/lib.ts"), 'import "./extra.js";\nexport const x = 2;\n');
+    expect(refusal()).toContain("src/extra.ts");
+    gateGit("checkout", "--", "src/lib.ts");
+    rmSync(join(gate, "src/extra.ts"));
+    expect(refusal()).toBeUndefined();
+  });
+
+  it("refuses an uncommitted edit to the tsconfig tsx compiles with", () => {
+    writeFileSync(join(gate, "tsconfig.json"), '{"compilerOptions":{"paths":{"x":["./y"]}}}\n');
+    expect(refusal()).toContain("differing: tsconfig.json");
+    gateGit("checkout", "--", "tsconfig.json");
+    expect(refusal()).toBeUndefined();
+  });
+
+  it("makes the real CLI exit 2 on an edited copy of its own closure, and runs on the clean copy", () => {
+    // The CLI and every module it imports, copied into a scratch repository of their own, so an edit there is not an edit of this checkout.
+    const copy = join(scratch, "copy");
+    const closure = importClosure("src/cli/reader-report.ts", (path) => { try { return readFileSync(join(REPO_ROOT, path), "utf8"); } catch { return undefined; } });
+    for (const file of [...closure, "tsconfig.json"]) {
+      mkdirSync(dirname(join(copy, file)), { recursive: true });
+      copyFileSync(join(REPO_ROOT, file), join(copy, file));
+    }
+    symlinkSync(join(REPO_ROOT, "node_modules"), join(copy, "node_modules"));
+    const copyGit = (...args: string[]): string =>
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args], { cwd: copy, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    copyGit("init", "-q");
+    writeFileSync(join(copy, ".gitignore"), "node_modules\n");
+    copyGit("add", "-A");
+    copyGit("commit", "-q", "-m", "copy");
+    const run = () => spawnSync(process.execPath, ["--import", "tsx", join(copy, "src/cli/reader-report.ts"), "template", "--base", "no-such-ref", "--head", "no-such-ref"], { cwd: copy, encoding: "utf8", timeout: 25_000 });
+    const clean = run();
+    expect({ status: clean.status, refused: clean.stderr.includes("not HEAD's") }).toEqual({ status: 2, refused: false });
+    expect(clean.stderr).toContain("does not resolve to a commit");
+    writeFileSync(join(copy, "src/reader-report.ts"), `${readFileSync(join(copy, "src/reader-report.ts"), "utf8")}\nexport const edited = true;\n`);
+    const edited = run();
+    expect(edited.status).toBe(2);
+    expect(edited.stderr).toContain("not HEAD's");
+    expect(edited.stderr).toContain("differing: src/reader-report.ts");
+  });
+
+  it("refuses a --repo checkout named by a ref instead of a 40-hex sha", () => {
+    const named = spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/reader-report.ts"), "template", "--base", "a", "--head", "HEAD", "--repo", repo], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000 });
+    expect(named.status).toBe(2);
+    expect(named.stderr).toContain("--head must be a 40-hex sha");
   });
 });
