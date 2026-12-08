@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkKnownDependencyCVEs, checkNextVersionCVEs, CURATED_CLAIMS, curatedSourceDisclosure, nextEolSourceDisclosure, osvUnavailableFinding, readCuratedSourceGaps, resolvedTree, runOsvScanner } from "./dependencies.js";
-import { curatedSourceGaps, lockfileSourceForReport, type CuratedSourceGap } from "./curated-source-gaps.js";
-import { buildSbom, collectDependencies, isComparableVersion, parsePnpmLock } from "../sbom.js";
+import { curatedSourceGaps, type CuratedSourceGap } from "./curated-source-gaps.js";
+import { buildSbom, collectDependencies, isComparableVersion, lockfileSourceForReport, parsePnpmLock } from "../sbom.js";
 
 // The scan seam below runs the real registry; only the network, secret and Semgrep passes are replaced.
 // Every lockfile here has an unresolved version, so osv-scanner is never started, and one that was

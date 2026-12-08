@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
+import { collectDependencies, isComparableVersion, lockfileVersionForReport, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -1000,7 +1000,8 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
               const name = typeof meta.name === "string" ? meta.name : installPath.replace(/^(?:.*\/)?node_modules\//, "");
               if (meta.link) { workspacePackages.push(packageIdentity(name, "unresolved")); continue; }
               if (typeof meta.version === "string" && OSV_RESOLVED_VERSION.test(meta.version)) resolvedPackages.push(packageIdentity(name, meta.version));
-              else unresolvedPackages.push(packageIdentity(name, typeof meta.version === "string" ? meta.version : "unresolved"));
+              // The slot can hold a credentialed source, and this list is printed in DEP-OSV-00 and SUP-SCOPE-00 (GitLab #2688).
+              else unresolvedPackages.push(packageIdentity(name, typeof meta.version === "string" ? lockfileVersionForReport(meta.version) : "unresolved"));
             }
           }
         }

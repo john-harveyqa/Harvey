@@ -37,6 +37,7 @@ import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
+import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -108,6 +109,77 @@ const BERRY_LOCAL_VERSION = "0.0.0-use.local";
 /** A version a consumer can place against an advisory range. A source string in the version slot reads as 0.0.0 and is not one. */
 export function isComparableVersion(version: string): boolean {
   return /^v?\d/.test(version) && version !== BERRY_LOCAL_VERSION;
+}
+
+const COMMIT_ISH = /^(?:commit=)?[0-9a-f]{7,40}$/i;
+const SEMVER_RANGE = /^semver:[\w.^~<>=*| -]{1,64}$/;
+const safeFragment = (fragment: string): string => (COMMIT_ISH.test(fragment) || SEMVER_RANGE.test(fragment) ? `#${fragment}` : "");
+const MAX_SOURCE_CHARS = 160;
+const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
+
+function localSource(scheme: string, rest: string): string {
+  const path = rest.replace(/[?#][\s\S]*$/, "");
+  // `file:///abs/path` and `file://host/share` name a place outside the project, as does any rooted or home path.
+  return path.startsWith("//") || ABSOLUTE_PATH.test(path) ? "an absolute path outside the project" : `${scheme}:${path}`;
+}
+
+function sourceKind(raw: string): string {
+  if (/^git\+|^(?:ssh|git):/i.test(raw) || /\.git(?:[#?]|$)/i.test(raw) || /^[^\s/:@]+@[^\s/:@]+:/.test(raw)) return "a git source";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.includes("/")) return "a URL source";
+  return "a source that is not a URL";
+}
+
+/**
+ * A lockfile source as the client report may print it. Built from the source's structure, never from a
+ * pattern that recognises a credential: a `git+` prefix is dropped; the user name and password of a URL
+ * are dropped whole (a token is as often the user name as the password); the whole query is dropped; the
+ * fragment stays only when it is a commit hash or a `semver:` range; a git URL keeps scheme, host and path;
+ * an http(s) tarball keeps scheme, host and its last path segment, because registries that put a token in
+ * a path segment put it before the file name; a relative `file:` or `link:` path stays and an absolute one
+ * is not printed. A source that does not parse is reduced to its kind (a git source, a URL source), so the
+ * helper fails closed. redactSecrets runs over the result as a second layer.
+ */
+export function lockfileSourceForReport(source: string | undefined): string {
+  if (source === undefined || source.trim() === "") return "no source recorded";
+  const stripped = structurallyStripped(source.trim());
+  // The fragment is already known to be a commit hash or a semver range, which redactSecrets would read as a token.
+  const hash = stripped.indexOf("#");
+  const [head, fragment] = hash === -1 ? [stripped, ""] : [stripped.slice(0, hash), stripped.slice(hash)];
+  return `${redactSecrets(head)}${fragment}`.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
+}
+
+function structurallyStripped(raw: string): string {
+  const local = /^(file|link|portal|workspace):([\s\S]*)$/i.exec(raw);
+  if (local) return localSource(local[1]!.toLowerCase(), local[2]!);
+  if (ABSOLUTE_PATH.test(raw)) return "an absolute path outside the project";
+  if (/^\.\.?\//.test(raw)) return localSource("file", raw);
+  const shorthand = /^(github|gitlab|bitbucket|gist):([\w.-]+(?:\/[\w.-]+)?)(?:#([\s\S]*))?$/i.exec(raw);
+  if (shorthand) return `${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`;
+  const alias = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@([\w.^~<>=*| -]{0,64}))?$/.exec(raw);
+  if (alias) return `npm:${alias[1]}${alias[2] === undefined ? "" : `@${alias[2]}`}`;
+  const gitPrefixed = /^git\+/i.test(raw);
+  let url: URL;
+  try {
+    url = new URL(raw.replace(/^git\+/i, ""));
+  } catch {
+    return sourceKind(raw);
+  }
+  const scheme = url.protocol.toLowerCase();
+  if (!["http:", "https:", "ssh:", "git:"].includes(scheme) || url.host === "") return sourceKind(raw);
+  const fragment = safeFragment(url.hash.slice(1));
+  if (gitPrefixed || scheme === "ssh:" || scheme === "git:" || /\.git$/i.test(url.pathname)) return `${scheme}//${url.host}${url.pathname}${fragment}`;
+  const file = url.pathname.split("/").filter((segment) => segment !== "").at(-1);
+  return `${scheme}//${url.host}/…/${file ?? ""}${fragment}`;
+}
+
+/**
+ * GitLab #2688: what a lockfile's version slot may be printed and carried as. A release version is kept; anything
+ * else is a source (package-lock v1 writes `https://user:pass@host/pkg.tgz?token=…` there), so it goes through
+ * lockfileSourceForReport before it becomes a component's version or a package identity. Yarn's placeholder for a
+ * local package is kept as it is: the parsers and the OSV inventory recognise it by that text.
+ */
+export function lockfileVersionForReport(version: string): string {
+  return isComparableVersion(version) || version === BERRY_LOCAL_VERSION ? version : lockfileSourceForReport(version);
 }
 
 const WHY_NO_VERSION = "the lockfile entry records no version";
@@ -513,17 +585,19 @@ export function parsePackageLock(text: string): ParsedLock {
   };
   const add = (name: string, meta: LockEntry, path: string): void => {
     const license = licenseId(meta.license);
+    // The version slot can hold a credentialed source (GitLab #2688); every reader of the component prints or sends this.
+    const version = meta.version === undefined ? "" : lockfileVersionForReport(String(meta.version));
     const component: SbomComponent = {
       name,
-      version: meta.version ?? "",
+      version,
       ...(meta.dev ? { dev: true } : {}),
       ...(license ? { license } : {}),
       ...(meta.integrity ? { integrity: meta.integrity } : {}),
       ...(typeof meta.hasInstallScript === "boolean" ? { hasInstallScript: meta.hasInstallScript } : {}),
     };
-    out.set(`${name}@${meta.version ?? ""}`, component);
+    out.set(`${name}@${version}`, component);
     licenseOrigins.push({ component, path, explicitName: typeof meta.name === "string" && validPackageName(meta.name) });
-    if (meta.version) installations.set(path, { path, name, version: meta.version });
+    if (version) installations.set(path, { path, name, version });
   };
 
   for (const [path, meta] of Object.entries(lock.packages ?? {})) {
@@ -802,8 +876,8 @@ export function parseYarnLock(text: string): ParsedLock {
     const version = /^\s+version:?\s+"?([^"\s]+)"?\s*$/.exec(line);
     if (entry && entry.version === undefined && version?.[1]) entry.version = version[1];
     if (name && version?.[1]) {
-      current = { name, version: version[1] };
-      out.set(`${name}@${version[1]}`, current);
+      current = { name, version: lockfileVersionForReport(version[1]) };
+      out.set(`${name}@${current.version}`, current);
       currentOrigin = { component: current, explicitName: !aliasSpecifier, ...(aliasSpecifier ? { aliasSpecifier } : {}) };
       licenseOrigins.push(currentOrigin);
       name = undefined;
