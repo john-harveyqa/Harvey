@@ -100,6 +100,20 @@ describe("reader-report run (GitLab #2695)", () => {
     expect(notAncestor.stderr.join("\n")).toContain("is not an ancestor of --main adds");
   });
 
+  it("diffs the two 40-hex shas the runner resolved, never the spelling it was given", async () => {
+    const calls: string[][] = [];
+    const real = storedObjectsGit(repo);
+    const deps: ReaderReportDeps = { git: (args) => { calls.push([...args]); return real(args); }, manifest: async () => ({ manifest }), readReport: () => JSON.stringify([{ file: REGISTRY, readers: [ok(MEMBRANE)] }]) };
+    const result = await runReaderReport({ mode: "check", base: "main~1", head: "main", main: "main", report: "r.json" }, deps);
+    expect(result.code).toBe(0);
+    expect(calls.filter((c) => c[0] === "rev-parse")).toEqual([
+      ["rev-parse", "--verify", "--end-of-options", "main~1^{commit}"],
+      ["rev-parse", "--verify", "--end-of-options", "main^{commit}"],
+      ["rev-parse", "--verify", "--end-of-options", "main^{commit}"],
+    ]);
+    expect(calls.find((c) => c[0] === "diff")).toEqual(["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", base, registryHead]);
+  });
+
   it("exits 2 when no verified manifest could be fetched, and never reads one from the checkout", async () => {
     writeFileSync(join(repo, "manifest.json"), "{}");
     const none = await check(registryHead, [{ file: REGISTRY, readers: [] }], { manifest: "no credential" });
