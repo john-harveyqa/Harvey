@@ -160,9 +160,11 @@ describe("parseAcceptanceCriteria", () => {
       expect(parseAcceptanceCriteria("<!--\n## Acceptance\n- ghost\n-->\nprose\n").source).toBe("none");
     });
 
-    it("a comment that never closes is left raw, so nothing is dropped", () => {
+    // BEHAVIOUR CHANGE (GitLab #2671 shape 7): GitLab hides everything after a line-start `<!--` that never
+    // closes, so `two` is no longer a criterion (rendered: src/__fixtures__/acceptance-rendered.json).
+    it("a comment that never closes hides the rest of the body, as the page does", () => {
       expect(texts("## Acceptance\n- one\n\n<!--\n## Notes\n- two\n")).toEqual(["one"]);
-      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n")).toEqual(["one", "two"]);
+      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n")).toEqual(["one"]);
     });
 
     it("a line with a mid-line opener stays whole: `Note: <!--` is not cut into a bare label", () => {
@@ -189,8 +191,10 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n```\n<!--\n- two\n-->\n```\n- three\n")).toEqual(["one", "two", "three"]);
     });
 
-    // The 16 front-matter variants of the round-2 security probe, plus the three plain markers: GitLab
-    // accepts more shapes than a rule can list, so a body that opens with a marker removes nothing.
+    // The 16 front-matter variants of the round-2 security probe, plus the three plain markers. GitLab #2671
+    // reads front matter by GitLab's own pattern (gems/gitlab-banzai/lib/gitlab/front_matter.rb), measured
+    // against its Markdown API: every row here is front matter, so its comment is code and crit A stays, except
+    // the two below whose markers GitLab renders as rules (a one-space indent, a four-dash closer).
     it.each([
       ["---", "---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
       ["+++", "+++\n## Acceptance\n<!--\n- crit A\n-->\n+++\n- crit B"],
@@ -200,25 +204,40 @@ describe("parseAcceptanceCriteria", () => {
       ["bom", "\uFEFF---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
       ["blank", "\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
       ["spaces2blank", "  \n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
-      ["lead1space", " ---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
       ["langtag", "---yaml\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
       ["langtagsp", "--- yaml\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
       ["dotsclose", "---\n## Acceptance\n<!--\n- crit A\n-->\n...\n- crit B"],
-      ["fourdash", "----\n## Acceptance\n<!--\n- crit A\n-->\n----\n- crit B"],
       ["closertrail", "---\n## Acceptance\n<!--\n- crit A\n-->\n---   \n- crit B"],
       ["encoding", "# coding: utf-8\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
       ["plusplus_tag", "+++toml\n## Acceptance\n<!--\n- crit A\n-->\n+++\n- crit B"],
-    ])("leading front matter (%s): a comment inside it stays raw, so its bullet is kept", (_name, body) => {
+      ["mixed closer", "---\n## Acceptance\n<!--\n- crit A\n-->\n+++\n- crit B"],
+    ])("leading front matter (%s): a comment inside it is code, so its bullet is kept", (_name, body) => {
       expect(texts(body)).toEqual(["crit A", "crit B"]);
+    });
+
+    // BEHAVIOUR CHANGE (GitLab #2671 shape 4): GitLab renders these markers as thematic breaks, not front
+    // matter, and hides the comment; main kept crit A.
+    it.each([
+      ["lead1space", " ---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+      ["fourdash", "----\n## Acceptance\n<!--\n- crit A\n-->\n----\n- crit B"],
+      ["setext title", "Title\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B"],
+    ])("not front matter (%s): the comment is hidden, so crit A is not a criterion", (_name, body) => {
+      expect(texts(body)).toEqual(["crit B"]);
+    });
+
+    it("front matter holding a line that would close GitLab's substituted fence removes nothing (main's reading)", () => {
+      expect(texts("---\na: 1\n```\n---\n## Acceptance\n- one\n\n<!--\n## Notes\n-->\n\n- two\n```\n- three")).toEqual(["one"]);
     });
 
     it("a bare carriage return is not a line break to either reader, so that variant reads as main does: no criteria", () => {
       expect(texts("---\r## Acceptance\r<!--\r- crit A\r-->\r---\r- crit B")).toEqual([]);
     });
 
-    it("a horizontal rule that opens a body also removes nothing (main's raw reading)", () => {
+    // BEHAVIOUR CHANGE (GitLab #2671 shape 4) in the second row: with no closing marker GitLab renders the first
+    // line as a rule and hides the comment. The first row is front matter (a later `---` closes it).
+    it("a horizontal rule that opens a body is front matter only when a closing marker follows", () => {
       expect(texts("---\n\nIntro text\n\n<!--\n- crit H\n-->\n\n---\n## Acceptance\n- crit B")).toEqual(["crit B"]);
-      expect(texts("---\n\n## Acceptance\n<!--\n- crit H\n-->\n- crit B")).toEqual(["crit H", "crit B"]);
+      expect(texts("---\n\n## Acceptance\n<!--\n- crit H\n-->\n- crit B")).toEqual(["crit B"]);
     });
 
     it("the disposition reader reads front matter exactly as main: a hidden line is reported, never counted", () => {
@@ -243,9 +262,24 @@ describe("parseAcceptanceCriteria", () => {
     it.each([
       ["escaped backticks", "the \\`<title>\\` tag"],
       ["a backtick left unpaired on an earlier line of the paragraph", "an odd ` tick\nthen `<title>` here"],
-      ["a plain backticked tag", "see `<textarea>`"],
+      ["a closing tag with a backtick on its line", "see <textarea>`x`</textarea>"],
+      ["a <plaintext> tag, which never closes", "see <plaintext>x</plaintext>"],
     ])("a raw-text element after %s: nothing is removed", (_name, prose) => {
       expect(texts(`## Acceptance\n- one\n\n${prose}\n\n<!--\n- two\n-->\n\n- three\n`)).toEqual(["one", "two", "three"]);
+    });
+
+    // BEHAVIOUR CHANGE (GitLab #2671 shape 3): a raw-text element that is certainly code, in a code block or
+    // closed on its own line is no hazard; GitLab hides the comment in each (rendered in the fixture).
+    it.each([
+      ["a plain backticked tag", "see `<textarea>`"],
+      ["a tag in a code block", "```\n<textarea>\n```"],
+      ["a tag closed on its line", "see <textarea>x</textarea> ok"],
+    ])("a raw-text element after %s: the comment is hidden", (_name, prose) => {
+      expect(texts(`## Acceptance\n- one\n\n${prose}\n\n<!--\n- two\n-->\n\n- three\n`)).toEqual(["one", "three"]);
+    });
+
+    it("a raw-text element AFTER a comment leaves that comment hidden", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n-->\n\nsee <textarea> here\n\n<!--\n- four\n-->\n- five\n")).toEqual(["one", "four", "five"]);
     });
 
     it.each(["encoding: utf-8", "<!-- coding: utf-8 -->", "-*- coding: utf-8 -*-", "Note the coding: here"])(
@@ -270,9 +304,67 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n - one\n   - detail\n")).toEqual(["one"]);
     });
 
-    it("<script> content and a multi-line link-definition title stay counted: an extra criterion, never a lost one", () => {
-      expect(texts("## Acceptance\n- one\n<script>\n- two\n</script>\n- three\n")).toEqual(["one", "two", "three"]);
+    // BEHAVIOUR CHANGE (GitLab #2671 shape 5, criterion 4) in the first row: GitLab's sanitizer removes a script
+    // block with its text. The second row is no link definition (it continues a list item), so it stays text.
+    it("<script> content is not a criterion; a definition-like line that continues a list item stays text", () => {
+      expect(texts("## Acceptance\n- one\n<script>\n- two\n</script>\n- three\n")).toEqual(["one", "three"]);
       expect(texts("## Acceptance\n- one\n[x]: https://e.com \"title\n- two\"\n- three\n")).toEqual(["one", "two\"", "three"]);
+    });
+  });
+
+  // GitLab #2671. What may NOT be dropped: every rule that removes lines stops where an opener could be text or
+  // code. The page shows none of these bullets as list items, so the rendered oracle cannot see them; they guard
+  // the #2680 decision that a bullet in a code block is a criterion, and the fence pairing that decides it.
+  describe("hazards keep main's reading after them (#2671)", () => {
+    const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
+
+    it("a list fence closed by the item ending, not by its marker: a later fence's comment is code, its bullet counts", () => {
+      expect(texts("## Acceptance\n- a\n  ```\n  x\n- b\n\n```\n<!--\n- ghost\n-->\n```\n")).toEqual(["a", "b", "ghost"]);
+    });
+
+    it("a fence-like line inside raw HTML: a later fence's comment is code, its bullet counts", () => {
+      expect(texts("## Acceptance\n- a\n<div>\n```\n</div>\n\n```\n<!--\n- ghost\n-->\n```\n")).toEqual(["a", "ghost"]);
+    });
+
+    it("a fence indented 4 or more in a list stops the dropping", () => {
+      expect(texts("## Acceptance\n- a\n\n    ```\n<!--\n## Notes\n-->\n    ```\n- b\n")).toEqual(["a"]);
+    });
+
+    it("a `--!>` closer, an unclosed attribute in raw HTML, and a `<?` block keep main's reading after them", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\na\n--!>\n## Notes\n-->\n- two\n")).toEqual(["one"]);
+      expect(texts("## Acceptance\n- one\n\n<div title=\"x\n\n<!--\n## Notes\n-->\n\n- two\n")).toEqual(["one"]);
+      expect(texts("## Acceptance\n- one\n\n<?x\n\n<!--\n## Notes\n-->\n\n- two\n")).toEqual(["one"]);
+    });
+
+    it("a `--!>` closer: the raw text after it is not read as a fence, so a later fence's bullet still counts", () => {
+      expect(texts("## Acceptance\n- a\n\n<!--\n--!>\n```\n-->\n```\n<!--\n- ghost\n-->\n```\n")).toEqual(["a", "ghost"]);
+    });
+
+    it("a list item that ends inside a comment: a fence opened there is Markdown, so a bullet in it still counts", () => {
+      expect(texts("## Acceptance\n- a\n  <!--\n```\n-->\n<!--\n- ghost\n-->\n```\n- b\n")).toEqual(["a", "ghost", "b"]);
+    });
+
+    // A browser's script states (scriptCloseAt): `<!--` then `<script` enters the double-escaped state, where a
+    // `</script` does not end the element. GitLab's block ends at that `</script>` line while the browser still
+    // hides what follows, through the next `</script` (rendered in the fixture).
+    it("a script holding `<!--` and then `<script`: hidden through the `</script` that really ends it", () => {
+      expect(texts("## Acceptance\n- one\n<script>\n<!--\n<script>\n</script>\n## Notes\n-->\n</script>\n- two\n")).toEqual(["one", "two"]);
+      expect(texts("## Acceptance\n- one\n<script>\n<!--\n</script>\n- two\n")).toEqual(["one", "two"]);
+      expect(texts("## Acceptance\n- one\n<script>\n<!--\n</script>\nNotes:\n- two\n")).toEqual(["one"]);
+    });
+
+    it("an inline comment is dropped only when nothing earlier in its paragraph can make it code or text", () => {
+      expect(texts("## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
+      expect(texts("## Acceptance\n- one\n\nan `x` then\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
+      expect(texts("## Acceptance\n- one\n\ncost $5\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
+      // Outside a list a numbered line cannot start one inside a paragraph, so it is hidden with the comment.
+      expect(texts("## Acceptance\n- one\n\ntext <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
+      // A numbered line ends the scan: in a list it starts the next item, which ends the paragraph.
+      expect(texts("## Acceptance\n1. one <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one <!-- a", "step"]);
+    });
+
+    it("a numbered line in a link title inside a list item is the next item, so the definition is text", () => {
+      expect(texts("## Acceptance\n1. one\n\n   [x]: https://e.com \"title\n2. two\n   \"\n3. three\n")).toEqual(["one", "two", "three"]);
     });
   });
 
@@ -497,13 +589,19 @@ describe("parseAcceptanceCriteria", () => {
         graded(`Intro.\n\n    <!--\n\n\`\`\`\n-->\n\`\`\`\n${real}\`\`\`\n## Acceptance\n- decoy\n`, realBoth);
       });
 
-      it("a `<!--` that opens a bullet, sits in a list item, a quote or indented code, or never closes: the later criterion is listed", () => {
+      it("a `<!--` that opens a bullet, sits in a quote or indented code: the later criterion is listed", () => {
         graded("## Acceptance\n- one\n- <!-- x\n```\n# y\n```\n- two\n", ["one", "two"]);
-        graded("## Acceptance criteria\n1. First\n2. Run:\n   <!-- TODO add flags\n```bash\n# from the repo root\npnpm verify\n```\n3. Third criterion\n", ["Third criterion"]);
         graded("## Acceptance criteria\n1. First\n\n        <!-- an example\n\n```bash\n# from the repo root\n```\n2. Second criterion\n", ["Second criterion"]);
         graded("## Acceptance criteria\n1. First\n> <!-- quoted\n\n```bash\n# from the repo root\n```\n2. Second criterion\n", ["Second criterion"]);
-        graded("## Acceptance criteria\n1. First\n\n<!-- hidden\n```bash\n# x\n```\n2. Second criterion\n", ["Second criterion"]);
         graded("## Acceptance\n- one <!-- x\n```\n# y\n```\n- two\n-->\n- three\n## Out\n- no\n", ["two", "three"]);
+      });
+
+      // BEHAVIOUR CHANGE (GitLab #2671 shape 7): a line-start `<!--` 0-3 spaces in that never closes hides the rest
+      // of the page, in a list item too (rendered in src/__fixtures__/acceptance-rendered.json), so the criterion
+      // after it is not asked for. These rows listed it before.
+      it("a line-start `<!--` that never closes, in a list item or after a blank line: the rest is hidden", () => {
+        expect(texts("## Acceptance criteria\n1. First\n2. Run:\n   <!-- TODO add flags\n```bash\n# from the repo root\npnpm verify\n```\n3. Third criterion\n")).toEqual(["First", "Run:"]);
+        expect(texts("## Acceptance criteria\n1. First\n\n<!-- hidden\n```bash\n# x\n```\n2. Second criterion\n")).toEqual(["First"]);
       });
 
       it("round-1 case c, a fence-like line inside a comment after a list item: one and two stay graded, and one disposition does not pass the gate", () => {
