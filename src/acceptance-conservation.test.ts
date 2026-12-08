@@ -313,7 +313,7 @@ describe("parseAcceptanceCriteria", () => {
   });
 
   // GitLab #2671. What may NOT be dropped: every rule that removes lines stops where an opener could be text or
-  // code. The page shows none of these bullets as list items, so the rendered oracle cannot see them; they guard
+  // code. The page shows none of these bullets as list items, so the rendered oracle has none to compare; they guard
   // the #2680 decision that a bullet in a code block is a criterion, and the fence pairing that decides it.
   describe("hazards keep main's reading after them (#2671)", () => {
     const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
@@ -357,7 +357,7 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
       expect(texts("## Acceptance\n- one\n\nan `x` then\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
       expect(texts("## Acceptance\n- one\n\ncost $5\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
-      // Outside a list a numbered line cannot start one inside a paragraph, so it is hidden with the comment.
+      // Outside a list a numbered line does not start one inside a paragraph, so it is hidden with the comment.
       expect(texts("## Acceptance\n- one\n\ntext <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
       // A numbered line ends the scan: in a list it starts the next item, which ends the paragraph.
       expect(texts("## Acceptance\n1. one <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one <!-- a", "step"]);
