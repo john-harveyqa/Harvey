@@ -124,7 +124,7 @@ describe("reader-report run (GitLab #2695)", () => {
       ["rev-parse", "--verify", "--end-of-options", "main^{commit}"],
       ["rev-parse", "--verify", "--end-of-options", "main^{commit}"],
     ]);
-    expect(calls.find((c) => c[0] === "diff")).toEqual(["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", base, registryHead]);
+    expect(calls.find((c) => c[0] === "diff")).toEqual(["diff", "--name-only", "--no-renames", "-z", base, registryHead]);
   });
 
   it("exits 2 when no verified manifest could be fetched, and never reads one from the checkout", async () => {
@@ -191,7 +191,7 @@ describe("the code the tool runs must be HEAD's of its checkout (GitLab #2695, 5
     // The CLI and every module it imports, copied into a scratch repository of their own, so an edit there is not an edit of this checkout.
     const copy = join(scratch, "copy");
     const closure = importClosure("src/cli/reader-report.ts", (path) => { try { return readFileSync(join(REPO_ROOT, path), "utf8"); } catch { return undefined; } });
-    for (const file of [...closure, "tsconfig.json"]) {
+    for (const file of [...closure, "tsconfig.json", "package.json"]) {
       mkdirSync(dirname(join(copy, file)), { recursive: true });
       copyFileSync(join(REPO_ROOT, file), join(copy, file));
     }
@@ -204,6 +204,7 @@ describe("the code the tool runs must be HEAD's of its checkout (GitLab #2695, 5
     copyGit("commit", "-q", "-m", "copy");
     const run = () => spawnSync(process.execPath, ["--import", "tsx", join(copy, "src/cli/reader-report.ts"), "template", "--base", "no-such-ref", "--head", "no-such-ref"], { cwd: copy, encoding: "utf8", timeout: 25_000 });
     const clean = run();
+    expect(clean.stderr).toContain("does not resolve to a commit");
     expect({ status: clean.status, refused: clean.stderr.includes("not HEAD's") }).toEqual({ status: 2, refused: false });
     expect(clean.stderr).toContain("does not resolve to a commit");
     writeFileSync(join(copy, "src/reader-report.ts"), `${readFileSync(join(copy, "src/reader-report.ts"), "utf8")}\nexport const edited = true;\n`);
