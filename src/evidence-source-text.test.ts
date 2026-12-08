@@ -69,7 +69,12 @@
 // GitLab #2688's fix (merge request !509): their 4 rows entered through `parsed.components` (package names) and
 // their 4 bare rows (reached through the package-lock `packages` keys gathered into workspaceSources and through
 // at least one more route not identified) are still found, so a raw lockfile version put back can map onto them
-// and pass; the seam test src/scan/osv-source-credentials.test.ts catches that, not this check.
+// and pass; the seam test src/scan/osv-source-credentials.test.ts catches that, not this check. A pnpm key version
+// (GitLab #2712) is caught by neither. The factory rule (STRIP_FACTORIES) reads only a local's initializer, so a
+// `let` that first holds what reportVersions returned and is then reassigned ends a wider trail through its later
+// value (the strict walk still sees it). lockfileVersionForReport and aliasRangeForReport, like the strip, are
+// accepted for whatever value reaches them, and keep release-shaped text with any prerelease or build tail, short
+// words, and plain-word ranges.
 //
 // The rows found today and not yet converted are listed in NOT_YET_CONVERTED with the reason each is
 // there. A row names its sink (file and enclosing function) and its source, so a new producer that reaches
@@ -1008,7 +1013,7 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
 
 // Who converts each listed row follows its SINK: a row whose sink is under src/scan is GitLab #2196, one whose
 // sink is under src/detectors is GitLab #2605, and a row whose reason names a GitLab issue is that issue's (a
-// real leak: GitLab #2701, #2703, #2605; such a reason is given only to rows whose entry carries the leaking
+// real leak: GitLab #2701, #2703, #2712, #2605; such a reason is given only to rows whose entry carries the leaking
 // value, and to the bare rows of a route that names no entry). Each row is `<sink file>#<sink's enclosing function> <-
 // <source's enclosing function>: <kind>: <the source expression>` and the reason it is still here; a row the
 // wide walk alone finds ends in `[wider walk]` (STRICT, above). The `pattern` and `unread` rows came in when the
@@ -1027,7 +1032,7 @@ const REASONS = {
   pattern: "the text goes through redactSecrets (the shared credential patterns), which hides a recognised credential shape only; this check counts only the shared step as redaction",
   unread: "a file read, a child process's output, a token text or a parse result that reaches finding text by this check's reading; not yet read row by row to say whether the target's own words print",
   strip: "the curated-source disclosure (DEP-CURATED-00, DEP-NEXT-EOL-00) names each package as the lockfile records it; the source the lockfile records ends at lockfileSourceForReport, a recognised strip in the wide walk (STRIP_STEPS), so a raw source put back is a new row entered through `copy.source`",
-  pnpmVersion: "a version the pnpm lockfile parser takes from a package key (src/sbom.ts, parsePnpmLock: `version: key[2]`, and an entry's `version:` line). GitLab #2688's fix (merge request !509) strips npm and yarn version slots at parse time and leaves this one, whose key form starts with a digit (a resolved release, not an install source). Measured: replacing it with a constant removes every row with this reason (and 134 rows with other reasons, mostly `unread`, whose entry point carries that version among other text). Not an open #2688 leak (that issue is closed; src/scan/osv-source-credentials.test.ts guards the npm and yarn slots), and GitLab #2700's manifest-spec flow is not among them (cutting the manifest spec alone removed no row)",
+  pnpmVersion: "GitLab #2712: a version the pnpm lockfile parser takes from a package key (src/sbom.ts, parsePnpmLock: `version: key[2]`, and an entry's `version:` line), which GitLab #2688's fix (merge request !509) does not strip. It starts with a digit and holds no colon, but for a v5/v6 tarball key whose URL path has a segment that starts with a digit it holds the rest of the URL's path and query (`2024/pkg.tgz?token=...`), so a token prints. No seam test covers pnpm, so nothing catches this today; a fix runs the key version through lockfileVersionForReport. Measured: replacing it with a constant removes every row with this reason (and 134 rows with other reasons, mostly `unread`, whose entry point carries that version among other text)",
   lockfileNames: "DEP-OSV-00 and SUP-SCOPE-00 rows the lockfile version no longer reaches since GitLab #2688 was fixed (merge request !509): the 4 entered through `parsed.components` carry package names from the same read, and the 4 bare rows are reached by the package-lock `packages` keys gathered into workspaceSources and by at least one more route, not identified. Not a leak; a raw version put back can map onto these rows, and src/scan/osv-source-credentials.test.ts, not this check, catches it (KNOWN LIMITS)",
   nextVersion: "GitLab #2701: M1-MWSOLE-01 prints the next version lockedNext reads from package-lock text (the lockfile fallback, JSON.parse of lock.text) as recorded, with no strip. Its resolved-tree path now carries the version !509 strips or a pnpm version (`pnpmVersion` rows)",
   script: "GitLab #2703: SUP-INSTALL-SCRIPT prints each preinstall, install and postinstall command verbatim, tokens and URL passwords included; given only to the rows entered through the manifest objects that carry the scripts. Measured: cutting the script text removes none of these 4 rows, because other text from the same manifests reaches them, so a #2703 fix does not shrink the list",
