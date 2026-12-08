@@ -358,11 +358,18 @@ interface Section {
   end: number;
 }
 
-/** The first Acceptance section that starts at or after line `from`, bounded as main always bounded it. */
-function acceptanceSectionFrom(all: string[], from: number): Section | undefined {
+/**
+ * The first Acceptance section that starts at or after line `from`. GitLab #2680: a section whose heading
+ * line is outside every code block ends at the first structural line OUTSIDE one, so a `#` comment or a
+ * `Label:` line in a flush-left code block no longer cuts the later criteria off. A section that starts
+ * INSIDE a code block (the original text a migrated issue keeps in a block) is bounded as main always
+ * bounded it, on every line, fenced or not.
+ */
+function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[]): Section | undefined {
   let start = -1;
   let startLevel = 0;
   let plainStart = false;
+  let startFenced = false;
   let end = all.length;
   for (let i = from; i < all.length; i++) {
     const h = heading(all[i]!);
@@ -373,8 +380,9 @@ function acceptanceSectionFrom(all: string[], from: number): Section | undefined
         start = i + 1;
         startLevel = h?.level ?? 0;
         plainStart = label !== undefined && h === undefined;
+        startFenced = fenced[i]!;
       }
-    } else if (label !== undefined || (h !== undefined && (plainStart || h.level <= startLevel))) {
+    } else if ((startFenced || !fenced[i]) && (label !== undefined || (h !== undefined && (plainStart || h.level <= startLevel)))) {
       end = i;
       break;
     }
@@ -417,12 +425,12 @@ const bulletsIn = (all: string[], s: Section): { indent: number; text: string }[
  * so the bullet condition is the safe direction for a shape the corpus has not produced yet.
  */
 function chosenSection(all: string[]): Section | undefined {
-  const first = acceptanceSectionFrom(all, 0);
-  if (first === undefined) return undefined;
   const fenced = fencedLineFlags(all);
+  const first = acceptanceSectionFrom(all, 0, fenced);
+  if (first === undefined) return undefined;
   if (!fenced[first.start - 1]) return first;
   for (let from = first.start; from < all.length; from++) {
-    const later = acceptanceSectionFrom(all, from);
+    const later = acceptanceSectionFrom(all, from, fenced);
     if (later === undefined) break;
     if (!fenced[later.start - 1] && bulletsIn(all, later).length > 0) return later;
     from = later.start - 1;
