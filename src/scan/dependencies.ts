@@ -859,7 +859,7 @@ export interface OsvAssessment {
 
 export interface OsvExecutionReceipt {
   inventorySha256: string;
-  inputs: { path: string; sha256: string; status: "completed" | "input-not-assessed" | "failed"; inputGap?: { code: "unresolved-versions" | "incomplete-parse" | "no-resolved-packages"; unresolved: number; unmatched: number; resolved: number }; reason?: string }[];
+  inputs: { path: string; sha256: string; status: "completed" | "input-not-assessed" | "failed"; inputGap?: { code: "unresolved-versions" | "incomplete-parse" | "no-resolved-packages"; unresolved: number; unmatched: number; sourceComponents?: number; resolved: number }; reason?: string }[];
 }
 
 interface OsvScanRun {
@@ -1236,12 +1236,14 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
       const parsed = basename(input.path) === "pnpm-lock.yaml" ? parsePnpmLock(text) : basename(input.path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
       const inputGap = input.unresolvedPackages?.length
         ? `selected lockfile contains unresolved package versions: ${input.unresolvedPackages.join(", ")}`
-        : parsed.unmatched > 0 || parsed.components.length === 0
-          ? `selected lockfile has ${parsed.unmatched} unresolved entries and ${parsed.components.length} resolved packages; input completeness is not established`
+        : parsed.unmatched > 0 || parsed.sourceComponents > 0 || parsed.components.length === 0
+          // A pnpm entry installed from a source that records its version is a package the curated checks read, so it is
+          // not an unresolved entry; osv-scanner is still not run on a lockfile that holds one (GitLab #2672).
+          ? `selected lockfile has ${parsed.unmatched} unresolved entries and ${parsed.components.length - parsed.sourceComponents} resolved packages${parsed.sourceComponents > 0 ? `, and ${parsed.sourceComponents} installed from a git, tarball or file source that osv-scanner is not run on` : ""}; input completeness is not established`
           : undefined;
       if (inputGap) {
         receipt.status = "input-not-assessed";
-        receipt.inputGap = { code: input.unresolvedPackages?.length ? "unresolved-versions" : parsed.unmatched > 0 ? "incomplete-parse" : "no-resolved-packages", unresolved: input.unresolvedPackages?.length ?? 0, unmatched: parsed.unmatched, resolved: parsed.components.length };
+        receipt.inputGap = { code: input.unresolvedPackages?.length ? "unresolved-versions" : parsed.unmatched > 0 || parsed.sourceComponents > 0 ? "incomplete-parse" : "no-resolved-packages", unresolved: input.unresolvedPackages?.length ?? 0, unmatched: parsed.unmatched, ...(parsed.sourceComponents > 0 ? { sourceComponents: parsed.sourceComponents } : {}), resolved: parsed.components.length };
         receipt.reason = inputGap;
         failures.set(input.path, inputGap);
         continue;
@@ -1318,7 +1320,7 @@ export function assertOsvExecution(assessment: OsvAssessment, execution?: OsvExe
       const gap = row.inputGap;
       const validGap = gap && gap.unresolved === (input.unresolvedPackages?.length ?? 0) && (
         gap.code === "unresolved-versions" ? gap.unresolved > 0
-          : gap.code === "incomplete-parse" ? gap.unresolved === 0 && gap.unmatched > 0
+          : gap.code === "incomplete-parse" ? gap.unresolved === 0 && gap.unmatched + (gap.sourceComponents ?? 0) > 0
             : gap.code === "no-resolved-packages" && gap.unresolved === 0 && gap.unmatched === 0 && gap.resolved === 0
       );
       if (!validGap) throw new Error(`OSV static input gap lacks its measured preflight condition for ${input.path}`);

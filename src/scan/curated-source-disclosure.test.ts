@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs, CURATED_CLAIMS, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, resolvedTree } from "./dependencies.js";
+import { checkKnownDependencyCVEs, checkNextVersionCVEs, CURATED_CLAIMS, curatedSourceDisclosure, nextEolSourceDisclosure, osvUnavailableFinding, readCuratedSourceGaps, resolvedTree, runOsvScanner } from "./dependencies.js";
 import { curatedSourceGaps, lockfileSourceForReport, type CuratedSourceGap } from "./curated-source-gaps.js";
-import { isComparableVersion, parsePnpmLock } from "../sbom.js";
+import { buildSbom, collectDependencies, isComparableVersion, parsePnpmLock } from "../sbom.js";
 
 // The scan seam below runs the real registry; only the network, secret and Semgrep passes are replaced.
 // Every lockfile here has an unresolved version, so osv-scanner is never started, and one that was
@@ -328,6 +328,55 @@ describe("a long run of parentheses in a pnpm lockfile is read in linear time", 
   });
 });
 
+// GitLab #2672 fix round 2, finding 504-R2-2: a pnpm source entry that records a version is a component, so it is not a
+// missing entry. The count of missing entries feeds the SBOM note and the DEP-OSV-00 reason; the fact that a copy came from
+// a source, which is why osv-scanner is not run on the lockfile, is reported on its own.
+describe("a pnpm source entry that records a version is counted once (#2672)", () => {
+  const LOCK = ["lockfileVersion: '9.0'", "", "importers:", "  .:", "    dependencies:", "      ms:", "        specifier: 2.1.3", "        version: 2.1.3", "      left-pad:", "        specifier: github:stevemao/left-pad#abc1234", "        version: https://codeload.github.com/stevemao/left-pad/tar.gz/abc1234", "",
+    "packages:", "", "  ms@2.1.3:", "    resolution: {integrity: sha512-AAAA}", "",
+    "  left-pad@https://codeload.github.com/stevemao/left-pad/tar.gz/abc1234:", "    resolution: {tarball: https://codeload.github.com/stevemao/left-pad/tar.gz/abc1234}", "    version: 1.3.0", "",
+    "snapshots:", "", "  ms@2.1.3: {}", "  left-pad@https://codeload.github.com/stevemao/left-pad/tar.gz/abc1234: {}", ""].join("\n");
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-pnpm-source-count-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { ms: "2.1.3", "left-pad": "github:stevemao/left-pad#abc1234" } }));
+    writeFileSync(join(dir, "pnpm-lock.yaml"), LOCK);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("the parser counts nothing missing and one source component", () => {
+    const parsed = parsePnpmLock(LOCK);
+    expect(parsed.components.map((c) => `${c.name}@${c.version}`).sort()).toEqual(["left-pad@1.3.0", "ms@2.1.3"]);
+    expect(parsed.unmatched).toBe(0);
+    expect(parsed.sourceComponents).toBe(1);
+  });
+
+  it("the SBOM note does not call a listed package missing and says a copy came from a source", () => {
+    const { note, completeness } = collectDependencies(dir);
+    expect(note).not.toMatch(/MISSING|could not be resolved/);
+    expect(completeness).toBe("complete");
+    expect(note).toContain("1 installed from a git, tarball or file source");
+    expect(JSON.stringify(buildSbom(dir))).not.toMatch(/MISSING from this BOM/);
+  });
+
+  it("the OSV preflight still skips the lockfile (osv-scanner is not started), and its reason counts no package as missing", () => {
+    const { execution, assessment } = runOsvScanner(dir);
+    expect(execution.inputs[0]).toMatchObject({ status: "input-not-assessed", inputGap: { code: "incomplete-parse", unmatched: 0, sourceComponents: 1, resolved: 2 } });
+    const reason = assessment.invocations[0]!.reason!;
+    expect(reason).toContain("0 unresolved entries and 1 resolved packages");
+    expect(reason).toContain("1 installed from a git, tarball or file source");
+    expect(osvUnavailableFinding(assessment).evidence).toContain("1 installed from a git, tarball or file source");
+  });
+
+  it("an entry that records no version is still a missing one, beside a source entry that does", () => {
+    writeFileSync(join(dir, "pnpm-lock.yaml"), LOCK.replace("    version: 1.3.0\n", ""));
+    const parsed = parsePnpmLock(LOCK.replace("    version: 1.3.0\n", ""));
+    expect(parsed.unmatched).toBe(2);
+    expect(parsed.sourceComponents).toBe(0);
+    expect(collectDependencies(dir).note).toMatch(/2 of 3 entries could not be resolved/);
+  });
+});
+
 describe("the disclosure reaches the rendered client report (#2672)", () => {
   let dir: string;
   beforeEach(() => {
@@ -418,7 +467,7 @@ describe("the disclosure reaches the rendered client report (#2672)", () => {
   });
 
   it("a sole source copy in a pnpm lockfile that yields no component is still disclosed", async () => {
-    // The tree falls back to package.json when the lockfile yields nothing, so the disclosure cannot depend on it.
+    // The tree falls back to package.json when the lockfile yields nothing, so the disclosure reads the lockfile itself.
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { undici: "github:acme/undici#abc1234" } }));
     writeFileSync(join(dir, "pnpm-lock.yaml"), ["lockfileVersion: '9.0'", "", "importers:", "  .:", "    dependencies:", "      undici:", "        specifier: github:acme/undici#abc1234", "        version: https://codeload.github.com/acme/undici/tar.gz/abc1234", "",
       "packages:", "", "  undici@https://codeload.github.com/acme/undici/tar.gz/abc1234:", "    resolution: {tarball: https://codeload.github.com/acme/undici/tar.gz/abc1234}", "",

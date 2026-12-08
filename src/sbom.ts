@@ -130,6 +130,8 @@ interface ParsedLock {
   unmatched: number;
   ranges: DependencyRangeScope;
   uncomparable: UncomparableCopy[];
+  /** pnpm source entries that record a release version: components, not missing entries, in a lockfile osv-scanner is not run on. */
+  sourceComponents: number;
 }
 
 interface DependencySource {
@@ -588,7 +590,7 @@ export function parsePackageLock(text: string): ParsedLock {
   };
   if (!lock.packages && lock.dependencies) walkV1(lock.dependencies);
 
-  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins, unresolvedLockAliases, unmatched, ranges: packageLockRanges(raw), uncomparable };
+  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins, unresolvedLockAliases, unmatched, ranges: packageLockRanges(raw), uncomparable, sourceComponents: 0 };
 }
 
 // pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
@@ -648,19 +650,25 @@ export function parsePnpmLock(text: string): ParsedLock {
   let unmatched = unresolvedSelections;
   let current: SbomComponent | undefined;
   // A git, tarball or file entry has a key that holds its source (`undici@https://codeload…`) and states its
-  // own name, version and resolution on the lines under it. It stays counted as unmatched (OSV is still not
-  // run on the lockfile), but when it records a release version the copy is a component and is judged the way
-  // package-lock and Yarn judge a source copy that records one (GitLab #2672); otherwise it is uncomparable.
+  // own name, version and resolution on the lines under it. When it records a release version the copy is a
+  // component, judged the way package-lock and Yarn judge a source copy that records one (GitLab #2672), and
+  // it is counted in `sourceComponents`, not in `unmatched`: nothing is missing from the BOM, but the lockfile
+  // still holds a copy osv-scanner is not run on. Otherwise the entry is a missing one and is uncomparable.
   let sourceEntry: { name?: string; spec?: string; version?: string; source?: string } | undefined;
+  let sourceComponents = 0;
+  const sourceComponentKeys = new Set<string>();
   const closeSourceEntry = (): void => {
     const entry = sourceEntry;
     sourceEntry = undefined;
-    if (!entry?.name) return;
-    if (entry.version !== undefined && isComparableVersion(entry.version)) {
+    if (!entry) return;
+    if (entry.name && entry.version !== undefined && isComparableVersion(entry.version)) {
       out.set(`${entry.name}@${entry.version}`, { name: entry.name, version: entry.version });
+      sourceComponents++;
+      if (entry.spec !== undefined) sourceComponentKeys.add(`${entry.name}@${entry.spec}`);
       return;
     }
-    uncomparable.push({ name: entry.name, ...((entry.source ?? entry.spec) === undefined ? {} : { source: (entry.source ?? entry.spec)! }), why: WHY_PNPM_KEY });
+    unmatched++;
+    if (entry.name) uncomparable.push({ name: entry.name, ...((entry.source ?? entry.spec) === undefined ? {} : { source: (entry.source ?? entry.spec)! }), why: WHY_PNPM_KEY });
   };
   for (const line of text.split("\n")) {
     if (/^packages:\s*$/.test(line)) {
@@ -694,8 +702,7 @@ export function parsePnpmLock(text: string): ParsedLock {
       out.set(`${key[1]}@${key[2]}`, current);
     } else {
       current = undefined;
-      unmatched++;
-      const loose = /^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)@(.+?)'?:\s*$/.exec(line);
+      const loose =/^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)@(.+?)'?:\s*$/.exec(line);
       sourceEntry = { name: loose?.[1], spec: loose?.[2] === undefined ? undefined : stripTrailingComment(loose[2], "(") };
     }
   }
@@ -708,10 +715,12 @@ export function parsePnpmLock(text: string): ParsedLock {
       rawVersion = rawVersion.slice(declaredAliasName.length + 1);
     }
     const version = /^([0-9][^:(]*)/.exec(rawVersion)?.[1];
+    // An importer that selects a source entry already counted as a component is not a second missing entry.
+    if (sourceComponentKeys.has(`${selectedName}@${stripTrailingComment(selected, "(")}`)) continue;
     if (malformedAlias || (alias && declaredAliasName && alias.name !== declaredAliasName)
       || !version || !out.has(`${selectedName}@${version}`)) unmatched++;
   }
-  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text), uncomparable };
+  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text), uncomparable, sourceComponents };
 }
 
 // yarn.lock — both the v1 format (`braces@^2.3.1:` / `  version "2.3.2"`) and Berry's
@@ -801,7 +810,7 @@ export function parseYarnLock(text: string): ParsedLock {
   }
   if (name) unmatched++;
   closeEntry();
-  return { components: [...out.values()], installations: [], licenseOrigins, unresolvedLockAliases: [], unmatched, ranges: yarnRanges(text), uncomparable };
+  return { components: [...out.values()], installations: [], licenseOrigins, unresolvedLockAliases: [], unmatched, ranges: yarnRanges(text), uncomparable, sourceComponents: 0 };
 }
 
 const PARSERS: { file: string; parse: (text: string) => ParsedLock }[] = [
@@ -877,6 +886,7 @@ export function collectDependencies(dir: string): DependencySource {
     let licenseOrigins: LicenseOrigin[] = [];
     let unresolvedLockAliases: UnresolvedLockAlias[] = [];
     let unmatched = 0;
+    let sourceComponents = 0;
     let parseError: string | undefined;
     let ranges = unreadRangeSource(file, file === "package-lock.json" ? "package-lock" : file === "pnpm-lock.yaml" ? "pnpm" : "yarn",
       `${file} is present but could not be parsed; its declaration ranges are not assessed.`);
@@ -888,12 +898,14 @@ export function collectDependencies(dir: string): DependencySource {
     }
     if (text !== undefined) {
       try {
-        ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges } = parse(text));
+        ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges, sourceComponents } = parse(text));
       } catch (err) {
         parseError = renderClientText([(err as Error).message], reportFrame(dir));
       }
     }
     const rangeScopes = [ranges, ...unselectedRangeSources(dir, file)];
+    // Listed, not missing: a pnpm entry installed from a git, tarball or file source that records its version.
+    const sourceNote = sourceComponents > 0 ? `${sourceComponents} installed from a git, tarball or file source and listed at the version the lockfile records for it.` : "";
     if (components.length > 0 || installations.length > 0) {
       // #1079: a parser that resolved SOME entries and skipped others is exactly the
       // partial-presented-as-whole case. Say how many were missed rather than calling it complete
@@ -908,11 +920,11 @@ export function collectDependencies(dir: string): DependencySource {
           completeness: "incomplete",
           rangeScopes,
           note:
-            `${file} was parsed, but ${unmatched} of ${components.length + unmatched} entries could not be resolved to a name and version and are MISSING from this BOM. ` +
+            `${file} was parsed, but ${unmatched} of ${components.length + unmatched} entries could not be resolved to a name and version and are MISSING from this BOM. ${sourceNote ? `${sourceNote} ` : ""}` +
             "Treat the component list as partial: an absent component here means unlisted, not absent from the project.",
         };
       }
-      return { components, installations, licenseOrigins, unresolvedLockAliases, source: file, completeness: "complete", note: `Resolved dependency tree parsed from ${file}.`, rangeScopes };
+      return { components, installations, licenseOrigins, unresolvedLockAliases, source: file, completeness: "complete", note: `Resolved dependency tree parsed from ${file}.${sourceNote ? ` ${sourceNote}` : ""}`, rangeScopes };
     }
     // A lockfile that is present but yields nothing is the dangerous case: it looks like a clean
     // parse. Degrade to the manifest and say the lockfile was not understood.
