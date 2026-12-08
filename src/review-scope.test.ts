@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { foldPath } from "./path-fold.js";
@@ -1272,6 +1273,131 @@ describe("reviewBinding (GitLab #1921)", () => {
     expect(reviewBinding(reviewed, amended, "main", git)).toMatchObject({ binding: "stale", detail: expect.stringContaining("changed, added or dropped") });
     expect(reviewBinding("0".repeat(40), rebased, "main", git)).toMatchObject({ binding: "stale", detail: "the reviewed sha is not a commit in this repository" });
   });
+});
+
+describe("reviewBinding reads each rebased commit's change as text (GitLab #2665)", () => {
+  // Each scenario is its own repository, read through the gate's runner. The builder reads no system or global
+  // configuration and pins identity and dates, so a reviewed commit and its rebased twin differ only in what a row sets.
+  type Files = Record<string, string | Buffer | { gitlink: string }>;
+  type Scenario = { base?: Files; main?: Files; reviewed: Files[]; rebased: Files[]; config?: Record<string, string>; info?: string; mergeInto?: Files };
+  const repos: string[] = [];
+  afterAll(() => {
+    for (const repo of repos) rmSync(repo, { recursive: true, force: true });
+  });
+  const DATE = "2026-12-08T00:00:00Z";
+  const build = (scenario: Scenario) => {
+    const repo = mkdtempSync(join(tmpdir(), "review-binding-text-"));
+    repos.push(repo);
+    const env = { PATH: process.env.PATH ?? "", HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_DATE: DATE, GIT_COMMITTER_DATE: DATE };
+    const run = (...args: string[]): string => {
+      const result = spawnSync("git", ["-C", repo, "-c", "user.name=Binding fixture", "-c", "user.email=binding@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8", env });
+      if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    const stage = (files: Files): void => {
+      for (const [path, content] of Object.entries(files)) {
+        if (typeof content === "object" && !Buffer.isBuffer(content)) {
+          run("update-index", "--add", "--cacheinfo", `160000,${content.gitlink},${path}`);
+          continue;
+        }
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), content);
+        run("add", "--", path);
+      }
+    };
+    const commit = (files: Files, message: string): string => {
+      stage(files);
+      run("commit", "-q", "--allow-empty", "-m", message);
+      return run("rev-parse", "HEAD");
+    };
+    run("init", "-q", "-b", "main");
+    run("config", "core.attributesFile", "/dev/null");
+    for (const [key, value] of Object.entries(scenario.config ?? {})) run("config", key, value);
+    if (scenario.info !== undefined) {
+      mkdirSync(join(repo, ".git", "info"), { recursive: true });
+      writeFileSync(join(repo, ".git", "info", "attributes"), scenario.info);
+    }
+    const base = commit({ "README.md": "base\n", ...scenario.base }, "base");
+    run("checkout", "-q", "--detach", base);
+    const reviewed = scenario.reviewed.reduce((_, files, i) => commit(files, `work ${i + 1}`), base);
+    run("checkout", "-q", "main");
+    commit({ "moved.txt": "main moved\n", ...scenario.main }, "main moves");
+    run("checkout", "-q", "--detach", "main");
+    let head = scenario.rebased.reduce((_, files, i) => commit(files, `work ${i + 1}`), base);
+    if (scenario.mergeInto) {
+      // A merge commit whose own tree changes the work: its second parent is main, already an ancestor.
+      stage(scenario.mergeInto);
+      head = run("commit-tree", run("write-tree"), "-p", head, "-p", "main", "-m", "merge main");
+    }
+    return { git: storedObjectsGit(repo), reviewed, head };
+  };
+  const ok = { "migration.sql": "create table ok();\n" };
+  const changed = { "migration.sql": "drop table users;\n" };
+  const nul = (text: string): Buffer => Buffer.concat([Buffer.from("x\0y\n"), Buffer.from(text)]);
+  const lines = (count: number, last: string): string => `${Array.from({ length: count - 1 }, (_, i) => `line ${i + 1}`).join("\n")}\n${last}\n`;
+
+  const stale: Record<string, Scenario> = {
+    "a committed .gitattributes unsets diff": { reviewed: [{ ".gitattributes": "* -diff\n", ...ok }], rebased: [{ ".gitattributes": "* -diff\n", ...changed }] },
+    "a committed .gitattributes says binary": { reviewed: [{ ".gitattributes": "* binary\n", ...ok }], rebased: [{ ".gitattributes": "* binary\n", ...changed }] },
+    ".git/info/attributes unsets diff, nothing committed": { info: "* -diff\n", reviewed: [ok], rebased: [changed] },
+    "a NUL byte, with no attribute": { reviewed: [{ "migration.sql": nul(ok["migration.sql"]) }], rebased: [{ "migration.sql": nul(changed["migration.sql"]) }] },
+    "a diff driver the configuration marks binary": { config: { "diff.sql.binary": "true" }, reviewed: [{ ".gitattributes": "*.sql diff=sql\n", ...ok }], rebased: [{ ".gitattributes": "*.sql diff=sql\n", ...changed }] },
+    "core.bigFileThreshold below the file's size": { config: { "core.bigFileThreshold": "1" }, reviewed: [ok], rebased: [changed] },
+    "a submodule whose ignore setting is all": {
+      config: { "submodule.sub.ignore": "all" },
+      base: { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n' },
+      reviewed: [{ sub: { gitlink: "2".repeat(40) } }],
+      rebased: [{ sub: { gitlink: "3".repeat(40) } }],
+    },
+    // Several commits in one range, the changed one in the middle, then first.
+    "three commits, the middle one changed, the attribute from the first": {
+      reviewed: [{ ".gitattributes": "* -diff\n" }, ok, { "notes.txt": "three\n" }],
+      rebased: [{ ".gitattributes": "* -diff\n" }, changed, { "notes.txt": "three\n" }],
+    },
+    "three commits, the first one changed, the attribute in .git/info": {
+      info: "* -diff\n",
+      reviewed: [ok, { "notes.txt": "two\n" }, { "more.txt": "three\n" }],
+      rebased: [changed, { "notes.txt": "two\n" }, { "more.txt": "three\n" }],
+    },
+  };
+  for (const [name, scenario] of Object.entries(stale)) {
+    it(`unbinds a rebase that changed the work when ${name}`, () => {
+      const { git, reviewed, head } = build(scenario);
+      expect(reviewBinding(reviewed, head, "main", git)).toMatchObject({ binding: "stale", detail: expect.stringContaining("git diff --text of") });
+    });
+  }
+
+  it("unbinds a rebased head whose merge commit changes the work, which range-diff skips", () => {
+    const { git, reviewed, head } = build({ reviewed: [ok], rebased: [ok], mergeInto: changed });
+    expect(reviewBinding(reviewed, head, "main", git)).toMatchObject({ binding: "stale", detail: expect.stringContaining("a range holds a merge commit") });
+  });
+
+  it("unbinds when a pair's diff cannot be read", () => {
+    const { git, reviewed, head } = build({ reviewed: [ok], rebased: [ok] });
+    const noDiff: Git = (args) => (args[0] === "diff" ? undefined : git(args));
+    expect(reviewBinding(reviewed, head, "main", noDiff)).toMatchObject({ binding: "stale", detail: expect.stringContaining("git diff --text of") });
+  });
+
+  const identical: Record<string, Scenario> = {
+    "the attributes say -diff and the content is unchanged, over three commits": {
+      reviewed: [{ ".gitattributes": "* -diff\n" }, ok, { "notes.txt": "three\n" }],
+      rebased: [{ ".gitattributes": "* -diff\n" }, ok, { "notes.txt": "three\n" }],
+    },
+    // Main inserts lines above the work in the same file: the blob ids and the hunk's line numbers move, the change does not.
+    "main moved the lines of the file the work changes": {
+      base: { "schema.sql": lines(20, "line 20") },
+      main: { "schema.sql": `inserted 1\ninserted 2\n${lines(20, "line 20")}` },
+      reviewed: [{ "schema.sql": lines(20, "line 20 changed") }],
+      rebased: [{ "schema.sql": `inserted 1\ninserted 2\n${lines(20, "line 20 changed")}` }],
+    },
+  };
+  for (const [name, scenario] of Object.entries(identical)) {
+    it(`keeps a clean rebase bound when ${name}`, () => {
+      const { git, reviewed, head } = build(scenario);
+      expect(reviewed).not.toBe(head);
+      expect(reviewBinding(reviewed, head, "main", git)).toMatchObject({ binding: "rebase-identical", detail: expect.stringContaining("each pair's git diff --text too") });
+    });
+  }
 });
 
 describe("the review gate and history, through the CLI (GitLab #1921)", () => {

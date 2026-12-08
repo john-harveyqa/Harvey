@@ -1144,18 +1144,35 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
 // without changing the work: Harvey merges semi-linearly, so every branch is rebased whenever main moves,
 // and unbinding on that would re-run every review per merge. So a rebased head stays bound when
 // `git range-diff <old base>..<reviewed> <new base>..<head>` pairs every commit as `=` (identical patch
-// and message) and lists no other. Main's new commits are then not reviewed work: the required pipeline,
-// which runs on the rebased head, is what checks the two together. A conflict resolution, a dropped or
-// added commit, or a hunk whose context moved shows as `!`, `<` or `>`, and the review runs again.
+// and message) and lists no other, and each pair's own diff reads the same as text (GitLab #2665). Main's
+// new commits are then not reviewed work: the required pipeline, which runs on the rebased head, is what
+// checks the two together. A conflict resolution, a dropped or added commit, or a hunk whose context moved
+// shows as `!`, `<` or `>`, and the review runs again.
 
 /** Runs a read-only git query in the repository under review; undefined when git exits non-zero. */
 export type Git = (args: readonly string[]) => string | undefined;
 export type Binding = { binding: "exact" | "rebase-identical" | "stale"; detail: string };
 
-/** True when range-diff output pairs at least one commit and pairs every commit as identical (`=`). */
-function rangeDiffIdentical(output: string): boolean {
+/** The two shas of each pair when range-diff output pairs at least one commit and pairs every commit as identical (`=`). */
+function rangeDiffPairs(output: string): (readonly [string, string])[] | undefined {
   const lines = output.split("\n").filter((line) => line.trim() !== "");
-  return lines.length > 0 && lines.every((line) => /^\s*\d+:\s+[0-9a-f]+ = +\d+:\s+[0-9a-f]+ /.test(line));
+  const pairs = lines.map((line) => /^\s*\d+:\s+([0-9a-f]{40,}) = +\d+:\s+([0-9a-f]{40,}) /.exec(line));
+  return lines.length > 0 && pairs.every((pair) => pair !== null) ? pairs.map((pair) => [pair[1]!, pair[2]!] as const) : undefined;
+}
+
+// GitLab #2665: range-diff's `=` compares the text its own `log -p` prints, which takes no --text and no
+// --ignore-submodules. A file with a NUL byte, an attribute that unsets `diff` or says `binary` (committed or in
+// .git/info/attributes), a diff driver's `binary`, core.bigFileThreshold, or a submodule's `ignore` setting each made
+// both versions print one summary line (MEASURED on git 2.54.0), and range-diff skips merge commits. So each pair is
+// compared again as the text of its own diff: --text here, and the gate runner's --ignore-submodules=none. Not
+// `git patch-id`, which ignores whitespace and reads stdin, which the runner does not pass.
+/** The commit's change as text, without what a rebase moves: blob ids, line numbers and hunk context. */
+function textPatch(commit: string, git: Git): string | undefined {
+  return git(["diff", "--text", `${commit}^`, commit])
+    ?.split("\n")
+    .filter((line) => !line.startsWith("index "))
+    .map((line) => (line.startsWith("@@ ") ? "@@" : line))
+    .join("\n");
 }
 
 /** Whether a verdict on `reviewed` still binds to `head`; `main` is the branch a rebase moved the base along. */
@@ -1167,9 +1184,14 @@ export function reviewBinding(reviewed: string, head: string, main: string, git:
   const newBase = git(["merge-base", head, main])?.trim();
   if (!oldBase || !newBase) return { binding: "stale", detail: `no merge base with ${main}` };
   const range = [`${oldBase}..${reviewed}`, `${newBase}..${head}`];
-  const output = git(["range-diff", "--no-color", ...range]);
+  const output = git(["range-diff", "--no-color", "--no-abbrev", ...range]);
   if (output === undefined) return { binding: "stale", detail: "git range-diff failed" };
-  return rangeDiffIdentical(output)
-    ? { binding: "rebase-identical", detail: `git range-diff ${range.join(" ")}: every commit identical` }
-    : { binding: "stale", detail: `git range-diff ${range.join(" ")}: the rebase changed, added or dropped a commit` };
+  const pairs = rangeDiffPairs(output);
+  if (!pairs) return { binding: "stale", detail: `git range-diff ${range.join(" ")}: the rebase changed, added or dropped a commit` };
+  if (range.some((r) => git(["rev-list", "--merges", r]) !== "")) return { binding: "stale", detail: `git range-diff ${range.join(" ")}: a range holds a merge commit, which range-diff does not compare` };
+  for (const [left, right] of pairs) {
+    const was = textPatch(left, git);
+    if (was === undefined || was !== textPatch(right, git)) return { binding: "stale", detail: `git diff --text of ${left} and of ${right}: the two changes differ as text, or a diff did not run, where range-diff printed them alike` };
+  }
+  return { binding: "rebase-identical", detail: `git range-diff ${range.join(" ")}: every commit identical, and each pair's git diff --text too` };
 }
