@@ -97,7 +97,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     appendFileSync(join(root, "data.txt"), "two\n");
     const args = ["select", "--base", "HEAD", "--root", root, "--manifest", manifest];
     expect(cli(args).stdout).toContain("a.test.ts <- data.txt (read at runtime)");
-    for (const env of [{ CI: "true" }, { CI: "true", CI_PIPELINE_SOURCE: "merge_request_event" }]) {
+    for (const env of [{ CI: "true" }, { CI: "true", CI_PIPELINE_SOURCE: "merge_request_event" }] as Record<string, string>[]) {
       const ci = cli(args, env);
       expect(ci.code).toBe(0);
       expect(ci.stdout).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; the copy already at .*manifest\.json is not used; no project id \(CI_PROJECT_ID or HARVEY_GITLAB_PROJECT_ID\)\n$/);
