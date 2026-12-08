@@ -28,17 +28,29 @@
 // parameters, template literals, string and array methods, callbacks, the returns of first-party functions
 // (with every argument of the call, for a helper outside the producers), the arguments a producer
 // function's parameters receive (every call site, without telling callers apart), object properties
-// (every write to the same declared property), values pushed, added or set into a collection, and a
-// function value called later. A value whose type holds no text (a boolean, a number, a node) is not
-// followed, so a `.test(text)` predicate is clean. A call to the shared step ends the trail. What this
-// reads as one path can be two values the code keeps apart, so a row can be a value that never prints (the
-// row's reason then says so).
+// (every write to the same declared property), values pushed, added or set into a collection, what `new`
+// builds from its arguments (`new Map(entries)`), a property destructured from a value whose type is
+// declared outside first-party code (`const { stdout } = spawnSync(…)`), and a function value called later.
+// Since GitLab #2694 and #2698 it also follows a parameter of a helper outside the producers that the trail
+// reached through a property the helper wrote (src/sbom.ts's parsers) to the arguments its callers pass,
+// and a declared property that no first-party code writes to the object it is read from: the property of
+// an untyped object literal that object came from (one returned from a `.map` callback), or all of the
+// text a call outside first-party code built it from (`(JSON.parse(text) as Lock).packages`). A value whose type holds
+// no text (a boolean, a number, a node) is not followed, so a `.test(text)` predicate is clean. A call to
+// the shared step ends the trail. What this reads as one path can be two values the code keeps apart, so a
+// row can be a value that never prints (the row's reason then says so).
 //
-// KNOWN LIMITS (GitLab #2638). A shape the walk does not model gives no row, so these quote paths pass
-// unseen: an object literal handed to a call outside first-party code (`JSON.stringify({ t: n.text })`), a
-// class getter's return, a generator's `yield`, `Reflect.get(n, "text")` or an element read through a
+// KNOWN LIMITS (GitLab #2638, #2694). A shape the walk does not model gives no row, so these quote paths
+// pass unseen: an object literal handed to a call outside first-party code (`JSON.stringify({ t: n.text })`),
+// a class getter's return, a generator's `yield`, `Reflect.get(n, "text")` or an element read through a
 // constant key (`n[k]` with `const k = "text"`), and a quote placed in an object that is not a Finding
-// field but that an exporter prints (a SARIF message, a data-map row).
+// field but that an exporter prints (a SARIF message, a data-map row). A helper's parameter reached
+// through a property the helper wrote is followed one caller up: a caller that is itself a helper outside
+// the producers and hands on its own parameter ends the trail. A declared property that some first-party
+// code writes is followed through those writes only, so an untyped literal that also builds it is not
+// seen. Text read for a declared property's sake is followed only into a call with no first-party
+// receiver (`JSON.parse`, `parseYaml`); a first-party object's own parse method (`parser.parse(text)`)
+// ends it.
 //
 // The rows found today and not yet converted are listed in NOT_YET_CONVERTED with the reason each is
 // there. A row names its sink (file and enclosing function) and its source, so a new producer that reaches
@@ -315,32 +327,63 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   // Each expression's own sources and the expressions its text comes from. The trail is resolved by an
   // iterative strongly-connected-component pass (resolve, below), so a deep or cyclic trail through
   // first-party code neither recurses without bound nor loses a source.
-  interface Step { sources: Source[]; deps: ts.Node[] }
+  //
+  // A trail point is an expression with two more facts (GitLab #2694). `escaped`: the trail reached a
+  // helper outside the producers through a property the helper wrote, not through a call to it, so no
+  // call binds the helper's parameters and they are followed to every call site. `field`: only that
+  // property of the expression's value is wanted, so an object literal it comes from gives that
+  // property's value (an untyped literal returned from a `.map` callback and read back as a declared
+  // type), and anything else is followed with the property still wanted (project, below).
+  interface Key { readonly node: ts.Node; readonly escaped: boolean; readonly field: string | undefined }
+  interface Step { sources: Source[]; deps: Key[] }
   const NONE: Step = { sources: [], deps: [] };
-  const from = (...deps: ts.Node[]): Step => ({ sources: [], deps });
+  const interned = new Map<ts.Node, Map<string, Key>>();
+  const key = (node: ts.Node, escaped: boolean, field?: string): Key => {
+    // Escape changes only how a helper's parameter is followed, so a node in a producer has one key.
+    const helper = escaped && firstParty(node) && !producers.has(node.getSourceFile().fileName);
+    const id = `${helper ? "e" : "p"}${field === undefined ? "" : `.${field}`}`;
+    let byId = interned.get(node);
+    if (!byId) {
+      byId = new Map();
+      interned.set(node, byId);
+    }
+    let found = byId.get(id);
+    if (!found) {
+      found = { node, escaped: helper, field };
+      byId.set(id, found);
+    }
+    return found;
+  };
+  const keys = (escaped: boolean, nodes: readonly ts.Node[]): Key[] => nodes.map((node) => key(node, escaped));
+  const callbackReturns = (argument: ts.Expression): ts.Node[] => (ts.isArrowFunction(argument) || ts.isFunctionExpression(argument) ? returns(argument) : [argument]);
 
-  const parameterDeps = (parameter: ts.ParameterDeclaration): ts.Node[] => {
+  const parameterDeps = (parameter: ts.ParameterDeclaration, escaped: boolean): Key[] => {
     const fn = parameter.parent;
-    const out: ts.Node[] = parameter.initializer ? [parameter.initializer] : [];
+    const out: Key[] = parameter.initializer ? [key(parameter.initializer, escaped)] : [];
     // A callback's argument comes from the receiver of the method it is passed to (`rows.map((r) => …)`).
     if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && ts.isCallExpression(fn.parent) && fn.parent.arguments.includes(fn)) {
-      if (ts.isPropertyAccessExpression(fn.parent.expression)) out.push(fn.parent.expression.expression);
+      if (ts.isPropertyAccessExpression(fn.parent.expression)) out.push(key(fn.parent.expression.expression, escaped));
       return out;
     }
     // A first-party helper outside the producers is followed call by call instead (step, below), so
-    // one caller's text does not reach every other caller of a shared helper.
-    if (!producers.has(parameter.getSourceFile().fileName)) return out;
+    // one caller's text does not reach every other caller of a shared helper; an escaped trail has no
+    // call to follow, and goes to every call site.
+    if (!escaped && !producers.has(parameter.getSourceFile().fileName)) return out;
     const declaration = (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && ts.isVariableDeclaration(fn.parent) ? fn.parent : fn;
     const position = fn.parameters.indexOf(parameter);
     const name = declaredName(declaration);
     for (const call of name === undefined ? [] : callsTo(declaration, name)) {
       const argument = call.arguments[position];
-      if (argument) out.push(argument);
+      // Not escaped: a helper's caller that hands on its own parameter ends an escaped trail there
+      // (KNOWN LIMITS), as a call to a helper always has.
+      if (argument) out.push(key(argument, false));
     }
     return out;
   };
 
-  const propertyDeps = (declaration: ts.Declaration): ts.Node[] => {
+  // Every write to a declared property, wherever it is: a write inside a helper is reached without a
+  // call that binds the helper, so it is escaped.
+  const propertyDeps = (declaration: ts.Declaration): Key[] => {
     if (!firstParty(declaration)) return [];
     const out: ts.Node[] = [];
     if (ts.isPropertyAssignment(declaration)) out.push(declaration.initializer);
@@ -348,37 +391,62 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     if (ts.isPropertyDeclaration(declaration) && declaration.initializer) out.push(declaration.initializer);
     const name = declaredName(declaration);
     if (name !== undefined) out.push(...writesTo(declaration, name));
-    return out;
+    return keys(true, out);
   };
 
-  const declarationDeps = (declaration: ts.Declaration): ts.Node[] => {
+  // The writes to a property declared in first-party code, and whether one such declaration has none. A
+  // declared property that nothing writes gets its value from the object it is read from: an untyped
+  // literal built that object, or the declaration is only a cast of parsed text (GitLab #2694).
+  const declaredWrites = (declarations: readonly ts.Declaration[]): { deps: Key[]; unwritten: boolean } => {
+    const deps: Key[] = [];
+    let unwritten = false;
+    for (const declaration of declarations.filter(firstParty)) {
+      const writes = propertyDeps(declaration);
+      if (writes.length === 0) unwritten = true;
+      deps.push(...writes);
+    }
+    return { deps, unwritten };
+  };
+
+  const declarationDeps = (declaration: ts.Declaration, escaped: boolean): Key[] => {
     if (ts.isVariableDeclaration(declaration)) {
       const out: ts.Node[] = declaration.initializer ? [declaration.initializer] : [];
       if (ts.isForOfStatement(declaration.parent.parent)) out.push(declaration.parent.parent.expression);
       if (ts.isIdentifier(declaration.name)) out.push(...writesTo(declaration, declaration.name.text));
-      return out;
+      return keys(escaped, out);
     }
     if (ts.isBindingElement(declaration)) {
       const pattern = declaration.parent;
       const holder = pattern.parent;
-      const out: ts.Node[] = declaration.initializer ? [declaration.initializer] : [];
-      if (ts.isVariableDeclaration(holder) && ts.isForOfStatement(holder.parent.parent)) out.push(holder.parent.parent.expression);
+      const out: Key[] = declaration.initializer ? [key(declaration.initializer, escaped)] : [];
+      if (ts.isVariableDeclaration(holder) && ts.isForOfStatement(holder.parent.parent)) out.push(key(holder.parent.parent.expression, escaped));
       if (ts.isArrayBindingPattern(pattern)) {
-        if (ts.isVariableDeclaration(holder) && holder.initializer) out.push(holder.initializer);
-        if (ts.isParameter(holder)) out.push(...parameterDeps(holder));
+        if (ts.isVariableDeclaration(holder) && holder.initializer) out.push(key(holder.initializer, escaped));
+        if (ts.isParameter(holder)) out.push(...parameterDeps(holder, escaped));
         return out;
       }
       const name = declaration.propertyName && ts.isIdentifier(declaration.propertyName) ? declaration.propertyName.text : ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
       const property = name === undefined ? undefined : checker.getTypeAtLocation(pattern).getProperty(name);
-      for (const propertyDeclaration of property?.declarations ?? []) out.push(...propertyDeps(propertyDeclaration));
+      const written = declaredWrites(property?.declarations ?? []);
+      out.push(...written.deps);
+      // As a read of `holder.name` is (step, below): a property declared outside first-party code
+      // (`const { stdout } = spawnSync(…)`) is the destructured value's, and an unwritten declared property
+      // is read from it.
+      const outside = !(property?.declarations ?? []).some(firstParty);
+      if (name !== undefined && (written.unwritten || outside)) {
+        const field = outside ? undefined : name;
+        if (ts.isVariableDeclaration(holder) && holder.initializer) out.push(key(holder.initializer, escaped, field));
+        if (ts.isParameter(holder)) for (const dep of parameterDeps(holder, escaped)) out.push(key(dep.node, dep.escaped, field));
+      }
       return out;
     }
-    if (ts.isParameter(declaration)) return parameterDeps(declaration);
+    if (ts.isParameter(declaration)) return parameterDeps(declaration, escaped);
     if (ts.isPropertyAssignment(declaration) || ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration) || ts.isShorthandPropertyAssignment(declaration)) return propertyDeps(declaration);
     return [];
   };
 
-  const step = (node: ts.Node): Step => {
+  const step = (node: ts.Node, escaped: boolean): Step => {
+    const from = (...deps: ts.Node[]): Step => ({ sources: [], deps: keys(escaped, deps) });
     if (!ts.isExpression(node) || ts.isLiteralExpression(node) || ts.isObjectLiteralExpression(node) || ts.isFunctionLike(node)) return NONE;
     if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword) return NONE;
     // A text method taken as a value (`n.getText.bind(n)`) is source text however it is called later.
@@ -398,6 +466,8 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     if (ts.isBinaryExpression(node)) return from(node.left, node.right);
     if (ts.isConditionalExpression(node)) return from(node.whenTrue, node.whenFalse);
     if (ts.isArrayLiteralExpression(node)) return from(...node.elements);
+    // What `new Map(entries)`, `new Set(values)` or `new URL(text)` builds holds what it was given (GitLab #2698).
+    if (ts.isNewExpression(node)) return from(...(node.arguments ?? []).flatMap(callbackReturns));
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const method = memberName(callee);
@@ -417,15 +487,13 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
       if (symbol && /text/i.test(symbol.name) && declaredIn(symbol, (f) => f.includes("/typescript/lib/"))) return { sources: [{ node, kind: "ts.text" }], deps: [] };
       const local = (symbol?.declarations ?? []).filter((d) => firstParty(d) && (ts.isFunctionLike(d) || (ts.isVariableDeclaration(d) && d.initializer !== undefined && ts.isFunctionLike(d.initializer))));
       if (local.length > 0) {
-        const deps: ts.Node[] = local.flatMap((d) => returns((ts.isVariableDeclaration(d) ? d.initializer : d) as ts.SignatureDeclaration));
+        // The callee's returns, bound by this call: the arguments it is given here are followed below.
+        const deps = keys(false, local.flatMap((d) => returns((ts.isVariableDeclaration(d) ? d.initializer : d) as ts.SignatureDeclaration)));
         // A helper outside the producers may return any argument it is given at this call.
-        if (local.some((d) => !producers.has(d.getSourceFile().fileName))) for (const argument of node.arguments) deps.push(...(ts.isArrowFunction(argument) || ts.isFunctionExpression(argument) ? returns(argument) : [argument]));
-        return from(...deps);
+        if (local.some((d) => !producers.has(d.getSourceFile().fileName))) deps.push(...keys(escaped, node.arguments.flatMap(callbackReturns)));
+        return { sources: [], deps };
       }
-      const deps: ts.Node[] = [callee];
-      if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) deps.push(callee.expression);
-      for (const argument of node.arguments) deps.push(...(ts.isArrowFunction(argument) || ts.isFunctionExpression(argument) ? returns(argument) : [argument]));
-      return from(...deps);
+      return from(callee, ...(ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? [callee.expression] : []), ...node.arguments.flatMap(callbackReturns));
     }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       if (member === "text") {
@@ -433,9 +501,12 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
         if (kind) return { sources: [{ node, kind: kind === "source-file" ? "sourceFile.text" : kind === "opaque" ? "any.text" : "node.text" }], deps: [] };
       }
       const declarations = member !== undefined ? (checker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node.argumentExpression)?.declarations ?? []) : [];
-      if (declarations.some(firstParty)) {
+      if (member !== undefined && declarations.some(firstParty)) {
         if (member === "text" && checker.getNonNullableType(checker.getTypeAtLocation(node.expression)).getProperty("path") !== undefined) return { sources: [{ node, kind: "file.text" }], deps: [] };
-        return from(...declarations.flatMap(propertyDeps));
+        // Every write to the declared property, and the property of the value actually read: an untyped
+        // literal it came from, or a parse result whose declared shape is only a cast (GitLab #2694).
+        const written = declaredWrites(declarations);
+        return { sources: [], deps: written.unwritten ? [...written.deps, key(node.expression, escaped, member)] : written.deps };
       }
       return from(node.expression);
     }
@@ -450,34 +521,69 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
         if (opaque(holder) || (isNode(holder) && !identifierLike(holder))) return { sources: [{ node: element, kind: name === "text" ? "node.text" : (name as Kind) }], deps: [] };
       }
       if (ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node) {
-        return from(...(checker.getShorthandAssignmentValueSymbol(node.parent)?.declarations ?? []).filter(firstParty).flatMap(declarationDeps));
+        return { sources: [], deps: (checker.getShorthandAssignmentValueSymbol(node.parent)?.declarations ?? []).filter(firstParty).flatMap((d) => declarationDeps(d, escaped)) };
       }
-      return from(...(unalias(checker.getSymbolAtLocation(node))?.declarations ?? []).filter(firstParty).flatMap(declarationDeps));
+      return { sources: [], deps: (unalias(checker.getSymbolAtLocation(node))?.declarations ?? []).filter(firstParty).flatMap((d) => declarationDeps(d, escaped)) };
     }
     return NONE;
   };
 
+  const allText = (node: ts.Node): boolean => {
+    const type = checker.getTypeAtLocation(node);
+    return (type.isUnion() ? type.types : [type]).every((part) => (part.flags & ts.TypeFlags.StringLike) !== 0);
+  };
+  // One property of a value: an object literal gives that property (and what it spreads); anything else
+  // gives the trail of its whole value with the property still wanted. Text has no property, except
+  // that what a call outside first-party code builds from text it is given is all of that text
+  // (`JSON.parse(text).packages`); the function called is not where the value comes from.
+  const project = (point: Key, field: string): Step => {
+    const node = point.node;
+    if (ts.isObjectLiteralExpression(node)) {
+      const deps: Key[] = [];
+      for (const property of node.properties) {
+        if (ts.isSpreadAssignment(property)) deps.push(key(property.expression, point.escaped, field));
+        else if ((ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) && [field, COMPUTED].includes(propertyName(property.name))) deps.push(key(ts.isPropertyAssignment(property) ? property.initializer : property.name, point.escaped));
+      }
+      return { sources: [], deps };
+    }
+    if (allText(node)) return NONE;
+    const whole = stepOf(key(node, point.escaped));
+    const call = ts.isCallExpression(node) ? node : undefined;
+    // A method of a first-party value (`groups.get(key)`) returns something it holds; a free function or a
+    // global's (`JSON.parse`, `parseYaml`) builds its result from its arguments.
+    const receiver = call && (ts.isPropertyAccessExpression(call.expression) || ts.isElementAccessExpression(call.expression)) ? call.expression.expression : undefined;
+    const builds = call !== undefined && whole.deps.some((dep) => dep.node === call.expression) && !(receiver && (unalias(checker.getSymbolAtLocation(receiver))?.declarations ?? []).some(firstParty));
+    const deps = whole.deps.flatMap((dep): Key[] => {
+      // A trail point that already wants a property (`a.b` read for `.c`) keeps its own: the whole of `a.b`.
+      if (dep.field !== undefined) return [dep];
+      if (call && dep.node === call.expression) return [];
+      if (allText(dep.node)) return builds ? [dep] : [];
+      return [key(dep.node, dep.escaped, field)];
+    });
+    return { sources: whole.sources, deps };
+  };
+
   // Iterative Tarjan over the lazily built step graph: each component's sources are its members' own
   // sources and those of every component it reaches, shared by all its members.
-  const steps = new Map<ts.Node, Step>();
-  const stepOf = (node: ts.Node): Step => {
-    let found = steps.get(node);
+  const steps = new Map<Key, Step>();
+  const stepOf = (point: Key): Step => {
+    let found = steps.get(point);
     if (!found) {
-      found = step(node);
-      steps.set(node, found);
+      found = point.field === undefined ? step(point.node, point.escaped) : project(point, point.field);
+      steps.set(point, found);
     }
     return found;
   };
-  const resolved = new Map<ts.Node, Map<ts.Node, Kind>>();
-  const resolve = (root: ts.Node): Map<ts.Node, Kind> => {
+  const resolved = new Map<Key, Map<ts.Node, Kind>>();
+  const resolve = (root: Key): Map<ts.Node, Kind> => {
     const done = resolved.get(root);
     if (done) return done;
-    const order = new Map<ts.Node, number>();
-    const low = new Map<ts.Node, number>();
-    const onStack = new Set<ts.Node>();
-    const stack: ts.Node[] = [];
-    const frames: { node: ts.Node; next: number }[] = [];
-    const enter = (node: ts.Node): void => {
+    const order = new Map<Key, number>();
+    const low = new Map<Key, number>();
+    const onStack = new Set<Key>();
+    const stack: Key[] = [];
+    const frames: { node: Key; next: number }[] = [];
+    const enter = (node: Key): void => {
       order.set(node, order.size);
       low.set(node, order.get(node)!);
       stack.push(node);
@@ -499,7 +605,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
       const parent = frames[frames.length - 1];
       if (parent) low.set(parent.node, Math.min(low.get(parent.node)!, low.get(frame.node)!));
       if (low.get(frame.node) !== order.get(frame.node)) continue;
-      const members: ts.Node[] = [];
+      const members: Key[] = [];
       for (let member = stack.pop(); member !== undefined; member = stack.pop()) {
         onStack.delete(member);
         members.push(member);
@@ -545,11 +651,11 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   const visitFile = (file: ts.SourceFile): void => {
     const visit = (node: ts.Node): void => {
       const value = sinkValue(node);
-      for (const [source, kind] of value ? resolve(value) : []) {
+      for (const [source, kind] of value ? resolve(key(value, false)) : []) {
         const path = repoPath(by === "sink" ? file : source.getSourceFile());
-        const key = `${repoPath(file)}#${enclosing(node)} <- ${enclosing(source)}: ${kind}: ${source.getText().replace(/\s+/g, " ").slice(0, 60)}`;
+        const row = `${repoPath(file)}#${enclosing(node)} <- ${enclosing(source)}: ${kind}: ${source.getText().replace(/\s+/g, " ").slice(0, 60)}`;
         const seen = rows.get(path) ?? new Set<string>();
-        seen.add(key);
+        seen.add(row);
         rows.set(path, seen);
       }
       ts.forEachChild(node, visit);
@@ -575,7 +681,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
 const PLANT_DIRECTORY = join(ROOT, "src", "scan", "__evidence_source_plants__");
 // A first-party helper outside src/detectors and src/scan (475-R1-3).
 const PLANT_HELPER = join(ROOT, "src", "__evidence_source_plant_helper__", "quote.ts");
-const PLANT_HEADER = `import ts from "typescript";\nimport { createReadStream, openSync, readFileSync, readSync } from "node:fs";\nimport { execFileSync, spawnSync } from "node:child_process";\nimport type { Finding, SourceSnippet } from "../../findings.js";\nimport { readRegularFileText } from "../../fs-walk.js";\nimport { redactedSourceLine, redactedSourceText } from "../evidence-label.js";\nimport { quote } from "../../__evidence_source_plant_helper__/quote.js";\nexport type Row = { title: string; evidence: string; impact: string };\nexport type Used = [typeof readFileSync, typeof createReadStream, typeof openSync, typeof readSync, typeof execFileSync, typeof spawnSync, typeof readRegularFileText, Finding, SourceSnippet, typeof quote, typeof redactedSourceLine, typeof redactedSourceText];\n`;
+const PLANT_HEADER = `import ts from "typescript";\nimport { createReadStream, openSync, readFileSync, readSync } from "node:fs";\nimport { execFileSync, spawnSync } from "node:child_process";\nimport type { Finding, SourceSnippet } from "../../findings.js";\nimport { readRegularFileText } from "../../fs-walk.js";\nimport { redactedSourceLine, redactedSourceText } from "../evidence-label.js";\nimport { fill, parseLock, quote, type Box } from "../../__evidence_source_plant_helper__/quote.js";\nexport type Row = { title: string; evidence: string; impact: string };\nexport type Used = [typeof readFileSync, typeof createReadStream, typeof openSync, typeof readSync, typeof execFileSync, typeof spawnSync, typeof readRegularFileText, Finding, SourceSnippet, typeof quote, typeof fill, typeof parseLock, Box, typeof redactedSourceLine, typeof redactedSourceText];\n`;
 const PLANTS: Record<string, string> = {
   "leaks-direct": `export const f = (n: ts.CallExpression, sf: ts.SourceFile) => ({ evidence: \`\${n.getText(sf)} fires\` });`,
   "leaks-local-cut": `export function f(n: ts.Node, sf: ts.SourceFile) { const t = n.getText(sf).slice(0, 60).replace(/\\s+/g, " "); return { title: t }; }`,
@@ -614,12 +720,23 @@ const PLANTS: Record<string, string> = {
   "leaks-read-stream": `export function f(path: string, out: Row[]) { createReadStream(path).on("data", (chunk) => { out.push({ title: "", impact: "", evidence: String(chunk) }); }); }`,
   "leaks-child-output": `export const f = (path: string) => ({ evidence: execFileSync("cat", [path]).toString() });`,
   "leaks-spawn-output": `export const f = (path: string) => ({ evidence: String(spawnSync("cat", [path]).stdout) });`,
+  // GitLab #2694: an untyped object literal returned from a `.map` callback and read back through a declared
+  // property (shape a); a property that a helper outside src/detectors and src/scan writes from its parameter
+  // (shape b); and the parse result such a helper reads a declared property of (src/sbom.ts's lockfile parsers).
+  "leaks-untyped-literal": `interface G { source: string }\nfunction gaps(n: ts.Node, sf: ts.SourceFile): G[] { const found = [n].map((x) => ({ source: x.getText(sf) })); return found; }\nexport const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: gaps(n, sf).map((g) => g.source).join(", ") });`,
+  "leaks-helper-property": `export function f(n: ts.Node, sf: ts.SourceFile) { const b: Box = { body: "" }; fill(b, n.getText(sf)); return { evidence: b.body }; }`,
+  "leaks-helper-parse": `export const f = (path: string) => ({ evidence: parseLock(readFileSync(path, "utf8")).copies.map((c) => c.source ?? "").join(", ") });`,
+  // A property destructured from a value whose type is declared outside first-party code (found en route).
+  "leaks-destructured-child": `export function f(path: string) { const { stdout } = spawnSync("cat", [path], { encoding: "utf8" }); return { evidence: stdout }; }`,
+  // GitLab #2698: a lockfile read kept in `new Map(...)`, parsed, and carried through an identity helper, a property,
+  // a receipt's reason and an assessment's reason to finding text (DEP-OSV-00's shape in src/scan/dependencies.ts).
+  "leaks-lockfile-map": `interface Input { unresolved?: string[] }\ninterface Assessment { reason: string }\nfunction record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }\nconst identity = (name: string, version: string): string => \`npm:\${name}@\${version}\`;\nfunction inventory(paths: string[]): Input[] { const textByPath = new Map(paths.map((p) => [p, readFileSync(p, "utf8")])); return paths.map((p) => { const unresolved: string[] = []; const raw: unknown = JSON.parse(textByPath.get(p)!); if (record(raw) && record(raw.packages)) for (const [, meta] of Object.entries(raw.packages)) if (record(meta) && typeof meta.version === "string") unresolved.push(identity("pkg", meta.version)); return { unresolved: [...new Set(unresolved)].sort() }; }); }\nfunction assess(inputs: Input[]): Assessment { const receipts = inputs.map((input) => { const receipt: { reason?: string } = {}; receipt.reason = \`unresolved: \${(input.unresolved ?? []).join(", ")}\`; return receipt; }); return { reason: receipts.map((r) => r.reason ?? "").join(" ") }; }\nexport const f = (paths: string[]) => ({ evidence: assess(inventory(paths)).reason });`,
   "clean-shared-step": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: redactedSourceText(n, sf, 80), title: redactedSourceLine(sf, 0, 80), fix: redactedSourceText(n, sf, 40) });`,
   "clean-identifier": `export const f = (id: ts.Identifier, sf: ts.SourceFile) => ({ evidence: id.getText(sf), title: id.text });`,
   "clean-narrowed": `export function f(n: ts.CallExpression, sf: ts.SourceFile) { if (ts.isIdentifier(n.expression)) return { evidence: n.expression.getText(sf) }; return { evidence: "" }; }`,
   "clean-predicate": `export const f = (n: ts.Node, sf: ts.SourceFile) => ({ evidence: /auth/.test(n.getText(sf)) ? "reads auth" : "no auth", impact: \`\${n.getText(sf).length} characters\` });`,
 };
-const HELPER_SOURCE = `import ts from "typescript";\nexport const quote = (n: ts.Node, sf: ts.SourceFile): string => n.getText(sf);\n`;
+const HELPER_SOURCE = `import ts from "typescript";\nexport const quote = (n: ts.Node, sf: ts.SourceFile): string => n.getText(sf);\nexport interface Box { body: string }\nexport function fill(box: Box, t: string): void { box.body = t; }\nexport interface Parsed { copies: { source?: string }[] }\nexport function parseLock(text: string): Parsed { const lock = JSON.parse(text) as { packages?: Record<string, { resolved?: string }> }; const copies: { source?: string }[] = []; for (const [, meta] of Object.entries(lock.packages ?? {})) copies.push({ source: meta.resolved }); return { copies }; }\n`;
 
 function plantRows(order: "forward" | "reverse"): Map<string, string[]> {
   const names = Object.keys(PLANTS).sort();
@@ -668,7 +785,10 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
 // Who converts each listed row: rows whose source is under src/scan are GitLab #2196, every other row is
 // GitLab #2605. Each row is `<sink file>#<sink's enclosing function> <- <source's enclosing function>:
 // <kind>: <the source expression>` and the reason it is still here. The `pattern` and `unread` rows came in
-// when the check was widened (475-S1-3, 475-R1-3, 475-S2-1).
+// when the check was widened (475-S1-3, 475-R1-3, 475-S2-1); the walk through `new`, an escaped helper, an
+// unwritten declared property and a property destructured from a value typed outside first-party code
+// (GitLab #2694, #2698) added 830 rows, each with the reason its source already had where one was listed, the
+// reason its kind has otherwise, and `strip`, `version` and `callee` for the rows those reasons name.
 const REASONS = {
   name: "a string literal that names what the finding is about (a table, column, cookie, property, variable or test title); it needs a printing rule for names, such as redactedSourceText's `names` set",
   imports: "an import's module specifier or imported name; most reach finding text only as the module a finding names, and each needs the same rule for names or a reading that it never prints",
@@ -678,6 +798,9 @@ const REASONS = {
   rethrow: "the match of RETHROW_CATCH_RE, which admits only `catch`, one identifier and fixed punctuation; converting it to the node's text through the shared step removes the row",
   pattern: "the text goes through redactSecrets (the shared credential patterns), which hides a recognised credential shape only; this check counts only the shared step as redaction",
   unread: "a file read, a child process's output, a token text or a parse result that reaches finding text by this check's reading; not yet read row by row to say whether the target's own words print",
+  strip: "a lockfile's package names and paths as it records them, and the source it records only through lockfileSourceForReport (src/scan/curated-source-gaps.ts), which keeps a source's scheme, host and path by its structure and drops the user name, password, query and any fragment that is not a commit hash or semver range; this check counts only the shared step as redaction, so the structural strip does not end the trail",
+  version: "a lockfile's version slot, which in a package-lock v1 entry holds the install source and can carry a credential, printed as the lockfile records it: GitLab #2688 for DEP-OSV-00, SUP-SCOPE-00, SUP-LICENSE-00 and SUP-METADATA-00 (merge request !509 strips it by structure at parse time; the row stays, its reason then naming that strip, because this check counts only the shared step as redaction) and GitLab #2701 for M1-MWSOLE-01; by this check's reading the row also carries other lockfile and manifest text",
+  callee: "a call's callee as written (`client.from(\"t\").select`), quoted whole with getText, so a string literal in it prints; printing it through redactedSourceText removes the row",
 } as const;
 type Reason = keyof typeof REASONS;
 
@@ -696,6 +819,26 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- cloneEvidence: file.text: quote.text", "pattern"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- cloneEvidence: file.text: quote.text", "pattern"],
   ],
+  "src/corpus-mechanical-readiness.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/detectors/app-router.ts#visit <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/detectors/perf-code.ts#visit <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/bola-cross-file.ts#detectFile <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/bola-cross-file.ts#visit <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/service-role-literal.ts#detectFile <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\")", "unread"],
+  ],
   "src/detectors/app-router.ts": [
     ["src/detectors/app-router.ts#detectCachePurgeWithoutAuth <- nextCachePurgeBindings: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/detectors/app-router.ts#detectClientSuppliedOwnerId <- visit: node.text: col.text", "name"],
@@ -703,7 +846,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/detectors/app-router.ts#detectCrossUserCacheBleed <- detectCrossUserCacheBleed: sourceFile.text: sf.text", "text"],
     ["src/detectors/app-router.ts#detectNextReturnLeaks <- literalText: node.text: node.text", "name"],
     ["src/detectors/app-router.ts#flagAttr <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/detectors/app-router.ts#flagAttr <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/detectors/app-router.ts#flagAttr <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#flagAttr <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/detectors/app-router.ts#flagAttr <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -711,7 +856,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/detectors/app-router.ts#flagAttr <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#flagAttr <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#visit <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/detectors/app-router.ts#visit <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/detectors/app-router.ts#visit <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#visit <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/detectors/app-router.ts#visit <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -719,7 +866,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/detectors/app-router.ts#visit <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#visit <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/perf-code.ts#visit <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/detectors/perf-code.ts#visit <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/detectors/perf-code.ts#visit <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/perf-code.ts#visit <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/detectors/perf-code.ts#visit <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -727,7 +876,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/detectors/perf-code.ts#visit <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/detectors/perf-code.ts#visit <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/bola-cross-file.ts#detectFile <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/scan/bola-cross-file.ts#detectFile <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -735,7 +886,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/bola-cross-file.ts#detectFile <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/bola-cross-file.ts#visit <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/scan/bola-cross-file.ts#visit <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -743,7 +896,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/bola-cross-file.ts#visit <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/common.ts#mechanicalFinding <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/scan/common.ts#mechanicalFinding <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -751,6 +906,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/common.ts#mechanicalFinding <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectReExports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
@@ -761,7 +917,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -769,6 +927,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectReExports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
@@ -779,6 +938,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectReExports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
@@ -789,7 +949,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/service-role-literal.ts#detectFile <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/service-role-literal.ts#detectFile <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/service-role-literal.ts#detectFile <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/service-role-literal.ts#detectFile <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/scan/service-role-literal.ts#detectFile <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -797,7 +959,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/service-role-literal.ts#detectFile <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/service-role-literal.ts#detectFile <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -805,7 +969,9 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- kindAt: node.text: st.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectClientComponentImports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectPathAliases: ts.text: ts.parseConfigFileTextToJson(cfg.path, cfg.text)", "unread"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectReExports: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectValueImports: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- collectValueImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- dynamicImportSpecifier: node.text: arg.text", "name"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- importEdges: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -814,13 +980,49 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- starReExportTargets: node.text: stmt.moduleSpecifier.text", "imports"],
   ],
   "src/detectors/boundary-leak.ts": [
+    ["src/detectors/app-router.ts#detectNextReturnLeaks <- returnedRawRow: node.text: p.name.text", "name"],
     ["src/detectors/remix-adapter.ts#detectRemixLoaderLeak <- returnedRawRow: node.text: p.name.text", "name"],
     ["src/detectors/tanstack-adapter.ts#detectServerFnLeak <- returnedRawRow: node.text: p.name.text", "name"],
   ],
   "src/detectors/bundle-stats.ts": [
+    ["src/detectors/bundle-stats.ts#baselineFinding <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/detectors/bundle-stats.ts#dependencyAttributionFinding <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/detectors/bundle-stats.ts#duplicateModulesFinding <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
     ["src/detectors/bundle-stats.ts#firstLoadFinding <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/detectors/bundle-stats.ts#routeBudgetFinding <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/detectors/bundle-stats.ts#statsRouteAttributionFinding <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- parseViteBundleStats: file.read: readFileSync(indexHtml, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- readJson: file.read: readFileSync(path, \"utf8\")", "unread"],
   ],
   "src/detectors/hook-deps.ts": [
     ["src/detectors/hook-deps.ts#detectHookDepFindings <- lintFile: file.text: file.text", "text"],
@@ -831,29 +1033,67 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- findingFor: node.text: node.text", "name"],
     ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- m1FindingFor: node.text: node.text", "name"],
     ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- propertyLabel: node.text: name.text", "name"],
+    ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- visit: node.text: node.text", "name"],
     ["src/detectors/m5-hardcoded-deployment.ts#m1FindingFor <- findingFor: node.text: node.text", "name"],
     ["src/detectors/m5-hardcoded-deployment.ts#m1FindingFor <- m1FindingFor: node.text: node.text", "name"],
+    ["src/detectors/m5-hardcoded-deployment.ts#m1FindingFor <- visit: node.text: node.text", "name"],
     ["src/scan/common.ts#mechanicalFinding <- findingFor: node.text: node.text", "name"],
     ["src/scan/common.ts#mechanicalFinding <- m1FindingFor: node.text: node.text", "name"],
     ["src/scan/common.ts#mechanicalFinding <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/common.ts#mechanicalFinding <- visit: node.text: node.text", "name"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- findingFor: node.text: node.text", "name"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- m1FindingFor: node.text: node.text", "name"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: node.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- findingFor: node.text: node.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- m1FindingFor: node.text: node.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: node.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- findingFor: node.text: node.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- m1FindingFor: node.text: node.text", "name"],
     ["src/scan/supply-chain.ts#checkLicenseCompliance <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- visit: node.text: node.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- findingFor: node.text: node.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- m1FindingFor: node.text: node.text", "name"],
     ["src/scan/supply-chain.ts#metadataAssessmentFinding <- propertyLabel: node.text: name.text", "name"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- visit: node.text: node.text", "name"],
   ],
   "src/detectors/m5-unused-css.ts": [
+    ["src/detectors/m5-unused-css.ts#scopeFinding <- addLiteralClassFragments: file.text: file.text", "text"],
+    ["src/detectors/m5-unused-css.ts#scopeFinding <- indexReferences: file.text: file.text", "text"],
     ["src/detectors/m5-unused-css.ts#selectorFinding <- parseStylesheet: file.text: file.text", "text"],
+    ["src/scan/common.ts#mechanicalFinding <- addLiteralClassFragments: file.text: file.text", "text"],
+    ["src/scan/common.ts#mechanicalFinding <- indexReferences: file.text: file.text", "text"],
     ["src/scan/common.ts#mechanicalFinding <- parseStylesheet: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- addLiteralClassFragments: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- indexReferences: file.text: file.text", "text"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- parseStylesheet: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- addLiteralClassFragments: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- indexReferences: file.text: file.text", "text"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- parseStylesheet: file.text: file.text", "text"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- parseStylesheet: file.text: file.text", "text"],
   ],
   "src/detectors/m8-vacuous-assertion.ts": [
     ["src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/common.ts#mechanicalFinding <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/external-corpus.ts#toDriftRow <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/manifest-osv.ts#coverageRow <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/runtime-version.ts#cveFinding <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/runtime-version.ts#eolFinding <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/runtime-version.ts#notAssessedFinding <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/semgrep-evidence.ts#step <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/source-excerpt.ts#snippetFor <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- classifyPythonFile: file.text: file.text", "text"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- classifyPythonFile: file.text: file.text", "text"],
   ],
   "src/detectors/perf-code.ts": [
     ["src/detectors/perf-code.ts#detectHeavyClientImport <- detectHeavyClientImport: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -886,6 +1126,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
   ],
   "src/detectors/test-intent.ts": [
     ["src/detectors/test-intent.ts#detectAssertionFree <- shownTitleOf: node.text: arg.text", "name"],
+    ["src/detectors/test-intent.ts#detectAssertionFree <- visit: getText: node.expression.getText()", "callee"],
     ["src/detectors/test-intent.ts#detectMockOfSubject <- collectImports: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/test-intent.ts#detectMockOfSubject <- visit: node.text: arg.text", "name"],
     ["src/detectors/test-intent.ts#detectOnlyClass <- shownTitleOf: node.text: arg.text", "name"],
@@ -899,12 +1140,428 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- tokenize: getTokenText: scanner.getTokenText()", "unread"],
   ],
   "src/fs-walk.ts": [
+    ["src/detectors/app-router.ts#detectAccidentalDynamicRendering <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectAccidentalDynamicRendering <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectCachePurgeWithoutAuth <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectCachePurgeWithoutAuth <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectClientSuppliedOwnerId <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectClientSuppliedOwnerId <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectCrossUserCacheBleed <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectCrossUserCacheBleed <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectMissingServerOnly <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectMissingServerOnly <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectMissingSuspenseBoundary <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectMissingSuspenseBoundary <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectRouteSegmentConfig <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectRouteSegmentConfig <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectServerActionAuthAndValidation <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectServerActionAuthAndValidation <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectSpaRootErrorBoundary <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectSpaRootErrorBoundary <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#detectUnsafeCacheConfig <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#detectUnsafeCacheConfig <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#flagAttr <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#flagAttr <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#rawCredentialKeyFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#rawCredentialKeyFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#returnLeakFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#returnLeakFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/app-router.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/app-router.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/asset-weight.ts#deadAssetFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/asset-weight.ts#deadAssetFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/asset-weight.ts#groupFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/asset-weight.ts#groupFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/bundle-stats.ts#routeBudgetFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/bundle-stats.ts#routeBudgetFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/bundle-stats.ts#statsRouteAttributionFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/bundle-stats.ts#statsRouteAttributionFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/handrolled.ts#makeIndicator <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/handrolled.ts#makeIndicator <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/hook-deps.ts#detectHookDepFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/hook-deps.ts#detectHookDepFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-exception-flow.ts#makeFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-exception-flow.ts#makeFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-hardcoded-deployment.ts#findingFor <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-hardcoded-deployment.ts#m1FindingFor <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-hardcoded-deployment.ts#m1FindingFor <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-hardcoded-deployment.ts#sourceCoverageFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-hardcoded-deployment.ts#sourceCoverageFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-type-escape.ts#finding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-type-escape.ts#finding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-unused-css.ts#notAssessedFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-unused-css.ts#notAssessedFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-unused-css.ts#scopeFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-unused-css.ts#scopeFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m5-unused-css.ts#selectorFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m5-unused-css.ts#selectorFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#checkComponent <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#checkComponent <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectAwaitInLoop <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectAwaitInLoop <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectClientFetchEffect <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectClientFetchEffect <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectContextValueLiteral <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectContextValueLiteral <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectHeavyClientImport <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectHeavyClientImport <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectImportMetaGlobEager <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectImportMetaGlobEager <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectInlinePropLiterals <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectInlinePropLiterals <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectManualFontLink <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectManualFontLink <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectMiddlewareFetch <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectMiddlewareFetch <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectNestedLoopJoin <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectNestedLoopJoin <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectRawImgElement <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectRawImgElement <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectUnoptimizedBarrelImports <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectUnoptimizedBarrelImports <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectUnresolvableCompilerFlag <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectUnresolvableCompilerFlag <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectUnsplitRouteComponents <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectUnsplitRouteComponents <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#detectWholeLibraryImport <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#detectWholeLibraryImport <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/perf-code.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/perf-code.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/remix-adapter.ts#detectRemixLoaderLeak <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/remix-adapter.ts#detectRemixLoaderLeak <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#classifySingleUseHelperCandidates <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#classifySingleUseHelperCandidates <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#detectAiPhrasing <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#detectAiPhrasing <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#detectElision <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#detectElision <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#detectNarratingComment <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#detectNarratingComment <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#detectOrphanTodo <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#detectOrphanTodo <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#detectRethrowCatch <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#detectRethrowCatch <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#detectSingleUseHelper <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#detectSingleUseHelper <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#detectUnusedImport <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#detectUnusedImport <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#flag <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#flag <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#push <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#push <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#unusedParamFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#unusedParamFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/slop.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/slop.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/tanstack-adapter.ts#detectServerFnLeak <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/tanstack-adapter.ts#detectServerFnLeak <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/test-intent.ts#detectAssertionFree <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/test-intent.ts#detectAssertionFree <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/test-intent.ts#detectHappyPathOnly <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/test-intent.ts#detectHappyPathOnly <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/test-intent.ts#detectMockOfSubject <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/test-intent.ts#detectMockOfSubject <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/test-intent.ts#detectOnlyClass <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/test-intent.ts#detectOnlyClass <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/test-intent.ts#detectRlsMockedDb <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/test-intent.ts#detectRlsMockedDb <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/test-intent.ts#detectShapeOnlyAssertions <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/test-intent.ts#detectShapeOnlyAssertions <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/test-intent.ts#detectTautological <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/test-intent.ts#detectTautological <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/vitest-intent.ts#detectInSourceTest <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/vitest-intent.ts#detectInSourceTest <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/vitest-intent.ts#detectUnrestoredSpy <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/vitest-intent.ts#detectUnrestoredSpy <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/detectors/vitest-intent.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/detectors/vitest-intent.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/audit-log-tenant.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/audit-log-tenant.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/bola-cross-file.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/bola-cross-file.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/bola-cross-file.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/bola-cross-file.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/bola-owner.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/bola-owner.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/cache-tenant-scope.ts#detectFunction <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/cache-tenant-scope.ts#detectFunction <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/client-supplied-tenant.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/client-supplied-tenant.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/counter-race.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/counter-race.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/dedup-unique.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/dedup-unique.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/dep-reachability.ts#classifyReachability <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/dep-reachability.ts#classifyReachability <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/dependencies.ts#checkKnownDependencyCVEs <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/dependencies.ts#checkKnownDependencyCVEs <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/dependencies.ts#checkNextVersionCVEs <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/dependencies.ts#checkNextVersionCVEs <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/dependencies.ts#osvUnavailableFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "version"],
+    ["src/scan/dependencies.ts#osvUnavailableFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "version"],
+    ["src/scan/dependencies.ts#parseOsvFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/dependencies.ts#parseOsvFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/dependencies.ts#sourceDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "strip"],
+    ["src/scan/dependencies.ts#sourceDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "strip"],
+    ["src/scan/drizzle-tenant-scope.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/drizzle-tenant-scope.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/emitter-error.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/emitter-error.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/env-schema.ts#detectEnvSchemaFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/env-schema.ts#detectEnvSchemaFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/express-powered-by.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/express-powered-by.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/express-security-headers.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/express-security-headers.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/ext-coverage.ts#checkUnreadSourceExtensions <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/ext-coverage.ts#checkUnreadSourceExtensions <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/gha-permissions.ts#checkWorkflowPermissions <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/gha-permissions.ts#checkWorkflowPermissions <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/idempotency.ts#externalOperationRecords <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/idempotency.ts#externalOperationRecords <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/idempotency.ts#inFunction <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/idempotency.ts#inFunction <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/idempotency.ts#projectWideOperationContractFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/idempotency.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/idempotency.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/infra-scope.ts#checkInfrastructureScope <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/infra-scope.ts#checkInfrastructureScope <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/job-tenant-scope.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/job-tenant-scope.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/language-coverage.ts#checkUnanalysedLanguages <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/language-coverage.ts#checkUnanalysedLanguages <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/leftover-auth.ts#classifyLeftoverAuth <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/leftover-auth.ts#classifyLeftoverAuth <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/manifest-osv.ts#declaredRow <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/manifest-osv.ts#declaredRow <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/manifest-osv.ts#transitiveRow <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/manifest-osv.ts#transitiveRow <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/mechanical-detector-registry.ts#(module) <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/mechanical-detector-registry.ts#(module) <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/migration-column-drift.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/migration-column-drift.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/path-identity-coverage.ts#checkUnadmittedTargetPaths <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/path-identity-coverage.ts#checkUnadmittedTargetPaths <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/path-identity-coverage.ts#checkUnassessedAliases <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/path-identity-coverage.ts#checkUnassessedAliases <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/path-identity-coverage.ts#checkUnreadablePaths <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/path-identity-coverage.ts#checkUnreadablePaths <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/pg-idor.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/pg-idor.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/pg-response-exposure.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/pg-response-exposure.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/polyglot-quality.ts#goFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/polyglot-quality.ts#goFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/polyglot-quality.ts#pythonFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/polyglot-quality.ts#pythonFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/polyglot-quality.ts#rustFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/polyglot-quality.ts#rustFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/prisma-app-perf.ts#buildFilterFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/prisma-app-perf.ts#buildFilterFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/prisma-app-perf.ts#buildN1Finding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/prisma-app-perf.ts#buildN1Finding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#finding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#finding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/prop-overshare.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/prop-overshare.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/raw-body-limit.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/raw-body-limit.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/runtime-version.ts#cveFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/runtime-version.ts#cveFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/runtime-version.ts#eolFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/runtime-version.ts#eolFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/runtime-version.ts#notAssessedFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/runtime-version.ts#notAssessedFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/secret-rotation.ts#detectSecretRotationFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/secret-rotation.ts#detectSecretRotationFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep-family-cache.ts#discoverLocalSemgrepFamilies <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep-family-cache.ts#discoverLocalSemgrepFamilies <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#checkPublicDirSensitive <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#checkPublicDirSensitive <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#crossFileGuardListUnreadFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#crossFileGuardListUnreadFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#semgrepScopeFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#semgrepScopeFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#semgrepSuppressionFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#semgrepSuppressionFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/service-role-literal.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/service-role-literal.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/sfc-coverage.ts#checkUnassessedSfcFiles <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/sfc-coverage.ts#checkUnassessedSfcFiles <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/ssr-sanitizer.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/ssr-sanitizer.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/ssr-sanitizer.ts#notAssessedFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/ssr-sanitizer.ts#notAssessedFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/ssrf-wrapper.ts#detectSsrfWrapperFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/ssrf-wrapper.ts#detectSsrfWrapperFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/stale-quota-read.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/stale-quota-read.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/storage-tenant-scope.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/storage-tenant-scope.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-column-drift.ts#checkColumnDrift <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-column-drift.ts#checkColumnDrift <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-column-drift.ts#columnScopeFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-column-drift.ts#columnScopeFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-config.ts#checkEdgeFunctionSecrets <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-config.ts#checkEdgeFunctionSecrets <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-drift.ts#checkMigrationDrift <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-drift.ts#checkMigrationDrift <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-drift.ts#driftScopeFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-drift.ts#driftScopeFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAnonGrant <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAnonGrant <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDynamicSqlInjection <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDynamicSqlInjection <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsBypass <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsBypass <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsCommandCoverage <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsCommandCoverage <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsInitplanStatic <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsInitplanStatic <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsStatic <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationRlsStatic <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationStorageBuckets <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationStorageBuckets <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#checkUnreadSqlSurfaces <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#checkUnreadSqlSurfaces <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#tenancyModelFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#tenancyModelFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#usingTruePiiFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#usingTruePiiFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supabase-static.ts#usingTrueUnassessedFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supabase-static.ts#usingTrueUnassessedFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkDependencyInstallScripts <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkDependencyInstallScripts <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkInstallScripts <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkInstallScripts <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkKnownIoc <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkKnownIoc <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "version"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "version"],
+    ["src/scan/supply-chain.ts#checkLockfilePresence <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkLockfilePresence <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkLockfileSync <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkLockfileSync <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkNonRegistryDependencies <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkNonRegistryDependencies <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkTyposquat <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkTyposquat <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#checkUnpinnedDependencies <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#checkUnpinnedDependencies <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#licenseCoverageFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#licenseCoverageFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "version"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "version"],
+    ["src/scan/supply-chain.ts#rangeEvidence <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#rangeEvidence <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#resolveCandidate <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#resolveCandidate <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#slopsquatCoverageFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/supply-chain.ts#slopsquatCoverageFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/supply-chain.ts#supplyChainScopeFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "version"],
+    ["src/scan/supply-chain.ts#supplyChainScopeFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "version"],
+    ["src/scan/tenant-guc-scope.ts#detectFile <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/tenant-guc-scope.ts#detectFile <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
     ["src/scan/walk-depth.ts#detectUnwalkableSourceFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
     ["src/scan/walk-depth.ts#detectUnwalkableSourceFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/webhook-signature.ts#visit <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
+    ["src/scan/webhook-signature.ts#visit <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+  ],
+  "src/lighthouse-provenance.ts": [
+    ["src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/runtime-version.ts#cveFinding <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/runtime-version.ts#eolFinding <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/runtime-version.ts#notAssessedFinding <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- readText: file.read: readFileSync(path, \"utf8\")", "unread"],
+  ],
+  "src/residual-scope.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-drift.ts#checkMigrationDrift <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-drift.ts#driftScopeFinding <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- buildResidualScopeInventory: file.read: readFileSync(join(root, file), \"utf8\")", "unread"],
   ],
   "src/scan/bola-cross-file.ts": [
     ["src/detectors/app-router.ts#flagAttr <- importedBindings: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -966,6 +1623,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/manifest-osv.ts#coverageRow <- tableOf: node.text: arg.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- tableOf: node.text: arg.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- tableOf: node.text: arg.text", "name"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- tableOf: node.text: arg.text", "name"],
     ["src/scan/secrets.ts#parseGitleaksFindings <- tableOf: node.text: arg.text", "name"],
     ["src/scan/semgrep-evidence.ts#step <- tableOf: node.text: arg.text", "name"],
     ["src/scan/semgrep.ts#foldSubsumedResults <- tableOf: node.text: arg.text", "name"],
@@ -976,30 +1634,49 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- tableOf: node.text: arg.text", "name"],
   ],
   "src/scan/cross-file-guard-lists.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/detectors/app-router.ts#flagAttr <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/detectors/app-router.ts#flagAttr <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/detectors/app-router.ts#visit <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/detectors/app-router.ts#visit <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/detectors/perf-code.ts#visit <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/detectors/perf-code.ts#visit <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/bola-cross-file.ts#detectFile <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/bola-cross-file.ts#visit <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/common.ts#mechanicalFinding <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/semgrep.ts#crossFileGuardListUnreadFinding <- crossFileMutatedGuardLists: file.text: file.text", "text"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- crossFileMutatedGuardLists: file.text: file.text", "text"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- crossFileMutatedGuardLists: file.text: file.text", "text"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- crossFileMutatedGuardLists: file.text: file.text", "text"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- crossFileMutatedGuardLists: file.text: file.text", "text"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- crossFileMutatedGuardLists: file.text: file.text", "text"],
+    ["src/scan/service-role-literal.ts#detectFile <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/service-role-literal.ts#detectFile <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/service-role-literal.ts#detectFile <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- crossFileMutatedGuardLists: file.text: file.text", "text"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- indexModule: node.text: (element.propertyName ?? element.name).text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- indexModule: node.text: statement.moduleSpecifier.text", "imports"],
   ],
@@ -1049,6 +1726,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- envKeyOf: node.text: node.argumentExpression.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: name.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- envKeyOf: node.text: node.argumentExpression.text", "name"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- envKeyOf: node.text: node.argumentExpression.text", "name"],
     ["src/scan/secrets.ts#parseGitleaksFindings <- envKeyOf: node.text: node.argumentExpression.text", "name"],
     ["src/scan/semgrep-evidence.ts#step <- envKeyOf: node.text: node.argumentExpression.text", "name"],
     ["src/scan/semgrep.ts#foldSubsumedResults <- envKeyOf: node.text: node.argumentExpression.text", "name"],
@@ -1178,6 +1856,14 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
   "src/scan/manifest-osv.ts": [
     ["src/scan/manifest-osv.ts#lockfileLessManifests <- lockfileLessManifests: file.read: readFileSync(join(scanDir, entry.path))", "unread"],
   ],
+  "src/scan/mechanical-phase-cache.ts": [
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- executeMechanicalPhase: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#reviewQueueExport <- executeMechanicalPhase: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/mechanical-phase-cache.ts#executeMechanicalPhase <- executeMechanicalPhase: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/mechanical-phase-cache.ts#parseArtifact <- executeMechanicalPhase: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/mechanical-phase-cache.ts#persistedPhaseValue <- executeMechanicalPhase: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- executeMechanicalPhase: file.read: readFileSync(path, \"utf8\")", "unread"],
+  ],
   "src/scan/mechanical-phase-identity.ts": [
     ["src/scan/mechanical-phase-identity.ts#discoverMechanicalPhaseImplementationFiles <- findPhases: node.text: node.arguments[0]!.text", "unread"],
     ["src/scan/mechanical-phase-identity.ts#discoverMechanicalPhaseImplementationFiles <- inspectDynamic: node.text: argument.text", "unread"],
@@ -1192,30 +1878,76 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: arg.text", "name"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- visit: node.text: arg.text", "name"],
   ],
+  "src/scan/module-corpora.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/module-corpora.ts#m10ColumnFindings <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- scoreM10ColumnCorpus: file.read: readFileSync(join(REPO_ROOT, PII_MIGRATION), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- scoreM3FactCorpus: file.read: readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"utf8\")", "unread"],
+  ],
   "src/scan/mw-sole-authz.ts": [
     ["src/detectors/app-router.ts#flagAttr <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#flagAttr <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/detectors/app-router.ts#flagAttr <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#visit <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/detectors/app-router.ts#visit <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/detectors/perf-code.ts#visit <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/detectors/perf-code.ts#visit <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- buildInputProblem: file.text: manifest.text", "text"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- exportIn: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importsOf: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- libraryAliasProblem: file.text: file.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- lockedNext: file.text: lock.text", "version"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- moduleProblem: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- packageImport: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- propName: node.text: n.text", "name"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- proxyVersionProblem: file.text: manifest.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readMiddleware: node.text: d.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- scanPackages: file.text: manifest.text", "text"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#bindingIn <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#builtByLibrary <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
@@ -1227,31 +1959,42 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/mw-sole-authz.ts#packageImport <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- exportIn: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- packageImport: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- buildInputProblem: file.text: manifest.text", "text"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- importsOf: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- libraryAliasProblem: file.text: file.text", "text"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- lockedNext: file.text: lock.text", "version"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- moduleProblem: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- propName: node.text: n.text", "name"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- proxyVersionProblem: file.text: manifest.text", "text"],
+    ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- readMiddleware: node.text: d.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- scanPackages: file.text: manifest.text", "text"],
     ["src/scan/mw-sole-authz.ts#valueIn <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#valueIn <- packageImport: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- buildInputProblem: file.text: manifest.text", "text"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- exportIn: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importsOf: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- libraryAliasProblem: file.text: file.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- lockedNext: file.text: lock.text", "version"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- moduleProblem: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- packageImport: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- propName: node.text: n.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- proxyVersionProblem: file.text: manifest.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readMiddleware: node.text: d.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- scanPackages: file.text: manifest.text", "text"],
     ["src/scan/service-role-literal.ts#detectFile <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/service-role-literal.ts#detectFile <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- exportIn: node.text: s.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- exportedConst: node.text: (el.propertyName ?? el.name).text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- exportedConst: node.text: s.moduleSpecifier.text", "imports"],
   ],
   "src/scan/pg-response-exposure.ts": [
@@ -1289,6 +2032,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/prisma-schema-perf.ts#buildFinding <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
     ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
     ["src/scan/secrets.ts#parseGitleaksFindings <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
     ["src/scan/semgrep-evidence.ts#step <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
     ["src/scan/semgrep.ts#foldSubsumedResults <- scanPrismaSchemaPerf: file.read: readFileSync(join(dir, relPath), \"utf8\")", "unread"],
@@ -1336,6 +2080,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/rule-corpus-pairing.ts#ruleCorpusPairings <- harveySemgrepRules: file.read: readFileSync(join(dir, file), \"utf8\")", "unread"],
   ],
   "src/scan/runtime-version.ts": [
+    ["src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/common.ts#mechanicalFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/external-corpus.ts#toDriftRow <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
@@ -1346,6 +2091,7 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/runtime-version.ts#cveFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/runtime-version.ts#eolFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/runtime-version.ts#notAssessedFinding <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/secrets.ts#parseGitleaksFindings <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/semgrep-evidence.ts#step <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
     ["src/scan/semgrep.ts#foldSubsumedResults <- readSmall: file.read: readFileSync(full, \"utf8\")", "unread"],
@@ -1366,18 +2112,121 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/supply-chain.ts#checkLicenseCompliance <- envNameOf: node.text: e.argumentExpression.text", "name"],
     ["src/scan/supply-chain.ts#metadataAssessmentFinding <- envNameOf: node.text: e.argumentExpression.text", "name"],
   ],
+  "src/scan/secrets.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/secrets.ts#parseTruffleHogFindings <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/secrets.ts#truffleHogUnavailableFinding <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann", "unread"],
+  ],
   "src/scan/semgrep-evidence.ts": [
+    ["src/scan/semgrep-evidence.ts#harvestTaintRules <- harvestTaintRules: file.read: readFileSync(file, \"utf8\")", "unread"],
     ["src/scan/semgrep-evidence.ts#step <- textOf: file.read: readFileSync(file)", "unread"],
     ["src/scan/source-excerpt.ts#snippetFor <- textOf: file.read: readFileSync(file)", "unread"],
   ],
   "src/scan/semgrep.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/detectors/app-router.ts#flagAttr <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/detectors/app-router.ts#flagAttr <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/detectors/app-router.ts#visit <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/detectors/app-router.ts#visit <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/detectors/app-router.ts#visit <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/detectors/perf-code.ts#visit <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/detectors/perf-code.ts#visit <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/detectors/perf-code.ts#visit <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/bola-cross-file.ts#detectFile <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/bola-cross-file.ts#detectFile <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/bola-cross-file.ts#detectFile <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/bola-cross-file.ts#visit <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/bola-cross-file.ts#visit <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/bola-cross-file.ts#visit <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
     ["src/scan/common.ts#mechanicalFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- declaredFamilyTaintRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- planOwnedSemgrepFamilies: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/dependencies.ts#relateMaliciousRecords <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- declaredFamilyTaintRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- planOwnedSemgrepFamilies: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/rule-corpus-pairing.ts#freeCountOutsideUnits <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
     ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
     ["src/scan/semgrep.ts#parseSemgrepFindings <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#runNextDevDockerfilePass <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
     ["src/scan/semgrep.ts#semgrepErrorFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#semgrepErrorFinding <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepPinnedRuleExclusionFindings <- planOwnedSemgrepFamilies: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- declaredFamilyTaintRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#semgrepTaintNotAssessedFindings <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
     ["src/scan/semgrep.ts#semgrepUnavailableFinding <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/semgrep.ts#semgrepUnavailableFinding <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/service-role-literal.ts#detectFile <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/service-role-literal.ts#detectFile <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/service-role-literal.ts#detectFile <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- declaredFamilyRuleIds: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- execSemgrep: file.read: execFileSync(\"semgrep\", argv, { encoding: \"utf8\", env: scann", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- planOwnedSemgrepFamilies: file.read: readFileSync(family.configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- runNextDevDockerfilePass: file.read: readFileSync(join(CUSTOM_RULES, \"headers.yml\"), \"utf8\")", "unread"],
   ],
   "src/scan/service-role-literal.ts": [
     ["src/detectors/app-router.ts#flagAttr <- collectNamedImports: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -1409,18 +2258,102 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- detectSsrfWrapperFindings: node.text: stmt.moduleSpecifier.text", "imports"],
   ],
+  "src/scan/supabase-drift.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/supabase-drift.ts#checkMigrationDrift <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/supabase-drift.ts#driftScopeFinding <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- readMigrationFiles: file.read: readFileSync(join(dir, f), \"utf8\")", "unread"],
+  ],
   "src/scan/supabase-splinter.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/rule-corpus-pairing.ts#freeCountOutsideUnits <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/supabase-advisors.ts#parseAdvisorFindings <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
     ["src/scan/supabase-splinter.ts#parseSplinterPipeText <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
     ["src/scan/supabase-splinter.ts#splinterRowsToAdvisorLints <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- runSplinter: file.read: execFileSync(\"psql\", argv, { encoding: \"utf8\", input: sessio", "unread"],
   ],
   "src/scan/supabase-static.ts": [
     ["src/scan/common.ts#mechanicalFinding <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/common.ts#mechanicalFinding <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
     ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
     ["src/scan/manifest-osv.ts#coverageRow <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
     ["src/scan/supabase-static.ts#checkEdgeFunctionVerifyJwt <- checkEdgeFunctionVerifyJwt: file.read: readFileSync(configPath, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationStorageBuckets <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationStorageBuckets <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#tenancyModelFinding <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#tenancyModelFinding <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#usingTruePiiFinding <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#usingTruePiiFinding <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- readRlsSqlSources: file.read: readFileSync(join(migrationsDir, file), \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#metadataAssessmentFinding <- readRlsSqlSources: file.read: readFileSync(rootSchema, \"utf8\")", "unread"],
+  ],
+  "src/scan/supply-chain.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/external-corpus.ts#toDriftRow <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/manifest-osv.ts#coverageRow <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#wrapperDisclosure <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/secrets.ts#parseGitleaksFindings <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/semgrep-evidence.ts#step <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#foldSubsumedResults <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/semgrep.ts#parseSemgrepFindings <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/source-excerpt.ts#snippetFor <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationDefinerAuthz <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/supabase-static.ts#checkMigrationPolicySemantics <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#checkLicenseCompliance <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#licenseCoverageFinding <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#resolveCandidate <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
+    ["src/scan/supply-chain.ts#slopsquatCoverageFinding <- fetchLicenseMeta: file.read: readFile(cachePath, \"utf8\")", "unread"],
   ],
   "src/scan/tenant-guc-scope.ts": [
     ["src/scan/common.ts#mechanicalFinding <- detectTenantGucScopeFindings: file.text: f.text", "text"],
@@ -1428,45 +2361,85 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- detectTenantGucScopeFindings: file.text: f.text", "text"],
     ["src/scan/tenant-guc-scope.ts#detectFile <- detectTenantGucScopeFindings: file.text: f.text", "text"],
   ],
+  "src/scan/webext-manifest.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- checkWebExtensionManifest: file.read: readFileSync(file, \"utf8\")", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- checkWebExtensionManifest: file.read: readFileSync(file, \"utf8\")", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- checkWebExtensionManifest: file.read: readFileSync(file, \"utf8\")", "unread"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- checkWebExtensionManifest: file.read: readFileSync(file, \"utf8\")", "unread"],
+    ["src/scan/webext-manifest.ts#checkWebExtensionManifest <- checkWebExtensionManifest: file.read: readFileSync(file, \"utf8\")", "unread"],
+  ],
   "src/scan/webhook-proof.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- importPath: file.text: file.text", "text"],
     ["src/detectors/app-router.ts#flagAttr <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#flagAttr <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/app-router.ts#visit <- importPath: file.text: file.text", "text"],
     ["src/detectors/app-router.ts#visit <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#visit <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/detectors/perf-code.ts#visit <- importPath: file.text: file.text", "text"],
     ["src/detectors/perf-code.ts#visit <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/detectors/perf-code.ts#visit <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#detectFile <- importPath: file.text: file.text", "text"],
     ["src/scan/bola-cross-file.ts#detectFile <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#detectFile <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/bola-cross-file.ts#visit <- importPath: file.text: file.text", "text"],
     ["src/scan/bola-cross-file.ts#visit <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/common.ts#mechanicalFinding <- importPath: file.text: file.text", "text"],
     ["src/scan/common.ts#mechanicalFinding <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- importPath: file.text: file.text", "text"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- importPath: file.text: file.text", "text"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- importPath: file.text: file.text", "text"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/mw-sole-authz.ts#scopeDisclosure <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- importPath: file.text: file.text", "text"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/service-role-literal.ts#detectFile <- importPath: file.text: file.text", "text"],
     ["src/scan/service-role-literal.ts#detectFile <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/service-role-literal.ts#detectFile <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importPath: file.text: file.text", "text"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- importPath: file.text: file.text", "text"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- reference: node.text: imported.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- resolve: node.text: stmt.moduleSpecifier.text", "imports"],
   ],
   "src/scan/webhook-signature.ts": [
+    ["src/scan/common.ts#mechanicalFinding <- visit: node.text: arg.text", "name"],
     ["src/scan/common.ts#mechanicalFinding <- visit: node.text: n.text", "name"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: arg.text", "name"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- visit: node.text: n.text", "name"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: arg.text", "name"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- visit: node.text: n.text", "name"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- visit: node.text: arg.text", "name"],
     ["src/scan/supply-chain.ts#checkLicenseCompliance <- visit: node.text: n.text", "name"],
     ["src/scan/supply-chain.ts#metadataAssessmentFinding <- visit: node.text: n.text", "name"],
+    ["src/scan/webhook-signature.ts#visit <- visit: node.text: arg.text", "name"],
     ["src/scan/webhook-signature.ts#visit <- visit: node.text: n.text", "name"],
   ],
   "src/source-inventory.ts": [
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text)", "unread"],
     ["src/scan/path-identity-coverage.ts#checkUnassessedAliases <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text)", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text)", "unread"],
+  ],
+  "src/workspaces.ts": [
+    ["src/detectors/app-router.ts#flagAttr <- workspacePackages: file.text: m.text", "text"],
+    ["src/detectors/app-router.ts#visit <- workspacePackages: file.text: m.text", "text"],
+    ["src/detectors/perf-code.ts#visit <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/bola-cross-file.ts#detectFile <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/bola-cross-file.ts#visit <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/common.ts#mechanicalFinding <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/mw-sole-authz.ts#analyzeMiddlewareSoleAuthz <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/mw-sole-authz.ts#scopeDisclosure <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/service-role-literal.ts#detectFile <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- workspacePackages: file.text: m.text", "text"],
+    ["src/scan/supabase-config.ts#gateOnAuthMethod <- workspacePackages: file.text: m.text", "text"],
   ],
 };
