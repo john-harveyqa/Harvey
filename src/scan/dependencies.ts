@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
+import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -41,6 +41,7 @@ import { mechanicalFinding } from "./common.js";
 import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvidence, type ArtifactProvenance } from "./lockfile-artifact-source.js";
 import type { RegistryIntegrityInput } from "./registry-integrity.js";
+import { curatedSourceGaps, type CuratedSourceGap } from "./curated-source-gaps.js";
 
 function parseVersion(v: string): [number, number, number] {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v);
@@ -679,9 +680,10 @@ export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestP
     const { claims, installed } = versionClaims(deps[cve.name], resolved, cve.name);
     for (const claim of claims) {
       const version = claim.version;
-      // A lockfile can record a git, file or URL source in the version slot (package-lock v1); that is
-      // not a registry release, and read as 0.0.0 it would match every "introduced 0" range.
-      if (claim.provenance.kind === "resolved" && !/^v?\d/.test(version)) continue;
+      // A lockfile can record a git, file or URL source in the version slot (package-lock v1), or Yarn
+      // Berry's 0.0.0-use.local for a local package; that is not a registry release, and read as 0.0.0 it
+      // would match every "introduced 0" range. curatedSourceDisclosure names each such copy instead.
+      if (claim.provenance.kind === "resolved" && !isComparableVersion(version)) continue;
       // The ranges are disjoint, so at most one matches — the matching one names the fix to cite.
       const hit = cve.ranges.find((r) => curatedRangeContains(r, version));
       if (!hit) continue;
@@ -719,6 +721,81 @@ const CURATED_ROW_VERSIONS = new WeakMap<Finding, string>();
 
 export function curatedRowVersion(finding: Finding): string | undefined {
   return CURATED_ROW_VERSIONS.get(finding);
+}
+
+// GitLab #2672: an installed copy the lockfile records without a comparable version (a git, file or URL
+// source, no version, a local link) draws no curated row, so each one is disclosed as not assessed.
+// Both disclosures share DEP-OSV-00's family (the taxonomy ending "— coverage not assessed"): one row
+// per check, naming every such copy with its lockfile, source and reason, and no `dependency`, because
+// it is a statement about coverage and not an advisory against a package.
+const CURATED_PACKAGES: ReadonlySet<string> = new Set(CURATED_DEP_CVES.map((cve) => cve.name));
+
+/**
+ * The copies of a curated package, and of next, that these lockfiles record without a comparable version, and
+ * the lockfiles that were read to find them. `readText` is the scan context's `readAdmittedText`: it answers
+ * nothing for a path the context did not admit and for a link out of the target or a FIFO, which M1-ALIAS-00
+ * names, so such a lockfile is neither read nor counted as read.
+ */
+export function readCuratedSourceGaps(readText: (path: string) => string | undefined, lockfiles: readonly string[]): { gaps: CuratedSourceGap[]; read: string[] } {
+  const names = new Set([...CURATED_PACKAGES, "next"]);
+  const gaps: CuratedSourceGap[] = [];
+  const read: string[] = [];
+  for (const lockfile of new Set(lockfiles)) {
+    const text = readText(lockfile);
+    if (text === undefined) continue;
+    gaps.push(...curatedSourceGaps(lockfile, text, names));
+    read.push(lockfile);
+  }
+  return { gaps, read };
+}
+
+function sourceDisclosure(args: { id: string; check: string; scope: string; gaps: readonly CuratedSourceGap[]; falsifier: string; impact: string; fix: string }): Finding[] {
+  if (args.gaps.length === 0) return [];
+  const packages = [...new Set(args.gaps.map((gap) => gap.name))].sort();
+  const lockfiles = [...new Set(args.gaps.map((gap) => gap.lockfile))].sort();
+  const copies = args.gaps.map((gap) => `${gap.name} in ${gap.lockfile}, installed from ${gap.source}: ${gap.why}`);
+  const reason = `Not assessed: the ${args.check} judges each installed version of ${args.scope}, and the lockfile records no comparable version for ${copies.length} cop${copies.length === 1 ? "y" : "ies"}. ${copies.join("; ")}.`;
+  return [{
+    id: args.id,
+    title: `${args.check} did not assess ${copies.length} installed cop${copies.length === 1 ? "y" : "ies"} of ${packages.join(", ")}: the lockfile records no comparable version`,
+    severity: "Info",
+    precisionTier: "high",
+    confidence: "N/A",
+    category: "Dependency CVE",
+    taxonomy: "Known-vulnerable dependency — coverage not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `${reason} MEASURED by reading ${lockfiles.join(", ")} when this scan ran. Falsifier: ${args.falsifier}`,
+    impact: args.impact,
+    fix: args.fix,
+    value: 1,
+    ease: 3,
+    safety: 5,
+  }];
+}
+
+export function curatedSourceDisclosure(gaps: readonly CuratedSourceGap[]): Finding[] {
+  return sourceDisclosure({
+    id: "DEP-CURATED-00",
+    check: "curated dependency-advisory check",
+    scope: [...CURATED_PACKAGES].sort().join(", "),
+    gaps: gaps.filter((gap) => CURATED_PACKAGES.has(gap.name)),
+    falsifier: "install each named package from the npm registry, so the lockfile records a release version for it, and re-run this scan; this row disappears when every copy of a curated package in the lockfile has a comparable version.",
+    impact: "A copy installed from a git, file or URL source can be any build of the package, so it was not compared with any curated advisory; the absence of a curated advisory row for it is not a finding that it is unaffected.",
+    fix: "Install a registry release of each named package so the lockfile records its version, or review the named source by hand against the advisories published for the package.",
+  });
+}
+
+export function nextEolSourceDisclosure(gaps: readonly CuratedSourceGap[]): Finding[] {
+  return sourceDisclosure({
+    id: "DEP-NEXT-EOL-00",
+    check: "Next.js end-of-life check",
+    scope: "next",
+    gaps: gaps.filter((gap) => gap.name === "next"),
+    falsifier: "install next from the npm registry, so the lockfile records a release version for it, and re-run this scan; this row disappears when every copy of next in the lockfile has a comparable version.",
+    impact: `The end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches; a copy whose version is unknown was not compared, so the absence of an end-of-life row for it is not a finding that it is supported.`,
+    fix: `Install a registry release of next so the lockfile records its version, or confirm by hand that the named source is on major ${EOL_BELOW_MAJOR} or later.`,
+  });
 }
 
 // OSV-Scanner --format json shape (subset used here). Verified against a captured
@@ -781,7 +858,7 @@ export interface OsvAssessment {
 
 export interface OsvExecutionReceipt {
   inventorySha256: string;
-  inputs: { path: string; sha256: string; status: "completed" | "input-not-assessed" | "failed"; inputGap?: { code: "unresolved-versions" | "incomplete-parse" | "no-resolved-packages"; unresolved: number; unmatched: number; resolved: number }; reason?: string }[];
+  inputs: { path: string; sha256: string; status: "completed" | "input-not-assessed" | "failed"; inputGap?: { code: "unresolved-versions" | "incomplete-parse" | "no-resolved-packages"; unresolved: number; unmatched: number; sourceComponents?: number; resolved: number }; reason?: string }[];
 }
 
 interface OsvScanRun {
@@ -1158,12 +1235,14 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
       const parsed = basename(input.path) === "pnpm-lock.yaml" ? parsePnpmLock(text) : basename(input.path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
       const inputGap = input.unresolvedPackages?.length
         ? `selected lockfile contains unresolved package versions: ${input.unresolvedPackages.join(", ")}`
-        : parsed.unmatched > 0 || parsed.components.length === 0
-          ? `selected lockfile has ${parsed.unmatched} unresolved entries and ${parsed.components.length} resolved packages; input completeness is not established`
+        : parsed.unmatched > 0 || parsed.sourceComponents > 0 || parsed.components.length === 0
+          // A pnpm entry installed from a source that records its version is a package the curated checks read, so it is
+          // not an unresolved entry; osv-scanner is still not run on a lockfile that holds one (GitLab #2672).
+          ? `selected lockfile has ${parsed.unmatched} unresolved entries and ${parsed.components.length - parsed.sourceComponents} resolved packages${parsed.sourceComponents > 0 ? `, and ${parsed.sourceComponents} installed from a git, tarball or file source that osv-scanner is not run on` : ""}; input completeness is not established`
           : undefined;
       if (inputGap) {
         receipt.status = "input-not-assessed";
-        receipt.inputGap = { code: input.unresolvedPackages?.length ? "unresolved-versions" : parsed.unmatched > 0 ? "incomplete-parse" : "no-resolved-packages", unresolved: input.unresolvedPackages?.length ?? 0, unmatched: parsed.unmatched, resolved: parsed.components.length };
+        receipt.inputGap = { code: input.unresolvedPackages?.length ? "unresolved-versions" : parsed.unmatched > 0 || parsed.sourceComponents > 0 ? "incomplete-parse" : "no-resolved-packages", unresolved: input.unresolvedPackages?.length ?? 0, unmatched: parsed.unmatched, ...(parsed.sourceComponents > 0 ? { sourceComponents: parsed.sourceComponents } : {}), resolved: parsed.components.length };
         receipt.reason = inputGap;
         failures.set(input.path, inputGap);
         continue;
@@ -1240,7 +1319,7 @@ export function assertOsvExecution(assessment: OsvAssessment, execution?: OsvExe
       const gap = row.inputGap;
       const validGap = gap && gap.unresolved === (input.unresolvedPackages?.length ?? 0) && (
         gap.code === "unresolved-versions" ? gap.unresolved > 0
-          : gap.code === "incomplete-parse" ? gap.unresolved === 0 && gap.unmatched > 0
+          : gap.code === "incomplete-parse" ? gap.unresolved === 0 && gap.unmatched + (gap.sourceComponents ?? 0) > 0
             : gap.code === "no-resolved-packages" && gap.unresolved === 0 && gap.unmatched === 0 && gap.resolved === 0
       );
       if (!validGap) throw new Error(`OSV static input gap lacks its measured preflight condition for ${input.path}`);
