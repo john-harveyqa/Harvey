@@ -216,7 +216,7 @@ async function publicationProvenance(source: { project: string; version: string;
 }
 
 /** Download the published manifest to `manifestPath` and return the verified manifest. Returns the reason when nothing was written. */
-async function fetchManifest(manifestPath: string): Promise<{ manifest: Manifest } | { reason: string }> {
+export async function fetchManifest(manifestPath: string): Promise<{ manifest: Manifest } | { reason: string }> {
   const source = registrySource(process.env);
   if ("reason" in source) return source;
   let response: Response;
@@ -549,9 +549,12 @@ async function main(argv: string[]): Promise<number> {
   throw new Error(`unknown command ${command}`);
 }
 
-try {
-  process.exitCode = await main(process.argv.slice(2));
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = error instanceof TraceSignalled ? error.status : 1;
+// GitLab #2695: src/cli/reader-report.ts imports fetchManifest, so the command runs only when this file is the entry point.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = error instanceof TraceSignalled ? error.status : 1;
+  }
 }
