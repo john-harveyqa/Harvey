@@ -1,6 +1,45 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-07 19:15 CST (2026-12-08 01:15Z): the issue sweep is IDLE at the operator's request ("Let's finish 498 and wrap up this session"); no sweep merge request is open and no agent is running; weekly usage is at 95%, the operator's line for starting no new issue; this block supersedes the 06:30 CST one below
+
+The second session of the day ran from the operator's 15:36Z correction to 01:15Z. The working ledger `issue-sweep-ledger.json` stays in the primary checkout; every event is in its `supervisor_tasks` and the rulings, word for word, in its `operator_rulings_20261207`. Review verdicts and gate outputs are under `~/.cache/claude-raw-logs/Harvey/review-<iid>/` for !490 to !498.
+
+- **Counts, MEASURED from GitLab at 01:10Z (window from 2026-12-07T13:00Z):**
+  - 9 merge requests merged: !490, !491, !492, !493, !494, !495, !496, !497, !498. Main's pipeline was read green after each of the first eight; the one for !498 (`447959f6f`) was still running when this was written: READ IT FIRST.
+  - 8 issues closed: GitLab #2318, #2613, #2639, #2647, #2654, #2655, #2662, #2664.
+  - 19 issues filed: GitLab #2661 to #2679.
+- **Operator rulings on 2026-12-07 (second session), in the ledger word for word:**
+  - The 70% line is the FIVE-HOUR window only. The weekly line for starting no new issue is 95%. In-flight work continues either way.
+  - GitLab #2613: rate `tsconfig.json` High; the lockfile is a disclosed gap; manifests stay ordinary (done in !498).
+  - GitLab #2614: option B, the gate fetches main itself and carries on when the running checkout lacks the MR's base. Supervisor constraint recorded on the issue: the fetch comes from the trusted checkout's own remote and a base still missing after it is refused. NOT STARTED.
+  - GitLab #2654 stays P2 (done in !496, remainder split to GitLab #2671).
+  - Runner capacity: the supervisor keeps at most three sweep merge requests open at once; no runner change.
+  - "492 approved" (the operator's sign-off for !492); "Ci change is approved" (the `.gitlab-ci.yml` edit for GitLab #2647, which turned out not to be needed).
+- **Supervisor procedure changes that came from merged code:**
+  - Tier mode since !495: run `tools/harvey-tsx src/cli/review-scope.ts --repo <MR checkout> </dev/null` from clean main; the tool computes the MR's diff itself. The piped `git diff` form is retired in practice; the runbook wording is owed (GitLab #2668).
+  - Since !491, `pnpm test` and `pnpm test:file` wait while a hosted `heavy:*` job is running, queued or due, and refuse with exit 75 after 60 minutes.
+  - Since !492 a fetched test-dependency manifest is used only when GitLab records it as published by main's pipeline; `pnpm test-deps:fetch` prints the publishing pipeline.
+  - Since !498 the tool refuses to rate an MR whose `tsconfig.json` `extends` names anything but a tracked relative `.json` file, and an MR that renames `src/cli/test-deps.ts` (rule change first: GitLab #2679).
+  - Until GitLab #2665 is fixed: an MR that touches `.gitattributes` gets its reviews re-run after a rebase; no `rebase-identical` binding.
+- **OWED READS, in this order, before any new work:**
+  1. Main's push pipeline for `447959f6f` (the !498 merge): `light:verify` green.
+  2. The 2026-12-08 07:00Z schedule: `schedule:freshness` and `schedule:dry-run-advisory` on main. Green closes GitLab #2646 and #2549, each with an `ACCEPTANCE #N.4 met:` note (exact wording in `review-494/verdict-acceptance-r1.json`, findings R1-2 and R1-3); red reopens the question on the issue.
+  3. The 2026-12-08 08:00Z nightly `heavy:cli` on main: the test 'projects one root compiler inventory across real member Knip children' passing on the hosted runner is the first hosted proof of the GitLab #2318 fix; post the result on #2318 and reopen it if red. GitLab #2047 criterion 5 needs three green five-shard nightlies from here.
+- **Waiting on the operator:**
+  - Verbatim approval of the runbook sentences collected in GitLab #2668 (#1961 already approved on 2026-12-06 and to be re-fact-checked after !495; #2639 tier command; #2650 heavy-hold sentence, final wording on the issue; #2647 design-doc line; #2592). GitLab #2650 stays open until its sentence lands.
+  - GitLab #2673 (a `pnpm-workspace.yaml` line switches off the pnpm launch guard; rated Medium), #2674 (other files that decide which tests run are Medium), #2675 (security-reviewer profile trigger list; needs a paid review-replay run).
+  - The priority of GitLab #2672 and #2669 (both filed P2; each is a way a client finding or an acceptance criterion goes missing).
+- **Queue for the next session, in order (process work first):** GitLab #2676, #2677, #2678 and #2665 (P1 gaps in the review, launch and test-selection rules, all found by today's reviews); #2614; the docs merge request of #2668 after a fact-check; #2671 and #2669 (closing-gate readers); #2672 (not-assessed disclosure for git-sourced packages); #2661; then P3s #2663, #2666, #2667, #2670, #2679. Carried from the morning block and still not started: GitLab #2604, #2612, #2596, the two extra macOS sandbox runs for #2598, #2649.
+- **Process findings of this session:**
+  - Two hosted `light:verify` failures on !497 had one cause: the executor ran a verify step, committed again, and did not re-run it. Briefs now say to re-run every post-test verify step after the LAST commit.
+  - A reviewer hung for over an hour on !495 round 3 with no verdict; a fresh reviewer with "write the verdict before any optional probe, no command over three minutes" finished in six minutes.
+  - Acceptance findings need ids of the form `<mr>-R<round>-<n>` for `review-threads.ts`; `-A` ids are refused.
+  - A criterion that can only be read after merge gets no disposition line (prose "pending"), never `relayed`; a split is written `ACCEPTANCE #N.n split: to #M. ...` with a cross-link note on the original issue.
+  - 7 of the 36 most recently closed issues fail `validate-acceptance --closed-issue` on main today (among them GitLab #2590, #2579, #2574); not investigated. With #1924 and #1464 from the morning block this is one open question: gate or records.
+  - About 700 jobs sit `created` behind unplayed `ci:ready` gates of merged or closed merge requests; cancelling those pipelines is owed housekeeping (it shortens what `tools/local-yield.mjs` reads).
+- **Housekeeping done:** 24 agent worktrees whose heads are on main were removed (32 GB to 6.5 GB). Kept: two locked by this session's agents, two from earlier sessions with heads not on main (`agent-a0ba845fa1d065b96`, `agent-a21226b885a1deb50`), one with an uncommitted change (`agent-a7ffb7a563b01e1b7`), and `handoff-20261207b` (this note's worktree; remove after merge).
+
 ## 2026-12-07 06:30 CST (12:30Z): the issue sweep is IDLE with no merge request open and no agent running; weekly usage is at 74%, so no new issue was started; this block supersedes the 2026-12-06 one below
 
 The session ran from the operator's "resume" at 2026-12-07 02:46Z to 12:30Z, mostly unattended overnight under three rulings (below). The working ledger `issue-sweep-ledger.json` stays in the primary checkout; every event is in its `supervisor_tasks` and the rulings, word for word, in its `operator_rulings_20261207`. Review verdicts and gate outputs are under `~/.cache/claude-raw-logs/Harvey/review-<iid>/`. Session timers end with the session. `main` is at `8e15deaa5`; its push pipeline 3164103285 was running when this was written, so read it first.
