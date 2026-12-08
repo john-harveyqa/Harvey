@@ -356,7 +356,7 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map()): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set()): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
@@ -374,8 +374,9 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
   // 502-S1-2: a link added or changed anywhere can stand in for a directory the launch or test selection reads (a link
   // `src/cli/node_modules -> ../../vendor/nm` hands every bare import under src/cli/ to tracked vendor/ code), and the
-  // files behind it then carry no rule of their own. A deleted link has no head target.
-  if (file.symlink && file.postImage) reasons.push({ kind: "guard", path: file.path, reason: "a symbolic link added or changed: it can stand in for a directory the launch or test selection reads (a link named node_modules resolves every bare import beneath it to the files it points at), so what it points at is reviewed with it (502-S1-2)" });
+  // files behind it then carry no rule of their own. A deleted link has no head target. Link-ness is read from the head
+  // tree's entry mode (`headLinks`) as well as the diff, which prints no mode line for a pure rename (502-S2-1).
+  if ((file.symlink && file.postImage) || headLinks.has(file.path)) reasons.push({ kind: "guard", path: file.path, reason: "a symbolic link added or changed: it can stand in for a directory the launch or test selection reads (a link named node_modules resolves every bare import beneath it to the files it points at), so what it points at is reviewed with it (502-S1-2)" });
   const policy = ruleMatch(spawnPolicyPaths, paths);
   if (policy) reasons.push({ kind: "policy", path: file.path, reason: `an input of an audited child-process policy row${variantOf(policy.path, policy.key)}` });
   const isolation = ruleMatch(CLIENT_ISOLATION, paths);
@@ -521,8 +522,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map()): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set()): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -1011,7 +1012,7 @@ function securityHigh(reason: SecurityReason, path: string, file: FileDiff, rest
  * `headSource` returns a changed file's content at the diff's head, as for `securityScope`. `twins` maps a changed path
  * to the other paths of the head tree it collides with on a case-insensitive checkout (`caseTwins`, GitLab #2677).
  */
-export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map()) {
+export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set()) {
   if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
   const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
   const namedSourceChanged = files.some((f) => [f.path, f.oldPath].some((p) => p !== undefined && p !== SPAWN_POLICY && inputs.spawnPolicyPaths.has(p) && !isTestSource(p)));
@@ -1019,7 +1020,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -1104,9 +1105,12 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
     const own = file.oldPath ? [file.path, file.oldPath] : [file.path];
     return own.map((path) => [path, caseTwins(path, list).filter((other) => !own.includes(other))] as const);
   }).filter(([, others]) => others.length > 0));
+  // 502-S2-1: which changed paths are symbolic links in the head tree (mode 120000), whatever the diff's header printed; a
+  // path the head does not hold (a deletion) is none.
+  const headLinks = new Set(files.map((file) => file.path).filter((path) => head.reader.linked(path) && head.reader.read(path) !== undefined));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
-    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins)) };
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks)) };
   });
   const base = rated[0]!;
   const own = rated.at(-1)!;

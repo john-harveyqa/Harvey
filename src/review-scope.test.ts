@@ -415,8 +415,9 @@ describe("rule data is read from the base and the head, the higher answer kept (
     const diff = claudeEdit + headDiffOf("package.json", "+x") + diffOf(MIGRATION, "+x");
     const result = reviewAnswer(parseUnifiedDiff(diff), [{ label: "base", reader: recording("base", fsReader) }], { label: "head", reader: recording("head", claudeWith(drop("- `supabase/migrations/**`"))) }, isFocusedLocalVerificationPath);
     expect(reads.head.size).toBeGreaterThan(10);
-    // GitLab #2677: the head's directory listings along each changed path, the root's among them, find case collisions.
-    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["list ", "read package.json"]);
+    // GitLab #2677: the head's directory listings along each changed path, the root's among them, find case collisions;
+    // 502-S2-1: whether each changed path is a link in the head tree.
+    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["linked CLAUDE.md", "linked package.json", `linked ${MIGRATION}`, "list ", "read package.json"]);
     expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(inputsOf(fsReader)).sort());
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
   });
@@ -768,6 +769,28 @@ describe("a tracked file under an ignored directory the launch or the test step 
   ])("rates the symbolic link %s -> %s High with the security pass", (path, target, reason) => {
     const result = tierWith({ ...INPUTS, spawnPolicyPaths: new Set() }, symlinkDiff(path, target));
     expect(result).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: [{ path, tier: "high", reason: expect.stringMatching(reason) }] });
+  });
+
+  // 502-S2-1: a pure rename prints no mode or index line, so the diff alone does not say the moved path is a link, and its
+  // relative target then resolves from the new directory. Link-ness is read from the head tree's entry mode.
+  it.each(["src/a/b/lib.ts", "docs/skill-link.md"])("rates the tree's link moved by a 100%%-similar rename to %s High with the security pass", (to) => {
+    const from = ".claude/skills/run-audit/SKILL.md";
+    expect(fsReader.linked(from)).toBe(true);
+    const head: TreeReader = { read: (path) => (path === to ? "../run-audit/SKILL.md" : path === from ? undefined : fsReader.read(path)), list: fsReader.list, linked: (path) => path === to || (path !== from && fsReader.linked(path)) };
+    const diff = renameOf(from, to);
+    expect(parseUnifiedDiff(diff)[0]).toMatchObject({ path: to, oldPath: from, symlink: false });
+    const answer = reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: fsReader }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+    expect(answer).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: to, reason: expect.stringMatching(/^a symbolic link/) }] });
+    expect(answer.paths.find((p) => p.path === to)).toMatchObject({ tier: "high", reason: expect.stringMatching(/^security pass: a symbolic link/) });
+  });
+
+  // A head reader whose `linked` still answers for the deleted path (as a working-tree reader does) holds no blob for it.
+  it("leaves the tree's link deleted at its old rating through reviewAnswer: a path the head does not hold is no link", () => {
+    const from = ".claude/skills/run-audit/SKILL.md";
+    const removed = [`diff --git a/${from} b/${from}`, "deleted file mode 120000", "index 1234567..0000000", `--- a/${from}`, "+++ /dev/null", "@@ -1 +0,0 @@", "-../../../.agents/skills/run-audit/SKILL.md", "\\ No newline at end of file", ""].join("\n");
+    const head: TreeReader = { ...fsReader, read: (path) => (path === from ? undefined : fsReader.read(path)) };
+    const answer = reviewAnswer(parseUnifiedDiff(removed), [{ label: "the base", reader: fsReader }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+    expect(answer.matches.map((m) => m.reason)).not.toContainEqual(expect.stringMatching(/^a symbolic link/));
   });
 
   it("leaves the deletion of an ordinary link at Medium: no head target is left to review", () => {
