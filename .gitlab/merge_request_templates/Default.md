@@ -8,8 +8,7 @@ GitLab iid. The supervisor closes issues explicitly after an independent accepta
 
 ACCEPTANCE CHECK: no issue-acceptance check runs on GitLab yet (the delivery jobs that check the
 report PDF are a different thing). `ci/gitlab/migration-map.json` marks `acceptance.yml` as blocked
-(the GitLab adapter is tracked in #1385), and `pnpm validate-acceptance` still calls `gh`: do NOT
-run it. The grammar below is a convention read by the independent acceptance
+and `pnpm validate-acceptance` is an alias that needs `--forge`: do NOT run it. Run the GitLab pre-flight before reporting, `tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --mr <iid> --repo harvieux-enterprises-group/Harvey`, and never pass `--forge github`, which reads the suspended GitHub account. The grammar below is a convention read by the independent acceptance
 verifier, not by CI.
 
 DISPOSITIONS: one line per criterion the issue states, numbered positionally by the bullets of its
