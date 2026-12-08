@@ -901,6 +901,8 @@ const NOT_YET_CONVERTED: Record<string, [string, Reason][]> = {
   "src/fs-walk.ts": [
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
+    ["src/scan/dependencies.ts#sourceDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "pattern"],
+    ["src/scan/dependencies.ts#sourceDisclosure <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "pattern"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n", "unread"],
     ["src/scan/walk-depth.ts#detectUnwalkableSourceFindings <- readOpenedRegularFile: file.read: readFileSync(descriptor)", "unread"],
