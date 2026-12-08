@@ -176,13 +176,57 @@ function structurallyStripped(raw: string): string {
  * GitLab #2688: what a lockfile's version slot may be printed and carried as. A release version is kept; anything
  * else is a source (package-lock v1 writes `https://user:pass@host/pkg.tgz?token=…` there), so it goes through
  * lockfileSourceForReport before it becomes a component's version or a package identity. Yarn's placeholder for a
- * local package is kept as it is: the parsers and the OSV inventory recognise it by that text. A single word with no
- * scheme, host, path, user or query in it (a dist-tag, a hand-written value) addresses nothing a credential could
- * open, so it is kept too, through redactSecrets; it also becomes part of a row id (`SUP-LICENSE-COPYLEFT-<name>@<version>`).
+ * local package is kept as it is: the parsers and the OSV inventory recognise it by that text.
+ *
+ * A release version is numbers and dots with at most a prerelease or build part, and no `:`, `/`, `@` or space
+ * (509-S1-3); a value that starts like one and goes on past it (`1.0.0+https://u:p@host/x.tgz`, `v1:p@host`, a
+ * digest that starts with a digit) keeps only its leading numbers, followed by an ellipsis, so
+ * it is still placed against an advisory range as before and prints nothing after them. A short single word with no
+ * scheme, host, path, user or query (a dist-tag, a hand-written value such as `not-a-version`) addresses nothing a
+ * credential could open and is part of a row id (`SUP-LICENSE-COPYLEFT-<name>@<version>`), so it is kept, through
+ * redactSecrets. A word of 20 characters or more is not kept: no package manager writes one there, and that is the
+ * length of a bare token (a 40-hex digest, an npm_ or base64url token), so it prints as its kind.
  */
-export function lockfileVersionForReport(version: string): string {
-  if (isComparableVersion(version) || version === BERRY_LOCAL_VERSION) return version;
-  return /^[\w.+-]{1,64}$/.test(version) ? redactSecrets(version) : lockfileSourceForReport(version);
+function lockfileVersionForReport(version: string): string {
+  if (version === BERRY_LOCAL_VERSION || RELEASE_VERSION.test(version)) return version;
+  if (isComparableVersion(version)) return `${/^v?\d+(?:\.\d+)*/.exec(version)![0]}…`;
+  return SHORT_WORD.test(version) ? redactSecrets(version) : lockfileSourceForReport(version);
+}
+
+// Numbers and dots, then at most a prerelease or build part: what npm and Yarn write for a published version.
+const RELEASE_VERSION = /^v?\d+(?:\.\d+)*(?:[-+][\w.+-]+)?$/;
+const SHORT_WORD = /^[\w.+-]{1,19}$/;
+
+/**
+ * GitLab #2688, 509-R1-1: the printed version of each copy a lockfile records, told apart by its raw version slot and
+ * never by the printed text. Two different sources of one package can print the same (an upstream and a fork tarball
+ * with one file name, two private-registry projects, two tags of one repository, or two that differ only in a
+ * credential); each of those is followed by where its first copy sits (`where`: an install path or a lockfile line),
+ * which names no credential, so each stays its own component, identity and bom-ref.
+ */
+export function reportVersions(copies: readonly { name: string; raw: string; where: string }[]): (name: string, raw: string) => string {
+  const first = new Map<string, { where: string; printed: string }>();
+  for (const copy of copies) {
+    const key = JSON.stringify([copy.name, copy.raw]);
+    if (!first.has(key)) first.set(key, { where: copy.where, printed: lockfileVersionForReport(copy.raw) });
+  }
+  const sharing = new Map<string, number>();
+  for (const [key, copy] of first) {
+    const printedKey = JSON.stringify([JSON.parse(key)[0], copy.printed]);
+    sharing.set(printedKey, (sharing.get(printedKey) ?? 0) + 1);
+  }
+  return (name, raw) => {
+    const copy = first.get(JSON.stringify([name, raw]));
+    if (!copy) return lockfileVersionForReport(raw);
+    return (sharing.get(JSON.stringify([name, copy.printed])) ?? 0) > 1 ? `${copy.printed} (${copy.where})` : copy.printed;
+  };
+}
+
+/** 509-R1-2: an `npm:<name>@<target>` alias as the report may print it. A registry range is kept; any other target goes through lockfileSourceForReport. */
+function aliasForReport(declared: string): string {
+  if (lockfileSourceForReport(declared) === declared) return declared;
+  const alias = /^npm:((?:@[^/@\s]+\/)?[^/@\s]+)@([\s\S]*)$/.exec(declared);
+  return alias && validPackageName(alias[1]!) ? `npm:${alias[1]}@${lockfileSourceForReport(alias[2])}` : lockfileSourceForReport(declared);
 }
 
 const WHY_NO_VERSION = "the lockfile entry records no version";
@@ -586,10 +630,13 @@ export function parsePackageLock(text: string): ParsedLock {
     const type = (raw as { type?: unknown }).type;
     return typeof type === "string" ? type.trim() || undefined : undefined;
   };
+  // The version slot can hold a credentialed source (GitLab #2688), and every reader of a component prints or sends its
+  // version, so a component carries the printed text; copies are still told apart by the raw slot (509-R1-1).
+  const copies: { component: SbomComponent; installation?: DependencyInstallation; name: string; raw: string; where: string }[] = [];
   const add = (name: string, meta: LockEntry, path: string): void => {
     const license = licenseId(meta.license);
-    // The version slot can hold a credentialed source (GitLab #2688); every reader of the component prints or sends this.
-    const version = meta.version === undefined ? "" : lockfileVersionForReport(String(meta.version));
+    const raw = meta.version === undefined ? "" : String(meta.version);
+    const version = raw === "" ? "" : lockfileVersionForReport(raw);
     const component: SbomComponent = {
       name,
       version,
@@ -598,9 +645,11 @@ export function parsePackageLock(text: string): ParsedLock {
       ...(meta.integrity ? { integrity: meta.integrity } : {}),
       ...(typeof meta.hasInstallScript === "boolean" ? { hasInstallScript: meta.hasInstallScript } : {}),
     };
-    out.set(`${name}@${version}`, component);
+    out.set(`${name}@${raw}`, component);
     licenseOrigins.push({ component, path, explicitName: typeof meta.name === "string" && validPackageName(meta.name) });
-    if (version) installations.set(path, { path, name, version });
+    const installation = version ? { path, name, version } : undefined;
+    if (installation) installations.set(path, installation);
+    copies.push({ component, ...(installation ? { installation } : {}), name, raw, where: path });
   };
 
   for (const [path, meta] of Object.entries(lock.packages ?? {})) {
@@ -633,7 +682,7 @@ export function parsePackageLock(text: string): ParsedLock {
       continue;
     }
     if (typeof meta.version === "string" && meta.version.startsWith("npm:")) {
-      unresolvedLockAliases.push({ name: pathName, declared: meta.version, path });
+      unresolvedLockAliases.push({ name: pathName, declared: aliasForReport(meta.version), path });
       uncomparable.push({ name: npmAliasTarget(meta.version)?.name ?? pathName, source: meta.version, why: WHY_ALIAS });
       unmatched++;
       continue;
@@ -651,7 +700,7 @@ export function parsePackageLock(text: string): ParsedLock {
       if (typeof meta.version === "string" && meta.version.startsWith("npm:")) {
         // A v1 alias descriptor is not a selected package version. Its target and
         // selected release remain unproved even when the string contains a version.
-        unresolvedLockAliases.push({ name, declared: meta.version, path });
+        unresolvedLockAliases.push({ name, declared: aliasForReport(meta.version), path });
         uncomparable.push({ name: npmAliasTarget(meta.version)?.name ?? name, source: meta.version, why: WHY_ALIAS });
         unmatched++;
       } else if (meta.version) {
@@ -666,6 +715,12 @@ export function parsePackageLock(text: string): ParsedLock {
     }
   };
   if (!lock.packages && lock.dependencies) walkV1(lock.dependencies);
+  const printed = reportVersions(copies);
+  for (const copy of copies) {
+    if (copy.raw === "") continue;
+    copy.component.version = printed(copy.name, copy.raw);
+    if (copy.installation) copy.installation.version = copy.component.version;
+  }
 
   return { components: [...out.values()], installations: [...installations.values()], licenseOrigins, unresolvedLockAliases, unmatched, ranges: packageLockRanges(raw), uncomparable, sourceComponents: 0 };
 }
@@ -815,6 +870,8 @@ export function parseYarnLock(text: string): ParsedLock {
   const uncomparable: UncomparableCopy[] = [];
   // The entry being read, to say after its last line whether it recorded a version a consumer can compare.
   let entry: { name: string; range: string; resolved?: string; version?: string } | undefined;
+  let headerLine = 0;
+  const copies: { component: SbomComponent; name: string; raw: string; where: string }[] = [];
   const closeEntry = (): void => {
     if (entry && (entry.version === undefined || !isComparableVersion(entry.version))) {
       uncomparable.push({ name: entry.name, source: entry.resolved ?? entry.range,
@@ -822,10 +879,11 @@ export function parseYarnLock(text: string): ParsedLock {
     }
     entry = undefined;
   };
-  for (const line of text.split("\n")) {
+  for (const [index, line] of text.split("\n").entries()) {
     if (line.startsWith("__metadata:")) continue;
     const header = /^"?(@?[^@"\s][^@"]*)@/.exec(line);
     if (/^\S/.test(line) && line.trimEnd().endsWith(":")) {
+      headerLine = index + 1;
       // A header that never reaches a `version` line yielded no component — count it when the
       // next header arrives, so a truncated or unfamiliar entry cannot pass as a clean parse.
       if (name) unmatched++;
@@ -835,7 +893,7 @@ export function parseYarnLock(text: string): ParsedLock {
       const range = name ? selector.slice(name.length + 1) : "";
       if (name) entry = { name, range };
       // Berry uses npm: for ordinary ranges/tags; classic also allows the shorthand npm:name alias.
-      aliasSpecifier = range.startsWith("npm:") && (!isBerry || /^npm:(?:@[^/,\s]+\/)?[^@,\s]+@/.test(range)) ? range : undefined;
+      aliasSpecifier = range.startsWith("npm:") && (!isBerry || /^npm:(?:@[^/,\s]+\/)?[^@,\s]+@/.test(range)) ? aliasForReport(range) : undefined;
       current = undefined;
       currentOrigin = undefined;
       if (!name) unmatched++;
@@ -880,7 +938,8 @@ export function parseYarnLock(text: string): ParsedLock {
     if (entry && entry.version === undefined && version?.[1]) entry.version = version[1];
     if (name && version?.[1]) {
       current = { name, version: lockfileVersionForReport(version[1]) };
-      out.set(`${name}@${current.version}`, current);
+      out.set(`${name}@${version[1]}`, current);
+      copies.push({ component: current, name, raw: version[1], where: `yarn.lock line ${headerLine}` });
       currentOrigin = { component: current, explicitName: !aliasSpecifier, ...(aliasSpecifier ? { aliasSpecifier } : {}) };
       licenseOrigins.push(currentOrigin);
       name = undefined;
@@ -888,6 +947,8 @@ export function parseYarnLock(text: string): ParsedLock {
   }
   if (name) unmatched++;
   closeEntry();
+  const printed = reportVersions(copies);
+  for (const copy of copies) copy.component.version = printed(copy.name, copy.raw);
   return { components: [...out.values()], installations: [], licenseOrigins, unresolvedLockAliases: [], unmatched, ranges: yarnRanges(text), uncomparable, sourceComponents: 0 };
 }
 

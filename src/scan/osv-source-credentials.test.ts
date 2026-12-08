@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inventoryOsvInputs } from "./dependencies.js";
-import { buildSbom, lockfileVersionForReport } from "../sbom.js";
+import { buildSbom, licenseScope, reportVersions } from "../sbom.js";
 
 // GitLab #2688: a package-lock v1 entry records its source in the version slot. The OSV preflight listed each such
 // entry as `npm:<name>@<version slot>`, and DEP-OSV-00 and SUP-SCOPE-00 printed that list, credentials included, into
 // the findings, the rendered page and the SARIF export. The scan below runs the real registry; only Semgrep and the
 // secret pass are replaced. Every lockfile here has an unresolved version, so osv-scanner is never started, and one
-// that was would fail the test rather than answer.
+// that was would fail the test rather than answer. The scan runs with its network checks on and `fetch` replaced by a
+// recorder that answers every request with a network error, so a version sent to the registry is an output too.
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, execFileSync: vi.fn((bin: string, args: string[], opts: unknown) => {
@@ -67,8 +68,18 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  async function scanAndRender(): Promise<{ findings: Awaited<ReturnType<typeof runMechanicalScanDetailed>>["findings"]; surfaces: Record<string, string> }> {
-    const scan = await runMechanicalScanDetailed({ dir, skipNetworkChecks: true });
+  async function scanAndRender(): Promise<{ findings: Awaited<ReturnType<typeof runMechanicalScanDetailed>>["findings"]; surfaces: Record<string, string>; requests: string[] }> {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      requests.push(input instanceof Request ? input.url : String(input));
+      throw new TypeError("fetch failed: this test makes no network request");
+    }));
+    let scan: Awaited<ReturnType<typeof runMechanicalScanDetailed>>;
+    try {
+      scan = await runMechanicalScanDetailed({ dir });
+    } finally {
+      vi.unstubAllGlobals();
+    }
     const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, scan.findings, {
       client: "Fixture", subtitle: "Audit", date: "2026-12-08", commit: "fixture", auditor: "Harvey", confidential: true,
       overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Lockfile source credentials", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
@@ -77,12 +88,15 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     expect(conservationLedger(scan.findings, document.findings).ok).toBe(true);
     expect(renderFidelityBreaches(document, html)).toEqual([]);
     return { findings: scan.findings, surfaces: {
+      // Read first: a request can be printed back as a row's provenance, and this says it left the machine.
+      // A request path is percent-encoded, so it is read decoded as well as written.
+      requests: requests.map((url) => `${url} ${decodeURIComponent(url)}`).join("\n"),
       findings: JSON.stringify(scan.findings),
       document: JSON.stringify(document),
       html,
       sarif: JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })),
       sbom: JSON.stringify(buildSbom(dir, { timestamp: "2026-12-08T00:00:00.000Z" })),
-    } };
+    }, requests };
   }
 
   // Several lockfiles in one run, each holding several shapes, in both orders: a strip remembered per lockfile or per
@@ -100,7 +114,9 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
         writeFileSync(join(dir, file, "..", "package.json"), manifest(SHAPES));
         writeFileSync(join(dir, file), text);
       }
-      const { findings, surfaces } = await scanAndRender();
+      const { findings, surfaces, requests } = await scanAndRender();
+      // Per-version registry lookups of the source copies ran, so a regression that sends the raw slot would be seen here.
+      expect(requests.filter((url) => /registry\.npmjs\.org\/[^/]+\/https?%3A/.test(url)).length, requests.join("\n")).toBeGreaterThan(0);
       for (const shape of SHAPES) {
         for (const [surface, text] of Object.entries(surfaces)) {
           const rows = findings.filter((f) => JSON.stringify(f).includes(shape.canary)).map((f) => f.id);
@@ -181,10 +197,77 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
       expect(osv.evidence, shape.shape).toContain(shape.printed);
       for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(shape.canary), `${shape.shape} canary in ${surface}`).toBe(false);
     }
-    expect(lockfileVersionForReport("0.0.0-use.local")).toBe("0.0.0-use.local");
-    expect(lockfileVersionForReport("8.5.1")).toBe("8.5.1");
-    // A single word addresses no host, so it is kept: it is also part of a license row's id.
-    expect(lockfileVersionForReport("not-a-version")).toBe("not-a-version");
-    expect(lockfileVersionForReport("latest")).toBe("latest");
+  });
+
+  // 509-S1-3: what the version strip keeps. A release version and Yarn's placeholder whole; a value that starts like a
+  // release and goes on past it only its leading numbers; a short word through redactSecrets; a word of 20 characters
+  // or more (the length of a bare token) as its kind.
+  it("keeps a release version, a short word and Yarn's placeholder, and cuts what goes past them", () => {
+    const printed = (raw: string): string => reportVersions([{ name: "x", raw, where: "node_modules/x" }])("x", raw);
+    for (const kept of ["8.5.1", "v1.2.3", "1", "1.0.0-beta.1", "1.0.0+build.5", "0.0.0-use.local", "not-a-version", "latest"]) expect(printed(kept), kept).toBe(kept);
+    expect(printed("1.0.0+https://u:buildmetacanary@host.example.com/x.tgz")).toBe("1.0.0…");
+    expect(printed("v1:vprefixcanary@host.example.com")).toBe("v1…");
+    expect(printed("1234567890abcdef1234567890abcdef12345678")).toBe("1234567890…");
+    expect(printed("deadbeefcafe1223344556677889900aabbccdd")).toBe("a source that is not a URL");
+    expect(printed("npm_abcdefghijklmnopqrstuvwxyz0123456789")).toBe("a source that is not a URL");
+    expect(printed("QUJDREVGR0hJSktMTU5PUFFSU1RVVg")).toBe("a source that is not a URL");
+  });
+
+  // 509-S1-3 and 509-R1-2 at the seam: the cut release, the long word and an `npm:` alias whose target is a credentialed
+  // URL reach no output, and the alias still names its target package and host.
+  it("a version slot that starts like a release, a long word and a credentialed npm: alias reach no output", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { "build-pkg": "*", "vprefix-pkg": "*", "hex-pkg": "*", "aliased": "*", "pw-pkg": "*" } }));
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 1, dependencies: {
+      "build-pkg": { version: "1.0.0+https://u:buildmetacanary@host.example.com/build-pkg.tgz" },
+      "vprefix-pkg": { version: "v1:vprefixcanary@host.example.com" },
+      "hex-pkg": { version: "deadbeefcafe1223344556677889900aabbccdd" },
+      aliased: { version: "npm:real@https://deploy:aliaspasswordcanary@host.example.com/real/-/real-1.0.0.tgz" },
+      "pw-pkg": { version: SHAPES[0].source },
+    } }));
+    const { surfaces } = await scanAndRender();
+    for (const canary of ["buildmetacanary", "vprefixcanary", "deadbeefcafe1223344556677889900aabbccdd", "aliaspasswordcanary", SHAPES[0].canary]) {
+      for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface}`).toBe(false);
+    }
+    expect(surfaces.sbom).toContain("npm:real@https://host.example.com/…/real-1.0.0.tgz");
+  });
+
+  // 509-R1-1: two different sources of one package that print alike (an upstream and a fork tarball with one file name,
+  // two private-registry projects, two tags, two that differ only in a credential) stay two copies everywhere: the SBOM,
+  // the license population and the OSV not-assessed list, each told apart by its install path.
+  const ALIKE: { label: string; first: string; second: string; canaries: string[] }[] = [
+    { label: "an upstream and a fork tarball with one file name", first: "https://github.com/acme/lib/archive/v1.0.0.tar.gz", second: "https://github.com/forkowner/lib/archive/v1.0.0.tar.gz", canaries: [] },
+    { label: "two private-registry projects", first: "https://gitlab.example.com/api/v4/projects/12/packages/npm/lib/-/lib-1.0.0.tgz", second: "https://gitlab.example.com/api/v4/projects/34/packages/npm/lib/-/lib-1.0.0.tgz", canaries: [] },
+    { label: "two tags of one repository", first: "git+https://github.com/acme/lib.git#v1.0.0", second: "git+https://github.com/acme/lib.git#v2.0.0", canaries: [] },
+    { label: "two copies that differ only in a credential", first: "https://deploy:alikeonecanary@host.example.com/lib/-/lib-1.0.0.tgz", second: "https://deploy:aliketwocanary@host.example.com/lib/-/lib-1.0.0.tgz", canaries: ["alikeonecanary", "aliketwocanary"] },
+  ];
+  for (const { label, first, second, canaries } of ALIKE) {
+    for (const layout of ["v1", "v3"] as const) {
+      it(`${layout}, ${label}: two copies in the SBOM, the license population and DEP-OSV-00, told apart by install path`, async () => {
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { lib: "*", a: "*" } }));
+        writeFileSync(join(dir, "package-lock.json"), JSON.stringify(layout === "v1"
+          ? { name: "t", lockfileVersion: 1, dependencies: { lib: { version: first, integrity: "sha512-UPSTREAM" }, a: { version: "1.0.0", dependencies: { lib: { version: second, integrity: "sha512-FORK" } } } } }
+          : { name: "t", lockfileVersion: 3, packages: { "": { name: "t" }, "node_modules/lib": { version: first }, "node_modules/a": { version: "1.0.0" }, "node_modules/a/node_modules/lib": { version: second } } }));
+        const bom = buildSbom(dir, { timestamp: "2026-12-08T00:00:00.000Z" }).bom as { components: { name: string; version: string; "bom-ref": string }[] };
+        const libs = bom.components.filter((c) => c.name === "lib");
+        expect(libs.map((c) => c.version), "SBOM").toHaveLength(2);
+        expect(new Set(libs.map((c) => c["bom-ref"])).size, "distinct bom-refs").toBe(2);
+        expect(libs.map((c) => c.version).sort().map((v) => v.replace(/^.* \((.*)\)$/, "$1"))).toEqual(["node_modules/a/node_modules/lib", "node_modules/lib"]);
+        expect(licenseScope(dir).candidates.filter((c) => c.name === "lib"), "license candidates").toHaveLength(2);
+        const unresolved = inventoryOsvInputs(dir).inputs.flatMap((input) => input.unresolvedPackages ?? []).filter((id) => id.startsWith("npm:lib@"));
+        expect(unresolved, "OSV not-assessed identities").toHaveLength(2);
+        const { findings, surfaces } = await scanAndRender();
+        const osv = findings.find((f) => f.id === "DEP-OSV-00")!;
+        for (const id of unresolved) expect(osv.evidence, id).toContain(id);
+        for (const canary of canaries) for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface}`).toBe(false);
+      });
+    }
+  }
+
+  it("one source at two install paths is one copy, as before, and prints no install path", () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { lib: "*", a: "*" } }));
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 1, dependencies: {
+      lib: { version: "https://github.com/acme/lib/archive/v1.0.0.tar.gz" }, a: { version: "1.0.0", dependencies: { lib: { version: "https://github.com/acme/lib/archive/v1.0.0.tar.gz" } } } } }));
+    const bom = buildSbom(dir, { timestamp: "2026-12-08T00:00:00.000Z" }).bom as { components: { name: string; version: string }[] };
+    expect(bom.components.filter((c) => c.name === "lib").map((c) => c.version)).toEqual(["https://github.com/…/v1.0.0.tar.gz"]);
   });
 });
