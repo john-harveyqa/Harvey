@@ -63,7 +63,11 @@
 // (`parser.parse(text)`) is followed through its own returns instead, so a result it builds with code the walk
 // does not follow is not seen. A function handed to a parameter and called through it is followed only when
 // it is written inline at the call (an arrow or function expression); a named function or an arrow held in a
-// const is not (510-R2-2).
+// const is not (510-R2-2). A row that names no entry point (a bare `[wider walk]` row) and is reached by several
+// routes from the same read hides a leak brought back on any one of them: the bare `version` rows of DEP-OSV-00
+// and SUP-SCOPE-00 are also reached through the package-lock `packages` keys gathered into workspaceSources
+// (src/scan/dependencies.ts, inventoryOsvInputs), so a raw lockfile version put back after GitLab #2688 is fixed
+// maps onto them and passes; only a seam test catches it.
 //
 // The rows found today and not yet converted are listed in NOT_YET_CONVERTED with the reason each is
 // there. A row names its sink (file and enclosing function) and its source, so a new producer that reaches
@@ -988,7 +992,7 @@ const REASONS = {
   pattern: "the text goes through redactSecrets (the shared credential patterns), which hides a recognised credential shape only; this check counts only the shared step as redaction",
   unread: "a file read, a child process's output, a token text or a parse result that reaches finding text by this check's reading; not yet read row by row to say whether the target's own words print",
   strip: "the curated-source disclosure (DEP-CURATED-00, DEP-NEXT-EOL-00) names each package as the lockfile records it; the source the lockfile records ends at lockfileSourceForReport, a recognised strip in the wide walk (STRIP_STEPS), so a raw source put back is a new row entered through `copy.source`",
-  version: "GitLab #2688: a package-lock v1 version slot holds the install source and can carry a credential, and DEP-OSV-00 and SUP-SCOPE-00 print it as recorded; given to the rows entered through a version slot (`component.version`, `parsed.components`) and to the rows of the route GitLab #2698 found (packageIdentity of meta.version), which passes no escaped helper and so names no entry. When lockfileVersionForReport lands (merge request !509) it joins STRIP_STEPS and these rows change",
+  version: "GitLab #2688: a package-lock v1 version slot holds the install source and can carry a credential, and DEP-OSV-00 and SUP-SCOPE-00 print it as recorded. The 8 rows entered through `component.version` or `parsed.components` carry it, and a fix at the version slot removes them (when lockfileVersionForReport, the structural strip of merge request !509, lands it joins STRIP_STEPS and they drop). The 4 bare rows are shared: the route GitLab #2698 found (packageIdentity of meta.version) reaches them, and so does another route from the same read, the package-lock `packages` keys that inventoryOsvInputs gathers into workspaceSources and the walk follows through Map.set's key into the covered manifest's reason (which prints the lockfile's path). Fixing #2688 does not remove the bare rows, and a raw version put back afterwards maps onto them (KNOWN LIMITS)",
   licenseVersion: "GitLab #2688 and GitLab #2700: the license rows (SUP-LICENSE-00 from licenseCoverageFinding, SUP-LICENSE-UNKNOWN-* and SUP-LICENSE-COPYLEFT-* from checkLicenseCompliance, SUP-METADATA-00 from metadataAssessmentFinding) print a component version taken from a lockfile's version slot or a manifest's dependency spec as recorded; given only to the rows entered through a version or spec slot (`candidate.version`, `unresolvedAlias.declared`, `resolveCandidate: version`, `declared`)",
   manifestSpec: "GitLab #2700: a manifest-only project's dependency spec (a git or tarball URL with a token) is printed as recorded by DEP-OSVQ and the license lookup; given only to the rows entered through a version or spec slot",
   nextVersion: "GitLab #2701: M1-MWSOLE-01 prints the next version as recorded: through the resolved dependency tree (an sbom component version, a package-lock v1 version-slot source kept raw; rows entered through `c.version` or `component.version`) and through lockedNext's lockfile fallback, and the range package.json declares",
