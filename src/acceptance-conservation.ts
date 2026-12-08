@@ -365,9 +365,10 @@ interface Section {
  * 4 or more spaces is no boundary either: it is the text of a code block nested in a list item (a fence
  * indented 4-6 spaces under `1.`), which `fencedLineFlags` does not model, or plain continuation text.
  * A section that starts INSIDE a code block (the original text a migrated issue keeps in a block) is
- * bounded as main always bounded it, on every line, fenced or not.
+ * bounded as main always bounded it, on every line, fenced or not. Without flags (`fenced` undefined) every
+ * section is bounded that way: chosenSection decides with it which section is read, and reads it with flags.
  */
-function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[]): Section | undefined {
+function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[] | undefined): Section | undefined {
   let start = -1;
   let startLevel = 0;
   let plainStart = false;
@@ -382,10 +383,10 @@ function acceptanceSectionFrom(all: string[], from: number, fenced: boolean[]): 
         start = i + 1;
         startLevel = h?.level ?? 0;
         plainStart = label !== undefined && h === undefined;
-        startFenced = fenced[i]!;
+        startFenced = fenced === undefined || fenced[i]!;
       }
     } else if (
-      (startFenced || !fenced[i])
+      (startFenced || !fenced?.[i])
       && ((label !== undefined && (startFenced || leadingWidth(all[i]!) <= 3)) || (h !== undefined && (plainStart || h.level <= startLevel)))
     ) {
       end = i;
@@ -427,7 +428,8 @@ const bulletsIn = (all: string[], s: Section): { indent: number; text: string }[
  * list the example, because main's reader starts at the first heading it meets. INVARIANT: the reader
  * returns main's section, except when that section STARTS inside a code block and a later Acceptance
  * heading or label outside every code block has at least one bullet under it: then the later one is read
- * (the nearest such section, bounded exactly as main bounds any section). A later unfenced section with
+ * (the nearest such section; whether it has a bullet is decided with main's bounds, GitLab #2680 round 3,
+ * and the section is then read with the widened ones). A later unfenced section with
  * no bullet (the table under `### Acceptance evidence map` of an execution contract that follows a fenced
  * original) changes nothing: replacing real criteria with an empty list would let an issue close under
  * `no-stated-criteria`. MEASURED 2026-12-07 over the issue archive and the live issues: bodies whose
@@ -442,7 +444,10 @@ function chosenSection(all: string[]): Section | undefined {
   for (let from = first.start; from < all.length; from++) {
     const later = acceptanceSectionFrom(all, from, fenced);
     if (later === undefined) break;
-    if (!fenced[later.start - 1] && bulletsIn(all, later).length > 0) return later;
+    // The DECISION uses main's bounds, the reading the real flags: a later section whose only bullets sit
+    // past a code block, a phantom fence or an indented label has none under main's bounds, and must not
+    // replace the original's criteria with fewer (GitLab #2680, 503-R3-1).
+    if (!fenced[later.start - 1] && bulletsIn(all, acceptanceSectionFrom(all, from, undefined)!).length > 0) return later;
     from = later.start - 1;
   }
   return first;

@@ -514,6 +514,38 @@ describe("parseAcceptanceCriteria", () => {
       });
     });
 
+    // Fix round 3 of !503 (503-R3-1, 503-S3-1). A fenced original is replaced by a LATER Acceptance section only
+    // when that section has a bullet under MAIN's bounds; the section is then read with the widened bounds. Before,
+    // a later section with no bullet under main's bounds gained one past a code block, a view-raw comment fence or
+    // an indented label, and replaced the original's criteria with fewer. Guards the `acceptanceSectionFrom(all,
+    // from, undefined)` decision line in `chosenSection`.
+    describe("a later section replaces a fenced original only when main would give it a bullet (#2680 round 3)", () => {
+      const original = "````text\n## Acceptance\n- a\n- b\n- c\n````\n\n";
+      const abc = ["a", "b", "c"];
+      const oneDisposition = (n: number, text: string): boolean =>
+        checkAcceptance(`Closes #${n}\n\nACCEPTANCE #${n}.1 met: \`pnpm verify\` green\n`, lookupOf(issue({ number: n, body: text }))).ok;
+
+      const bodies: [string, string, number][] = [
+        ["a later section whose bullet sits past a fenced `#` line", `${original}<!-- execution-readiness:v1 -->\n## Execution contract\n\n### Acceptance evidence map\n\n| Criterion | Evidence |\n| --- | --- |\n| a | x |\n\n\`\`\`bash\n# from the repo root\npnpm verify\n\`\`\`\n- run before merge\n`, 21],
+        ["a later section whose bullet sits past a label indented 4 spaces", `${original}### Acceptance evidence map\n\n    Notes:\n- only this\n`, 22],
+        ["a later section with an HTML block that hides a fence, then a heading and a bullet", `${original}### Acceptance evidence map\n\n<details>\n<!--\n\`\`\`\n-->\n</details>\n\n## Out of scope\n- not a criterion\n`, 23],
+      ];
+      for (const [name, text, n] of bodies) {
+        it(`${name}: the original's criteria stay, and one disposition fails the gate`, () => {
+          expect(texts(text)).toEqual(abc);
+          expect(oneDisposition(n, text)).toBe(false);
+        });
+      }
+
+      it("a later section that holds a code block with a `#` line then a bullet: the next real section is read, not that bullet", () => {
+        expect(texts("```\n## Acceptance\n- o1\n```\n## Acceptance\n```\n# y\n- x\n```\n## Acceptance\n- real1\n- real2\n")).toEqual(["real1", "real2"]);
+      });
+
+      it("a later section that does have a bullet under main's bounds is read with the widened bounds", () => {
+        expect(texts(`${original}### Acceptance evidence map\n\n- x\n\`\`\`\n# c\n\`\`\`\n- y\n`)).toEqual(["x", "y"]);
+      });
+    });
+
     // 503-R1-2. A code block nested in a list item sits 4-6 spaces in and is not modelled as a fence, so
     // its `Label:` lines (leading whitespace allowed) must not end the section. Guards `leadingWidth(...) <= 3`.
     describe("a code block nested in a list item (#2680 round 1)", () => {
