@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, securityNamedFiles, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -60,8 +60,9 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     `securityTriggerInformational` is the security trigger the prose rule uses: when the tier rule decides
 //     (a Low Markdown merge can still print true), the tier is the answer and this field is context only.
 //
-// `--list` prints the fixed paths that take the security pass: the guards, and the files that decide what a guarded
-// launch loads or which tests an MR runs (GitLab #2613, #2662). Exit 1 when the MR's diff is empty (a base equal to the head) or
+// `--list` prints the fixed paths that take the security pass: the guards, the files that decide what a guarded
+// launch loads or which tests an MR runs (GitLab #2613, #2662, #2674), and the file names matched at any depth: pnpm's
+// workspace settings, and a package manifest changed beyond its dependencies and versions (GitLab #2673, #2674). Exit 1 when the MR's diff is empty (a base equal to the head) or
 // a changed file in this checkout is not the diff's head version: neither may read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
 const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list", "--repo", "--main"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
@@ -354,7 +355,7 @@ function history() {
 }
 
 try {
-  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries([...securityGuardPaths(), ...securityDecidingPaths()]), null, 2));
+  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries([...securityGuardPaths(), ...securityDecidingPaths(), ...securityNamedFiles()]), null, 2));
   else if (mode === "gate") gate();
   else if (mode === "history") history();
   else console.log(JSON.stringify(checkoutAnswer(process.stdin.isTTY ? "" : readFileSync(0, "utf8")), null, 2));
