@@ -939,6 +939,26 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(answerOf(diffOf("tools/zz-other.mjs", "+x") + diffOf("src/zz-plain.ts", "+x"), fsReader, fsReader).paths.map((p) => p.tier)).toEqual(["medium", "medium"]);
   });
 
+  // 511-S3-1: a committed link holds its target's path as text, so following it parsed nothing and the file the suite loads
+  // (src/zz-target.ts here) left the routing set. A candidate that is a link, or lies under one, places nothing.
+  it.each([
+    ["a linked file", "./tools/routing-link.ts", { "tools/routing-link.ts": "../src/zz-target.ts" }, ["tools/routing-link.ts"]],
+    ["a file under a linked folder", "./tools/zz-linked/helper.ts", {}, ["tools/zz-linked"]],
+    ["a linked file beside a plain candidate", "./tools/zz-both.js", { "tools/zz-both.js": "../src/zz-target.ts", "tools/zz-both.ts": "export {};\n" }, ["tools/zz-both.js"]],
+  ] as const)("rates every changed path High when a routing import resolves to %s", (_label, specifier, files, links) => {
+    const tree = withFiles({ "vitest.config.ts": `${read("vitest.config.ts")}\nimport "${specifier}";\n`, "src/zz-target.ts": "export const X = 1;\n", ...files }, links);
+    expect(tierInputs(tree).inputs.testRoutingUnplaced).toEqual([`vitest.config.ts imports ${JSON.stringify(specifier)}`]);
+    expect(answerOf(diffOf("src/zz-target.ts", "+export const X = 2;"), tree, tree)).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: "src/zz-target.ts", tier: "high", reason: expect.stringMatching(/a test-routing module's relative import names no file of the tree/) }] });
+  });
+
+  // 511-R3 (cost): a type-only import of a declaration file is placed, so it does not rate every later MR High.
+  it.each([["./tools/zz-types.js", "tools/zz-types.d.ts"], ["./tools/zz-types.mjs", "tools/zz-types.d.mts"], ["./tools/zz-types.cjs", "tools/zz-types.d.cts"]])("places a type-only import of %s at its declaration file %s", (specifier, file) => {
+    const tree = withFiles({ "vitest.config.ts": `${read("vitest.config.ts")}\nimport type { X } from "${specifier}";\n`, [file]: "export type X = 1;\n" });
+    expect(tierInputs(tree).inputs).toMatchObject({ testRoutingUnplaced: [] });
+    expect(tierInputs(tree).inputs.testRouting.has(file)).toBe(true);
+    expect(answerOf(diffOf("src/zz-plain.ts", "+x"), tree, tree).tier).toBe("medium");
+  });
+
   it("finds every relative import of this checkout's routing closure in the tree", () => {
     expect(INPUTS.testRoutingUnplaced).toEqual([]);
   });

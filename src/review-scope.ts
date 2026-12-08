@@ -200,9 +200,10 @@ export function securityNamedFiles(): ReadonlyMap<string, string> {
 
 // 511-R2-1: Vitest loads its configuration through Vite's esbuild bundle, which resolves an extensionless specifier and a
 // folder's index file with these extensions, in this order, and a `.js`, `.mjs` or `.cjs` specifier to the TypeScript file
-// beside it.
+// beside it. The declaration file beside one is a candidate too (511-R3), so a type-only import of it is placed, not
+// recorded as naming nothing.
 const LOADER_EXTENSIONS = [".ts", ".mts", ".js", ".mjs", ".tsx", ".cts", ".cjs", ".json"] as const;
-const TYPED_SIBLINGS: readonly (readonly [RegExp, readonly string[]])[] = [[/\.js$/, [".ts", ".tsx"]], [/\.mjs$/, [".mts"]], [/\.cjs$/, [".cts"]]];
+const TYPED_SIBLINGS: readonly (readonly [RegExp, readonly string[]])[] = [[/\.js$/, [".ts", ".tsx", ".d.ts"]], [/\.mjs$/, [".mts", ".d.mts"]], [/\.cjs$/, [".cts", ".d.cts"]]];
 
 /**
  * The test-routing files (GitLab #2674): the named ones and every module the routing configurations import, each with
@@ -222,8 +223,11 @@ function testRoutingRead(reader: TreeReader): { files: Map<string, string>; unpl
       ...LOADER_EXTENSIONS.map((ext) => `${target}${ext}`),
       ...LOADER_EXTENSIONS.map((ext) => `${target === "." ? "" : `${target}/`}index${ext}`),
     ];
-    const found = candidates.filter((path) => reader.read(path) !== undefined);
-    if (found.length === 0) unplaced.add(`${from} imports ${JSON.stringify(specifier)}`);
+    // 511-S3-1: a candidate that is a symbolic link, or lies under one, holds the link's text, not the file the loader
+    // follows it to, so it places nothing; as launchConfigChain refuses one, an import with any linked candidate is unplaced.
+    const held = candidates.filter((path) => reader.read(path) !== undefined || reader.linked(path));
+    const found = held.filter((path) => !reader.linked(path));
+    if (found.length === 0 || found.length < held.length) unplaced.add(`${from} imports ${JSON.stringify(specifier)}`);
     return found;
   };
   const files = new Map(TEST_ROUTING_REASONS);
