@@ -1430,10 +1430,16 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
   // Which lines of a pair's diff the comparison drops, including one git prints only for a rewrite split by -B
   // (`dissimilarity index`). A stand-in git pairs one commit as `=` and answers each commit's diff with the text given.
   const [LEFT, RIGHT] = ["1".repeat(40), "2".repeat(40)];
-  const pairedAs = (left: string, right: string): Git => (args) => {
-    if (args[0] === "cat-file" || args[0] === "rev-list") return "";
+  // `printed` is what range-diff prints for the pair; `listed` is each range's commits, which rev-list answers with a parent.
+  type Shape = { printed?: readonly [string, string]; listed?: readonly [readonly string[], readonly string[]] | "rev-list fails" };
+  const pairedAs = (left: string, right: string, { printed = [LEFT, RIGHT], listed = [[LEFT], [RIGHT]] }: Shape = {}): Git => (args) => {
+    if (args[0] === "cat-file") return "";
+    if (args[0] === "rev-list") {
+      if (listed === "rev-list fails") return undefined;
+      return listed[args.at(-1)!.endsWith("a".repeat(40)) ? 0 : 1].map((sha) => `${sha} ${"b".repeat(40)}\n`).join("");
+    }
     if (args[0] === "merge-base") return args[1] === "--is-ancestor" ? undefined : `${"b".repeat(40)}\n`;
-    if (args[0] === "range-diff") return `1:  ${LEFT} = 1:  ${RIGHT} work\n`;
+    if (args[0] === "range-diff") return `1:  ${printed[0]} = 1:  ${printed[1]} work\n`;
     if (args[0] === "diff") return args.at(-1) === LEFT ? left : right;
     return undefined;
   };
@@ -1447,6 +1453,21 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
   for (const [name, left, right, binding] of normalised) {
     it(`reads a pair as ${binding} when ${name}`, () => {
       expect(reviewBinding("a".repeat(40), "c".repeat(40), "main", pairedAs(left, right)).binding).toBe(binding);
+    });
+  }
+
+  // MEASURED in the CI image (node:24.19.0-bookworm, git 2.39.5): range-diff prints `1:  bc9b359 = 1:  bedfda6 work`
+  // even with --no-abbrev, where git 2.54.0 prints the full shas. Each printed sha is read against its own range.
+  const same = patch("", "@@ -2,2 +2,3 @@");
+  const shapes: [string, Shape, Binding["binding"], string][] = [
+    ["range-diff prints each sha abbreviated, as git 2.39 does", { printed: [LEFT.slice(0, 7), RIGHT.slice(0, 7)] }, "rebase-identical", "each pair's git diff --text too"],
+    ["two commits of the range start with the printed abbreviation", { printed: [LEFT.slice(0, 7), RIGHT.slice(0, 7)], listed: [[LEFT, `${LEFT.slice(0, 7)}${"f".repeat(33)}`], [RIGHT]] }, "stale", "is not exactly one commit of its range"],
+    ["no commit of the range starts with the printed sha", { printed: ["9".repeat(7), RIGHT.slice(0, 7)] }, "stale", "is not exactly one commit of its range"],
+    ["the ranges' commits cannot be listed", { listed: "rev-list fails" }, "stale", "git rev-list failed"],
+  ];
+  for (const [name, shape, binding, detail] of shapes) {
+    it(`reads a pair as ${binding} when ${name}`, () => {
+      expect(reviewBinding("a".repeat(40), "c".repeat(40), "main", pairedAs(same, same, shape))).toMatchObject({ binding, detail: expect.stringContaining(detail) });
     });
   }
 });

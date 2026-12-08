@@ -1156,10 +1156,14 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
 export type Git = (args: readonly string[], read?: { encoding: "latin1" }) => string | undefined;
 export type Binding = { binding: "exact" | "rebase-identical" | "stale"; detail: string };
 
-/** The two shas of each pair when range-diff output pairs at least one commit and pairs every commit as identical (`=`). */
+/**
+ * The two shas of each pair, as range-diff printed them, when its output pairs at least one commit and pairs every
+ * commit as identical (`=`). MEASURED in the CI image (node:24.19.0-bookworm, git 2.39.5): range-diff prints each sha
+ * abbreviated whatever --no-abbrev or --abbrev say (only core.abbrev reaches it); git 2.54.0 honours --no-abbrev.
+ */
 function rangeDiffPairs(output: string): (readonly [string, string])[] | undefined {
   const lines = output.split("\n").filter((line) => line.trim() !== "");
-  const pairs = lines.map((line) => /^\s*\d+:\s+([0-9a-f]{40,}) = +\d+:\s+([0-9a-f]{40,}) /.exec(line));
+  const pairs = lines.map((line) => /^\s*\d+:\s+([0-9a-f]{4,}) = +\d+:\s+([0-9a-f]{4,}) /.exec(line));
   return lines.length > 0 && pairs.every((pair) => pair !== null) ? pairs.map((pair) => [pair[1]!, pair[2]!] as const) : undefined;
 }
 
@@ -1191,12 +1195,21 @@ export function reviewBinding(reviewed: string, head: string, main: string, git:
   const newBase = git(["merge-base", head, main])?.trim();
   if (!oldBase || !newBase) return { binding: "stale", detail: `no merge base with ${main}` };
   const range = [`${oldBase}..${reviewed}`, `${newBase}..${head}`];
-  const output = git(["range-diff", "--no-color", "--no-abbrev", ...range]);
+  const output = git(["range-diff", "--no-color", ...range]);
   if (output === undefined) return { binding: "stale", detail: "git range-diff failed" };
   const pairs = rangeDiffPairs(output);
   if (!pairs) return { binding: "stale", detail: `git range-diff ${range.join(" ")}: the rebase changed, added or dropped a commit` };
-  if (range.some((r) => git(["rev-list", "--merges", r]) !== "")) return { binding: "stale", detail: `git range-diff ${range.join(" ")}: a range holds a merge commit, which range-diff does not compare` };
-  for (const [left, right] of pairs) {
+  // Each range's commits, each with its parents: a merge commit lists two or more, and range-diff skips it.
+  const [before, after] = range.map((r) => git(["rev-list", "--parents", r])?.split("\n").filter(Boolean).map((line) => line.split(" ")));
+  if (!before || !after || [...before, ...after].some((row) => row.length > 2)) return { binding: "stale", detail: `git range-diff ${range.join(" ")}: a range holds a merge commit, which range-diff does not compare, or git rev-list failed` };
+  // A printed sha names a commit only when exactly one commit of its own range starts with it.
+  const only = (rows: string[][], short: string): string | undefined => {
+    const hits = rows.filter(([sha]) => sha!.startsWith(short));
+    return hits.length === 1 ? hits[0]![0] : undefined;
+  };
+  for (const [shortLeft, shortRight] of pairs) {
+    const [left, right] = [only(before, shortLeft), only(after, shortRight)];
+    if (!left || !right) return { binding: "stale", detail: `git range-diff ${range.join(" ")}: ${shortLeft} or ${shortRight} is not exactly one commit of its range` };
     const was = textPatch(left, git);
     if (was === undefined || was !== textPatch(right, git)) return { binding: "stale", detail: `git diff --text of ${left} and of ${right}: the two changes differ as text, or a diff did not run, where range-diff printed them alike` };
   }
