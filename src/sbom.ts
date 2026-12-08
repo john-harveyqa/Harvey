@@ -36,6 +36,7 @@ import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { stripTrailingComment } from "./line-rest.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -90,6 +91,32 @@ interface UnresolvedLockAlias {
   path: string;
 }
 
+// GitLab #2672: a copy the lockfile records without a version a consumer can place against an advisory
+// range. Each parser reports the ones it met, so the curated checks and the not-assessed row that names
+// what they left out are decided from one reading of the lockfile (a second reader disagreed with the
+// first on a link that has a target entry and on a pnpm source entry that records a version).
+export interface UncomparableCopy {
+  name: string;
+  /** The git, file or URL source or specifier as the lockfile wrote it, which can carry a credential; undefined when none is recorded. */
+  source?: string;
+  why: string;
+}
+
+// Yarn Berry gives a workspace, link, portal or file-protocol package this fixed number; it names no release.
+const BERRY_LOCAL_VERSION = "0.0.0-use.local";
+
+/** A version a consumer can place against an advisory range. A source string in the version slot reads as 0.0.0 and is not one. */
+export function isComparableVersion(version: string): boolean {
+  return /^v?\d/.test(version) && version !== BERRY_LOCAL_VERSION;
+}
+
+const WHY_NO_VERSION = "the lockfile entry records no version";
+const WHY_SOURCE_VERSION = "the lockfile's version field holds a source, not a release version";
+const WHY_LINK = "the lockfile records it as a link to a local directory, so no registry release is installed";
+const WHY_ALIAS = "the lockfile records an alias descriptor, not the release it selected";
+const WHY_PNPM_KEY = "the lockfile's package key holds a source, not a release version";
+const WHY_BERRY_LOCAL = "Yarn gives a local package the placeholder version 0.0.0-use.local, which names no release";
+
 // #1079: `unmatched` is the whole point of this shape. Completeness used to be derived from
 // `components.length > 0`, so a parser that recovered 1 of 900 entries still reported "complete"
 // — the partial-presented-as-whole failure the module header calls THE risk with an SBOM. Every
@@ -102,6 +129,7 @@ interface ParsedLock {
   unresolvedLockAliases: UnresolvedLockAlias[];
   unmatched: number;
   ranges: DependencyRangeScope;
+  uncomparable: UncomparableCopy[];
 }
 
 interface DependencySource {
@@ -473,6 +501,7 @@ export function parsePackageLock(text: string): ParsedLock {
   const installations = new Map<string, DependencyInstallation>();
   const licenseOrigins: LicenseOrigin[] = [];
   const unresolvedLockAliases: UnresolvedLockAlias[] = [];
+  const uncomparable: UncomparableCopy[] = [];
   let unmatched = 0;
   const licenseId = (raw: unknown): string | undefined => {
     if (typeof raw === "string") return raw.trim() || undefined;
@@ -506,18 +535,33 @@ export function parsePackageLock(text: string): ParsedLock {
         ? { localPath: posix.normalize(meta.resolved).replace(/^\.\//, "") }
         : {}),
     });
-    if (meta.link) continue;
     const pathName = path.replace(/^(?:.*\/)?node_modules\//, "");
+    if (meta.link) {
+      // A link's target is a `packages` entry of its own, and that entry is a component when it records a version
+      // under this name (what `npm install ./vendor/jwt` writes), so the copy is judged there and is not left out.
+      const target = typeof meta.resolved === "string" ? posix.normalize(meta.resolved) : undefined;
+      const targetMeta = target !== undefined && Object.hasOwn(lock.packages ?? {}, target) ? lock.packages![target] : undefined;
+      const linkName = packageMetadataName(meta, pathName);
+      const judged = isRecord(targetMeta) && typeof targetMeta.version === "string" && isComparableVersion(targetMeta.version)
+        && packageMetadataName(targetMeta, target!.replace(/^(?:.*\/)?node_modules\//, "")) === linkName;
+      if (!judged) uncomparable.push({ name: linkName, ...(target === undefined ? {} : { source: `link:${meta.resolved as string}` }), why: WHY_LINK });
+      continue;
+    }
     if (!pathName || !meta.version) {
       unmatched++;
+      // A folder outside node_modules (a link's target, a workspace member) is not an installed copy; the link is named instead.
+      if (pathName && path.includes("node_modules/")) uncomparable.push({ name: packageMetadataName(meta, pathName), ...(typeof meta.resolved === "string" ? { source: meta.resolved } : {}), why: WHY_NO_VERSION });
       continue;
     }
     if (typeof meta.version === "string" && meta.version.startsWith("npm:")) {
       unresolvedLockAliases.push({ name: pathName, declared: meta.version, path });
+      uncomparable.push({ name: npmAliasTarget(meta.version)?.name ?? pathName, source: meta.version, why: WHY_ALIAS });
       unmatched++;
       continue;
     }
-    add(packageMetadataName(meta, pathName), meta, path);
+    const name = packageMetadataName(meta, pathName);
+    add(name, meta, path);
+    if (!isComparableVersion(String(meta.version))) uncomparable.push({ name, source: String(meta.version), why: WHY_SOURCE_VERSION });
   }
 
   const walkV1 = (deps: Record<string, LockEntry>, owner = "."): void => {
@@ -529,15 +573,22 @@ export function parsePackageLock(text: string): ParsedLock {
         // A v1 alias descriptor is not a selected package version. Its target and
         // selected release remain unproved even when the string contains a version.
         unresolvedLockAliases.push({ name, declared: meta.version, path });
+        uncomparable.push({ name: npmAliasTarget(meta.version)?.name ?? name, source: meta.version, why: WHY_ALIAS });
         unmatched++;
-      } else if (meta.version) add(packageMetadataName(meta, name), meta, path);
-      else unmatched++;
+      } else if (meta.version) {
+        const copy = packageMetadataName(meta, name);
+        add(copy, meta, path);
+        if (!isComparableVersion(String(meta.version))) uncomparable.push({ name: copy, source: String(meta.version), why: WHY_SOURCE_VERSION });
+      } else {
+        unmatched++;
+        uncomparable.push({ name: packageMetadataName(meta, name), ...(typeof meta.resolved === "string" ? { source: meta.resolved } : {}), why: WHY_NO_VERSION });
+      }
       if (meta.dependencies) walkV1(meta.dependencies as Record<string, LockEntry>, path);
     }
   };
   if (!lock.packages && lock.dependencies) walkV1(lock.dependencies);
 
-  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins, unresolvedLockAliases, unmatched, ranges: packageLockRanges(raw) };
+  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins, unresolvedLockAliases, unmatched, ranges: packageLockRanges(raw), uncomparable };
 }
 
 // pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
@@ -551,6 +602,7 @@ export function parsePnpmLock(text: string): ParsedLock {
   const selectedPackages = new Map<string, { name: string; selected: string; declaredAliasName?: string; malformedAlias: boolean }>();
   // An importer selection with no string version names no package, so it is counted rather than skipped (#1363).
   let unresolvedSelections = 0;
+  const uncomparable: UncomparableCopy[] = [];
   try {
     const lock: unknown = parseYaml(text);
     if (isRecord(lock)) {
@@ -579,6 +631,7 @@ export function parsePnpmLock(text: string): ParsedLock {
               continue;
             }
             selectedPackages.delete(path);
+            uncomparable.push({ name, source: selected, why: WHY_LINK });
             const target = selected.slice("link:".length);
             if (!target || posix.isAbsolute(target)) continue;
             const localPath = posix.normalize(posix.join(ownerDir, target));
@@ -594,6 +647,21 @@ export function parsePnpmLock(text: string): ParsedLock {
   let inPackages = false;
   let unmatched = unresolvedSelections;
   let current: SbomComponent | undefined;
+  // A git, tarball or file entry has a key that holds its source (`undici@https://codeload…`) and states its
+  // own name, version and resolution on the lines under it. It stays counted as unmatched (OSV is still not
+  // run on the lockfile), but when it records a release version the copy is a component and is judged the way
+  // package-lock and Yarn judge a source copy that records one (GitLab #2672); otherwise it is uncomparable.
+  let sourceEntry: { name?: string; spec?: string; version?: string; source?: string } | undefined;
+  const closeSourceEntry = (): void => {
+    const entry = sourceEntry;
+    sourceEntry = undefined;
+    if (!entry?.name) return;
+    if (entry.version !== undefined && isComparableVersion(entry.version)) {
+      out.set(`${entry.name}@${entry.version}`, { name: entry.name, version: entry.version });
+      return;
+    }
+    uncomparable.push({ name: entry.name, ...((entry.source ?? entry.spec) === undefined ? {} : { source: (entry.source ?? entry.spec)! }), why: WHY_PNPM_KEY });
+  };
   for (const line of text.split("\n")) {
     if (/^packages:\s*$/.test(line)) {
       inPackages = true;
@@ -602,6 +670,13 @@ export function parsePnpmLock(text: string): ParsedLock {
     // Any other column-0 key ends the section.
     if (inPackages && /^\S/.test(line)) break;
     if (!inPackages) continue;
+
+    if (sourceEntry && /^\s{4}\S/.test(line)) {
+      sourceEntry.version = /^\s{4}version:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1] ?? sourceEntry.version;
+      sourceEntry.name = /^\s{4}name:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1] ?? sourceEntry.name;
+      sourceEntry.source = /^\s{4}resolution:\s*\{[^}]*?(?:tarball|repo|directory):\s*['"]?([^,}'"\s]+)/.exec(line)?.[1] ?? sourceEntry.source;
+      continue;
+    }
 
     const integrity = /^\s{4}resolution:\s*\{\s*integrity:\s*([^,}\s]+)/.exec(line);
     if (current && integrity?.[1]) {
@@ -612,6 +687,7 @@ export function parsePnpmLock(text: string): ParsedLock {
     // A key line is at exactly two spaces of indent and ends with a colon. One that the version
     // regex cannot resolve is a package this parser did not recover — counted, not ignored.
     if (!/^\s{2}\S.*:\s*$/.test(line)) continue;
+    closeSourceEntry();
     const key = /^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)[@/]([0-9][^'\s:(]*)'?(?:\([^)]*\))*'?:\s*$/.exec(line);
     if (key?.[1] && key[2]) {
       current = { name: key[1], version: key[2] };
@@ -619,10 +695,13 @@ export function parsePnpmLock(text: string): ParsedLock {
     } else {
       current = undefined;
       unmatched++;
+      const loose = /^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)@(.+?)'?:\s*$/.exec(line);
+      sourceEntry = { name: loose?.[1], spec: loose?.[2] === undefined ? undefined : stripTrailingComment(loose[2], "(") };
     }
   }
+  closeSourceEntry();
   for (const { name, selected, declaredAliasName, malformedAlias } of selectedPackages.values()) {
-    const alias = npmAliasTarget(selected.replace(/\(.*$/, ""));
+    const alias = npmAliasTarget(stripTrailingComment(selected, "("));
     const selectedName = alias?.name ?? declaredAliasName ?? name;
     let rawVersion = alias?.range ?? selected;
     if (!alias && declaredAliasName && rawVersion.startsWith(`${declaredAliasName}@`)) {
@@ -632,7 +711,7 @@ export function parsePnpmLock(text: string): ParsedLock {
     if (malformedAlias || (alias && declaredAliasName && alias.name !== declaredAliasName)
       || !version || !out.has(`${selectedName}@${version}`)) unmatched++;
   }
-  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text) };
+  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text), uncomparable };
 }
 
 // yarn.lock — both the v1 format (`braces@^2.3.1:` / `  version "2.3.2"`) and Berry's
@@ -646,6 +725,16 @@ export function parseYarnLock(text: string): ParsedLock {
   let current: SbomComponent | undefined;
   let currentOrigin: LicenseOrigin | undefined;
   let unmatched = 0;
+  const uncomparable: UncomparableCopy[] = [];
+  // The entry being read, to say after its last line whether it recorded a version a consumer can compare.
+  let entry: { name: string; range: string; resolved?: string; version?: string } | undefined;
+  const closeEntry = (): void => {
+    if (entry && (entry.version === undefined || !isComparableVersion(entry.version))) {
+      uncomparable.push({ name: entry.name, source: entry.resolved ?? entry.range,
+        why: entry.version === undefined ? WHY_NO_VERSION : entry.version === BERRY_LOCAL_VERSION ? WHY_BERRY_LOCAL : WHY_SOURCE_VERSION });
+    }
+    entry = undefined;
+  };
   for (const line of text.split("\n")) {
     if (line.startsWith("__metadata:")) continue;
     const header = /^"?(@?[^@"\s][^@"]*)@/.exec(line);
@@ -653,9 +742,11 @@ export function parseYarnLock(text: string): ParsedLock {
       // A header that never reaches a `version` line yielded no component — count it when the
       // next header arrives, so a truncated or unfamiliar entry cannot pass as a clean parse.
       if (name) unmatched++;
+      closeEntry();
       name = header?.[1];
       const selector = line.trim().replace(/:$/, "").split(/,\s*/)[0]!.replace(/^"|"$/g, "");
       const range = name ? selector.slice(name.length + 1) : "";
+      if (name) entry = { name, range };
       // Berry uses npm: for ordinary ranges/tags; classic also allows the shorthand npm:name alias.
       aliasSpecifier = range.startsWith("npm:") && (!isBerry || /^npm:(?:@[^/,\s]+\/)?[^@,\s]+@/.test(range)) ? range : undefined;
       current = undefined;
@@ -669,6 +760,8 @@ export function parseYarnLock(text: string): ParsedLock {
       continue;
     }
     const resolution = /^\s+resol(?:ution|ved):?\s+"?([^"\s]+)"?\s*$/.exec(line);
+    // Berry writes a resolution as `name@<locator>::<context>`; the locator is where the copy came from.
+    if (entry && resolution?.[1]) entry.resolved = isBerry ? resolution[1].replace(/^@?[^@]+@/, "").split("::")[0] : resolution[1];
     if (current && currentOrigin?.aliasSpecifier && resolution?.[1]) {
       const target = npmAliasTarget(currentOrigin.aliasSpecifier);
       const selected = resolution[1];
@@ -697,6 +790,7 @@ export function parseYarnLock(text: string): ParsedLock {
       continue;
     }
     const version = /^\s+version:?\s+"?([^"\s]+)"?\s*$/.exec(line);
+    if (entry && entry.version === undefined && version?.[1]) entry.version = version[1];
     if (name && version?.[1]) {
       current = { name, version: version[1] };
       out.set(`${name}@${version[1]}`, current);
@@ -706,7 +800,8 @@ export function parseYarnLock(text: string): ParsedLock {
     }
   }
   if (name) unmatched++;
-  return { components: [...out.values()], installations: [], licenseOrigins, unresolvedLockAliases: [], unmatched, ranges: yarnRanges(text) };
+  closeEntry();
+  return { components: [...out.values()], installations: [], licenseOrigins, unresolvedLockAliases: [], unmatched, ranges: yarnRanges(text), uncomparable };
 }
 
 const PARSERS: { file: string; parse: (text: string) => ParsedLock }[] = [

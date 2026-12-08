@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
+import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -41,7 +41,7 @@ import { mechanicalFinding } from "./common.js";
 import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvidence, type ArtifactProvenance } from "./lockfile-artifact-source.js";
 import type { RegistryIntegrityInput } from "./registry-integrity.js";
-import { curatedSourceGaps, isComparableVersion, type CuratedSourceGap } from "./curated-source-gaps.js";
+import { curatedSourceGaps, type CuratedSourceGap } from "./curated-source-gaps.js";
 
 function parseVersion(v: string): [number, number, number] {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v);
@@ -730,18 +730,24 @@ export function curatedRowVersion(finding: Finding): string | undefined {
 // it is a statement about coverage and not an advisory against a package.
 const CURATED_PACKAGES: ReadonlySet<string> = new Set(CURATED_DEP_CVES.map((cve) => cve.name));
 
-/** The copies of a curated package, and of next, that these lockfiles (relative to `dir`) record without a comparable version. */
-export function readCuratedSourceGaps(dir: string, lockfiles: readonly string[]): CuratedSourceGap[] {
+/**
+ * The copies of a curated package, and of next, that these lockfiles (relative to `dir`) record without a
+ * comparable version, and the lockfiles that were read to find them.
+ */
+export function readCuratedSourceGaps(dir: string, lockfiles: readonly string[]): { gaps: CuratedSourceGap[]; read: string[] } {
   const names = new Set([...CURATED_PACKAGES, "next"]);
-  return [...new Set(lockfiles)].flatMap((lockfile) => {
+  const gaps: CuratedSourceGap[] = [];
+  const read: string[] = [];
+  for (const lockfile of new Set(lockfiles)) {
     try {
-      return curatedSourceGaps(lockfile, readFileInside(dir, join(dir, lockfile)), names);
+      gaps.push(...curatedSourceGaps(lockfile, readFileInside(dir, join(dir, lockfile)), names));
+      read.push(lockfile);
     } catch (error) {
       // A lockfile that is a link out of the target or a FIFO is not read; the scan context names it (M1-ALIAS-00).
-      if (error instanceof RefusedTargetFileError) return [];
-      throw error;
+      if (!(error instanceof RefusedTargetFileError)) throw error;
     }
-  });
+  }
+  return { gaps, read };
 }
 
 function sourceDisclosure(args: { id: string; check: string; scope: string; gaps: readonly CuratedSourceGap[]; falsifier: string; impact: string; fix: string }): Finding[] {
