@@ -729,7 +729,8 @@ describe("licenseScope (#1213)", () => {
 
       const scope = licenseScope(dir);
       expect(scope.candidates).toEqual([
-        { name: "rootdep", version: "1.0.0", direct: true },
+        // 512-R1-1: a manifest-only candidate names the section that declares it.
+        { name: "rootdep", version: "1.0.0", section: "dependencies", direct: true },
         { name: "alphadep", direct: true },
         { name: "zetadep", direct: true },
       ]);
