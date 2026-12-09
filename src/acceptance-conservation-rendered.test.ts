@@ -34,7 +34,13 @@ function pageCriteria(html: string): string[] {
   // With no Acceptance heading, a paragraph line `Acceptance...:` starts the section, as main's plain label does, and
   // every heading ends it.
   const label = start === null ? [...shown.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].find((p) => p[1]!.split("\n").some((l) => LABEL.test(decode(l)) && /^\s*acceptance\b/i.test(decode(l)))) : undefined;
-  if (start === null && label === undefined) return [];
+  // With neither, and no "Acceptance" anywhere on the page, main's checklist rule: every task-list item, at any depth
+  // (!514 round 3). Where the word shows in other text (raw HTML, a table cell), what a reader takes for the section is
+  // not known, and the oracle reads nothing.
+  if (start === null && label === undefined) {
+    if (/acceptance/i.test(decode(shown))) return [];
+    return [...shown.matchAll(/<li\b[^>]*\btask-list-item\b[^>]*>([\s\S]*?)(?=<\/li>|<ul\b|<ol\b)/gi)].map((m) => decode(m[1]!).trim().split("\n")[0]!.trim()).filter((t) => t !== "");
+  }
   const level = start === null ? 6 : Number(start[1]);
   const rest = start === null ? shown.slice(label!.index! + label![0].length) : shown.slice(start.index + start[0].length);
   const tags = /<(\/?)(h[1-6]|ul|ol|li|p)\b[^>]*>/gi;
@@ -132,16 +138,18 @@ describe("the closing gate grades what the page shows (#2671)", () => {
     expect(reviewRows.length).toBeGreaterThanOrEqual(22);
   });
 
-  // !514 round 2 (514-S2-1): the reviewed head dropped the `Acceptance:` label behind indented code in a container,
-  // so the issue read as stating no criteria and a `no-stated-criteria` line closed it.
-  const labelRows = fixture.rows.filter((r) => r.name.includes("514-S2-1") && !r.name.includes("control:"));
-  it("holds a no-stated-criteria gate row for each 514-S2-1 body", () => {
-    expect(labelRows.length).toBe(2);
+  // !514 rounds 2 and 3 (514-S2-1, 514-S3-1, 514-R3-1): the reviewed head dropped the `Acceptance:` label (behind
+  // indented code in a container; after a line JavaScript reads as blank and GitLab as text; in the title of a link
+  // definition GitLab does not take), so the issue read as stating no criteria and a `no-stated-criteria` line closed it.
+  const labelRows = fixture.rows.filter((r) => /514-(?:S2|S3|R3)-1 /.test(r.name) && !r.name.includes("control:"));
+  it("holds a no-stated-criteria gate row for each 514-S2-1, 514-S3-1 and 514-R3-1 body", () => {
+    expect(labelRows.length).toBe(15);
   });
   labelRows.forEach((row, k) => {
     it(`#${90 + k} (${row.name}): a no-stated-criteria line does not close it`, () => {
       const n = 90 + k;
-      expect(pageCriteria(row.html).length).toBeGreaterThan(0);
+      // Where the page shows the label in a paragraph, the oracle reads its criteria; in a table cell or raw HTML it does not.
+      if (row.kind === "exact") expect(pageCriteria(row.html).length).toBeGreaterThan(0);
       expect(checkAcceptance(`Closes #${n}\n\nACCEPTANCE #${n} no-stated-criteria: the body states no acceptance criteria, only an introduction and a list\n`, lookupOf(record(n, row.body))).ok).toBe(false);
     });
   });
@@ -163,19 +171,20 @@ describe("the closing gate grades what the page shows (#2671)", () => {
 // !514 round 2, the fail-safe rule: the reader departs from main's reading (GitLab #2654, before #2671) only on a body
 // it reads to the end; at any hazard it gives main's exact answer for the whole body. This differential holds it to
 // that over generated, distinct bodies (markers x indentation x code, quote, list, footnote, comment-opener, closer,
-// script, link-title and raw-HTML forms x positions, deterministic seeds): wherever the reader departs from main,
+// script, link-title and raw-HTML forms x positions; and, since round 3, link definitions valid and not x title
+// placement, and characters outside the reader's alphabet x position; deterministic seeds): wherever the reader departs from main,
 // GitLab's rendered page (recorded in the fixture) departs from main too, and the reader lists every criterion the
 // page shows (it may still list a bullet the page hides where main's own raw reading does, GitLab #2716). Main's
 // reading of every body is recorded in the fixture (see its `about`). The generator leaves out bold pseudo-headings
 // (`**Acceptance**`), which the page oracle does not read as headings.
 const differential = JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-differential.json", import.meta.url), "utf8")) as {
-  profiles: { seed: number; count: number; plain: number; paragraph: boolean; bodiesSha256: string; departures: number; mainDigests: string }[];
+  profiles: { seed: number; count: number; plain: number; shape: "block" | "paragraph" | "edge"; bodiesSha256: string; departures: number; mainDigests: string }[];
   named: { name: string; body: string; main: string[] }[];
   departures: { body: string; main: { source: string; criteria: string[] }; html: string }[];
 };
 const digest = (reading: string): string => createHash("sha256").update(reading).digest("hex").slice(0, 8);
 
-function differentialBodies(seed: number, count: number, plain: number, paragraph = false): string[] {
+function differentialBodies(seed: number, count: number, plain: number, shape: "block" | "paragraph" | "edge" = "block"): string[] {
   let s = seed >>> 0;
   const rand = (): number => {
     s = (s + 0x6d2b79f5) >>> 0;
@@ -201,13 +210,51 @@ function differentialBodies(seed: number, count: number, plain: number, paragrap
   const MIDDLE = ["Notes:", "Notes:", "Notes:", "Acceptance:", "Acceptance:", "plain words", "plain words", "## Notes", "plain words", "2. step", "- item", "[^1]: note", "$$", ">>> x", "    indented", "\tx", "*x*", "a | b", "--", "===", "`x`", "<b>x</b>", "[a]: /u", "q (t", "\"t\""];
   const CLOSERS = ["-->", "-->", "--> more", "--> more", "x --> tail", "--> a | b", "y <!---> z", "a -- b -->", "--!>", "x -->  <!--", "--> `y`"];
   const AFTER = ["", "", "|---|", "prose", "- c", "===", "---"];
+  // Edge mode (!514 round 3): a link-reference definition or an inline comment after context, its validity varied
+  // (label, destination, title quoting and placement, title lines) and, in most bodies, one character outside the
+  // reader's alphabet placed on a line of its own, at the start, the end or the middle of a line.
+  const UNUSUAL = ["", "", "", "", "", "", "", "", "\u00a0", "\u3000", "\f", "\v", "\u0001", "\u007f", "\u0085", "\u2028", "\u2003", "\ufeff", "\r"];
+  const LABELS = ["a", "a", "a", "a", "a", "a", "ref 1", "ref 1", "x-y_z.1", "a\\]b", "^1", " a", "a".repeat(101), "", "a[b", "\u00dc"];
+  const DESTS = ["/u", "/u", "/u", "/u", "/u", "/u", "/u", "https://x.y/z?q=1#f", "<u>", "/u(x)", "/u\\)", "/u&amp;x", `/${"(".repeat(33)}a${")".repeat(33)}`, "/u\"x", "<>"];
+  const TITLES = ["", "", " \"t", " \"t", " \"t", " \"t", "\n\"t", "\n\"t", " 't", " 't", " (t", " \"t\\\"x", " \"t <b>", "\n\"t", "\n't", "\n(t", "\n  \"t", " \"t\"", "\n\"t\""];
+  const MIDS = ["Acceptance:", "Acceptance:", "## Acceptance", "Notes:", "plain words", "- item", "", "  x", "a | b"];
+  const ENDS = ["end\"", "end\"", "end\"", "end\"", "end\"", "end'", "end)", "end\" x", "end", "\""];
+  const CONTEXT = [[], ["Context."], ["Context.", ""], ["a | b", "--|--"], ["<div>"], ["$$", ""], ["## Notes", ""], ["text"]];
   const HEADS = ["## Acceptance", "# Acceptance", "Acceptance:", "### Acceptance criteria"];
   const BULLETS = ["- ", "* ", "1. ", "2. ", "- [ ] "];
   const out = new Set<string>();
   while (out.size < count) {
     const lines: string[] = [];
     let n = 0;
-    if (paragraph) {
+    if (shape === "edge") {
+      if (rand() < 0.3) lines.push(pick(HEADS), "");
+      lines.push(...pick(CONTEXT));
+      if (rand() < 0.5) lines.push(pick(["", " ", "\t"]));
+      if (rand() < 0.3) {
+        lines.push("Intro <!--");
+        for (let k = Math.floor(rand() * 3); k > 0; k--) lines.push(pick(MIDS));
+        lines.push(pick(["-->", "--> tail", "x -->"]));
+      } else {
+        const title = pick(TITLES);
+        lines.push(...`[${pick(LABELS)}]: ${pick(DESTS)}${title}`.split("\n"));
+        if (title !== "" && !title.endsWith("\"")) {
+          for (let k = Math.floor(rand() * 3); k > 0; k--) lines.push(pick(MIDS));
+          lines.push(pick(ENDS));
+        }
+      }
+      if (lines.includes("<div>") && rand() < 0.7) lines.push("</div>");
+      lines.push("", `${pick(BULLETS)}c${++n}`, `${pick(BULLETS)}c${++n}`);
+      const u = pick(UNUSUAL);
+      if (u !== "") {
+        const at = Math.floor(rand() * lines.length);
+        const l = lines[at]!;
+        const where = Math.floor(rand() * 4);
+        lines[at] = where === 0 ? u : where === 1 ? u + l : where === 2 ? l + u : l.slice(0, l.length >> 1) + u + l.slice(l.length >> 1);
+      }
+      out.add(lines.join("\n"));
+      continue;
+    }
+    if (shape === "paragraph") {
       lines.push(pick(HEADS), `${pick(BULLETS)}c${++n}`, "");
       for (let p = Math.floor(rand() * 2); p >= 0; p--) {
         for (let k = Math.floor(rand() * 3); k > 0; k--) lines.push(pick(BEFORE));
@@ -250,7 +297,7 @@ describe("the reader departs from main only where GitLab's page does (!514 round
 
   for (const p of differential.profiles) {
     it(`seed ${p.seed}: ${p.count} distinct bodies, ${p.departures} departures, each where the page departs too, never fewer than it`, () => {
-      const bodies = differentialBodies(p.seed, p.count, p.plain, p.paragraph);
+      const bodies = differentialBodies(p.seed, p.count, p.plain, p.shape);
       expect(createHash("sha256").update(bodies.join("\u0000")).digest("hex"), "the generator still makes the recorded bodies").toBe(p.bodiesSha256);
       expect(p.mainDigests.length).toBe(bodies.length * 8);
       const wrong: string[] = [];
@@ -268,7 +315,10 @@ describe("the reader departs from main only where GitLab's page does (!514 round
         expect(digest(JSON.stringify(d.main)), "the recorded main reading is the one digested").toBe(mainDigest);
         const page = pageCriteria(d.html);
         const h = (JSON.parse(head) as { criteria: string[] }).criteria;
-        if (same(page, d.main.criteria) || !isSubsequence(page, h)) wrong.push(`${JSON.stringify(body)}: page ${JSON.stringify(page)}, main ${JSON.stringify(d.main.criteria)}, reader ${JSON.stringify(h)}`);
+        // A departure in the source alone (the same criteria, read from a checklist rather than a section) needs no
+        // page departing from main; it still lists every criterion the page shows.
+        const criteriaMoved = h.length !== d.main.criteria.length || h.some((c, i) => c !== d.main.criteria[i]);
+        if ((criteriaMoved && same(page, d.main.criteria)) || !isSubsequence(page, h)) wrong.push(`${JSON.stringify(body)}: page ${JSON.stringify(page)}, main ${JSON.stringify(d.main.criteria)}, reader ${JSON.stringify(h)}`);
       });
       expect(wrong).toEqual([]);
       // The departures are the evidence; a reader that never departs would pass the loop above vacuously.
@@ -276,8 +326,8 @@ describe("the reader departs from main only where GitLab's page does (!514 round
     });
   }
 
-  // The bodies that read worse than main at earlier heads of !514 (both round-2 findings, and two the round-2
-  // differential found). Each now reads exactly as main does, and never lists fewer criteria than the page.
+  // The bodies that read worse than main at earlier heads of !514 (both round-2 findings, two the round-2 differential
+  // found, and the round-3 reviewer bodies). Each now reads exactly as main does, and never lists fewer criteria than the page.
   it.each(differential.named.map((n) => [n.name, n] as const))("%s: main's reading, never fewer than the page", (_name, n) => {
     expect(parseAcceptanceCriteria(n.body).criteria.map((c) => c.text)).toEqual(n.main);
     const row = fixture.rows.find((r) => r.body === n.body);

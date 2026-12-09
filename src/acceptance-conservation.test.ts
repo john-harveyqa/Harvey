@@ -527,6 +527,110 @@ describe("parseAcceptanceCriteria", () => {
     });
   });
 
+  // !514 round 3 (514-S3-1, 514-R3-1). A definition whose title hides the `Acceptance:` label: honoured, the issue
+  // states no criteria (`[]`); in doubt, main's reading (`["one", "two"]`).
+  describe("characters outside the alphabet, and link definitions outside the strict form, give main's reading (#2671)", () => {
+    const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
+    const MAIN = ["one", "two"];
+    const titled = (gap: string, def = '[a]: /u "t', after = ""): string => `## Notes\n\nContext.\n\n${gap}\n${def}\nAcceptance:\nend"${after}\n\n- one\n- two\n`;
+
+    it("a blank line of spaces and tabs before a strict definition: its title is hidden", () => {
+      expect(texts(titled(""))).toEqual([]);
+      expect(texts(titled(" \t "))).toEqual([]);
+    });
+
+    it.each([
+      ["U+00A0", "\u00a0"], ["U+3000", "\u3000"], ["form feed", "\f"], ["vertical tab", "\v"], ["U+0001", "\u0001"], ["DEL", "\u007f"],
+      ["U+0085", "\u0085"], ["U+1680", "\u1680"], ["U+2003", "\u2003"], ["U+2028", "\u2028"], ["U+2029", "\u2029"], ["U+202F", "\u202f"],
+      ["U+205F", "\u205f"], ["U+FEFF", "\ufeff"], ["a lone CR", " \r "],
+    ])("%s on the line before the definition: main's reading", (_name, u) => {
+      expect(texts(titled(u))).toEqual(MAIN);
+    });
+
+    it("one such character anywhere in the body gives main's reading for all of it", () => {
+      expect(texts(`${titled("")}\nlast\u00a0line`)).toEqual(MAIN);
+      expect(texts(titled("", '[a]: /u "t\u3000'))).toEqual(MAIN);
+      expect(texts(`\u2028${titled("")}`)).toEqual(MAIN);
+    });
+
+    it("CR LF line ends are no hazard; a byte-order mark, even at the very start, is", () => {
+      expect(texts(titled("").replace(/\n/g, "\r\n"))).toEqual([]);
+      expect(texts(`\ufeff${titled("")}`)).toEqual(MAIN);
+      // Main's raw rules do not read a heading after the mark, so main's section starts at the label the comment hides.
+      expect(texts("\ufeff## Acceptance\n\nIntro <!--\nplain words\nAcceptance:\n-->\n\n- [ ] c1\n* c2")).toEqual(["c1", "c2"]);
+    });
+
+    it.each([
+      ["a label with spaces, digits, `-`, `_` and `.`", '[ref 1-x_y.z]: /u "t'],
+      ["a URL destination", '[a]: https://x.y/z?q=1;r=%20#f "t'],
+      ["a title in single quotes", "[a]: /u 't"],
+    ])("a strict definition with %s: its title is hidden", (_name, def) => {
+      const body = titled("", def).replace('end"', def.endsWith("'t") ? "end'" : 'end"');
+      expect(texts(body)).toEqual([]);
+    });
+
+    it("a title opening on the next line, up to three spaces in: hidden", () => {
+      expect(texts('## Notes\n\n[a]: /u\n"t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual([]);
+      expect(texts('## Notes\n\n[a]: /u\n   "t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual([]);
+    });
+
+    it.each([
+      ["a label with a backslash", '[a\\]b]: /u "t'],
+      ["a label with a bracket", '[a[b]: /u "t'],
+      ["a label of 101 characters", `[${"a".repeat(101)}]: /u "t`],
+      ["a label that is not ASCII", '[\u00dc]: /u "t'],
+      ["a label indented one space", ' [a]: /u "t'],
+      ["an angle destination", '[a]: <u> "t'],
+      ["parentheses in the destination", '[a]: /u(x) "t'],
+      ["33 nested parentheses", `[a]: /${"(".repeat(33)}a${")".repeat(33)} "t`],
+      ["an escape in the destination", '[a]: /u\\) "t'],
+      ["an entity in the destination", '[a]: /u&amp;x "t'],
+      ["a quote in the destination", '[a]: /u"x "t'],
+      ["a parenthesised title", "[a]: /u (t"],
+      ["an escaped quote in the title", '[a]: /u "t\\"x'],
+      ["a tag in the title", '[a]: /u "t <b>'],
+    ])("a definition with %s: main's reading", (_name, def) => {
+      expect(texts(titled("", def))).toEqual(MAIN);
+    });
+
+    it("a title in doubt on the next line, and a definition line where a paragraph continues, give main's reading", () => {
+      expect(texts('## Notes\n\n[a]: /u\n(t\nAcceptance:\nend)\n\n- one\n- two\n')).toEqual(MAIN);
+      expect(texts('## Notes\n\n[a]: /u\n"t <b>\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
+      expect(texts('## Notes\n\nContext.\n[a]: /u "t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
+      expect(texts('## Notes\n\n- x\n  [a]: /u "t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
+    });
+
+    it("a one-line definition followed by its paragraph hides nothing", () => {
+      expect(texts("## Acceptance\n\n[a]: /u\n\n- one\n- two\n")).toEqual(MAIN);
+    });
+
+    // Each hazard is held where it decides the reading: appended to a body whose comment under a list item the reader
+    // drops and main does not (main lists `ghost`), it must turn the whole body back into main's reading.
+    const dropped = "## Acceptance\n- one\n<!--\n- ghost\n-->\n- two\n\n";
+    it.each([
+      ["an angle destination", "[a]: <u>"],
+      ["parentheses in the destination", "[a]: /u(x)"],
+      ["an escaped bracket in the label", "[a\\]b]: /u"],
+      ["a parenthesised title on the next line", "[a]: /u\n(t)"],
+      ["a next-line title holding a tag", '[a]: /u\n"t <b>"'],
+      ["a same-line title holding a tag", '[a]: /u "t <b>"'],
+      ["an escaped quote in the title", '[a]: /u "t\\"x"'],
+      ["a definition line inside a paragraph", "text\n[a]: /u"],
+      ["a definition line indented one space", " [a]: /u"],
+      ["a character outside the alphabet", "last\u00a0line"],
+      ["a byte-order mark", "last\ufeffline"],
+    ])("%s anywhere in the body gives main's reading for all of it", (_name, tail) => {
+      expect(texts(dropped)).toEqual(["one", "two"]);
+      expect(texts(dropped + tail)).toEqual(["one", "ghost", "two"]);
+    });
+    it.each([["a one-line definition", "[a]: /u"], ["a quoted title", '[a]: /u "t"'], ["a title on the next line", "[a]: /u\n't'"]])(
+      "%s in the strict form is no hazard",
+      (_name, tail) => {
+        expect(texts(dropped + tail)).toEqual(["one", "two"]);
+      },
+    );
+  });
+
   // GitLab #2669. A body that SHOWS an `## Acceptance` example in a code block ahead of its real
   // section used to be read as the example, so the real criteria were never graded. Each row that
   // names several units (two templates, either order) is there because a verdict kept from one
