@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { CENSUS_BASE_INVENTORY_PATH } from "./verify-artifacts.js";
 
 // GitLab #1692 (refs #1688). Generating the census of the base commit in the same process as the census of
@@ -39,7 +40,7 @@ function runCensus(): Promise<{ code: number | null; output: string }> {
   return new Promise((done, fail) => {
     const child = spawn(join(root, "tools", "harvey-tsx"), [join(root, "src", "cli", "environment-dependency-census.ts"), "--check", "--base", "HEAD"], {
       cwd: root,
-      env: { ...process.env, NODE_OPTIONS: `--max-old-space-size=${CAP_MB}` },
+      env: cleanCiEnv({ NODE_OPTIONS: `--max-old-space-size=${CAP_MB}` }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";

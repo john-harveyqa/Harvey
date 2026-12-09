@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
@@ -32,7 +33,7 @@ const ENTRY = "src/cli/review-scope.ts";
 const closure = importClosure(ENTRY, (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
 // The test-selection CLI and its imports (GitLab #2662): the tier rule reads them from every tree, so a fixture carries them.
 const selectionClosure = importClosure("src/cli/test-deps.ts", (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
-const cli = (input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "review-scope.ts"), ...args], { cwd: ROOT, input, encoding: "utf8" });
+const cli = (input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "review-scope.ts"), ...args], { cwd: ROOT, input, encoding: "utf8", env: cleanCiEnv() });
 const scope = (diff: string, policy: ReadonlySet<string> = new Set(), source: (file: FileDiff) => string | undefined = noSource) =>
   securityScope(parseUnifiedDiff(diff), policy, source);
 
@@ -2065,7 +2066,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   const diff = `${gitIn(tool, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", "HEAD~1...HEAD")}\n`;
   const head = gitIn(tool, "rev-parse", "HEAD");
   const base = gitIn(tool, "rev-parse", "HEAD~1");
-  const run = (cwd: string, input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input, encoding: "utf8" });
+  const run = (cwd: string, input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input, encoding: "utf8", env: cleanCiEnv() });
   const tier = (...args: string[]) => run(tool, diff, "--main", base, ...args);
   const gate = (...args: string[]) => run(tool, "", "gate", "--head", head, "--main", base, "--closes", "none", ...args);
   const edit = (path: string, change: (text: string) => string): (() => void) => {

@@ -1,28 +1,20 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanCiEnv, isRunContextVariable } from "./ci-context-test-support.js";
+import { fetchManifest } from "./test-deps.js";
 import { buildManifest, emptyEdges, manifestJson, parseManifest } from "../test-deps.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const created: string[] = [];
 afterEach(() => { for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-
-/**
- * GitLab #2722: a GitHub Actions run of this file carries GITHUB_ACTIONS, its event and its token, and the CLI
- * reads them as its own run's; a row that means a GitHub run sets them itself.
- */
-function clearGithub(env: NodeJS.ProcessEnv): void {
-  for (const key of Object.keys(env)) if (key.startsWith("GITHUB_")) delete env[key];
-  delete env.GH_TOKEN;
-  delete env.HARVEY_GITHUB_REPOSITORY;
-}
 
 /**
  * The CLI through the guarded launcher, with every selection-relevant variable cleared first. The
@@ -31,16 +23,15 @@ function clearGithub(env: NodeJS.ProcessEnv): void {
  * MR !131 pipeline 3013480365).
  */
 function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): { code: number | null; stdout: string; stderr: string } {
-  const clean = { ...process.env };
-  for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
   // GitLab #2676: CI decides whether a manifest already on disk may select tests; a row that means CI sets it itself.
-  delete clean.CI;
-  delete clean.GITLAB_CI;
-  delete clean.HARVEY_TEST_DEPS_TRACE;
-  delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
-  clearGithub(clean);
-  const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args], { cwd, encoding: "utf8", env: { ...clean, ...env } });
+  const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args], { cwd, encoding: "utf8", env: cleanCiEnv(env) });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/** A 200 that declares the whole body, sends ten bytes of it, and drops the connection (GitLab #2722, 521-R1-2). */
+function sendTruncated(res: ServerResponse, body: Buffer): void {
+  res.writeHead(200, { "content-length": String(body.length + 1000) });
+  res.write(body.subarray(0, 10), () => res.socket?.destroy());
 }
 
 /**
@@ -140,7 +131,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
   // trusted only on GitLab's record of who published the bytes. A stand-in GitLab answers the four reads
   // the fetch makes; the CLI runs asynchronously so this process can serve them.
   describe("a fetched manifest is used only when a default-branch pipeline published its bytes (GitLab #2647)", () => {
-    type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number };
+    type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number; truncated?: boolean };
     async function fetchThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
       const requests: string[] = [];
       const server = createServer((req, res) => {
@@ -148,7 +139,10 @@ describe("test-deps CLI (GitLab #1603)", () => {
         requests.push(url.pathname);
         if (req.headers["job-token"] !== "job") { res.writeHead(401).end(); return; }
         const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
-        if (url.pathname === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") res.writeHead(200).end(fake.served);
+        if (url.pathname === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") {
+          if (fake.truncated) sendTruncated(res, fake.served);
+          else res.writeHead(200).end(fake.served);
+        }
         else if (url.pathname === "/api/v4/projects/1/packages") json([{ id: 70, name: "test-deps-manifest-other", version: "main" }, { id: 7, name: "test-deps-manifest", version: "main" }]);
         else if (url.pathname === "/api/v4/projects/1/packages/7/package_files") json(fake.files, fake.filesStatus);
         else if (url.pathname.startsWith("/api/v4/projects/1/repository/commits/") && url.pathname.endsWith("/refs")) json(fake.refs);
@@ -157,15 +151,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
       try {
         const { port } = server.address() as AddressInfo;
-        const clean = { ...process.env };
-        for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
-        delete clean.HARVEY_TEST_DEPS_TRACE;
-        delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
-        delete clean.GITLAB_TOKEN;
-        delete clean.CI;
-        delete clean.GITLAB_CI;
-        clearGithub(clean);
-        const env = { ...clean, CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", ...extraEnv };
+        const env = cleanCiEnv({ CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", ...extraEnv });
         const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
         let stdout = "";
         let stderr = "";
@@ -264,6 +250,42 @@ describe("test-deps CLI (GitLab #1603)", () => {
       expect(forbidden.stderr).toMatch(/UNTRUSTED manifest .*package_files\?order_by=created_at&sort=desc&per_page=100&page=1 returned HTTP 403/);
       expect(existsSync(p.manifest)).toBe(false);
     });
+
+    // 521-R1-2: the body was read outside download()'s try, so a drop after the 200 threw through select().
+    it("is FULL with the reason when the download is cut off after its 200, and writes nothing", async () => {
+      const p = published();
+      appendFileSync(join(p.root, "data.txt"), "two\n");
+      const run = await fetchThrough({ served: p.honest, files: p.files, refs: p.onMain, truncated: true }, p.root, p.manifest, ["select", "--base", "HEAD"], { CI: "true" });
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; GET http:\/\/127\.0\.0\.1:\d+\/api\/v4\/projects\/1\/packages\/generic\/test-deps-manifest\/main\/test-deps-manifest\.json\.gz failed: terminated\n/);
+      expect(existsSync(p.manifest)).toBe(false);
+    });
+  });
+
+  // 521-R1-2: each read inside a source turns its own failure into a reason; this is the backstop for a throw
+  // none of them catches, here a response whose headers throw while GitLab's package list is paged.
+  it("turns a throw from inside a fetch source into a reason, so the run is FULL instead of failing", async () => {
+    const { manifest } = fixtureRepo();
+    const body = gzipSync(readFileSync(manifest));
+    rmSync(manifest);
+    for (const name of Object.keys(process.env)) if (isRunContextVariable(name)) vi.stubEnv(name, undefined);
+    vi.stubEnv("CI_API_V4_URL", "http://gitlab.invalid/api/v4");
+    vi.stubEnv("CI_PROJECT_ID", "1");
+    vi.stubEnv("CI_JOB_TOKEN", "job");
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      requests.push(url);
+      if (requests.length === 1) return { ok: true, status: 200, arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.length) };
+      return { ok: true, status: 200, json: async () => [], headers: { get: () => { throw new Error("headers exploded"); } } };
+    });
+    try {
+      expect(await fetchManifest(manifest)).toEqual({ reason: "the GitLab fetch failed: headers exploded" });
+      expect(requests).toHaveLength(2);
+      expect(existsSync(manifest)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   // GitLab #2722: the rule of #2647 on GitHub. A stand-in GitHub API answers the five reads a fetch makes
@@ -272,7 +294,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
   describe("on GitHub a fetched manifest is used only when a main run of ci.yml uploaded its bytes (GitLab #2722)", () => {
     const REPO_ID = 100;
     type Artifact = { id: number; head_branch: string; head_repository_id?: number; digestOf: Buffer; created: string };
-    type Fake = { artifacts: Artifact[]; bytes: Record<number, Buffer>; runs: Record<number, Record<string, unknown>>; compare: { status: string; behind_by: number }; artifactsStatus?: number };
+    type Fake = { artifacts: Artifact[]; bytes: Record<number, Buffer>; runs: Record<number, Record<string, unknown>>; compare: { status: string; behind_by: number }; artifactsStatus?: number; truncated?: boolean };
     const sha = (body: Buffer): string => createHash("sha256").update(body).digest("hex");
 
     async function githubThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string | undefined> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
@@ -288,7 +310,10 @@ describe("test-deps CLI (GitLab #1603)", () => {
         if (url.pathname === "/repos/o/r") json({ id: REPO_ID, default_branch: "main" });
         else if (url.pathname === "/repos/o/r/actions/artifacts" && url.searchParams.get("name") === "test-deps-manifest.json.gz") {
           json({ artifacts: fake.artifacts.map((a) => ({ id: a.id, name: "test-deps-manifest.json.gz", expired: false, digest: `sha256:${sha(a.digestOf)}`, created_at: a.created, archive_download_url: `${api}/repos/o/r/actions/artifacts/${a.id}/zip`, workflow_run: { id: a.id * 10, repository_id: REPO_ID, head_repository_id: a.head_repository_id ?? REPO_ID, head_branch: a.head_branch, head_sha: "x" } })) }, fake.artifactsStatus);
-        } else if (download && fake.bytes[Number(download[1])]) res.writeHead(200).end(fake.bytes[Number(download[1])]);
+        } else if (download && fake.bytes[Number(download[1])]) {
+          if (fake.truncated) sendTruncated(res, fake.bytes[Number(download[1])]!);
+          else res.writeHead(200).end(fake.bytes[Number(download[1])]);
+        }
         else if (run && fake.runs[Number(run[1])]) json(fake.runs[Number(run[1])]);
         else if (url.pathname.startsWith("/repos/o/r/compare/") && url.pathname.endsWith("...main")) json(fake.compare);
         else res.writeHead(404).end();
@@ -296,15 +321,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
       try {
         api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-        const clean = { ...process.env };
-        for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
-        delete clean.HARVEY_TEST_DEPS_TRACE;
-        delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
-        delete clean.GITLAB_TOKEN;
-        delete clean.GITLAB_CI;
-        clearGithub(clean);
-        const env: NodeJS.ProcessEnv = { ...clean, CI: "true", GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "run-token", GITHUB_API_URL: api, ...extraEnv };
-        for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
+        const env = cleanCiEnv({ CI: "true", GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "run-token", GITHUB_API_URL: api, ...extraEnv });
         const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
         let stdout = "";
         let stderr = "";
@@ -393,6 +410,15 @@ describe("test-deps CLI (GitLab #1603)", () => {
       const run = await githubThrough(u.fake, u.root, u.manifest, ["select"], { ...u.pr, GITHUB_TOKEN: undefined });
       expect(run.stdout).toMatch(/test selection: FULL: in CI only a manifest fetched and verified in this run is used; no GITHUB_TOKEN: ci\.yml passes the run's read-only token/);
       expect(run.requests).toEqual([]);
+    });
+
+    // 521-R1-2 on GitHub: the artifact download is cut off after its 200.
+    it("is FULL with the reason when the artifact download is cut off after its 200, and writes nothing", async () => {
+      const u = uploaded();
+      const run = await githubThrough({ ...u.fake, truncated: true }, u.root, u.manifest, ["select"], u.pr);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; GET http:\/\/127\.0\.0\.1:\d+\/repos\/o\/r\/actions\/artifacts\/2\/zip failed: terminated\n/);
+      expect(existsSync(u.manifest)).toBe(false);
     });
 
     it("a push run of main stages the gzipped manifest for the upload step; a pull request's run is refused before anything is written", async () => {
@@ -817,12 +843,8 @@ function failFirstThenHold(name: string, runs: string, pidFile: string): string 
 
 /** The CLI through the guarded launcher in its own process group, so a signal reaches only the launcher, the way a supervisor signals an entry point. */
 function startEntry(fixture: { root: string; pidFile: string }, args: string[]) {
-  const clean = { ...process.env };
-  for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
-  delete clean.CI;
-  delete clean.GITLAB_CI;
-  delete clean.HARVEY_TEST_DEPS_TRACE;
-  const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", fixture.root], { cwd: fixture.root, env: clean, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  // GitLab #2722 (521-R1-1): on a GitHub push of main an inherited run context made this `run` trace and publish.
+  const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", fixture.root], { cwd: fixture.root, env: cleanCiEnv(), stdio: ["ignore", "pipe", "pipe"], detached: true });
   let out = "";
   let done = false;
   entry.stdout!.on("data", (chunk: Buffer) => { out += chunk; });

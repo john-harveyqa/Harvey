@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./ci-context-test-support.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = join(ROOT, "src/cli/environment-dependency-census.ts");
@@ -25,15 +26,10 @@ function prepare() {
 }
 
 function runNode(args: string[], extra: Record<string, string> = {}): Promise<{ status: number; output: string }> {
-  // A merge-request pipeline carries CI_MERGE_REQUEST_DIFF_BASE_SHA, and `pnpm verify:changed` a
-  // selection base; neither resolves inside a fixture repository, so the CLI under test sees none.
-  // CI itself is cleared too: without a base the CLI fails closed under CI, which a test sets on purpose.
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete env[key];
-  delete env.CI;
-  // GitLab #2722: a GitHub Actions run carries its event payload, which the CLI reads as its own run's base.
-  for (const key of Object.keys(env)) if (key.startsWith("GITHUB_")) delete env[key];
-  Object.assign(env, extra);
+  // A merge-request pipeline carries CI_MERGE_REQUEST_DIFF_BASE_SHA, a GitHub run its event payload, and
+  // `pnpm verify:changed` a selection base; none resolves inside a fixture repository, so the CLI under test
+  // sees none. CI itself is cleared too: without a base the CLI fails closed under CI, which a test sets on purpose.
+  const env = cleanCiEnv(extra);
   return new Promise((done, reject) => {
     const child = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env });
     let output = "";

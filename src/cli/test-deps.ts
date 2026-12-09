@@ -304,14 +304,15 @@ type Fetched = { manifest: Manifest; text: string; gzipped: number; origin: stri
 
 /** GET `url` and the gunzipped, parsed manifest in its body, or the reason there is none. */
 async function download(url: string, headers: Record<string, string>): Promise<{ body: Buffer; text: string; manifest: Manifest } | { reason: string }> {
-  let response: Response;
+  let body: Buffer;
   try {
-    response = await fetch(url, { headers });
+    const response = await fetch(url, { headers });
+    if (!response.ok) return { reason: `GET ${url} returned HTTP ${response.status}` };
+    // GitLab #2722 (521-R1-2): the body is read inside the try, so a connection that drops after a 2xx is a reason too.
+    body = Buffer.from(await response.arrayBuffer());
   } catch (error) {
     return { reason: `GET ${url} failed: ${error instanceof Error ? error.message : String(error)}` };
   }
-  if (!response.ok) return { reason: `GET ${url} returned HTTP ${response.status}` };
-  const body = Buffer.from(await response.arrayBuffer());
   try {
     const text = gunzipSync(body).toString("utf8");
     return { body, text, manifest: parseManifest(text) };
@@ -387,9 +388,16 @@ export async function fetchManifest(manifestPath: string): Promise<{ manifest: M
   const reasons = [...plan.unusable];
   const labelled = plan.sources.length + plan.unusable.length > 1;
   for (const source of plan.sources) {
-    const fetched = source.kind === "github" ? await fetchFromGithub(source) : await fetchFromGitlab(source);
+    const host = source.kind === "github" ? "GitHub" : "GitLab";
+    let fetched: Fetched | { reason: string };
+    // Every failure of a source is a reason and the run is FULL; a throw no read inside it caught still is one (521-R1-2).
+    try {
+      fetched = source.kind === "github" ? await fetchFromGithub(source) : await fetchFromGitlab(source);
+    } catch (error) {
+      fetched = { reason: `the ${host} fetch failed: ${error instanceof Error ? error.message : String(error)}` };
+    }
     if ("reason" in fetched) {
-      reasons.push(labelled ? `${source.kind === "github" ? "GitHub" : "GitLab"}: ${fetched.reason}` : fetched.reason);
+      reasons.push(labelled ? `${host}: ${fetched.reason}` : fetched.reason);
       continue;
     }
     mkdirSync(dirname(manifestPath), { recursive: true });

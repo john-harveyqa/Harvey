@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
@@ -890,7 +891,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
 // ran the hooks, the fsmonitor and the filters. Each run below also carries a fake engagement credential.
 describe("Harvey's git call sites in a client checkout run nothing it names (GitLab #2348)", () => {
   const TSX = join(PROJECT_ROOT, "node_modules", ".bin", "tsx");
-  const cliEnv = (home: string, path: string): NodeJS.ProcessEnv => ({ ...process.env, HOME: home, PATH: path, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2348" });
+  const cliEnv = (home: string, path: string): NodeJS.ProcessEnv => cleanCiEnv({ HOME: home, PATH: path, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2348" });
   const withoutVitals = (): string => (process.env.PATH ?? "").split(delimiter).filter((dir) => dir && !existsSync(join(dir, "vitals_cli.py"))).join(delimiter);
 
   it("static-detect", () => {
