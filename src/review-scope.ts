@@ -139,21 +139,39 @@ const RUNTIME = "runtime";
 // version range is High. MEASURED by the executor: with `"tsx": "link:./vendor/tsx"` (and `file:` the same way) and its
 // regenerated lockfile, `CI=true pnpm install --frozen-lockfile` linked the MR's vendor/tsx, and tools/harvey-tsx and
 // `pnpm test:select` ran its file and exited 0. A specifier is plain when it is a node-semver range, or an `npm:` alias
-// of one that names the same package at the base, so a bump inside an alias keeps its rating while a new or retargeted
-// alias, which hands a name the code imports to another package, does not. Everything else fails closed: `link:`,
-// `file:`, `portal:`, `workspace:`, `catalog:`, `runtime:`, `jsr:`, git and hosted-git shorthands, URLs, paths, tarball
-// names and dist-tags such as `latest`. Read from the sections pnpm installs from; only added or changed entries count.
+// of one. A change keeps its rating only when the alias target stays the same (none at both sides, or one package at
+// both), so a bump inside an alias is ordinary while a new, retargeted or removed alias, each of which hands a name the
+// code imports to another package, is High (516-R1-1, under the operator ruling of 2026-12-09). Everything else fails
+// closed: `link:`, `file:`, `portal:`, `workspace:`, `catalog:`, `runtime:`, `jsr:`, git and hosted-git shorthands, URLs,
+// paths, tarball names and dist-tags such as `latest`. Read from the sections pnpm installs from; only added or changed
+// entries count.
 const SPECIFIER_KEYS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
+// 516-S1-1: the specifier is MR text, so the range check is linear by construction. It splits on `||`, then on
+// whitespace, and tests each piece against an anchored pattern whose optional parts each start with a literal `.`, `-`
+// or `+`, so no piece can be matched two ways. (One regular expression over the whole range backtracked exponentially on
+// " || || ... ||!".)
 const SEMVER_XR = "(?:[xX*]|0|[1-9]\\d*)";
 const SEMVER_IDS = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
 const SEMVER_PARTIAL = `v?${SEMVER_XR}(?:\\.${SEMVER_XR}(?:\\.${SEMVER_XR}(?:-${SEMVER_IDS})?(?:\\+${SEMVER_IDS})?)?)?`;
-const SEMVER_SIMPLE = `(?:(?:<=|>=|<|>|=|~>?|\\^)\\s*)?${SEMVER_PARTIAL}`;
-const SEMVER_RANGE = `(?:${SEMVER_PARTIAL}\\s+-\\s+${SEMVER_PARTIAL}|${SEMVER_SIMPLE}(?:\\s+${SEMVER_SIMPLE})*)?`;
-const PLAIN_RANGE = new RegExp(`^\\s*${SEMVER_RANGE}(?:\\s*\\|\\|\\s*${SEMVER_RANGE})*\\s*$`);
+const SEMVER_OPERATOR = /^(?:<=|>=|<|>|=|~>?|\^)$/;
+const SEMVER_VERSION = new RegExp(`^${SEMVER_PARTIAL}$`);
+const SEMVER_COMPARATOR = new RegExp(`^(?:<=|>=|<|>|=|~>?|\\^)?${SEMVER_PARTIAL}$`);
 // npm-package-arg reads a specifier ending in a tarball extension as a file, before it tries a range (`1.0.0-a.tgz`).
 const TARBALL_NAME = /\.(?:tgz|tar|tar\.gz)$/i;
 const NPM_ALIAS = /^npm:((?:@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*)@(.*)$/;
-const isPlainRange = (spec: string): boolean => spec.length <= 256 && !TARBALL_NAME.test(spec) && PLAIN_RANGE.test(spec);
+
+/** One `||` part of a range: empty, a hyphen range, or comparators, an operator standing alone taking the version after it. */
+function isPlainRangePart(part: string): boolean {
+  const words = part.trim().split(/\s+/).filter((word) => word !== "");
+  if (words.length === 3 && words[1] === "-") return SEMVER_VERSION.test(words[0]!) && SEMVER_VERSION.test(words[2]!);
+  for (let i = 0; i < words.length; i++) {
+    const plain = SEMVER_OPERATOR.test(words[i]!) && i + 1 < words.length ? SEMVER_VERSION.test(words[++i]!) : SEMVER_COMPARATOR.test(words[i]!);
+    if (!plain) return false;
+  }
+  return true;
+}
+
+const isPlainRange = (spec: string): boolean => spec.length <= 256 && !TARBALL_NAME.test(spec) && spec.split("||").every(isPlainRangePart);
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** A registry specifier's alias target (`""` for the dependency's own name), or undefined when the specifier is not a plain registry range. */
@@ -162,6 +180,15 @@ function registryTarget(spec: unknown): string | undefined {
   if (isPlainRange(spec)) return "";
   const alias = NPM_ALIAS.exec(spec);
   return alias && isPlainRange(alias[2]!) ? alias[1]! : undefined;
+}
+
+/**
+ * The package a base specifier hands its dependency name to: `""` for the name itself, the target of an `npm:` alias
+ * whatever its range, or undefined for an `npm:` specifier whose target is not read, which compares unequal to every head.
+ */
+function baseTarget(spec: unknown): string | undefined {
+  if (typeof spec !== "string" || !spec.trimStart().toLowerCase().startsWith("npm:")) return "";
+  return NPM_ALIAS.exec(spec)?.[1];
 }
 
 /** GitLab #2705: each added or changed dependency entry of `now` whose specifier is not plain (see registryTarget), as `section.name: "spec"`. */
@@ -175,10 +202,12 @@ function nonRegistrySpecifiers(was: Record<string, unknown>, now: Record<string,
       continue;
     }
     for (const [name, spec] of Object.entries(after)) {
-      const old = isObject(before) ? before[name] : undefined;
+      const old = isObject(before) && Object.hasOwn(before, name) ? before[name] : undefined;
       if (sortedJson(old) === sortedJson(spec)) continue;
+      // A base entry that is absent or not an alias counts as the name itself, so a link put back to a registry range is
+      // ordinary, while an alias removed is High whether or not its range was plain (`npm:next-auth@beta` to `5.0.0`).
       const target = registryTarget(spec);
-      if (target === undefined || (target !== "" && registryTarget(old) !== target)) found.push(`\`${section}.${name}\`: ${JSON.stringify(spec)}`);
+      if (target === undefined || target !== baseTarget(old)) found.push(`\`${section}.${name}\`: ${JSON.stringify(spec)}`);
     }
   }
   return found;
@@ -314,10 +343,51 @@ function testRoutingRead(reader: TreeReader): { files: Map<string, string>; unpl
     return found;
   };
   const files = new Map(TEST_ROUTING_REASONS);
-  for (const entry of TEST_ROUTING_CONFIGS) {
+  const entries: string[] = [...TEST_ROUTING_CONFIGS];
+  for (const config of TEST_ROUTING_CONFIGS.filter((path) => VITEST_CONFIG_FILE.test(path))) {
+    const text = reader.linked(config) ? undefined : reader.read(config);
+    for (const path of text === undefined ? [] : configNamedFiles(config, text, reader)) {
+      if (!files.has(path)) files.set(path, `a file ${config} names by path (a setup file, reporter, environment, runner or other file Vitest loads for the run), so part of what decides how the light suite runs (516-R1-2)`);
+      // A test file's imports are the code it tests, not part of the run's setup.
+      if (!VITEST_TEST_FILE.test(path)) entries.push(path);
+    }
+  }
+  for (const entry of entries) {
     for (const path of importClosure(entry, (p) => reader.read(p), anyFolder)) if (!files.has(path)) files.set(path, `a module ${entry} imports, so part of what decides which tests the light suite collects or what its traced run records`);
   }
   return { files, unplaced: [...unplaced].sort() };
+}
+
+// 516-R1-2: Vitest loads its setup files, global setup, reporters, environment and runner from paths a configuration
+// names as strings, relative to the root with or without `./` (Vitest 3.2.7 resolvePath), or to the configuration through
+// `new URL(..., import.meta.url)`. So every string literal of a routing configuration that names a source file of the
+// tree, either way, is a routing file, whatever option or constant holds it. That takes in the test file a delivery-lane
+// configuration names as its whole `include`, which is what that lane's gate checks; the imports of a named file are
+// followed unless it is a test file (Vitest's default test-file name), whose imports are the code under test. Left out:
+// the module specifiers of the configuration's imports, which importClosure follows. Only the configuration's own text is
+// read, not the constants of a module it imports.
+const VITEST_CONFIG_FILE = /\.config\.[cm]?[jt]s$/;
+const VITEST_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const HOOK_EXTENSIONS = [".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"];
+
+function configNamedFiles(config: string, text: string, reader: Pick<TreeReader, "read" | "linked">): string[] {
+  const found = new Set<string>();
+  const place = (literal: string): void => {
+    if (literal === "" || literal.startsWith("/") || /[*?{}[\]\s:]/.test(literal)) return;
+    const bases = [...new Set([posix.normalize(literal), posix.normalize(posix.join(posix.dirname(config), literal))])].filter((base) => base !== "." && base !== ".." && !base.startsWith("../"));
+    for (const base of bases) {
+      for (const path of HOOK_EXTENSIONS.includes(posix.extname(base)) ? [base] : HOOK_EXTENSIONS.map((ext) => `${base}${ext}`)) {
+        if (!reader.linked(path) && reader.read(path) !== undefined) found.add(path);
+      }
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) place(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(config, text, ts.ScriptTarget.Latest, true));
+  return [...found].sort();
 }
 
 const unplacedReason = (unplaced: readonly string[]): string => `a test-routing module's relative import names no file of the tree (${unplaced.join("; ")}), so the file the suite loads for it is not known and every change is reviewed until the import names one (511-R2-1)`;
