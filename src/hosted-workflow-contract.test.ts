@@ -13,11 +13,11 @@
 //        - `$AS_NODE` is the hosted spelling of `ci/gitlab/run-unprivileged.sh`.
 //        - light:push-digest's merge-request base arrives from GitHub's own base through an env prefix.
 //        - light:delivery's `before_script` extra (browser libraries) is a step of its own on GitHub.
-//   3. The hosted job cannot pass without running its command: the step exists once, has no `if`, no
+//   3. The hosted job passes only by running its command: the step exists once, has no `if`, no
 //      `continue-on-error`, no `|| true`, runs under the same bash flags as GitLab's heredoc, follows the
 //      checkout and the prepare action, and the job has no `if` or `continue-on-error` beyond the rows below.
 //   4. The prepare action carries every line of GitLab's `default: before_script` verbatim, or through the one
-//      written substitution for it, so the runtime a job gets cannot drift either.
+//      written substitution for it, so the runtime a job gets stays in step too.
 // Rows are checked against both files, so removing a GitLab line or adding one fails here, whichever host moved.
 
 import { readFileSync } from "node:fs";
