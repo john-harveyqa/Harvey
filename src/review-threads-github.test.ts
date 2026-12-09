@@ -243,6 +243,93 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     expect(r.sent).toContain(why);
   });
 
+  // 519-S4-1: an exempt value counts only when the rest of its line is plain prose. The five fallback lines
+  // the round-4 probe saw sent, and the forms its tightening names, each refused on its own.
+  const credentialRules = ["credential-named value", "credential pattern", "code after a credential-named environment read"];
+  it.each([
+    ["an || fallback in double quotes", "api_key = process.env.KEY || \"", "hunter2hunter2", "\""],
+    ["an || fallback in single quotes", "api_key = process.env.KEY || '", "Sup3rS3cretFallback", "'"],
+    ["a ?? fallback under a name that is not a credential name", "const key = process.env.API_KEY ?? \"", "Q1w2E3r4T5y6", "\""],
+    ["a weak-word fallback after a credential-named read", "password: process.env.DB_PASSWORD || \"", "sunshine", "\""],
+    ["an unquoted fallback", "token = process.env.T || ", "abc123XYZ789", ""],
+    ["a Python default argument", "const key = os.environ.get(\"API_KEY\", \"", "sunshine", "\")"],
+    ["a mixed-case shell variable", "password=$", "uperSecret123", ""],
+    ["a mixed-case braced shell variable", "password=${", "Hunter2Hunter2", "}"],
+    ["a placeholder with digits", "token: <", "Sup3rS3cr3tValue", ">"],
+    ["an environment read with a lower-case, digit-bearing name", "password=process.env.", "hunter2hunter2", ""],
+  ])("refuses %s, and shows nothing of the literal", (_name, head, literal, tail) => {
+    const r = send(head + literal + tail);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1").some((rule) => credentialRules.includes(rule))).toBe(true);
+    expect(r.error).not.toContain(literal);
+  });
+  it.each([
+    ["a bracketed environment read", "token = os.environ[\"API_TOKEN\"]"],
+    ["a Deno get call", "token = Deno.env.get(\"API_TOKEN\")"],
+    ["a credential-named read followed by prose", "process.env.API_KEY is read once at startup."],
+    ["an exempt read inside a code span followed by other text", "passes `api_key = process.env.KEY` to the child (see the README)"],
+  ])("sends %s", (_name, why) => {
+    const r = send(why);
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain(why);
+  });
+
+  // Every exempt form, alone and with each fallback or trailing shape after it: alone it is sent, and
+  // with any suffix it is refused, and the suffix's literal never reaches the error.
+  const exemptForms = [
+    "api_key = process.env.KEY", "VITE_API_KEY: import.meta.env.VITE_API_KEY", "token = os.environ", "token = os.environ[\"API_TOKEN\"]",
+    "token = Deno.env.get", "token = Deno.env.get(\"API_TOKEN\")", "GITLAB_TOKEN=${GITLAB_TOKEN}", "GITLAB_TOKEN=$CI_JOB_TOKEN",
+    "API_KEY=<your key here>", "password: ****", "token: ...", "set token: value", "secret: [REDACTED]", "token: undefined",
+    "const key = process.env.API_KEY",
+  ];
+  const suffixes: [string, string][] = [
+    [" || \"hunter2hunter2\"", "hunter2hunter2"], [" || 'Sup3rS3cret'", "Sup3rS3cret"], [" || abc123XYZ789", "abc123XYZ789"], [" || sunshine", "sunshine"],
+    [" ?? \"Q1w2E3r4T5y6\"", "Q1w2E3r4T5y6"], [" ?? sunshine", "sunshine"], [" ? \"a\" : \"sunshine\"", "sunshine"], [" : sunshine", "sunshine"],
+    [" + \"sunshine\"", "sunshine"], [" + sunshine", "sunshine"], [" || `sunshine${x}`", "sunshine"], [" `sunshine`", "sunshine"],
+    [" or \"sunshine\"", "sunshine"], [" or sunshine", "sunshine"], [" else sunshine", "sunshine"], [" \"sunshine\"", "sunshine"],
+    [" 'sunshine'", "sunshine"], ["||sunshine", "sunshine"], [" = sunshine", "sunshine"], [", \"sunshine\"", "sunshine"],
+    [" Sunshine", "Sunshine"], [" sunshine2", "sunshine2"],
+  ];
+  it.each(exemptForms)("sends the exempt form %s alone", (form) => {
+    expect(send(form).sent).toContain(form);
+  });
+  it.each(exemptForms.flatMap((form) => suffixes.map(([suffix, literal]) => [form, suffix, literal] as const)))("refuses %s followed by %s", (form, suffix, literal) => {
+    const r = send(form + suffix);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1").some((rule) => credentialRules.includes(rule))).toBe(true);
+    expect(r.error).not.toContain(literal);
+  });
+
+  // Several assignments in one body are judged one by one, in either order.
+  const clean = "the api_key = process.env.KEY line";
+  const fallback = "password: process.env.DB_PASSWORD || '" + "sunshine" + "'";
+  it.each([
+    ["clean then fallback", `${clean}\n${fallback}`],
+    ["fallback then clean", `${fallback}\n${clean}`],
+    ["both on one line", `${clean}; ${fallback}`],
+  ])("refuses a body with a fallback among exempt reads: %s", (_name, why) => {
+    const r = send(why);
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain("sunshine");
+  });
+  it("sends a body of several exempt reads on their own lines", () => {
+    const why = `${clean}\nset token: value in the header\nGITLAB_TOKEN=$CI_JOB_TOKEN\n\n- one more point\n> quoted\n2 rows`;
+    expect(send(why).sent).toContain(why);
+  });
+
+  // A fallback continued onto the next line is still the rest of the exempt value's expression.
+  it.each([
+    ["an || on the next line", "api_key = process.env.KEY\n  || \""],
+    ["a ?? after a blank line", "password: process.env.DB_PASSWORD\n\n  ?? '"],
+    ["a Python default argument on the next line", "token = os.environ.get(\"API_TOKEN\",\n  \""],
+    ["an or on the next line", "api_key = process.env.KEY\n  or \""],
+  ])("refuses %s", (_name, head) => {
+    const r = send(head + "sunshine" + "\"");
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1").some((rule) => credentialRules.includes(rule))).toBe(true);
+    expect(r.error).not.toContain("sunshine");
+  });
+
   // 519-R2-1: the six ordinary sentences the round-2 probe saw refused, and its other rows, each
   // asserted on its own: [sentence, what is sent, or the rule that refuses it].
   const sentences: [string, { sent: string; paths: number } | { refused: string }][] = [
