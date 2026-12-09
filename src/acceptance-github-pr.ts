@@ -281,7 +281,9 @@ export function withGitHubVenues(
 /**
  * The head and action a pull_request or pull_request_target event names, bound to this repository and number, or
  * undefined off such an event. A pull request whose head branch lives in another repository (a fork) is refused:
- * the workflow hands this run a GitLab credential, and it serves branches of this repository only.
+ * the workflow hands this run a GitLab credential, and it serves branches of this repository only. So is one into a
+ * branch other than the repository's default branch (522-S2-1): the token job checks out the base commit, and only
+ * the default branch's code is reviewed code.
  */
 export function eventHead(env: NodeJS.ProcessEnv, readFile: (path: string) => string, repo: string, pr: number): { head: string; action: string } | undefined {
   if (env.GITHUB_EVENT_NAME !== "pull_request" && env.GITHUB_EVENT_NAME !== "pull_request_target") return undefined;
@@ -300,6 +302,11 @@ export function eventHead(env: NodeJS.ProcessEnv, readFile: (path: string) => st
   }
   if (typeof headRepo !== "string" || headRepo.toLowerCase() !== repo.toLowerCase()) {
     throw new GitHubReadError(`pull request #${pr} comes from ${typeof headRepo === "string" ? JSON.stringify(headRepo) : "a repository the event does not name"}, not ${repo}: this gate holds a GitLab credential and runs only for a branch of ${repo}. Push the branch to ${repo} and open the pull request from there.`);
+  }
+  const base = isRecord(event.pull_request) && isRecord(event.pull_request.base) ? event.pull_request.base.ref : undefined;
+  const defaultBranch = isRecord(event.repository) ? event.repository.default_branch : undefined;
+  if (typeof base !== "string" || typeof defaultBranch !== "string" || base !== defaultBranch) {
+    throw new GitHubReadError(`pull request #${pr} targets ${typeof base === "string" ? JSON.stringify(base) : "a base branch the event does not name"}, not the default branch ${typeof defaultBranch === "string" ? JSON.stringify(defaultBranch) : "(the event does not name it)"}: this gate holds a GitLab credential and runs only the default branch's code. Gate the pull request once it targets the default branch.`);
   }
   return { head: head.toLowerCase(), action: event.action };
 }

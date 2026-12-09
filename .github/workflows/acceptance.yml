@@ -5,36 +5,50 @@
 # pull request is read from GitHub and each issue, its notes and its merged changes from GitLab
 # (src/acceptance-github-pr.ts). In the body a GitLab issue is written GitLab#N: a bare #N links GitHub's own N.
 #
-# THIS JOB HOLDS A SECRET, SO IT RUNS ONLY BASE-BRANCH CODE (522-S1-1). The trigger is pull_request_target, so
-# this file is read from the base branch, and the checkout is the base commit, never the pull request's head or
-# merge ref: the prepare action, the lockfile install, tsx and the gate are all the base branch's. The pull
-# request reaches this job only as data: its body and its files, read over GitHub's API by the gate. The
+# THIS JOB HOLDS A SECRET, SO IT RUNS ONLY CODE FROM MAIN, THE DEFAULT BRANCH (522-S1-1, 522-S2-1). The trigger is
+# pull_request_target, and the checkout is the pull request's base commit, never its head or merge ref. That base
+# commit is reviewed code only when the base branch is main: a pull request stacked on another branch would run
+# that branch's unreviewed prepare action, lockfile install, tsx and gate. Three layers keep it to main, each
+# enough on its own for a pull request into another branch:
+# - the trigger runs only for a pull request into main (`branches: [main]`);
+# - the first step fails, not skips, a pull request whose base branch is not the repository's default branch, or
+#   whose head branch lives in another repository, before any read; a skipped job satisfies a required check. The
+#   gate refuses both again itself, before any read (eventHead in src/acceptance-github-pr.ts);
+# - the job runs in the GitHub Environment `acceptance-gate`, which holds the secret, and whose deployment branches
+#   the operator sets to main only.
+# What the environment's branch rule is checked against under pull_request_target is ASSUMED, not measured: GitHub's
+# changelog of 2025-11-07 says that since 2025-12-08 a pull_request_target run takes this file and its ref from the
+# default branch and evaluates environment rules against the default branch, so the rule would let this job through
+# for any base branch (the first two layers stop that), and would refuse the secret to a run on any other ref, such
+# as a `pull_request` or `push` workflow a branch adds. Measure it on the first real pull request: the run's
+# deployment names its ref, and a `pull_request` run of a scratch workflow naming the environment must be refused.
+# The pull request reaches this job only as data: its body and its files, read over GitHub's API by the gate. The
 # consequence: a pull request that changes the gate is checked here by the gate already on main. Its own gate
 # code runs in .github/workflows/acceptance-selftest.yml, which holds no secret.
-# - A pull request whose head branch lives in another repository fails at the first step, before any read; it is
-#   a failure, not a skip, because a skipped job satisfies a required check. The gate refuses it again itself.
 # - The secret reaches the one step that runs the gate, through that step's env, and nothing else: not the job,
 #   not the workflow, not the install. Nothing from the event is written into a script; the pull request number
-#   arrives through env and the gate validates it.
+#   and the branch names arrive through env, and the gate validates the number.
 # - Permissions: contents read, pull-requests read. The image is pinned by digest: refresh it by reading the index
 #   digest of the tag (`docker buildx imagetools inspect node:24.19.0-bookworm`, the `Digest:` line) and
 #   replacing both the tag and the digest here; src/acceptance-workflow-contract.test.ts pins the value.
 # The shape of this file, the self-test workflow and the list of workflows are pinned by
 # src/acceptance-workflow-contract.test.ts.
 #
-# PRECONDITION, an operator action: the repository secret HARVEY_GITLAB_READ_TOKEN is a token of a dedicated GitLab
-# user with the Reporter role on harvieux-enterprises-group/Harvey only and the read_api scope, never a personal
-# token of the project's owner (GitLab Free has no project access tokens). Without it the gate exits 2 (could not
-# run) and names the secret; it never passes. The log of a public repository is public, so the report prints issue
-# and criterion numbers and verdicts, never GitLab issue text.
+# PRECONDITION, an operator action: the GitHub Environment `acceptance-gate` exists with deployment branches set to
+# main only, and holds the environment secret (not a repository secret) HARVEY_GITLAB_READ_TOKEN: a token of a
+# dedicated GitLab user with the Reporter role on harvieux-enterprises-group/Harvey only and the read_api scope,
+# never a personal token of the project's owner (GitLab Free has no project access tokens). Without it the gate
+# exits 2 (could not run) and names the secret; it never passes. The log of a public repository is public, so the
+# report prints issue and criterion numbers and verdicts, never GitLab issue text.
 #
 # Its own workflow, not a job of ci.yml: the gate reads the pull request BODY, so it runs on `edited` too, and it
 # mirrors no GitLab job. No `paths:` filter and no job-level `if:`: a required check must report on every pull
-# request.
+# request into main.
 name: acceptance
 
 on:
   pull_request_target:
+    branches: [main]
     types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -52,6 +66,7 @@ jobs:
     name: every GitLab issue's acceptance criteria are accounted for
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    environment: acceptance-gate
     permissions:
       contents: read
       pull-requests: read
@@ -59,12 +74,18 @@ jobs:
       image: node:24.19.0-bookworm@sha256:4196d66a565c6f195728d9952f161f4adfe2ad753052a08b7ec7f1c5a6bda42b
       options: --init
     steps:
-      - name: Refuse a pull request from another repository
+      - name: Refuse a pull request from another repository or into another branch
         env:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
             printf 'Refused: the head branch of this pull request lives in %s, not %s. This job holds a GitLab credential and runs only for a branch of %s; push the branch there and open the pull request from it.\n' "$HEAD_REPO" "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY"
+            exit 1
+          fi
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            printf 'Refused: this pull request targets the branch %s, not the default branch %s. This job holds a GitLab credential and runs only code from the default branch; the gate runs once the pull request targets it.\n' "$BASE_REF" "$DEFAULT_BRANCH"
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

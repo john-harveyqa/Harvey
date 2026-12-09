@@ -142,7 +142,7 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     const dir = mkdtempSync(join(tmpdir(), "harvey-gh-event-"));
     dirs.push(dir);
     const event = join(dir, "event.json");
-    const at = (sha: string, from = "acme/widgets") => writeFileSync(event, JSON.stringify({ action: "edited", number: 3, repository: { full_name: "acme/widgets" }, pull_request: { head: { sha, repo: { full_name: from } } } }));
+    const at = (sha: string, from = "acme/widgets", base = "main") => writeFileSync(event, JSON.stringify({ action: "edited", number: 3, repository: { full_name: "acme/widgets", default_branch: "main" }, pull_request: { head: { sha, repo: { full_name: from } }, base: { ref: base } } }));
     // pull_request_target is the event the token-holding job runs on (.github/workflows/acceptance.yml).
     for (const name of ["pull_request", "pull_request_target"]) {
       at(HEAD);
@@ -158,6 +158,11 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
       expect(fork.code, fork.out).toBe(2);
       expect(fork.out).toContain('comes from "stranger/widgets", not acme/widgets');
       expect(calls, "a fork is refused before any read").toEqual([]);
+      at(HEAD, "acme/widgets", "feature/x");
+      const stacked = await run(ARGS, { GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: event });
+      expect(stacked.code, stacked.out).toBe(2);
+      expect(stacked.out).toContain('targets "feature/x", not the default branch "main"');
+      expect(calls, "a pull request into another branch is refused before any read (522-S2-1)").toEqual([]);
     }
   });
 

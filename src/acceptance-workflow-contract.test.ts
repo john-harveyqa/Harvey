@@ -1,8 +1,9 @@
 // GitLab #2724 (522-S1-2): the hosted workflows are a reviewed list, and the two acceptance workflows are pinned
-// value for value. .github/workflows/acceptance.yml is the only workflow that holds a repository secret (the
-// read-only GitLab token), so its trigger, permissions, checkout, image, the step that receives the secret and the
-// refusal of a pull request from another repository are exact values here: a change to any of them fails until it
-// is reviewed and written below. src/hosted-workflow-contract.test.ts holds ci.yml to the GitLab jobs it mirrors;
+// value for value. .github/workflows/acceptance.yml is the only workflow that holds a secret (the read-only GitLab
+// token, an environment secret of `acceptance-gate`), so its trigger and its `branches: [main]` filter, its
+// environment, permissions, checkout, image, the step that receives the secret and the refusal of a pull request
+// from another repository or into a branch other than the default one (522-S2-1) are exact values here: a change
+// to any of them fails until it is reviewed and written below. src/hosted-workflow-contract.test.ts holds ci.yml to the GitLab jobs it mirrors;
 // this file holds which workflows exist at all, which delivers the "refuse an unknown workflow file" half of
 // GitLab #2733, and where a secret may appear in any of them.
 //
@@ -24,7 +25,7 @@ const ACTION = ".github/actions/prepare/action.yml";
 /** Each reviewed workflow and why it exists. A new file fails until it is listed here (GitLab #2733). */
 const REVIEWED_WORKFLOWS: ReadonlyMap<string, string> = new Map([
   ["acceptance-selftest.yml", "the acceptance gate's negative control, from the pull request's code, no secret (GitLab #2724)"],
-  ["acceptance.yml", "the acceptance gate, from the base branch's code, holding the read-only GitLab token (GitLab #2724)"],
+  ["acceptance.yml", "the acceptance gate, from main's code only, holding the read-only GitLab token (GitLab #2724)"],
   ["ci.yml", "the light checks, each mirroring a GitLab job (GitLab #2721, pinned by src/hosted-workflow-contract.test.ts)"],
 ]);
 
@@ -37,8 +38,17 @@ const REFUSAL = [
   "  printf 'Refused: the head branch of this pull request lives in %s, not %s. This job holds a GitLab credential and runs only for a branch of %s; push the branch there and open the pull request from it.\\n' \"$HEAD_REPO\" \"$GITHUB_REPOSITORY\" \"$GITHUB_REPOSITORY\"",
   "  exit 1",
   "fi",
+  'if [ -z "$DEFAULT_BRANCH" ] || [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then',
+  "  printf 'Refused: this pull request targets the branch %s, not the default branch %s. This job holds a GitLab credential and runs only code from the default branch; the gate runs once the pull request targets it.\\n' \"$BASE_REF\" \"$DEFAULT_BRANCH\"",
+  "  exit 1",
+  "fi",
   "",
 ].join("\n");
+const REFUSAL_ENV = {
+  HEAD_REPO: "${{ github.event.pull_request.head.repo.full_name }}",
+  BASE_REF: "${{ github.event.pull_request.base.ref }}",
+  DEFAULT_BRANCH: "${{ github.event.repository.default_branch }}",
+};
 /** The one place a secret may be named, as a path into acceptance.yml. */
 const SECRET_AT = "acceptance.yml: jobs.acceptance.steps.3.env.GITLAB_TOKEN";
 const SECRET = "${{ secrets.HARVEY_GITLAB_READ_TOKEN }}";
@@ -46,7 +56,7 @@ const SECRET = "${{ secrets.HARVEY_GITLAB_READ_TOKEN }}";
 const REVIEWED: Readonly<Record<string, unknown>> = {
   "acceptance.yml": {
     name: "acceptance",
-    on: { pull_request_target: { types: TYPES } },
+    on: { pull_request_target: { branches: ["main"], types: TYPES } },
     permissions: { contents: "read" },
     defaults: { run: { shell: "bash" } },
     env: { AS_NODE },
@@ -55,10 +65,11 @@ const REVIEWED: Readonly<Record<string, unknown>> = {
         name: "every GitLab issue's acceptance criteria are accounted for",
         "runs-on": "ubuntu-24.04",
         "timeout-minutes": 20,
+        environment: "acceptance-gate",
         permissions: { contents: "read", "pull-requests": "read" },
         container: { image: IMAGE, options: "--init" },
         steps: [
-          { name: "Refuse a pull request from another repository", env: { HEAD_REPO: "${{ github.event.pull_request.head.repo.full_name }}" }, run: REFUSAL },
+          { name: "Refuse a pull request from another repository or into another branch", env: REFUSAL_ENV, run: REFUSAL },
           { uses: CHECKOUT, with: { ref: "${{ github.event.pull_request.base.sha }}", "persist-credentials": false } },
           { uses: "./.github/actions/prepare" },
           {
@@ -211,9 +222,17 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
     ["the job permissions widened", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      pull-requests: read\n", "      pull-requests: write\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.permissions\.pull-requests`/],
     ["a paths filter", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    types: [opened, edited, synchronize, reopened, ready_for_review]\n", "    types: [opened, edited, synchronize, reopened, ready_for_review]\n    paths: [src/**]\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `on\.pull_request_target\.paths \(an unreviewed key\)`/],
     ["a job-level if", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    runs-on: ubuntu-24.04\n", "    if: github.event.pull_request.head.repo.full_name == github.repository\n    runs-on: ubuntu-24.04\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.if \(an unreviewed key\)`/],
-    ["the refusal changed to a skip (exit 0)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "            exit 1\n", "            exit 0\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.run`/],
-    ["the refusal step given an if", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      - name: Refuse a pull request from another repository\n", "      - name: Refuse a pull request from another repository\n        if: false\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.if \(an unreviewed key\)`/],
+    ["the head-repository refusal changed to a skip (exit 0)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, '"$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY"\n            exit 1\n', '"$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY"\n            exit 0\n')), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.run`/],
+    ["the base-branch refusal changed to a skip (exit 0)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, '"$BASE_REF" "$DEFAULT_BRANCH"\n            exit 1\n', '"$BASE_REF" "$DEFAULT_BRANCH"\n            exit 0\n')), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.run`/],
+    ["the refusal step given an if", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      - name: Refuse a pull request from another repository or into another branch\n", "      - name: Refuse a pull request from another repository or into another branch\n        if: false\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.if \(an unreviewed key\)`/],
     ["the refusal removed", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, ACCEPTANCE.slice(ACCEPTANCE.indexOf("      - name: Refuse"), ACCEPTANCE.indexOf("      - uses: actions/checkout")), "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps \(3 entries, the reviewed shape has 4\)`/],
+    ["the branches filter removed (522-S2-1)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    branches: [main]\n", "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `on\.pull_request_target\.branches`/],
+    ["the branches filter widened", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    branches: [main]\n", "    branches: [main, 'release/**']\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `on\.pull_request_target\.branches \(2 entries/],
+    ["the branches filter swapped for branches-ignore", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    branches: [main]\n", "    branches-ignore: [gh-pages]\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `on\.pull_request_target\.branches-ignore \(an unreviewed key\)`/],
+    ["the base-branch refusal removed", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, ACCEPTANCE.slice(ACCEPTANCE.indexOf('          if [ -z "$DEFAULT_BRANCH" ]'), ACCEPTANCE.indexOf("      - uses: actions/checkout")), "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.run`/],
+    ["the base branch read from the head instead", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "BASE_REF: ${{ github.event.pull_request.base.ref }}", "BASE_REF: ${{ github.event.pull_request.head.ref }}")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.env\.BASE_REF`/],
+    ["the environment removed", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    environment: acceptance-gate\n", "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.environment`/],
+    ["the environment renamed", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    environment: acceptance-gate\n", "    environment: ci\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.environment`/],
     ["the image back on a tag", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, `image: ${IMAGE}`, "image: node:24.19.0-bookworm")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.container\.image`/],
     ["event text interpolated into a script", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, '--github-pr "$PR_NUMBER"', '--github-pr ${{ github.event.pull_request.number }}')), ACTION_TEXT], /acceptance\.yml: `jobs\.acceptance\.steps\.3\.run` interpolates a \$\{\{ \}\} expression/],
     ["a pull request title in a ci.yml script", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "run: $AS_NODE pnpm verify </dev/null", 'run: echo "${{ github.event.pull_request.title }}"; $AS_NODE pnpm verify </dev/null')), ACTION_TEXT], /ci\.yml: `jobs\.verify\.steps\.\d+\.run` interpolates/],

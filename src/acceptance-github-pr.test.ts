@@ -211,7 +211,8 @@ describe("the gate reads the pull request from GitHub and its issues from GitLab
 });
 
 describe("the pull_request event binds the verdict to its source head (GitLab #2724)", () => {
-  const event = (over: Record<string, unknown> = {}) => JSON.stringify({ action: "edited", number: 3, repository: { full_name: "Owner/Widgets" }, pull_request: { head: { sha: HEAD.toUpperCase(), repo: { full_name: "owner/widgets" } } }, ...over });
+  const head = { sha: HEAD.toUpperCase(), repo: { full_name: "owner/widgets" } };
+  const event = (over: Record<string, unknown> = {}) => JSON.stringify({ action: "edited", number: 3, repository: { full_name: "Owner/Widgets", default_branch: "main" }, pull_request: { head, base: { ref: "main" } }, ...over });
   it("reads the head off this repository's pull_request or pull_request_target event, and nothing off any other event", () => {
     expect(eventHead({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: "e" }, () => event(), REPO, 3)).toEqual({ head: HEAD, action: "edited" });
     expect(eventHead({ GITHUB_EVENT_NAME: "pull_request_target", GITHUB_EVENT_PATH: "e" }, () => event(), REPO, 3)).toEqual({ head: HEAD, action: "edited" });
@@ -222,6 +223,16 @@ describe("the pull_request event binds the verdict to its source head (GitLab #2
     ["no head repository (a deleted fork)", null, "comes from a repository the event does not name"],
   ])("refuses a pull request whose head branch lives in %s, on either event", (_name, repo, message) => {
     const text = event({ pull_request: { head: { sha: HEAD, repo } } });
+    for (const name of ["pull_request", "pull_request_target"]) {
+      expect(() => eventHead({ GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: "e" }, () => text, REPO, 3)).toThrow(message);
+    }
+  });
+  it.each([
+    ["a branch stacked on another (522-S2-1)", event({ pull_request: { head, base: { ref: "feature/x" } } }), 'targets "feature/x", not the default branch "main"'],
+    ["a base branch the event does not name", event({ pull_request: { head } }), "targets a base branch the event does not name"],
+    ["no default branch", event({ repository: { full_name: "owner/widgets" } }), "the event does not name it"],
+    ["a default branch other than main, with the pull request into main", event({ repository: { full_name: "owner/widgets", default_branch: "trunk" } }), 'targets "main", not the default branch "trunk"'],
+  ])("refuses a pull request into %s, on either event", (_name, text, message) => {
     for (const name of ["pull_request", "pull_request_target"]) {
       expect(() => eventHead({ GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: "e" }, () => text, REPO, 3)).toThrow(message);
     }
