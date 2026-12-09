@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, securityNamedFiles, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, securityNamedFiles, underLink, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -233,11 +233,13 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
   const cache = blobs.get(gitFn) ?? new Map<string, string | undefined>();
   blobs.set(gitFn, cache);
   const links = new Set<string>();
+  let longest = 0;
   const files = (): Map<string, string> => {
     if (tree) return tree;
     const listing = gitFn(["ls-tree", "-r", "--full-tree", "-z", sha]);
     if (listing === undefined) throw new Error(`review-scope: git ls-tree of ${sha} failed, so its files are unreadable`);
     tree = parseTreeListing(listing, links);
+    for (const link of links) longest = Math.max(longest, link.length);
     return tree;
   };
   return {
@@ -250,11 +252,10 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
       const prefix = dir === "" ? "" : `${dir}/`;
       return [...new Set([...files().keys()].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length).split("/")[0]!))];
     },
-    // 498-S1-1: the path itself or any directory above it is a symbolic link in the tree.
+    // 498-S1-1, 516-S2-2: the path itself or any directory above it is a symbolic link in the tree.
     linked: (path) => {
       files();
-      const parts = path.split("/");
-      return parts.some((_, i) => links.has(parts.slice(0, i + 1).join("/")));
+      return underLink(path, links, longest);
     },
   };
 }

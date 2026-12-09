@@ -9,7 +9,7 @@ import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { foldPath } from "./path-fold.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1103,7 +1103,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
 
   // GitLab #2705 (operator ruling 2026-12-08, option a). MEASURED: `"tsx": "link:./vendor/tsx"` with its lockfile made
   // `pnpm test:select` run the MR's vendor/tsx and exit 0 after `pnpm install --frozen-lockfile`; `file:` did the same.
-  const SPECIFIER = (entry: string) => new RegExp(`^a package manifest dependency set to a specifier that is not a plain registry version range \\(${entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\): `);
+  const SPECIFIER = (entry: string) => new RegExp(`^a package manifest dependency whose name is not shown to install the same registry package by a plain version range \\(${entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\): `);
   const devDep = (name: string, spec: unknown) => manifestWith((pkg) => void ((pkg.devDependencies as Record<string, unknown>)[name] = spec));
   // 516-S1-1, structural and timer-free: a pattern that can match whitespace, run over a whole range, can take the
   // whitespace around `||` two ways and backtrack exponentially. The range check splits the text before any pattern sees
@@ -1193,7 +1193,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     });
     const [match] = answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": text })).matches;
     expect(match?.reason).toMatch(MANIFEST("changes `scripts`"));
-    expect(match?.reason).toContain('; and a package manifest dependency set to a specifier that is not a plain registry version range (`devDependencies.tsx`: "link:./vendor/tsx")');
+    expect(match?.reason).toContain('; and a package manifest dependency whose name is not shown to install the same registry package by a plain version range (`devDependencies.tsx`: "link:./vendor/tsx")');
   });
 
   it("keeps a change that puts a registry range back in place of a link at Medium, and does not re-rate an untouched git dependency", () => {
@@ -1213,6 +1213,126 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
   ] as const)("rates a change from a base alias, %s, by the package the name goes to", (_label, was, now, tier) => {
     const base = withFiles({ "package.json": devDep("next-auth-v5", was) });
     expect(answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": devDep("next-auth-v5", now) }), base)).toMatchObject({ tier, securityPass: tier === "high" });
+  });
+
+  // 516-S2-1 and 516-R1-1's cross-section shapes: a name is resolved to the package pnpm installs for it across every
+  // specifier section, so a move or a twin in another section that changes that package is High, and one that keeps it
+  // is ordinary. The base is this checkout's package.json, whose devDependencies alias next-auth-v5 and supabase-ssr-0-3.
+  type Sections = Record<"dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies", Record<string, unknown> | undefined>;
+  const moved = (edit: (pkg: typeof PKG & Partial<Sections>) => void) => manifestWith((pkg) => edit(pkg as typeof PKG & Partial<Sections>));
+  const into = (pkg: Partial<Sections>, section: keyof Sections, name: string, spec: string) => void (pkg[section] = { ...(pkg[section] ?? {}), [name]: spec });
+  it.each([
+    ["next-auth-v5 removed from devDependencies and added to dependencies as a plain version", moved((pkg) => (delete pkg.devDependencies["next-auth-v5"], into(pkg, "dependencies", "next-auth-v5", "5.0.0"))), "`dependencies.next-auth-v5`: \"5.0.0\""],
+    ["supabase-ssr-0-3 moved to optionalDependencies as a plain version", moved((pkg) => (delete pkg.devDependencies["supabase-ssr-0-3"], into(pkg, "optionalDependencies", "supabase-ssr-0-3", "0.3.1"))), "`optionalDependencies.supabase-ssr-0-3`: \"0.3.1\""],
+    ["supabase-ssr-0-3 moved to peerDependencies as a plain version", moved((pkg) => (delete pkg.devDependencies["supabase-ssr-0-3"], into(pkg, "peerDependencies", "supabase-ssr-0-3", "0.3.1"))), "`peerDependencies.supabase-ssr-0-3`: \"0.3.1\""],
+    ["the alias left in devDependencies and the same name added plain to dependencies", moved((pkg) => into(pkg, "dependencies", "next-auth-v5", "5.0.0")), "`dependencies.next-auth-v5`: \"5.0.0\""],
+    ["the alias left in devDependencies and the same name added plain to optionalDependencies", moved((pkg) => into(pkg, "optionalDependencies", "supabase-ssr-0-3", "0.3.1")), "`optionalDependencies.supabase-ssr-0-3`: \"0.3.1\""],
+    ["the alias left in devDependencies and the same name added plain to peerDependencies", moved((pkg) => into(pkg, "peerDependencies", "supabase-ssr-0-3", "^0.3.0")), "`peerDependencies.supabase-ssr-0-3`: \"^0.3.0\""],
+    ["the alias moved to dependencies and retargeted", moved((pkg) => (delete pkg.devDependencies["next-auth-v5"], into(pkg, "dependencies", "next-auth-v5", "npm:zz-next-auth@5.0.0"))), "`dependencies.next-auth-v5`: \"npm:zz-next-auth@5.0.0\""],
+    ["the alias replaced by a name that differs only in letter case", moved((pkg) => (delete pkg.devDependencies["supabase-ssr-0-3"], into(pkg, "dependencies", "Supabase-SSR-0-3", "0.3.1"))), "`dependencies.Supabase-SSR-0-3`: \"0.3.1\""],
+    ["the git dependency left in place and the same name added as a registry range", moved((pkg) => into(pkg, "dependencies", "@harvieux/verify-guard", "1.0.2")), "`dependencies.@harvieux/verify-guard`: \"1.0.2\""],
+  ] as const)("rates a dependency name moved or doubled across sections, %s, High with the security pass (516-S2-1)", (_label, text, entry) => {
+    const result = answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": text }));
+    expect(result).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: "package.json", tier: "high" }] });
+    expect(result.matches[0]?.reason).toMatch(/^a package manifest dependency whose name is not shown to install the same registry package by a plain version range \(/);
+    expect(result.matches[0]?.reason).toContain(entry);
+  });
+
+  it.each([
+    ["an alias moved unchanged to dependencies", moved((pkg) => (delete pkg.devDependencies["next-auth-v5"], into(pkg, "dependencies", "next-auth-v5", PKG.devDependencies["next-auth-v5"]!)))],
+    ["an alias moved to optionalDependencies and bumped within its package", moved((pkg) => (delete pkg.devDependencies["supabase-ssr-0-3"], into(pkg, "optionalDependencies", "supabase-ssr-0-3", "npm:@supabase/ssr@0.3.1")))],
+    ["an alias given a twin of the same package in dependencies", moved((pkg) => into(pkg, "dependencies", "next-auth-v5", "npm:next-auth@5.0.0"))],
+    ["a plain devDependency moved to dependencies and bumped", moved((pkg) => (delete pkg.devDependencies.tsx, into(pkg, "dependencies", "tsx", "^4.21.0")))],
+    ["a plain devDependency given a peer range of itself", moved((pkg) => into(pkg, "peerDependencies", "tsx", "^4.0.0"))],
+  ] as const)("keeps a dependency name moved or doubled across sections that installs the same package, %s, at Medium (516-S2-1)", (_label, text) => {
+    expect(answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": text }))).toMatchObject({ tier: "medium", securityPass: false, paths: [{ path: "package.json", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
+  });
+
+  // 516-S2-1, generated: names x sections x specifier kinds at the base and the head, thousands of names in one manifest so
+  // the per-name verdicts share one run, read in two orders. The expectation is written from what pnpm installs, not from
+  // the rule's code: pnpm 11.1.3 takes a name from optionalDependencies, then dependencies, then devDependencies, then
+  // peerDependencies (MEASURED by the 516 round-2 executor with `pnpm install --lockfile-only`). A name whose installed
+  // package changes, or that a non-registry head entry decides, must be High; a name is ordinary only when every head entry
+  // is a registry range of one package and every base entry was that package too.
+  it("rates each name of a generated manifest by the package it installs across sections, in two orders (516-S2-1)", () => {
+    const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
+    const RANK = ["optionalDependencies", "dependencies", "devDependencies", "peerDependencies"] as const;
+    const KINDS = ["plain", "plain2", "aliasA", "aliasA2", "aliasB", "self", "link"] as const;
+    type Kind = (typeof KINDS)[number];
+    type Side = Partial<Record<(typeof SECTIONS)[number], Kind>>;
+    const specOf = (kind: Kind, name: string): string => ({ plain: "1.0.0", plain2: "^2.0.0", aliasA: "npm:zz-pkg-a@1.0.0", aliasA2: "npm:zz-pkg-a@2.0.0", aliasB: "npm:@zz/pkg-b@1.0.0", self: `npm:${name}@1.0.0`, link: "link:./vendor/zz" })[kind];
+    // The package an entry installs: a link's is not a registry package at the head; at the base it counts as the name,
+    // so putting a registry range back in place of a link stays ordinary (GitLab #2705's existing row).
+    const packageOf = (kind: Kind, name: string, side: "base" | "head"): string | undefined => (kind === "aliasA" || kind === "aliasA2" ? "zz-pkg-a" : kind === "aliasB" ? "@zz/pkg-b" : kind === "link" && side === "head" ? undefined : name);
+    const installed = (entries: Side, name: string, side: "base" | "head"): string | undefined => {
+      const winner = RANK.find((section) => entries[section] !== undefined);
+      return winner === undefined ? name : packageOf(entries[winner]!, name, side);
+    };
+    const expectHigh = (name: string, base: Side, head: Side): boolean => {
+      if (JSON.stringify(SECTIONS.map((s) => base[s])) === JSON.stringify(SECTIONS.map((s) => head[s]))) return false;
+      const headKinds = SECTIONS.flatMap((s) => (head[s] ? [head[s]] : []));
+      if (headKinds.length === 0) return false;
+      const headPackages = new Set(headKinds.map((kind) => packageOf(kind, name, "head")));
+      const baseKinds = SECTIONS.flatMap((s) => (base[s] ? [base[s]] : []));
+      const basePackages = new Set(baseKinds.length === 0 ? [name] : baseKinds.map((kind) => packageOf(kind, name, "base")));
+      const ordinary = !headPackages.has(undefined) && headPackages.size === 1 && basePackages.size === 1 && [...headPackages][0] === [...basePackages][0];
+      // The pnpm view: a change of the installed package can never be ordinary.
+      if (ordinary) expect(installed(head, name, "head"), name).toBe(installed(base, name, "base"));
+      return !ordinary;
+    };
+    const states = (pair: readonly (typeof SECTIONS)[number][]): Side[] => {
+      const out: Side[] = [{}];
+      for (const section of pair) out.splice(0, out.length, ...out.flatMap((side) => [side, ...KINDS.map((kind) => ({ ...side, [section]: kind }))]));
+      return out;
+    };
+    const cases: { name: string; base: Side; head: Side }[] = [];
+    for (const pair of [["devDependencies", "dependencies"], ["devDependencies", "optionalDependencies"], ["dependencies", "peerDependencies"]] as const) {
+      for (const base of states(pair)) for (const head of states(pair)) cases.push({ name: `zz-d${cases.length}`, base, head });
+    }
+    let seed = 2516;
+    const pick = (n: number): number => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % n);
+    const random = (): Side => Object.fromEntries(SECTIONS.flatMap((s) => (pick(3) === 0 ? [] : [[s, KINDS[pick(KINDS.length)]!]])));
+    for (let i = 0; i < 1500; i++) cases.push({ name: `zz-d${cases.length}`, base: random(), head: random() });
+    const expected = new Set(cases.filter((c) => expectHigh(c.name, c.base, c.head)).map((c) => c.name));
+    expect(expected.size).toBeGreaterThan(1000);
+    expect(cases.length - expected.size).toBeGreaterThan(500);
+    const manifest = (picked: typeof cases, side: "base" | "head", reversed: boolean): string => {
+      const pkg = structuredClone(PKG) as typeof PKG & Partial<Sections>;
+      const order = reversed ? [...picked].reverse() : picked;
+      for (const section of reversed ? [...SECTIONS].reverse() : SECTIONS) {
+        const entries: Record<string, string> = { ...((pkg[section] ?? {}) as Record<string, string>) };
+        for (const c of order) if (c[side][section]) entries[c.name] = specOf(c[side][section]!, c.name);
+        pkg[section] = entries;
+      }
+      return `${JSON.stringify(pkg, null, 2)}\n`;
+    };
+    const flagged = (reason: string | undefined): Set<string> => new Set([...(reason ?? "").matchAll(/`(?:dependencies|devDependencies|optionalDependencies|peerDependencies)\.([^`]+)`/g)].map((m) => m[1]!));
+    for (const reversed of [false, true]) {
+      const all = answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": manifest(cases, "head", reversed) }), withFiles({ "package.json": manifest(cases, "base", !reversed) }));
+      expect(all).toMatchObject({ tier: "high", securityPass: true });
+      const got = flagged(all.matches[0]?.reason);
+      expect([...got].filter((name) => !expected.has(name)), "rated High but installs the same package").toEqual([]);
+      expect([...expected].filter((name) => !got.has(name)), "installs another package but not rated High").toEqual([]);
+      // Never below main: main rates a change to dependencies alone Medium, and so does this rule when every name is ordinary.
+      const ordinary = cases.filter((c) => !expected.has(c.name));
+      const quiet = answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": manifest(ordinary, "head", reversed) }), withFiles({ "package.json": manifest(ordinary, "base", !reversed) }));
+      expect(quiet).toMatchObject({ tier: "medium", paths: [{ path: "package.json", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
+    }
+  });
+
+  // 516-S2-2: the CLI's commit reader answers `linked` through underLink. A path built from a routing configuration's text
+  // is looked up at most once per `/` within the longest link's length, never once per segment with its whole prefix.
+  it("looks a path up against the tree's links at most once per `/` within the longest link, however long the path (516-S2-2)", () => {
+    const links = new Set(["vendor/zz-link", "a/b"]);
+    const longest = Math.max(...[...links].map((link) => link.length));
+    const byDefinition = (path: string): boolean => path.split("/").some((_, i, parts) => links.has(parts.slice(0, i + 1).join("/")));
+    for (const path of ["vendor/zz-link", "vendor/zz-link/x.ts", "vendor/zz", "vendor/zz-link2", "a/b", "a/b/c", "a/bc", "a/b/", "/a/b", "a//b", "", "a", "zz/vendor/zz-link"]) expect(underLink(path, links, longest), path).toBe(byDefinition(path));
+    const looked: string[] = [];
+    const counting = { has: (key: string) => (looked.push(key), links.has(key)) } as unknown as ReadonlySet<string>;
+    expect(underLink(`${"a/".repeat(5000)}x.ts`, counting, longest)).toBe(false);
+    expect(underLink(`${"a/".repeat(5000)}x.ts`, links, longest)).toBe(byDefinition(`${"a/".repeat(5000)}x.ts`));
+    expect(looked.length).toBeLessThanOrEqual(longest + 1);
+    expect(looked.filter((key) => key.length > longest)).toEqual([]);
   });
 
   it("rates a link specifier High in each of several manifests of one diff, in both orders, and leaves the registry bump beside them Medium", () => {

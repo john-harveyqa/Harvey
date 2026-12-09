@@ -139,12 +139,11 @@ const RUNTIME = "runtime";
 // version range is High. MEASURED by the executor: with `"tsx": "link:./vendor/tsx"` (and `file:` the same way) and its
 // regenerated lockfile, `CI=true pnpm install --frozen-lockfile` linked the MR's vendor/tsx, and tools/harvey-tsx and
 // `pnpm test:select` ran its file and exited 0. A specifier is plain when it is a node-semver range, or an `npm:` alias
-// of one. A change keeps its rating only when the alias target stays the same (none at both sides, or one package at
-// both), so a bump inside an alias is ordinary while a new, retargeted or removed alias, each of which hands a name the
-// code imports to another package, is High (516-R1-1, under the operator ruling of 2026-12-09). Everything else fails
-// closed: `link:`, `file:`, `portal:`, `workspace:`, `catalog:`, `runtime:`, `jsr:`, git and hosted-git shorthands, URLs,
-// paths, tarball names and dist-tags such as `latest`. Read from the sections pnpm installs from; only added or changed
-// entries count.
+// of one. A dependency name keeps its rating only when the head shows it installs the same registry package as at the
+// base, read across every section (see nonRegistrySpecifiers), so a bump inside an alias is ordinary while a new,
+// retargeted or removed alias, in its section or across sections, is High (516-R1-1, 516-S2-1, under the operator ruling
+// of 2026-12-09). Everything else fails closed: `link:`, `file:`, `portal:`, `workspace:`, `catalog:`, `runtime:`, `jsr:`,
+// git and hosted-git shorthands, URLs, paths, tarball names and dist-tags such as `latest`.
 const SPECIFIER_KEYS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 // 516-S1-1: the specifier is MR text, so the range check is linear by construction. It splits on `||`, then on
 // whitespace, and tests each piece against an anchored pattern whose optional parts each start with a literal `.`, `-`
@@ -191,24 +190,53 @@ function baseTarget(spec: unknown): string | undefined {
   return NPM_ALIAS.exec(spec)?.[1];
 }
 
-/** GitLab #2705: each added or changed dependency entry of `now` whose specifier is not plain (see registryTarget), as `section.name: "spec"`. */
-function nonRegistrySpecifiers(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
-  const found: string[] = [];
+type DependencyEntry = { section: (typeof SPECIFIER_KEYS)[number]; name: string; spec: unknown };
+
+/** Every dependency entry of the specifier sections, grouped by the name a case-insensitive checkout installs it under. */
+function entriesByName(fields: Record<string, unknown>): Map<string, DependencyEntry[]> {
+  const byName = new Map<string, DependencyEntry[]>();
   for (const section of SPECIFIER_KEYS) {
-    const [before, after] = [was[section], now[section]];
-    if (sortedJson(before) === sortedJson(after) || after === undefined) continue;
-    if (!isObject(after) || (before !== undefined && !isObject(before))) {
-      found.push(`\`${section}\` is not one object of names to specifiers at the base or the head`);
-      continue;
+    const entries = fields[section];
+    if (!isObject(entries)) continue;
+    for (const [name, spec] of Object.entries(entries)) {
+      const key = fold(name);
+      byName.set(key, [...(byName.get(key) ?? []), { section, name, spec }]);
     }
-    for (const [name, spec] of Object.entries(after)) {
-      const old = isObject(before) && Object.hasOwn(before, name) ? before[name] : undefined;
-      if (sortedJson(old) === sortedJson(spec)) continue;
-      // A base entry that is absent or not an alias counts as the name itself, so a link put back to a registry range is
-      // ordinary, while an alias removed is High whether or not its range was plain (`npm:next-auth@beta` to `5.0.0`).
-      const target = registryTarget(spec);
-      if (target === undefined || target !== baseTarget(old)) found.push(`\`${section}.${name}\`: ${JSON.stringify(spec)}`);
-    }
+  }
+  return byName;
+}
+
+/**
+ * GitLab #2705, 516-R1-1, 516-S2-1: each dependency name whose entries changed and that the head cannot be shown to
+ * resolve to the same registry package as the base, as its head entries `section.name: "spec"`. A name is compared
+ * across every specifier section at once, because pnpm installs one package per name from whichever section ranks
+ * highest (MEASURED with pnpm 11.1.3 `install --lockfile-only`: optionalDependencies over dependencies over
+ * devDependencies over peerDependencies; peerDependencies takes no alias). A change is ordinary only when every head
+ * entry of the name is a plain registry range or an alias of one, all of them name one package, and every base entry
+ * named that same package (or there was none and the package is the name itself). Anything else is High: a
+ * non-registry specifier, a new, retargeted or removed alias in any section, an entry that disagrees with another
+ * section's entry of the same name, and a base alias whose target is not read. A name the head no longer lists is a
+ * removed dependency and keeps its rating.
+ */
+function nonRegistrySpecifiers(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
+  if (SPECIFIER_KEYS.every((section) => sortedJson(was[section]) === sortedJson(now[section]))) return [];
+  // A section that is not one object hides which names it holds, so no name's package is known.
+  const odd = SPECIFIER_KEYS.filter((section) => [was[section], now[section]].some((value) => value !== undefined && !isObject(value)));
+  if (odd.length > 0) return odd.map((section) => `\`${section}\` is not one object of names to specifiers at the base or the head`);
+  const [before, after] = [entriesByName(was), entriesByName(now)];
+  const found: string[] = [];
+  for (const [key, head] of after) {
+    const base = before.get(key) ?? [];
+    if (sortedJson(base) === sortedJson(head)) continue;
+    const packageOf = (entry: DependencyEntry, target: (spec: unknown) => string | undefined): string | undefined => {
+      const to = target(entry.spec);
+      return to === "" ? entry.name : to;
+    };
+    const headPackages = new Set(head.map((entry) => packageOf(entry, registryTarget)));
+    const basePackages = new Set(base.length === 0 ? [head[0]!.name] : base.map((entry) => packageOf(entry, baseTarget)));
+    const [only] = headPackages;
+    const same = only !== undefined && headPackages.size === 1 && basePackages.size === 1 && basePackages.has(only);
+    if (!same) found.push(...head.map(({ section, name, spec }) => `\`${section}.${name}\`: ${JSON.stringify(spec)}`));
   }
   return found;
 }
@@ -424,7 +452,7 @@ function manifestFields(path: string, text: string): Record<string, unknown> | u
 }
 
 const manifestReason = (detail: string): string => `a package manifest change that is not to dependencies or versions alone (${detail}): its \`scripts\`, settings and \`engines.runtime\` decide what \`pnpm install\` and CI's \`pnpm verify\` run, and under which Node (GitLab #2674, #2715)`;
-const specifierReason = (entries: readonly string[]): string => `a package manifest dependency set to a specifier that is not a plain registry version range (${entries.join("; ")}): a \`link:\`, \`file:\`, \`workspace:\`, git, URL or tarball specifier, a dist-tag, or a new or retargeted \`npm:\` alias is not a version range of the package the code imports: it can hand the guarded launch and CI's test step code from the MR itself or from another source (GitLab #2705)`;
+const specifierReason = (entries: readonly string[]): string => `a package manifest dependency whose name is not shown to install the same registry package by a plain version range (${entries.join("; ")}): a \`link:\`, \`file:\`, \`workspace:\`, git, URL or tarball specifier, a dist-tag, or a new, retargeted, removed or cross-section \`npm:\` alias is not a version range of the package the code imports: it can hand the guarded launch and CI's test step code from the MR itself or from another source (GitLab #2705, 516-S2-1)`;
 
 /**
  * GitLab #2674, #2705, #2715: why a changed package manifest is High, or undefined when only dependencies or versions
@@ -886,6 +914,16 @@ const TIER_RANK: Readonly<Record<Tier, number>> = { low: 0, medium: 1, high: 2 }
 
 /** Read a file of the tree under review (undefined when absent), list a directory's entry names (`""` lists the root), and say whether a path is a symbolic link or lies under one. */
 export type TreeReader = { read(path: string): string | undefined; list(dir: string): string[]; linked(path: string): boolean };
+
+/**
+ * 498-S1-1: whether `path` itself or a directory above it is one of `links`, the tree's symbolic links. 516-S2-2: only a
+ * prefix no longer than `longest`, the longest link's length, can be one, so the walk stops there: a path built from MR
+ * text is looked up at most once per `/` within that length, never once per segment with each whole prefix.
+ */
+export function underLink(path: string, links: ReadonlySet<string>, longest: number): boolean {
+  for (let end = path.indexOf("/"); end !== -1 && end <= longest; end = path.indexOf("/", end + 1)) if (links.has(path.slice(0, end))) return true;
+  return path.length <= longest && links.has(path);
+}
 
 /**
  * A commit's files from `git ls-tree -r -z` output: each blob's path mapped to its id. With `-z` a path is printed raw
