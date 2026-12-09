@@ -1335,6 +1335,61 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(looked.filter((key) => key.length > longest)).toEqual([]);
   });
 
+  // 516-S3-1: an MR can list many spellings of one dependency name, which the rule groups under one folded key. Both
+  // rows count operations rather than time: array iteration steps (a copy of the group per entry is quadratic) and the
+  // arguments one push receives (spreading a group into one call throws a RangeError once it is large: MEASURED at 130,000
+  // arguments, Node 24.19).
+  const caseVariants = (count: number): TreeReader => {
+    const pkg = structuredClone(PKG);
+    for (let i = 0; i < count; i++) pkg.devDependencies[Array.from({ length: 20 }, (_, bit) => ((i >> bit) & 1 ? "Z" : "z")).join("")] = "1.0.0";
+    return withFiles({ "package.json": `${JSON.stringify(pkg, null, 2)}\n` });
+  };
+  const rateVariants = (count: number) => answerOf(diffOf("package.json", "+x"), caseVariants(count));
+
+  it("groups many spellings of one dependency name in steps that grow linearly with their number (516-S3-1)", () => {
+    const iterate = Array.prototype[Symbol.iterator];
+    const stepsFor = (count: number): number => {
+      let steps = 0;
+      Object.defineProperty(Array.prototype, Symbol.iterator, {
+        configurable: true,
+        writable: true,
+        value(this: unknown[]) {
+          const inner = iterate.call(this);
+          return { next: () => (steps++, inner.next()), [Symbol.iterator]() { return this; } };
+        },
+      });
+      try {
+        expect(rateVariants(count)).toMatchObject({ tier: "high", securityPass: true });
+      } finally {
+        Object.defineProperty(Array.prototype, Symbol.iterator, { configurable: true, writable: true, value: iterate });
+      }
+      return steps;
+    };
+    // The rest of the answer costs the same at both sizes, so the difference is what 1,000 more spellings cost.
+    const added = stepsFor(2000) - stepsFor(1000);
+    expect(added).toBeGreaterThan(0);
+    expect(added).toBeLessThanOrEqual(50 * 1000);
+  });
+
+  it("lists every spelling of one dependency name without spreading the group into one call (516-S3-1)", () => {
+    const push = Array.prototype.push;
+    let widest = 0;
+    Array.prototype.push = function (this: unknown[], ...items: unknown[]) {
+      widest = Math.max(widest, items.length);
+      return push.apply(this, items);
+    };
+    const answer = (() => {
+      try {
+        return rateVariants(3000);
+      } finally {
+        Array.prototype.push = push;
+      }
+    })();
+    expect(answer).toMatchObject({ tier: "high", securityPass: true });
+    expect(answer.matches[0]?.reason.match(/`devDependencies\.[zZ]{20}`/g)?.length).toBe(3000);
+    expect(widest).toBeLessThan(3000);
+  });
+
   it("rates a link specifier High in each of several manifests of one diff, in both orders, and leaves the registry bump beside them Medium", () => {
     const site = siteWith((pkg) => void (pkg.dependencies.next = "link:../vendor/next"));
     const siteBump = siteWith((pkg) => void (pkg.dependencies.next = "^99.0.0"));

@@ -199,8 +199,11 @@ function entriesByName(fields: Record<string, unknown>): Map<string, DependencyE
     const entries = fields[section];
     if (!isObject(entries)) continue;
     for (const [name, spec] of Object.entries(entries)) {
+      // 516-S3-1: appended in place, so many spellings of one folded name cost one step each, not a copy of the group.
       const key = fold(name);
-      byName.set(key, [...(byName.get(key) ?? []), { section, name, spec }]);
+      const group = byName.get(key);
+      if (group) group.push({ section, name, spec });
+      else byName.set(key, [{ section, name, spec }]);
     }
   }
   return byName;
@@ -236,7 +239,8 @@ function nonRegistrySpecifiers(was: Record<string, unknown>, now: Record<string,
     const basePackages = new Set(base.length === 0 ? [head[0]!.name] : base.map((entry) => packageOf(entry, baseTarget)));
     const [only] = headPackages;
     const same = only !== undefined && headPackages.size === 1 && basePackages.size === 1 && basePackages.has(only);
-    if (!same) found.push(...head.map(({ section, name, spec }) => `\`${section}.${name}\`: ${JSON.stringify(spec)}`));
+    // 516-S3-1: one push per entry; spreading a large group into push throws a RangeError.
+    if (!same) for (const { section, name, spec } of head) found.push(`\`${section}.${name}\`: ${JSON.stringify(spec)}`);
   }
   return found;
 }
