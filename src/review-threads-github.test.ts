@@ -65,7 +65,7 @@ describe("postFindingsGithub", () => {
     expect(dry.calls.map((c) => c.document)).toEqual(["threads"]);
 
     const live = fakeGh({ files: ["src/a.ts", "src/b.ts"] });
-    expect(postFindingsGithub(live.api, REPO, 9, findings, false, NO_SECRETS)).toEqual({ posted: ["9-R1-1", "9-R1-2", findings[2]!.id], skipped: [], foreign: [] });
+    expect(postFindingsGithub(live.api, REPO, 9, findings, false, NO_SECRETS)).toEqual({ posted: ["9-R1-1", "9-R1-2", findings[2]!.id], skipped: [], foreign: [], rewritten: [] });
     expect(live.calls.map((c) => c.document)).toEqual(["threads", "files", "openReview", "addThread", "addThread", "addThread", "submitReview"]);
     const threads = live.calls.filter((c) => c.document === "addThread").map((c) => c.variables);
     expect(threads.map((t) => t.review)).toEqual(["PRR_new", "PRR_new", "PRR_new"]);
@@ -121,37 +121,136 @@ describe("postFindingsGithub", () => {
   });
 });
 
-// 519-S1-1: the repository is public, so nothing that redaction would change is sent at all.
-describe("public bodies (519-S1-1)", () => {
-  const leaky = {
-    mr: 9, pass: "defect",
-    findings: [
-      { id: "9-R1-1", class: "gitlab token", severity: "important", why: "probe printed glpat-abcdefghij1234567890" },
-      { id: "9-R1-2", class: "github token", severity: "important", why: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 in a log" },
-      { id: "9-R1-3", class: "bearer", severity: "important", why: "header Authorization: Bearer abcdef1234567890abcdef" },
-      { id: "9-R1-4", class: "env", severity: "important", why: "API_KEY=supersecretvalue123 in argv" },
-      { id: "9-R1-5", class: "home path", severity: "important", why: "see /Users/someone/proj/x.ts" },
-      { id: "9-R1-6", class: "scratch path", severity: "important", why: "written under /private/tmp/claude-501/s/x" },
-      { id: "9-R1-7", class: "clean", severity: "important", why: "the :id route in src/a.ts:3, fixed in 9cb1cbfea08c07fc0701790c1c4ad298c03217e7" },
-    ],
+// 519-S1-1, 519-S2-1, 519-R2-1: the repository is public. A local path is sent as a placeholder and
+// counted; a credential shape refuses the whole run, naming the rule and a hidden excerpt. Every planted
+// value is built from pieces so this file holds no whole credential-shaped literal.
+describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1)", () => {
+  const one = (why: string, id = "9-R1-1"): ReturnType<typeof parseVerdict> => parseVerdict({ mr: 9, pass: "defect", findings: [{ id, class: "c", severity: "important", why }] });
+  // Posts one finding for real against the fake and returns what reached addThread, or the refusal.
+  const send = (why: string, secrets: string[] = NO_SECRETS): { sent?: string; rewritten?: string[]; error?: string; writes: string[] } => {
+    const g = fakeGh({ files: ["a.ts"] });
+    try {
+      const r = postFindingsGithub(g.api, REPO, 9, one(why), false, secrets);
+      return { sent: g.calls.find((c) => c.document === "addThread")!.variables.body as string, rewritten: r.rewritten, writes: writes(g.calls) };
+    } catch (e) {
+      return { error: (e as Error).message, writes: writes(g.calls) };
+    }
   };
 
-  it("refuses the whole run, naming every leaking finding, before any call that writes, in a dry run too", () => {
-    for (const dryRun of [true, false]) {
-      const g = fakeGh();
-      expect(() => postFindingsGithub(g.api, REPO, 9, parseVerdict(leaky), dryRun, NO_SECRETS)).toThrow(/refusing to publish to GitHub: 9-R1-1, 9-R1-2, 9-R1-3, 9-R1-4, 9-R1-5, 9-R1-6 carry .*Nothing was sent/);
-      expect(writes(g.calls)).toEqual([]);
-    }
-    const clean = fakeGh();
-    expect(postFindingsGithub(clean.api, REPO, 9, parseVerdict({ ...leaky, findings: leaky.findings.slice(6) }), false, NO_SECRETS).posted).toEqual(["9-R1-7"]);
+  // The rules named on a finding's refusal lines (several rules can hide one match).
+  const rulesOf = (error: string | undefined, id: string): string[] => (error ?? "").split("\n").filter((l) => l.startsWith(`  ${id}: `)).flatMap((l) => l.slice(id.length + 4).split(": \"")[0]!.split(", "));
+
+  // 519-S2-1: each shape the round-2 probe sent with no environment-held value.
+  const shapes: [string, string, string][] = [
+    ["SUPABASE_SERVICE_ROLE_KEY assignment", "SUPABASE_SERVICE_ROLE_KEY=" + "Zq8xY2wV4uT6sR0pN1mLqq", "credential-named value"],
+    ["SERVICE_ROLE_KEY assignment", "SERVICE_ROLE_KEY: " + "Zq8xY2wV4uT6sR0pN1mLqq", "credential-named value"],
+    ["a name ending in _KEY that redact-secrets does not name", "MAPBOX_KEY=" + "pk9Zq8xY2wV4uT6sR", "credential-named value"],
+    ["a name ending in _SECRET", "STRIPE_WEBHOOK_SECRET=" + "whsec9Zq8xY2wV4uT6", "credential-named value"],
+    ["bare sb_secret_", "sb_secret_" + "AbCdEfGhIjKlMnOpQrStUv", "vendor key prefix"],
+    ["bare sk-ant-", "sk-ant-" + "api03-AbCdEfGhIjKlMn", "vendor key prefix"],
+    ["bare sk-proj-", "sk-proj-" + "AbCdEfGhIjKlMn", "vendor key prefix"],
+    ["bare sk-", "sk-" + "AbCdEf123456", "vendor key prefix"],
+    ["bare npm_", "npm_" + "AbCdEfGhIjKl0123", "vendor key prefix"],
+    ["bare AGE-SECRET-KEY-", "AGE-SECRET-KEY-" + "1QQQQQQQQQQQQ", "vendor key prefix"],
+    ["bare gho_", "gho_" + "AbCdEfGh1234", "vendor key prefix"],
+    ["bare ghp_", "ghp_" + "AbCdEfGh1234", "vendor key prefix"],
+    ["bare ghs_", "ghs_" + "AbCdEfGh1234", "vendor key prefix"],
+    ["bare ghu_", "ghu_" + "AbCdEfGh1234", "vendor key prefix"],
+    ["bare glpat-", "glpat-" + "Zq8xY2wV4uT6", "vendor key prefix"],
+    ["bare xoxa-", "xoxa-" + "1234567890-ab", "vendor key prefix"],
+    ["bare xoxb-", "xoxb-" + "1234567890-ab", "vendor key prefix"],
+    ["bare xoxp-", "xoxp-" + "1234567890-ab", "vendor key prefix"],
+    ["a bare 40-character AWS secret", "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY", "base64 run of 32+"],
+    ["a 32-character base64 run", "QUJDREVGR0hJSktMTU5PUFFS" + "U1RVVldYWVo0", "base64 run of 32+"],
+    ["a bare 64-hex key", "9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", "hex run of 64+"],
+  ];
+  it.each(shapes)("refuses %s, naming its rule, and sends and prints nothing of it", (_name, value, rule) => {
+    const r = send(`the child printed ${value} at startup`);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1")).toContain(rule);
+    expect(r.error).toMatch(/printed [^"]*\[hidden: [^\]]+\] at startup/);
+    expect(r.error).not.toContain(value);
   });
 
-  it("refuses a body quoting one of this environment's credential values", () => {
-    const g = fakeGh();
-    const v = { mr: 9, findings: [{ id: "9-R1-1", class: "c", severity: "important", why: "value was zq-operator-held-value-77" }] };
-    expect(() => postFindingsGithub(g.api, REPO, 9, parseVerdict(v), false, ["zq-operator-held-value-77"])).toThrow(/9-R1-1/);
-    expect(writes(g.calls)).toEqual([]);
-    expect(postFindingsGithub(fakeGh().api, REPO, 9, parseVerdict(v), false, NO_SECRETS).posted).toEqual(["9-R1-1"]);
+  it("sends a 40-hex commit sha and a 12-hex short sha, which are evidence, and refuses the 64-hex run of the same alphabet", () => {
+    const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";
+    for (const why of [`fixed in ${sha}`, `sha: ${sha}`, `fixed in ${sha.slice(0, 12)}`]) expect(send(why).sent, why).toContain(why);
+    expect(send(`fixed in ${sha}${sha.slice(0, 24)}`).error).toContain("hex run of 64+");
+  });
+
+  // 519-R2-1: the six ordinary sentences the round-2 probe saw refused, and its other rows, each
+  // asserted on its own: [sentence, what is sent, or the rule that refuses it].
+  const sentences: [string, { sent: string; paths: number } | { refused: string }][] = [
+    ["Probe /private/tmp/claude-501/s/342247672080/scratchpad/r519/probe.ts printed run2 skipped", { sent: "Probe [local path] printed run2 skipped", paths: 1 }],
+    ["Raw log at /Users/johnharvieux/.cache/claude-raw-logs/Harvey/x.log", { sent: "Raw log at [local path]", paths: 1 }],
+    ["mkdtemp under os.tmpdir() writes /tmp/x", { sent: "mkdtemp under os.tmpdir() writes [local path]", paths: 1 }],
+    ["an Authorization: Bearer header reaches the log", { sent: "an Authorization: Bearer header reaches the log", paths: 0 }],
+    ["the api_key = process.env.KEY line", { sent: "the api_key = process.env.KEY line", paths: 0 }],
+    ["the /home/runner/work path in CI", { sent: "the [local path] path in CI", paths: 1 }],
+    ["Raw log at ~/.cache/claude-raw-logs/Harvey/2026-12-09-x.log.", { sent: "Raw log at [local path].", paths: 1 }],
+    ["checked out under /Volumes/ClientDisk/atc and /root/.config/gh", { sent: "checked out under [local path] and [local path]", paths: 2 }],
+    ["GH_TOKEN=abc stays in gh's config", { sent: "GH_TOKEN=abc stays in gh's config", paths: 0 }],
+    ["set token: value in the header", { sent: "set token: value in the header", paths: 0 }],
+    ["see https://github.com/john-harveyqa/Harvey/actions/runs/48263882915/job/148164265994", { sent: "actions/runs/48263882915/job/148164265994", paths: 0 }],
+    ["redactSecretsWithoutQuotedValues on feature/sweep-2723-review-threads-github-long", { sent: "redactSecretsWithoutQuotedValues on feature/sweep-2723-review-threads-github-long", paths: 0 }],
+    ["process.env.npm_lifecycle_event in a build", { sent: "process.env.npm_lifecycle_event in a build", paths: 0 }],
+    ["an Authorization: Bearer " + "abcdEFGH12345678wxyz" + " header reaches the log", { refused: "credential-named value" }],
+    ["the api_key = " + "Zq8xY2wV4uT6sR0pN1mL" + " line", { refused: "credential-named value" }],
+    ["the api_key = sess." + "Zq8xY2wV4uT6sR0pN1mL" + " line", { refused: "credential-named value" }],
+    ["passes `password: " + "hunter2hunter2" + "` to the child", { refused: "credential-named value" }],
+    ["password=" + "lettersonlypassword", { refused: "credential-named value" }],
+    // No separator, so only redactSecrets sees it.
+    ["the password \"" + "0123456789abcdef0123456789abcdef" + "\" in the seed", { refused: "credential pattern" }],
+    ["JWT " + "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U in the fixture", { refused: "base64 run of 32+" }],
+  ];
+  it.each(sentences)("%s", (sentence, outcome) => {
+    const r = send(sentence);
+    if ("sent" in outcome) {
+      expect(r.error).toBeUndefined();
+      expect(r.sent).toContain(outcome.sent);
+      expect(r.rewritten).toEqual(outcome.paths ? [`9-R1-1: ${outcome.paths} local path${outcome.paths === 1 ? "" : "s"} replaced with [local path]`] : []);
+    } else {
+      expect(r.writes).toEqual([]);
+      expect(rulesOf(r.error, "9-R1-1")).toContain(outcome.refused);
+    }
+  });
+
+  it("refuses the whole run when one finding carries a credential, listing only that finding, in a dry run too, and its excerpt shows the placeholder, never the path or the value", () => {
+    const token = "glpat-" + "Zq8xY2wV4uT6sR0pN1mL";
+    const v = parseVerdict({ mr: 9, findings: [
+      { id: "9-R1-1", class: "c", severity: "important", why: "fine" },
+      { id: "9-R1-2", class: "c", severity: "important", why: `wrote /Users/someone/x.log holding ${token} on line 3` },
+    ] });
+    for (const dryRun of [true, false]) {
+      const g = fakeGh();
+      let message = "";
+      try { postFindingsGithub(g.api, REPO, 9, v, dryRun, NO_SECRETS); } catch (e) { message = (e as Error).message; }
+      expect(writes(g.calls)).toEqual([]);
+      expect(message).toMatch(/^refusing to publish to GitHub; nothing was sent/);
+      expect(message.split("\n").slice(1)).toEqual([expect.stringMatching(/^ {2}9-R1-2: vendor key prefix(, [a-z0-9 +-]+)*: "[^"]*wrote \[local path\] holding \[hidden: [^\]]+\] on line 3/)]);
+      expect(message).not.toContain(token);
+      expect(message).not.toContain("/Users/someone");
+    }
+  });
+
+  it("names every rewritten finding in one run, in order, whatever the order of the findings", () => {
+    const a = { id: "9-R1-1", class: "c", severity: "important", why: "at /tmp/a and /tmp/b" };
+    const b = { id: "9-R1-2", class: "c", severity: "important", why: "no path" };
+    const c = { id: "9-R1-3", class: "c", severity: "important", why: "at /Users/x/c" };
+    for (const order of [[a, b, c], [c, b, a]]) {
+      const r = postFindingsGithub(fakeGh().api, REPO, 9, parseVerdict({ mr: 9, findings: order }), true, NO_SECRETS);
+      const expected = { "9-R1-1": "9-R1-1: 2 local paths replaced with [local path]", "9-R1-3": "9-R1-3: 1 local path replaced with [local path]" };
+      expect(r.rewritten).toEqual(order.flatMap((f) => (f.id in expected ? [expected[f.id as keyof typeof expected]] : [])));
+    }
+  });
+
+  it("refuses a body quoting one of this environment's credential values, naming that rule, though no pattern knows its shape", () => {
+    const held = "zq-operator-held-value-77";
+    const r = send(`value was ${held} here`, [held]);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1")).toContain("this environment's credential value");
+    expect(r.error).not.toContain(held);
+    expect(send(`value was ${held} here`).sent).toContain(held);
   });
 
   it("publishes a security-pass finding as id, severity and files only, whether it is known by `pass` or by its -S id", () => {
@@ -171,11 +270,18 @@ describe("public bodies (519-S1-1)", () => {
     }
   });
 
-  it("refuses a resolve reply that would leak, before reading or writing anything", () => {
+  it("gives a resolve reply the same treatment: a credential refuses before any call, a path is replaced in the reply sent", () => {
+    const token = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
     const g = fakeGh();
-    expect(() => resolveFindingGithub(g.api, REPO, 9, "9-R1-1", "fixed", "token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", NO_SECRETS)).toThrow(/refusing to publish to GitHub: 9-R1-1/);
-    expect(() => resolveFindingGithub(g.api, REPO, 9, "9-R1-1", "fixed", "see /home/runner/work/x", NO_SECRETS)).toThrow(/9-R1-1/);
+    let message = "";
+    try { resolveFindingGithub(g.api, REPO, 9, "9-R1-1", "fixed", `token ${token} rotated`, NO_SECRETS); } catch (e) { message = (e as Error).message; }
+    expect(message).toMatch(/9-R1-1: vendor key prefix[^"]*: "Resolution: fixed token \[hidden: [^\]]+\] rotated"/);
+    expect(message).not.toContain(token);
     expect(g.calls).toEqual([]);
+    const [f] = parseVerdict(verdict);
+    const ok = fakeGh({ threads: { 9: threadsPage([{ id: "T_hit", bodies: [threadBody(f!)] }]) } });
+    expect(resolveFindingGithub(ok.api, REPO, 9, "9-R1-1", "wrong", "see /home/runner/work/x and an Authorization: Bearer header", NO_SECRETS)).toEqual({ rewritten: ["9-R1-1: 1 local path replaced with [local path]"] });
+    expect(ok.calls.find((c) => c.document === "reply")!.variables.body).toBe("Resolution: wrong see [local path] and an Authorization: Bearer header");
   });
 });
 
@@ -284,7 +390,7 @@ describe("recorded GitHub review threads (scratch pull request john-harveyqa/Har
   });
   it("does not re-post a finding whose recorded thread carries its marker", () => {
     const f = parseVerdict({ mr: 1, findings: [{ id: "1-R1-1", class: "c", severity: "important", why: "w" }] });
-    expect(postFindingsGithub(apiOf("github-threads-answered.json"), REPO, 1, f, false, NO_SECRETS)).toEqual({ posted: [], skipped: ["1-R1-1"], foreign: [] });
+    expect(postFindingsGithub(apiOf("github-threads-answered.json"), REPO, 1, f, false, NO_SECRETS)).toEqual({ posted: [], skipped: ["1-R1-1"], foreign: [], rewritten: [] });
   });
 });
 

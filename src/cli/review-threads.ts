@@ -9,9 +9,10 @@ import "./sync-stdio.js";
 // GitHub: add `--forge github` and name the pull request with `--pr N` instead of `--mr N`
 // (`--repo owner/name`, default john-harveyqa/Harvey). `--mr` always means a GitLab merge request.
 // `count --forge github` counts GitHub pull requests only, and `count` without it GitLab merge requests
-// only; each prints which. The GitHub repository is public: a body carrying a credential-shaped value or
-// a home, scratch or temp path is refused (exit 1, nothing sent), a security-pass finding is published
-// as id, severity and files only, and marker threads or Resolution replies from other authors are
+// only; each prints which. The GitHub repository is public: a home, scratch or temp path in a body is
+// replaced by a placeholder and counted on a `rewritten:` line; a credential shape refuses the run (exit
+// 1, nothing sent) and stderr names each finding, the rule and the text around the match with the match
+// hidden; a security-pass finding is published as id, severity and files only, and marker threads or Resolution replies from other authors are
 // printed as `foreign:` and not used (src/review-threads-github.ts).
 //
 // post: one resolvable thread per blocking finding; a finding already carrying a thread (its id
@@ -44,14 +45,15 @@ try {
     let findings: ReturnType<typeof parseVerdict> = [];
     try { findings = parseVerdict(JSON.parse(readFileSync(file, "utf8"))); } catch (e) { bad(`${file}: ${e instanceof Error ? e.message : String(e)}`); }
     const dry = cmd === "plan";
-    const r = github ? postFindingsGithub(createGhApi(), repo, prNumber(), findings, dry) : { ...postFindings(createGlabApi(), mrNumber(), findings, dry), foreign: [] };
+    const r = github ? postFindingsGithub(createGhApi(), repo, prNumber(), findings, dry) : { ...postFindings(createGlabApi(), mrNumber(), findings, dry), foreign: [], rewritten: [] };
     console.log(`${dry ? "would post" : "posted"} ${r.posted.length}: ${r.posted.join(", ") || "-"}; already threaded ${r.skipped.length}: ${r.skipped.join(", ") || "-"}`);
     for (const line of r.foreign) console.log(`foreign: ${line}`);
+    for (const line of r.rewritten) console.log(`rewritten: ${line}`);
   } else if (cmd === "resolve") {
     const reason = arg("--reason");
     if (!reason || !(RESOLUTIONS as readonly string[]).includes(reason)) bad(`--reason must be one of ${RESOLUTIONS.join("|")}`);
     const id = arg("--id") ?? bad("--id is required");
-    if (github) resolveFindingGithub(createGhApi(), repo, prNumber(), id, reason as Resolution, arg("--text") ?? "");
+    if (github) for (const line of resolveFindingGithub(createGhApi(), repo, prNumber(), id, reason as Resolution, arg("--text") ?? "").rewritten) console.log(`rewritten: ${line}`);
     else resolveFinding(createGlabApi(), mrNumber(), id, reason as Resolution, arg("--text") ?? "");
     console.log(`resolved ${id}: ${reason}`);
   } else if (cmd === "count") {

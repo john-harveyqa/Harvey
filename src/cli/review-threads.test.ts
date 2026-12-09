@@ -95,9 +95,9 @@ describe("review-threads CLI", () => {
     }
   });
 
-  it("with --forge github, a verdict or reply carrying a token or a home path exits 1 and no request body sent to gh holds it (519-S1-1)", () => {
+  it("with --forge github, a verdict or reply carrying a token exits 1, stderr names the rule and a hidden excerpt, and nothing sent or printed holds it (519-S1-1, 519-R2-1)", () => {
     const inputs = join(scratch, "gh-inputs.log");
-    const leaks = ["glpat-abcdefghij1234567890", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "Bearer abcdef1234567890abcdef", "API_KEY=supersecretvalue123", "/Users/someone/proj/x.ts"];
+    const leaks = ["glpat-abcdefghij1234567890", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "Bearer abcdef1234567890abcdef", "API_KEY=supersecretvalue123"];
     const leaky = join(scratch, "leaky.json");
     writeFileSync(leaky, JSON.stringify({ mr: 77, findings: leaks.map((why, i) => ({ id: `77-R1-${i + 1}`, class: "c", severity: "important", why })) }));
     for (const args of [["plan", "--forge", "github", "--pr", "77", "--verdict", leaky], ["post", "--forge", "github", "--pr", "77", "--verdict", leaky], ["resolve", "--forge", "github", "--pr", "77", "--id", "77-R1-1", "--reason", "fixed", "--text", leaks[1]!]]) {
@@ -105,8 +105,32 @@ describe("review-threads CLI", () => {
       const r = cli(args);
       expect({ args, code: r.code, writes: r.gh.filter((op) => !["reviewThreads", "files", "pullRequests"].includes(op)) }).toEqual({ args, code: 1, writes: [] });
       expect(r.stderr).toContain("refusing to publish to GitHub");
+      expect(r.stderr).toMatch(/77-R1-\d: [a-z0-9 +,-]+: ".*\[hidden: /);
       const sent = readFileSync(inputs, "utf8");
-      for (const leak of leaks) expect(sent).not.toContain(leak.replace(/^(Bearer |API_KEY=)/, ""));
+      for (const leak of leaks) {
+        const value = leak.replace(/^(Bearer |API_KEY=)/, "");
+        expect(sent).not.toContain(value);
+        expect(r.stderr + r.stdout).not.toContain(value);
+      }
+    }
+  });
+
+  it("with --forge github, a home or scratch path is sent as a placeholder and counted on a rewritten: line (519-R2-1)", () => {
+    const inputs = join(scratch, "gh-inputs.log");
+    const pathy = join(scratch, "pathy.json");
+    writeFileSync(pathy, JSON.stringify({ mr: 77, findings: [{ id: "77-R1-1", class: "c", severity: "important", why: "probe /Users/someone/proj/x.ts and /private/tmp/claude-501/s/probe.ts" }] }));
+    for (const args of [["post", "--forge", "github", "--pr", "77", "--verdict", pathy], ["resolve", "--forge", "github", "--pr", "77", "--id", "77-R1-1", "--reason", "wrong", "--text", "see /home/runner/work/x"]]) {
+      writeFileSync(inputs, "");
+      const r = cli(args);
+      const sent = readFileSync(inputs, "utf8");
+      expect(sent).not.toMatch(/\/Users\/someone|\/private\/tmp|\/home\/runner/);
+      if (args[0] === "post") {
+        expect({ code: r.code, rewritten: r.stdout.split("\n").filter((l) => l.startsWith("rewritten:")) }).toEqual({ code: 0, rewritten: ["rewritten: 77-R1-1: 2 local paths replaced with [local path]"] });
+        expect(sent).toContain("probe [local path] and [local path]");
+      } else {
+        // No thread of ours exists on the fake, so resolve stops after reading; the reply was already made safe.
+        expect(r.stderr).toContain("no thread of yours for finding 77-R1-1");
+      }
     }
   });
 

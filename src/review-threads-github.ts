@@ -15,11 +15,11 @@
 // the operator already holds on the pull request is refused rather than published with ours, and a
 // thread still in a pending review never counts as posted (519-R1-1).
 //
-// The repository is public (519-S1-1). Every body sent is checked first: a credential-shaped value
-// (redactSecrets, with this environment's credential values) or a home, scratch or temp path refuses
-// the whole run, naming the finding, so the verdict is fixed rather than published redacted. A
-// security-pass finding is published as its id, severity and files only; its text stays with the
-// supervisor.
+// The repository is public (519-S1-1, 519-S2-1, 519-R2-1). Every body is checked before anything is
+// sent: a home, scratch or temp path is replaced by a placeholder and counted, and a credential shape
+// refuses the whole run, naming per finding the rule and the text around the match with the match
+// hidden, so the verdict is fixed rather than published redacted. A security-pass finding is published
+// as its id, severity and files only; its text stays with the supervisor.
 //
 // Anyone can comment on a public pull request (519-S1-2). A marker thread counts only when the caller
 // wrote its first comment, and a Resolution reply only from the caller or an OWNER, MEMBER or
@@ -98,19 +98,174 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
   return node;
 }
 
-// The public-body check (519-S1-1). Placeholders only make the change visible: a changed body is refused,
-// never sent.
-const PRIVATE_PATH = /\/(?:Users|home)\/[^/\s`'"]+|\/private\/(?:var|tmp)\/|\/var\/folders\/|\/tmp\//g;
+// The public-egress check (519-S1-1, 519-S2-1, 519-R2-1), run on every body as it would be sent.
+//
+// A local path is not a credential, but it names this machine's accounts and scratch folders, so each
+// home, scratch or temp path is replaced whole by LOCAL_PATH and the run prints how many it replaced.
+//
+// A credential shape refuses the whole run, and for each refused finding the error names the rule and
+// shows the text around the match with every match hidden. The rules sit on top of redactSecrets, whose
+// recall covers only the shapes it knows and this environment's own values (519-S2-1). A value next to a
+// credential name counts unless its shape proves it prose (proseValue), so "an Authorization: Bearer
+// header reaches" and "api_key = process.env.KEY" are sent, and anything not provably prose is refused.
+const LOCAL_PATH = "[local path]";
+// Characters that end a path (a character class body). Whitespace goes last: the spawn guard reads a
+// string that opens with an escape and a quote as a piece of a child_process loader.
+const PATH_STOP = "<>()\\[\\]{},;|`'\"\\s";
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function redactForPublic(text: string, secrets: readonly string[]): string {
-  let out = redactSecrets(text, secrets);
-  for (const root of [homedir(), tmpdir()]) if (root.length > 1) out = out.split(`${root}/`).join("<private-path>/");
-  return out.replace(PRIVATE_PATH, "<private-path>/");
+function localPathRe(): RegExp {
+  const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map(escapeRe);
+  const roots = [...own, `/(?:Users|home|Volumes)/[^/${PATH_STOP}]+`, "/root", "/private/(?:tmp|var)", "/tmp", "/var/(?:folders|tmp)", "~(?=/)"];
+  return new RegExp(`(?<![\\w.~-])(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
-function refuseUnpublishable(bodies: { id: string; body: string }[], secrets: readonly string[]): void {
-  const refused = bodies.filter((b) => redactForPublic(b.body, secrets) !== b.body).map((b) => b.id);
-  if (refused.length) throw new Error(`refusing to publish to GitHub: ${refused.join(", ")} carr${refused.length === 1 ? "ies" : "y"} a credential-shaped value or a home, scratch or temp path; reword the verdict or reply. Nothing was sent.`);
+function replaceLocalPaths(text: string): { text: string; count: number } {
+  let count = 0;
+  const out = text.replace(localPathRe(), (path) => {
+    count++;
+    return LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
+  });
+  return { text: out, count };
+}
+
+interface Hit { from: number; to: number; rule: string }
+
+// A credential-named value whose shape proves it is not a credential: a word under 12 letters, a constant
+// or environment name, an identifier path of letters (`process.env.KEY`; a digit in it could be a dotted
+// token), a variable reference or a placeholder.
+function proseValue(raw: string): boolean {
+  const v = raw.replace(/^[`'"([{]+|[`'".,:;)\]}]+$/g, "");
+  return v === ""
+    || /^[A-Za-z]{1,11}$/.test(v)
+    || /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(v)
+    || /^[A-Za-z_$]+(?:\.[A-Za-z_$]+)+(?:\(\))?$/.test(v)
+    || /^\$\{?[A-Za-z_]\w*\}?$/.test(v)
+    || /^<[A-Za-z][\w -]*>$/.test(v)
+    || /^\[[A-Za-z][A-Za-z :_-]*\]$/.test(v)
+    || /^(?:\*+|\.{3}|…)$/.test(v);
+}
+
+// The name test is redact-secrets' own (environmentCredentialValues holds a value only under a credential
+// name), so the two never disagree; a name ending in _KEY, _SECRET or _TOKEN counts as well.
+const credentialName = (name: string): boolean => {
+  const n = name.replaceAll("-", "_");
+  return /_(?:KEY|SECRET|TOKEN)$/i.test(n) || environmentCredentialValues({ [n]: "xxxxxxxx" }).length > 0;
+};
+
+const ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+
+const VENDOR_PREFIX = /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-proj-|sk-|npm_|sb_secret_|AGE-SECRET-KEY-|gh[opsu]_|github_pat_|glpat-|xox[abp]-)[A-Za-z0-9_-]{8,}/g;
+
+// A run of the base64 or base64url alphabet. Its separators also join path segments and identifier words,
+// so each segment is judged alone and so is every stretch of segments that are not lowercase-and-digits
+// (a random token's pieces, almost never lowercase alone): `actions/runs/48263882915`, a branch name or a
+// camelCase function name is not a key, and `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` is.
+const BASE64_RUNS: [RegExp, RegExp][] = [[/[A-Za-z0-9+/]{32,}={0,2}/g, /\//], [/[A-Za-z0-9_-]{32,}/g, /[_-]/]];
+const WORD = /^(?:[a-z]{2,}|[A-Z][a-z]{2,}|[A-Z]{2,}(?![a-z]))(?:[A-Z][a-z]{2,}|[A-Z]{2,}(?![a-z]))*$/;
+const wordy = (s: string): boolean => s.split(/[+/=_-]+/).filter(Boolean).every((p) => WORD.test(p));
+const keyLike = (s: string): boolean => s.length >= 32 && !/^[0-9a-fA-F]+$/.test(s) && (/\d/.test(s) || !wordy(s));
+
+function base64RunCounts(run: string, sep: RegExp): boolean {
+  const parts = run.split(new RegExp(`(${sep.source})`));
+  const stretches: string[] = [];
+  let open = "";
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i]!;
+    if (/^[a-z0-9]*$/.test(seg)) { if (open) stretches.push(open); open = ""; } else open = open ? `${open}${parts[i - 1]}${seg}` : seg;
+  }
+  if (open) stretches.push(open);
+  return [...parts.filter((_, i) => i % 2 === 0), ...stretches].some(keyLike);
+}
+
+// A pure-hex run under 64 characters is allowed: git shas (40) and short shas or fingerprints are the
+// evidence reviews cite, and a hex key under a credential name is still refused by ASSIGNMENT.
+const LONG_HEX = /(?<![0-9A-Fa-f])[0-9A-Fa-f]{64,}(?![0-9A-Fa-f])/g;
+
+// Where each run redactSecrets replaced lies in `text`. The leftmost and rightmost readings must agree;
+// otherwise the replaced text is not known and the caller refuses.
+function replacedSpans(text: string, redacted: string): { from: number; to: number }[] | undefined {
+  if (redacted === text) return [];
+  const pieces = redacted.split("[REDACTED]");
+  const first = pieces[0]!;
+  const last = pieces.at(-1)!;
+  if (!text.startsWith(first) || !text.endsWith(last) || text.length - last.length <= first.length) return undefined;
+  const left: { from: number; to: number }[] = [];
+  let pos = first.length;
+  for (let i = 1; i < pieces.length; i++) {
+    const at = i === pieces.length - 1 ? text.length - last.length : text.indexOf(pieces[i]!, pos + 1);
+    if (at <= pos) return undefined;
+    left.push({ from: pos, to: at });
+    pos = at + pieces[i]!.length;
+  }
+  const right: { from: number; to: number }[] = [];
+  pos = text.length - last.length;
+  for (let i = pieces.length - 2; i >= 1; i--) {
+    const at = text.lastIndexOf(pieces[i]!, pos - 1 - pieces[i]!.length);
+    if (at < first.length + 1 || at + pieces[i]!.length >= pos) return undefined;
+    right.unshift({ from: at + pieces[i]!.length, to: pos });
+    pos = at;
+  }
+  right.unshift({ from: first.length, to: pos });
+  return JSON.stringify(left) === JSON.stringify(right) ? left : undefined;
+}
+
+function credentialHits(text: string, secrets: readonly string[]): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
+  const hits: Hit[] = [];
+  for (const m of text.matchAll(ASSIGNMENT)) {
+    const [from, to] = m.indices![3]!;
+    if (credentialName(m[2]!) && !proseValue(m[3]!)) hits.push({ from, to, rule: "credential-named value" });
+  }
+  for (const m of text.matchAll(VENDOR_PREFIX)) if (!/^npm_[a-z_]+$/.test(m[0])) hits.push({ from: m.index, to: m.index + m[0].length, rule: "vendor key prefix" });
+  for (const [re, sep] of BASE64_RUNS) for (const m of text.matchAll(re)) if (base64RunCounts(m[0], sep)) hits.push({ from: m.index, to: m.index + m[0].length, rule: "base64 run of 32+" });
+  for (const m of text.matchAll(LONG_HEX)) hits.push({ from: m.index, to: m.index + m[0].length, rule: "hex run of 64+" });
+  const withHeld = replacedSpans(text, redactSecrets(text, secrets));
+  const patterns = replacedSpans(text, redactSecrets(text, []));
+  if (!withHeld || !patterns) return { hits: [...hits, { from: 0, to: text.length, rule: "redaction that could not be located" }], shown: undefined };
+  for (const s of withHeld) {
+    const value = text.slice(s.from, s.to);
+    if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: "this environment's credential value" });
+    else if (!proseValue(value)) hits.push({ ...s, rule: "credential pattern" });
+  }
+  return { hits, shown: withHeld };
+}
+
+// The refused body with every hit and every run redactSecrets replaces hidden, cut around each hit.
+function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }[] | undefined): string[] {
+  if (!shown) return ["excerpt withheld: the redacted text could not be lined up with the original"];
+  const spans = [...hits.map((h) => ({ ...h, hit: true })), ...shown.map((s) => ({ ...s, rule: "", hit: false }))].sort((a, b) => a.from - b.from);
+  const merged: { from: number; to: number; rules: Set<string>; hit: boolean }[] = [];
+  for (const s of spans) {
+    const top = merged.at(-1);
+    if (top && s.from < top.to) { top.to = Math.max(top.to, s.to); if (s.hit) { top.rules.add(s.rule); top.hit = true; } } else merged.push({ from: s.from, to: s.to, rules: new Set(s.hit ? [s.rule] : []), hit: s.hit });
+  }
+  let masked = "";
+  let at = 0;
+  const marks: { from: number; to: number; rules: string }[] = [];
+  for (const m of merged) {
+    masked += text.slice(at, m.from);
+    const label = m.hit ? `[hidden: ${[...m.rules].join(", ")}]` : "[REDACTED]";
+    if (m.hit) marks.push({ from: masked.length, to: masked.length + label.length, rules: [...m.rules].join(", ") });
+    masked += label;
+    at = m.to;
+  }
+  masked += text.slice(at);
+  return marks.map((m) => `${m.rules}: "${masked.slice(Math.max(0, m.from - 40), m.to + 40).replace(/\s*\n\s*/g, " ⏎ ")}"`);
+}
+
+// Every body made publishable or the whole run refused: paths replaced, credential shapes refused.
+function publishable(bodies: { id: string; body: string }[], secrets: readonly string[]): { sent: string[]; rewritten: string[] } {
+  const refused: string[] = [];
+  const rewritten: string[] = [];
+  const sent = bodies.map(({ id, body }) => {
+    const { text, count } = replaceLocalPaths(body);
+    if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
+    const { hits, shown } = credentialHits(text, secrets);
+    if (hits.length) refused.push(...excerpts(text, hits, shown).map((line) => `  ${id}: ${line}`));
+    return text;
+  });
+  if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again:\n${refused.join("\n")}`);
+  return { sent, rewritten };
 }
 
 const SECURITY_HELD = "The full text of this security finding is held privately by the supervisor and is not published on this public repository.";
@@ -166,13 +321,13 @@ function anchorPath(f: ReviewFinding, changed: string[]): string {
 
 const why = (x: unknown): string => (x instanceof Error ? x.message : String(x));
 
-export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, findings: ReviewFinding[], dryRun: boolean, secrets: readonly string[] = environmentCredentialValues(process.env)): { posted: string[]; skipped: string[]; foreign: string[] } {
+export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, findings: ReviewFinding[], dryRun: boolean, secrets: readonly string[] = environmentCredentialValues(process.env)): { posted: string[]; skipped: string[]; foreign: string[]; rewritten: string[] } {
   const threads = listThreads(api, repo, pr);
   const foreign = foreignOf(threads, pr);
   const { post, skipped } = planPosts(findings, threads.filter((t) => t.ours && !t.pending).map((t) => t.d));
-  const bodies = post.map((f) => ({ f, body: threadBody(publicFinding(f)) }));
-  refuseUnpublishable(bodies.map(({ f, body }) => ({ id: f.id, body })), secrets);
-  if (dryRun || post.length === 0) return { posted: post.map((f) => f.id), skipped, foreign };
+  const { sent, rewritten } = publishable(post.map((f) => ({ id: f.id, body: threadBody(publicFinding(f)) })), secrets);
+  const bodies = post.map((f, i) => ({ f, body: sent[i]! }));
+  if (dryRun || post.length === 0) return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
   let id = "";
   let pendingReviews = 0;
   const changed = pages((after) => {
@@ -194,16 +349,16 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
     try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either, so a later post refuses until it is submitted or discarded: ${why(d)}`); }
     throw e;
   }
-  return { posted: post.map((f) => f.id), skipped, foreign };
+  return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
 }
 
-export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: string, reason: Resolution, text: string, secrets: readonly string[] = environmentCredentialValues(process.env)): void {
-  const body = `Resolution: ${reason} ${text}`.trim();
-  refuseUnpublishable([{ id, body }], secrets);
+export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: string, reason: Resolution, text: string, secrets: readonly string[] = environmentCredentialValues(process.env)): { rewritten: string[] } {
+  const { sent: [body], rewritten } = publishable([{ id, body: `Resolution: ${reason} ${text}`.trim() }], secrets);
   const hit = listThreads(api, repo, pr).find((t) => t.ours && !t.pending && findingIdOf(t.d) === id);
   if (!hit) throw new Error(`no thread of yours for finding ${id} on pull request #${pr}`);
   api.graphql("reply", { thread: hit.d.id, body });
   api.graphql("resolve", { thread: hit.d.id });
+  return { rewritten };
 }
 
 export function prsUpdatedSince(api: GhApi, repo: GhRepo, since: Date): number[] {
