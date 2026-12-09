@@ -28,14 +28,16 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
-import { jobStartProblem } from "./scored-gates.js";
+import { parse, stringify } from "yaml";
+import { jobStart } from "./scored-gates.js";
 
 interface Mirror {
   readonly hosted: string;
   readonly gitlab: string;
   /** The hosted step that runs the command. */
   readonly step: string;
+  /** The job's reviewed timeout-minutes. */
+  readonly timeout: number;
   /** The env assignment the hosted run may carry before `$AS_NODE`, which GitLab's job gets from the pipeline. */
   readonly env?: string;
   /** The only `if:` the hosted job may carry, and why. */
@@ -48,28 +50,31 @@ interface Mirror {
 const AUTOMATIC_EXCLUSIONS: ReadonlyMap<string, string> = new Map();
 
 const MIRRORS: readonly Mirror[] = [
-  { hosted: "verify", gitlab: "light:verify", step: "pnpm verify" },
-  { hosted: "migration-contract", gitlab: "ci:migration-contract", step: "Migration contract" },
-  { hosted: "policy", gitlab: "policy:disclosure-and-conditional-scans", step: "Disclosure venue and conditional scans" },
-  { hosted: "site-build", gitlab: "light:site-build", step: "Site build" },
+  { hosted: "verify", gitlab: "light:verify", step: "pnpm verify", timeout: 75 },
+  { hosted: "migration-contract", gitlab: "ci:migration-contract", step: "Migration contract", timeout: 20 },
+  { hosted: "policy", gitlab: "policy:disclosure-and-conditional-scans", step: "Disclosure venue and conditional scans", timeout: 20 },
+  { hosted: "site-build", gitlab: "light:site-build", step: "Site build", timeout: 30 },
   {
     hosted: "runtime-freshness",
     gitlab: "light:runtime-freshness",
     step: "Runtime feed freshness",
+    timeout: 20,
     jobIf: "github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/gh-ci/')",
     diffGuard: true,
   },
-  { hosted: "delivery", gitlab: "light:delivery", step: "Shipping HTML and PDF acceptance" },
+  { hosted: "delivery", gitlab: "light:delivery", step: "Shipping HTML and PDF acceptance", timeout: 45 },
   {
     hosted: "push-gates",
     gitlab: "light:push-gates",
     step: "Whole-tree gate tests",
+    timeout: 30,
     jobIf: "github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/gh-ci/')",
   },
   {
     hosted: "push-digest",
     gitlab: "light:push-digest",
     step: "Effectiveness digest",
+    timeout: 30,
     env: 'CI_MERGE_REQUEST_DIFF_BASE_SHA="$HARVEY_TEST_SELECTION_BASE"',
     jobIf: "github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/gh-ci/')",
   },
@@ -90,6 +95,45 @@ const BEFORE_SCRIPT_SUBSTITUTIONS: ReadonlyMap<string, string> = new Map([
 const HEREDOC = /^[^\n]*?\bbash (-\S+ pipefail|-\S+) <<'(\w+)'\n([\s\S]*?)\n\s*\2\s*$/;
 const MEMORY_SAMPLE = [`peak_file=$(mktemp)`, `ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &`, `sampler=$!`, `status=0`];
 const AS_NODE_PREFIX = "env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh";
+
+const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
+/** The reviewed top-level keys of the hosted workflow other than `jobs`; any other key, or another value, is unreviewed. */
+const WORKFLOW_SHAPE: Readonly<Record<string, unknown>> = {
+  name: "ci",
+  on: { push: { branches: ["main", "gh-ci/**"] }, pull_request: null, workflow_dispatch: null },
+  permissions: { contents: "read" },
+  concurrency: { group: "ci-${{ github.ref }}", "cancel-in-progress": "${{ github.event_name == 'pull_request' }}" },
+  defaults: { run: { shell: "bash" } },
+  env: { AS_NODE: AS_NODE_PREFIX },
+};
+/** The reviewed prepare action, apart from its script text (which the before_script check reads). */
+const ACTION_SHAPE = {
+  name: "Prepare the Harvey runtime",
+  description: "Runtime packages, pinned pnpm, the unprivileged user, the frozen install and the comparison base.",
+  using: "composite",
+  stepKeys: ["env", "run", "shell"],
+  shell: "bash",
+  env: { PR_BASE_SHA: "${{ github.event.pull_request.base.sha }}", PUSH_BEFORE: "${{ github.event.before }}" },
+};
+
+/** JSON with sorted keys, so two values compare by content and not by the order a file lists them in. */
+function canon(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canon).join(",")}]`;
+  if (isMapping(value)) return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canon(value[k])}`).join(",")}}`;
+  return JSON.stringify(value) ?? "undefined";
+}
+
+/** Keys of `actual` the reviewed shape does not list, then whether the rest differs: an unknown key fails until it is reviewed and added here. */
+function shapeDifference(actual: unknown, expected: Record<string, unknown>): string | undefined {
+  if (!isMapping(actual)) return "is not a mapping";
+  const unknown = Object.keys(actual).filter((k) => !(k in expected));
+  if (unknown.length > 0) return `has unreviewed key(s) ${unknown.join(", ")}`;
+  for (const [k, v] of Object.entries(expected)) {
+    if (canon(actual[k]) !== canon(v)) return `differs from the reviewed shape at \`${k}\``;
+  }
+  return undefined;
+}
 
 type Mapping = Record<string, unknown>;
 const isMapping = (value: unknown): value is Mapping => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -137,7 +181,7 @@ interface Step {
 }
 
 /** Every way the contract finds the three files out of step, one sentence each. Empty when they agree. */
-function contractProblems(gitlabText: string, hostedText: string, actionText: string): string[] {
+function contractProblems(gitlabText: string, hostedText: string, actionText: string, mirrors: readonly Mirror[] = MIRRORS): string[] {
   const problems: string[] = [];
   const gitlab = parse(gitlabText) as Mapping;
   const hosted = parse(hostedText) as Mapping;
@@ -147,26 +191,42 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
 
   const on = isMapping(hosted.on) ? Object.keys(hosted.on) : [];
   for (const event of ["push", "pull_request"]) if (!on.includes(event)) problems.push(`hosted workflow does not run on ${event}`);
+  for (const key of Object.keys(hosted)) {
+    if (key !== "jobs" && !(key in WORKFLOW_SHAPE)) problems.push(`hosted workflow has unreviewed top-level key ${key}: review it and add it to WORKFLOW_SHAPE`);
+  }
+  for (const [key, expected] of Object.entries(WORKFLOW_SHAPE)) {
+    if (canon(hosted[key]) !== canon(expected)) problems.push(`hosted workflow \`${key}:\` is not the reviewed one (${key === "on" ? "exact triggers, main among the push branches, no paths or branches-ignore filter" : "a changed value can stop every job or run it without the wrapper"})`);
+  }
   const asNode = isMapping(hosted.env) ? hosted.env.AS_NODE : undefined;
   if (asNode !== AS_NODE_PREFIX) problems.push(`hosted env.AS_NODE is \`${String(asNode)}\`, not the documented \`${AS_NODE_PREFIX}\``);
 
   for (const [name, spec] of Object.entries(gitlab)) {
-    if (name.startsWith(".") || !isMapping(spec) || (spec.script === undefined && spec.extends === undefined)) continue;
-    const claim = jobStartProblem({ ".gitlab-ci.yml": gitlabText }, { file: ".gitlab-ci.yml", job: name, when: "on demand" });
-    const automatic = claim !== undefined && /starts automatically|`changes:`\/`exists:` filter/.test(claim);
-    if (automatic && !MIRRORS.some((m) => m.gitlab === name) && !AUTOMATIC_EXCLUSIONS.has(name)) {
-      problems.push(`GitLab job ${name} starts on its own on a merge request or main and has no hosted mirror: add a MIRRORS row and a hosted job, or an AUTOMATIC_EXCLUSIONS entry naming where it is tracked`);
+    if (name.startsWith(".") || !isMapping(spec) || (spec.script === undefined && spec.extends === undefined && spec.trigger === undefined)) continue;
+    const start = jobStart({ ".gitlab-ci.yml": gitlabText }, ".gitlab-ci.yml", name);
+    if (typeof start === "string" || start.unreadable !== undefined) {
+      problems.push(`GitLab job ${name} cannot be classified (${typeof start === "string" ? start : start.unreadable}), so whether it needs a hosted mirror is unknown: make it readable, or declare it`);
+    } else if ((start.automatic || start.pathFiltered) && !mirrors.some((m) => m.gitlab === name) && !AUTOMATIC_EXCLUSIONS.has(name)) {
+      problems.push(`GitLab job ${name} starts on its own on a merge request or main (or only when a \`changes:\` filter matches) and has no hosted mirror: add a MIRRORS row and a hosted job, or an AUTOMATIC_EXCLUSIONS entry naming where it is tracked`);
     }
   }
   for (const name of AUTOMATIC_EXCLUSIONS.keys()) {
     if (!isMapping(gitlab[name])) problems.push(`AUTOMATIC_EXCLUSIONS names GitLab job ${name}, which is gone`);
   }
 
-  for (const name of Object.keys(jobs)) {
-    if (!MIRRORS.some((m) => m.hosted === name)) problems.push(`hosted job ${name} mirrors no GitLab job: add a row to MIRRORS or the job can drift unseen`);
+  const actionShape = isMapping(action.runs) ? action.runs : {};
+  const actionKeys = Object.keys(action).sort().join(",");
+  const actionSteps = Array.isArray(actionShape.steps) ? (actionShape.steps as Mapping[]) : [];
+  if (actionKeys !== "description,name,runs" || action.name !== ACTION_SHAPE.name || action.description !== ACTION_SHAPE.description) problems.push(`the prepare action's top-level keys or name are not the reviewed ones (${actionKeys})`);
+  if (Object.keys(actionShape).sort().join(",") !== "steps,using" || actionShape.using !== ACTION_SHAPE.using) problems.push("the prepare action's `runs:` is not the reviewed `using: composite` with `steps:` only");
+  if (actionSteps.length !== 1 || Object.keys(actionSteps[0]!).sort().join(",") !== ACTION_SHAPE.stepKeys.join(",") || actionSteps[0]!.shell !== ACTION_SHAPE.shell || canon(actionSteps[0]!.env) !== canon(ACTION_SHAPE.env)) {
+    problems.push("the prepare action's step is not the reviewed one: exactly `shell: bash`, the two `env` values and `run`, with no other key");
   }
 
-  for (const mirror of MIRRORS) {
+  for (const name of Object.keys(jobs)) {
+    if (!mirrors.some((m) => m.hosted === name)) problems.push(`hosted job ${name} mirrors no GitLab job: add a row to MIRRORS or the job can drift unseen`);
+  }
+
+  for (const mirror of mirrors) {
     const at = `hosted job ${mirror.hosted} (GitLab ${mirror.gitlab})`;
     const job = jobs[mirror.hosted];
     const spec = gitlab[mirror.gitlab];
@@ -177,13 +237,28 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
     if (container.image !== image) problems.push(`${at}: runs in image ${String(container.image)}, GitLab's default image is ${String(image)}`);
     if (job["continue-on-error"] !== undefined) problems.push(`${at}: sets continue-on-error, so it can pass whatever its command did`);
     if (job.if !== mirror.jobIf) problems.push(`${at}: job-level \`if\` is ${JSON.stringify(job.if)}, the row allows ${JSON.stringify(mirror.jobIf)}`);
-    if (typeof job["timeout-minutes"] !== "number") problems.push(`${at}: has no timeout-minutes`);
+    const jobShape = shapeDifference(job, { if: mirror.jobIf, "runs-on": "ubuntu-24.04", "timeout-minutes": mirror.timeout, container: { image, options: "--init" }, steps: job.steps });
+    if (jobShape) problems.push(`${at}: the job ${jobShape}: a key the contract does not list (needs, env, shell, strategy, services, permissions, concurrency, working-directory, continue-on-error...) can stop the command from running or change what runs it`);
 
     const steps = (Array.isArray(job.steps) ? job.steps : []) as Step[];
     const preparedAt = steps.findIndex((s) => s.uses === "./.github/actions/prepare");
     const checkoutAt = steps.findIndex((s) => typeof s.uses === "string" && s.uses.startsWith("actions/checkout@"));
     if (checkoutAt !== 0 || steps[0]?.with?.["fetch-depth"] !== 0) problems.push(`${at}: its first step is not a full-history checkout`);
     if (preparedAt !== 1) problems.push(`${at}: its second step is not the prepare action`);
+    const wanted: [string, Record<string, unknown>][] = [
+      ["the full-history checkout", { uses: CHECKOUT, with: { "fetch-depth": 0, "persist-credentials": false } }],
+      ["the prepare action", { uses: "./.github/actions/prepare" }],
+      ...(mirror.hosted === "delivery" ? [[`step "${DELIVERY_EXTRA.hostedStep}"`, { name: DELIVERY_EXTRA.hostedStep, run: steps.find((x) => x.name === DELIVERY_EXTRA.hostedStep)?.run }] as [string, Record<string, unknown>]] : []),
+      [`step "${mirror.step}"`, { name: mirror.step, run: steps.find((x) => x.name === mirror.step)?.run }],
+      ...(mirror.hosted === "delivery"
+        ? [["the artifact upload", { uses: UPLOAD, if: "always()", with: { name: "report-pdf-acceptance", path: steps[steps.length - 1]?.with?.path, "retention-days": 7, "if-no-files-found": "ignore" } }] as [string, Record<string, unknown>]]
+        : []),
+    ];
+    if (steps.length !== wanted.length) problems.push(`${at}: has ${steps.length} steps, the reviewed job has ${wanted.length} (${wanted.map((w) => w[0]).join(", ")})`);
+    for (const [i, [label, expected]] of wanted.entries()) {
+      const difference = steps[i] === undefined ? "is missing" : shapeDifference(steps[i], expected);
+      if (difference) problems.push(`${at}: step ${i}, ${label}, ${difference}: a key the contract does not list (env, shell, working-directory, if, continue-on-error...) can stop it from running or change what runs it`);
+    }
     for (const [i, step] of steps.entries()) {
       const upload = typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@");
       if (step["continue-on-error"] !== undefined) problems.push(`${at}: step ${i} sets continue-on-error`);
@@ -305,6 +380,21 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["the SKIPPED branch removed from the freshness job", (g, h, a) => [g, mutate(h, "            exit 0\n", "            true\n"), a], /hosted job runtime-freshness[^]*but GitLab runs/],
       ["a new automatic GitLab job with no hosted mirror", (g, h, a) => [`${g}\nlight:new-automatic:\n  extends: .automatic\n  stage: test\n  script:\n    - echo hi\n`, h, a], /GitLab job light:new-automatic starts on its own[^]*no hosted mirror/],
       ["a new path-filtered automatic GitLab job with no hosted mirror", (g, h, a) => [`${g}\nlight:new-filtered:\n  extends: .automatic\n  stage: test\n  script:\n    - echo hi\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      changes:\n        - src/**/*\n`, h, a], /GitLab job light:new-filtered starts on its own/],
+      ["needs on a job that is skipped, so the dependent job is skipped with it (520-R1-2)", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    needs: push-gates\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*unreviewed key\(s\) needs/],
+      ["main removed from the push branches", (g, h, a) => [g, mutate(h, '      - main\n      - "gh-ci/**"', '      - "gh-ci/**"'), a], /hosted workflow `on:` is not the reviewed one/],
+      ["a paths filter on pull_request", (g, h, a) => [g, mutate(h, "  pull_request:\n  workflow_dispatch:", "  pull_request:\n    paths:\n      - nothing/**\n  workflow_dispatch:"), a], /hosted workflow `on:` is not the reviewed one/],
+      ["job env setting AS_NODE to an empty string", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", '  policy:\n    env:\n      AS_NODE: ""\n    runs-on: ubuntu-24.04\n'), a], /hosted job policy[^]*unreviewed key\(s\) env/],
+      ["job env setting AS_NODE to true", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", '  policy:\n    env:\n      AS_NODE: "true"\n    runs-on: ubuntu-24.04\n'), a], /hosted job policy[^]*unreviewed key\(s\) env/],
+      ["step env setting AS_NODE to true", (g, h, a) => [g, mutate(h, "      - name: Site build\n", '      - name: Site build\n        env:\n          AS_NODE: "true"\n'), a], /hosted job site-build[^]*step 2[^]*unreviewed key\(s\) env/],
+      ["a step shell override of `true {0}`", (g, h, a) => [g, mutate(h, "      - name: Site build\n", '      - name: Site build\n        shell: "true {0}"\n'), a], /hosted job site-build[^]*step 2[^]*unreviewed key\(s\) shell/],
+      ["an unknown job key that no earlier check names (services)", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    services: {}\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*unreviewed key\(s\) services/],
+      ["an unknown top-level workflow key", (g, h, a) => [g, mutate(h, "defaults:\n  run:\n    shell: bash\n", "defaults:\n  run:\n    shell: bash\n  # reviewed\nrun-name: x\n"), a], /unreviewed top-level key run-name/],
+      ["a changed workflow permission", (g, h, a) => [g, mutate(h, "  contents: read\n", "  contents: write\n"), a], /hosted workflow `permissions:` is not the reviewed one/],
+      ["a changed timeout", (g, h, a) => [g, mutate(h, "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30", "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 1"), a], /hosted job site-build[^]*timeout-minutes/],
+      ["an extra step in a job", (g, h, a) => [g, mutate(h, "      - name: Site build\n", "      - name: Extra\n        run: true\n      - name: Site build\n"), a], /hosted job site-build[^]*steps, the reviewed job has/],
+      ["a key added to the prepare action's step", (g, h, a) => [g, h, mutate(a, "    - shell: bash\n      env:", '    - shell: bash\n      working-directory: /tmp\n      env:')], /prepare action's step is not the reviewed one/],
+      ["a job shaped like light:site-build (changes on both rules) with no hosted mirror (520-R1-1)", (g, h, a) => [`${g}\nlight:new-filtered-both:\n  extends: .automatic\n  stage: test\n  script:\n    - echo hi\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      changes:\n        - src/**/*\n    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\n      changes:\n        - src/**/*\n`, h, a], /GitLab job light:new-filtered-both starts on its own/],
+      ["a GitLab job whose extends cannot be resolved", (g, h, a) => [`${g}\nlight:new-broken:\n  extends: .no-such-template\n  stage: test\n  script:\n    - echo hi\n`, h, a], /GitLab job light:new-broken cannot be classified/],
       ["a hosted job with no GitLab counterpart", (g, h, a) => [g, `${h}\n  extra:\n    runs-on: ubuntu-24.04\n    steps: []\n`, a], /hosted job extra mirrors no GitLab job/],
       ["the prepare action skipped", (g, h, a) => [g, mutate(h, "      - uses: ./.github/actions/prepare\n      - name: Migration contract", "      - name: Migration contract"), a], /hosted job migration-contract[^]*prepare action/],
       ["a new default before_script line", (g, h, a) => [mutate(g, "  interruptible: true\n  before_script:\n", "  interruptible: true\n  before_script:\n    - corepack prepare yarn@1 --activate\n"), h, a], /prepare action lacks[^]*yarn@1/],
@@ -317,6 +407,19 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       const found = contractProblems(g, h, a);
       expect(found.length).toBeGreaterThan(0);
       expect(found.join("\n")).toMatch(expected);
+    });
+
+    it("dropping a mirrored job's MIRRORS row together with its hosted job is reported (520-R1-1)", () => {
+      const doc = parse(HOSTED) as Mapping;
+      delete (doc.jobs as Mapping)["site-build"];
+      const found = contractProblems(GITLAB, stringify(doc), ACTION, MIRRORS.filter((m) => m.hosted !== "site-build"));
+      expect(found.join("\n")).toMatch(/GitLab job light:site-build starts on its own[^]*no hosted mirror/);
+    });
+
+    it("classifies the real light:site-build as path-filtered, the shape the message-text check missed", () => {
+      const start = jobStart({ ".gitlab-ci.yml": GITLAB }, ".gitlab-ci.yml", "light:site-build");
+      expect(typeof start).toBe("object");
+      expect(start).toMatchObject({ pathFiltered: true });
     });
 
     it("a manual GitLab job needs no hosted mirror", () => {

@@ -822,7 +822,7 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
  * further coverage. Fix rounds 1 to 3 of MR !183 each found shapes an earlier version of this
  * docstring wrongly said were handled.
  */
-function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
+export function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
   if (isGithubWorkflow(file)) return githubStart(venues, file, job);
   const found = jobDefinition(venues, file, job);
   if (typeof found === "string") return found;
