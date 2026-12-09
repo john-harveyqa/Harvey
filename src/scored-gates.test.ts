@@ -715,3 +715,53 @@ describe("the verify cadence survives a wrapper, and still catches a removed ste
     expect(verifyChain({}).parts).toEqual([]);
   });
 });
+
+// GitLab #2725: a row may name a hosted GitHub workflow job as its cadence venue for the day a job moves
+// hosts. No row does today (the real-repo test above holds every existing row as it was); these fixtures
+// hold the capability: the job's `run:` steps are the commands, and `on:` and `if:` decide the start.
+describe("a hosted GitHub workflow job as a cadence venue (GitLab #2725)", () => {
+  const HOSTED = ".github/workflows/ci.yml";
+  const hostedRow = { kind: "workflow", file: HOSTED, job: "score", when: "every push and pull request" } as const;
+  const workflow = (over: { on?: string; jobKeys?: string; run?: string } = {}): string =>
+    `name: ci\non:\n${over.on ?? "  push:\n  pull_request:\n"}jobs:\n  score:\n${over.jobKeys ?? ""}    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v4\n      - run: |\n${(over.run ?? "$AS_NODE bash -euo pipefail <<'S'\ntools/harvey-tsx src/cli/validate-x.ts\nS").split("\n").map((l) => `          ${l}`).join("\n")}\n`;
+  const check = (text: string, row: ScoredGate["cadence"] = hostedRow): string[] =>
+    checkScoredGates(inputs({ workflows: { [HOSTED]: text } }), gate({ cadence: row }), [], []);
+
+  it("accepts a hosted job whose run step invokes the gate and that starts on push", () => {
+    expect(check(workflow())).toEqual([]);
+    expect(check(workflow({ run: "tools/harvey-tsx src/cli/validate-x.ts" }))).toEqual([]);
+  });
+
+  it("fails when the hosted job no longer invokes the gate, however the job is written", () => {
+    expect(check(workflow({ run: "echo tools/harvey-tsx src/cli/validate-x.ts" })).join("\n")).toContain("no supported top-level shell command");
+    expect(check(workflow({ run: "$AS_NODE bash -euo pipefail <<'S'\necho hi\nS" })).join("\n")).toContain("no supported top-level shell command");
+  });
+
+  it("fails on a missing workflow, a missing job and a workflow that does not parse", () => {
+    expect(checkScoredGates(inputs({ workflows: {} }), gate({ cadence: hostedRow }), [], []).join("\n")).toContain(`${HOSTED}, which does not exist`);
+    expect(check(workflow(), { ...hostedRow, job: "gone" }).join("\n")).toContain("job gone, which that file does not define");
+    expect(check("jobs: [unclosed").join("\n")).toContain("does not parse as YAML");
+  });
+
+  it("reads how the job starts: on demand is no automatic cadence, a schedule needs its row to say so, a job `if:` is refused", () => {
+    const dispatchOnly = workflow({ on: "  workflow_dispatch:\n" });
+    expect(check(dispatchOnly).join("\n")).toContain("runs only on demand");
+    expect(check(dispatchOnly, { ...hostedRow, when: "on demand only" })).toEqual([]);
+    expect(startsOnDemand({ [HOSTED]: dispatchOnly }, hostedRow)).toBe(true);
+    expect(startsOnDemand({ [HOSTED]: workflow() }, hostedRow)).toBe(false);
+    const scheduled = workflow({ on: "  schedule:\n    - cron: '0 3 * * *'\n" });
+    expect(check(scheduled).join("\n")).toContain("runs only on a pipeline schedule");
+    expect(check(scheduled, { ...hostedRow, when: "nightly schedule" })).toEqual([]);
+    expect(check(workflow({ jobKeys: "    if: github.ref == 'refs/heads/main'\n" })).join("\n")).toContain("start cannot be read");
+    expect(check(workflow({ on: "  push:\n    paths:\n      - src/**\n" })).join("\n")).toContain("starts only when a `changes:`/`exists:` filter matches");
+    // A row that says "on demand" over a job that starts on every push is wrong the other way.
+    expect(check(workflow(), { ...hostedRow, when: "on demand only" }).join("\n")).toContain("starts automatically");
+  });
+
+  it("loads the real hosted workflow into the venues, and a real job of it reads as automatic and invoking", () => {
+    expect(Object.keys(REAL.workflows)).toContain(HOSTED);
+    expect(jobExecutedLines(REAL.workflows, HOSTED, "policy")).toEqual(expect.arrayContaining([expect.stringContaining("validate-disclosure-venue.ts")]));
+    expect(jobStartProblem(REAL.workflows, { file: HOSTED, job: "policy", when: "every push and pull request" })).toBeUndefined();
+    expect(jobStartProblem(REAL.workflows, { file: HOSTED, job: "push-gates", when: "pull requests" })).toContain("start cannot be read");
+  });
+});

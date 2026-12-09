@@ -32,6 +32,12 @@
 // The GitHub-specific shapes it used to read (`shell: bash` steps, composite actions) went with that tree;
 // the shell-state model is unchanged.
 //
+// GITLAB #2725 BROUGHT THE GITHUB SHAPES BACK for the hosted workflow (.github/workflows/*.yml and
+// .github/actions/*/action.yml). Each `run:` is scored by the flags GitHub really starts its shell with
+// (src/github-workflow-scripts.ts): no `shell:` is `bash -e {0}`, which has no pipefail, and `shell: bash`
+// (a step's, its job's or the workflow's default) is `bash --noprofile --norc -eo pipefail {0}`. A
+// `bash -euo pipefail <<'TAG'` heredoc run is scored by the heredoc's own flags, as on GitLab.
+//
 // THREE BOUNDS THIS FILE ORIGINALLY CLAIMED PAST, closed 2026-07-31 by an acceptance verifier before
 // merge — the same "a bound stated more broadly than what is measured" defect the PR was fixing:
 //   • it read only `.github/workflows/*.yml`, never `.github/actions/*/action.yml`, where two real
@@ -61,6 +67,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readNamesSafe } from "./fs-walk.js";
+import { githubRunScripts, githubWorkflowFiles, isPosixShell, startsWithPipefail } from "./github-workflow-scripts.js";
 
 /** A real shell pipeline, as distinct from `case` alternation — see the header. `||` is not one. */
 const PIPELINE = /(?<!\|)\s\|\s(?!\|)/;
@@ -132,11 +139,24 @@ function pipelineScripts(file: string, text: string): Script[] {
   return out;
 }
 
-/** The real GitLab population: .gitlab-ci.yml entries plus every ci/gitlab/*.sh helper. */
+/** Every `run:` of the hosted workflow files, scored by the shell GitHub starts for it. */
+function githubScripts(files: string[], read: (file: string) => string): Script[] {
+  return files.flatMap((file) =>
+    githubRunScripts(file, read(file)).map((step) => {
+      const heredoc = BASH_HEREDOC.exec(step.run);
+      return heredoc
+        ? { file, where: step.where, text: heredoc[3]!, pipefail: /pipefail/.test(heredoc[1]!) }
+        : { file, where: step.where, text: step.run, pipefail: startsWithPipefail(step.shell) };
+    }),
+  );
+}
+
+/** The real population: .gitlab-ci.yml entries, every ci/gitlab/*.sh helper, and every hosted GitHub `run:`. */
 function realScripts(): Script[] {
   const root = process.cwd();
   const helpers = join(root, "ci", "gitlab");
   return [
+    ...githubScripts(githubWorkflowFiles(root), (file) => readFileSync(join(root, file), "utf8")),
     ...pipelineScripts(".gitlab-ci.yml", readFileSync(join(root, ".gitlab-ci.yml"), "utf8")),
     ...readNamesSafe(helpers)
       .filter((name) => name.endsWith(".sh"))
@@ -151,7 +171,7 @@ function unguardedPiped(scripts: Script[]): PipedLine[] {
 const helper = (text: string): Script => ({ file: "ci/gitlab/probe.sh", where: "(whole script)", text, pipefail: false });
 
 describe("a piped CI command keeps its first stage's exit code (#1422)", () => {
-  it("no .gitlab-ci.yml entry or ci/gitlab helper pipes a command without pipefail or PIPESTATUS", () => {
+  it("no .gitlab-ci.yml entry, ci/gitlab helper or hosted GitHub run script pipes a command without pipefail or PIPESTATUS", () => {
     expect(unguardedPiped(realScripts()).map((s) => `${s.file} / ${s.where}: ${s.line}`)).toEqual([]);
   });
 
@@ -216,5 +236,58 @@ describe("a piped CI command keeps its first stage's exit code (#1422)", () => {
 
   it("does not fire on `case` alternation, which is not a pipeline", () => {
     expect(unguardedLines(helper('case "$f" in\n  docs/*|src/*) relevant=true ;;\nesac\n'))).toEqual([]);
+  });
+
+  // GitLab #2725. The hosted population is read, is all POSIX shell (a pwsh or python step would be
+  // scored as shell text, so one is a loud failure here), and the real shell flags decide the score.
+  describe("the hosted GitHub workflow", () => {
+    const workflow = (body: string, shellLines = ""): string =>
+      `name: t\non: push\n${shellLines}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: ${body}\n`;
+    const score = (file: string, text: string): string[] => unguardedPiped(githubScripts([file], () => text)).map((s) => s.line);
+
+    it("reads every run script of the workflow and the composite action, all of them POSIX shell", () => {
+      const root = process.cwd();
+      const files = githubWorkflowFiles(root);
+      expect(files).toEqual(expect.arrayContaining([".github/workflows/ci.yml", ".github/actions/prepare/action.yml"]));
+      const steps = files.flatMap((file) => githubRunScripts(file, readFileSync(join(root, file), "utf8")));
+      expect(steps.length).toBeGreaterThan(8);
+      expect(steps.filter((s) => !isPosixShell(s.shell)).map((s) => `${s.file} ${s.where}`)).toEqual([]);
+      expect(realScripts().filter((s) => s.file.startsWith(".github/")).length).toBe(steps.length);
+    });
+
+    it("scores a step by the flags GitHub really uses: no shell is `bash -e`, `shell: bash` adds pipefail", () => {
+      expect(score("a.yml", workflow("pnpm gate 2>&1 | tee gate.log"))).toEqual(["pnpm gate 2>&1 | tee gate.log"]);
+      expect(score("a.yml", workflow("pnpm gate 2>&1 | tee gate.log", "defaults:\n  run:\n    shell: bash\n"))).toEqual([]);
+      expect(score("a.yml", workflow("pnpm gate 2>&1 | tee gate.log", "defaults:\n  run:\n    shell: sh\n"))).toEqual(["pnpm gate 2>&1 | tee gate.log"]);
+      expect(score("a.yml", workflow("pnpm gate 2>&1 | tee gate.log", "defaults:\n  run:\n    shell: bash -e {0}\n"))).toEqual(["pnpm gate 2>&1 | tee gate.log"]);
+      expect(score("a.yml", workflow("pnpm gate 2>&1 | tee gate.log", "defaults:\n  run:\n    shell: bash --noprofile --norc -e -o pipefail {0}\n"))).toEqual([]);
+    });
+
+    it("lets a step's own shell beat the job default, and a job default beat the workflow default", () => {
+      const text = "on: push\ndefaults:\n  run:\n    shell: bash\njobs:\n  j:\n    runs-on: x\n    defaults:\n      run:\n        shell: sh\n    steps:\n      - run: a | b\n      - shell: bash\n        run: a | b\n";
+      expect(unguardedPiped(githubScripts(["a.yml"], () => text)).map((s) => s.where)).toEqual(["j.steps[0]"]);
+    });
+
+    it("scores a heredoc run by the bash it feeds, and a composite action step by its own shell", () => {
+      const heredoc = (flags: string): string => workflow(`|\n          $AS_NODE bash ${flags} <<'S'\n          pnpm gate 2>&1 | tee gate.log\n          S`, "defaults:\n  run:\n    shell: bash\n");
+      expect(score("a.yml", heredoc("-euo pipefail"))).toEqual([]);
+      expect(score("a.yml", heredoc("-eu"))).toEqual(["pnpm gate 2>&1 | tee gate.log"]);
+      const action = (shell: string, body: string): string => `runs:\n  using: composite\n  steps:\n    - shell: ${shell}\n      run: |\n        ${body}\n`;
+      expect(score("action.yml", action("bash", "pnpm gate 2>&1 | tee gate.log"))).toEqual([]);
+      expect(score("action.yml", action("sh", "pnpm gate 2>&1 | tee gate.log"))).toEqual(["pnpm gate 2>&1 | tee gate.log"]);
+    });
+
+    it("a pipeline planted in the real workflow is red once GitHub would not run it under pipefail, and the real file is clean", () => {
+      const root = process.cwd();
+      const real = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
+      const planted = real.replace("run: $AS_NODE pnpm verify </dev/null", "run: $AS_NODE pnpm verify 2>&1 </dev/null | tee verify.log");
+      expect(planted).not.toBe(real);
+      // The workflow sets `shell: bash`, so a plain run is guarded by GitHub; removing the default is what exposes it.
+      const unshelled = planted.replace(/defaults:\n {2}run:\n {4}shell: bash\n/, "");
+      expect(unshelled).not.toBe(planted);
+      expect(score(".github/workflows/ci.yml", real)).toEqual([]);
+      expect(score(".github/workflows/ci.yml", planted)).toEqual([]);
+      expect(score(".github/workflows/ci.yml", unshelled).length).toBeGreaterThan(0);
+    });
   });
 });

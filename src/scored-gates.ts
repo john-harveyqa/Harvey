@@ -37,6 +37,13 @@
 // #1480 moved every venue here from `.github/workflows/` to `.gitlab-ci.yml`. The GitHub tree no
 // longer exists; while it did, it executed nothing after the account was suspended (#1420).
 //
+// GitLab #2725: a row's `file` may name a hosted GitHub workflow (`.github/workflows/<name>.yml`) and its
+// `job` a key of that file's `jobs:`, for the day a job moves hosts. The commands are the job's `run:` steps,
+// read as the GitLab script entries are (a `bash … <<'TAG'` heredoc run is the body it feeds). The start is
+// read from `on:` and the job's `if:`: push or pull_request starts it automatically, `schedule` is a schedule,
+// `workflow_dispatch` alone is on demand, a `paths:` filter reads as a path-filtered start (not a cadence), and a
+// job-level `if:` is refused as unreadable rather than guessed. No row names a hosted job today; fixtures in src/scored-gates.test.ts hold the reader.
+//
 // validate-secbench's "no cadence" reason block used to live here. It was RETIRED on 2026-07-28,
 // not edited: the operator authorised the monthly workflow, secbench.yml landed, and the reason's
 // own falsifier (`grep -rq 'validate-secbench' .github/workflows/`) now exits 0 — which is the
@@ -111,6 +118,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse, parseDocument } from "yaml";
+import { githubWorkflowFiles } from "./github-workflow-scripts.js";
 import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
 import { readNamesSafe, readRecursiveSafe, statSafe } from "./fs-walk.js";
 import { topLevelCommands } from "./shell-top-level.js";
@@ -314,7 +322,7 @@ export interface GateInputs {
   readonly discovered: readonly string[];
   /** package.json `scripts`. */
   readonly scripts: Readonly<Record<string, string>>;
-  /** CI venue path → file text: `.gitlab-ci.yml` and every `ci/gitlab/*.sh` helper its jobs call. */
+  /** CI venue path → file text: `.gitlab-ci.yml`, every `ci/gitlab/*.sh` helper its jobs call, and each `.github/workflows/*.yml` (GitLab #2725). */
   readonly workflows: Readonly<Record<string, string>>;
   /** Test files actually eligible for Vitest's default light-suite discovery. */
   readonly lightTests: readonly string[];
@@ -375,10 +383,18 @@ type JobProblem = "absent" | "unparseable" | "no-job" | "include" | "extends";
  * command (#1702) are not executed lines.
  */
 export function jobExecutedLines(venues: Readonly<Record<string, string>>, file: string, job: string): string[] | JobProblem {
-  const found = jobDefinition(venues, file, job);
-  if (typeof found === "string") return found;
-  const script = found.definition.script;
-  const entries = Array.isArray(script) ? script.filter((entry): entry is string => typeof entry === "string") : [];
+  let entries: string[];
+  if (isGithubWorkflow(file)) {
+    const hosted = githubJob(venues, file, job);
+    if (typeof hosted === "string") return hosted;
+    const steps = Array.isArray(hosted.job.steps) ? hosted.job.steps : [];
+    entries = steps.flatMap((step) => (isMapping(step) && typeof step.run === "string" ? [step.run] : []));
+  } else {
+    const found = jobDefinition(venues, file, job);
+    if (typeof found === "string") return found;
+    const script = found.definition.script;
+    entries = Array.isArray(script) ? script.filter((entry): entry is string => typeof entry === "string") : [];
+  }
   const fed: string[] = [];
   const joined = entries.map((entry) => {
     const body = BASH_HEREDOC.exec(entry)?.[2];
@@ -422,6 +438,39 @@ function resolveJob(config: Mapping, name: string, seen: ReadonlySet<string>): M
     merged = deepMerge(merged, inherited);
   }
   return deepMerge(merged, own);
+}
+
+/** A hosted GitHub workflow file, which a row may name as its venue (GitLab #2725). */
+const isGithubWorkflow = (file: string): boolean => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file);
+
+/** The workflow document and one of its jobs; a problem string when the file is missing, unreadable, or lacks the job. */
+function githubJob(venues: Readonly<Record<string, string>>, file: string, job: string): { doc: Mapping; job: Mapping } | JobProblem {
+  const text = venues[file];
+  if (text === undefined) return "absent";
+  let doc: unknown;
+  try {
+    doc = parse(text);
+  } catch {
+    return "unparseable";
+  }
+  if (!isMapping(doc) || !isMapping(doc.jobs) || !isMapping(doc.jobs[job])) return "no-job";
+  return { doc, job: doc.jobs[job] };
+}
+
+/** How a hosted GitHub job starts: its `on:` events, refused where a filter or an `if:` makes the start conditional. */
+function githubStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
+  const found = githubJob(venues, file, job);
+  if (typeof found === "string") return found;
+  const dead = { automatic: false, selectors: [], startsWithoutSchedule: false, schedules: [], admitted: false, pathFiltered: false };
+  const on = found.doc.on;
+  const events = typeof on === "string" ? [on] : Array.isArray(on) ? on.filter((e): e is string => typeof e === "string") : isMapping(on) ? Object.keys(on) : [];
+  if (found.job.if !== undefined) return { ...dead, unreadable: "a job-level `if:` expression" };
+  const filtered = isMapping(on) && ["push", "pull_request"].some((e) => isMapping(on[e]) && ("paths" in on[e] || "paths-ignore" in on[e]));
+  const automatic = !filtered && events.some((e) => e === "push" || e === "pull_request" || e === "pull_request_target");
+  const dispatch = events.includes("workflow_dispatch");
+  const scheduled = events.includes("schedule");
+  const startsWithoutSchedule = automatic || dispatch;
+  return { automatic, selectors: [], startsWithoutSchedule, schedules: scheduled ? [""] : [], admitted: startsWithoutSchedule || scheduled, pathFiltered: filtered };
 }
 
 function jobDefinition(venues: Readonly<Record<string, string>>, file: string, job: string): { config: Mapping; definition: Mapping } | JobProblem {
@@ -775,6 +824,7 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
  * docstring wrongly said were handled.
  */
 function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
+  if (isGithubWorkflow(file)) return githubStart(venues, file, job);
   const found = jobDefinition(venues, file, job);
   if (typeof found === "string") return found;
   const { config } = found;
@@ -1214,6 +1264,7 @@ export function loadGateInputs(root = REPO_ROOT): GateInputs {
   const workflows: Record<string, string> = {};
   const pipeline = join(root, ".gitlab-ci.yml");
   if (statSafe(pipeline)?.isFile()) workflows[".gitlab-ci.yml"] = readFileSync(pipeline, "utf8");
+  for (const hosted of githubWorkflowFiles(root).filter(isGithubWorkflow)) workflows[hosted] = readFileSync(join(root, hosted), "utf8");
   const helperDir = join(root, "ci", "gitlab");
   const helpers = statSafe(helperDir)?.isDirectory() ? readNamesSafe(helperDir) : [];
   for (const f of helpers.filter((f) => f.endsWith(".sh"))) {
