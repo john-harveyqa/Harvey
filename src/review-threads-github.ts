@@ -105,11 +105,11 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
 //
 // A credential shape refuses the whole run, and for each refused finding the error names the rule and
 // shows the text around the match with every match hidden. The rules sit on top of redactSecrets, whose
-// recall covers only the shapes it knows and this environment's own values (519-S2-1). A value next to a
-// credential name, or one redactSecrets hides, is refused unless it is one of a few exempt forms and the
-// rest of its line is plain prose (exemptValue, 519-S3-1, 519-S4-1), so "an Authorization: Bearer header
-// reaches" and "api_key = process.env.KEY" are sent, and a weak password, a constant, a dotted name or an
-// exempt read with a fallback after it is not.
+// recall covers only the shapes it knows and this environment's own values (519-S2-1). A credential name
+// followed by `=` or `:` and a value, a credential-named environment read, and a run redactSecrets hides
+// are refused whatever the value, with the rest of the line hidden. Four fix rounds each found a value
+// the next exemption let through (519-S3-1 to 519-S5-1), so there is no exemption: a refused finding is
+// reworded to name the identifier in prose, not in `name = value` form.
 const LOCAL_PATH = "[local path]";
 // Characters that end a path (a character class body). Whitespace goes last: the spawn guard reads a
 // string that opens with an escape and a quote as a piece of a child_process loader.
@@ -133,94 +133,12 @@ function replaceLocalPaths(text: string): { text: string; count: number } {
 
 interface Hit { from: number; to: number; rule: string }
 
-// The nouns that sit next to a credential name in a reviewer's prose. A word not on this list is
-// refused: weak passwords are ordinary words (519-S3-1). Add a word only with the measured sentence
-// that needs it.
-const PROSE_WORDS = new Set([
-  "header", // measured: "an Authorization: Bearer header reaches the log" (519-R2-1)
-  "value", // measured: "set token: value in the header" (519-R2-1)
-  // The round-3 list for a state or kind named after a credential: "token: undefined", "secret: [REDACTED]".
-  "field", "variable", "string", "missing", "required", "undefined", "null", "none", "unset", "empty", "redacted", "placeholder", "hidden",
-  // Measured in the !518-!521 reviewer verdicts (519-S3-1 corpus run):
-  "assignment", // "an api_key assignment to process.env"
-  "assignments", // "SUPABASE_SERVICE_ROLE_KEY= and SERVICE_ROLE_KEY= assignments"
-  "redaction", // "with no secret redaction and no scrubbing of local paths"
-  "reviewer", // "rejects ordinary, non-secret reviewer evidence"
-  "any", // "on top of redactSecrets: any NAME=value or NAME: value"
-  "an", // "forms that are never a credential: an identifier path"
-  "six", // "with no environment secrets: six weak-password, constant-name and dotted-name assignments"
-]);
+// An environment read whose own name is a credential name (`process.env.API_KEY`, `os.getenv("API_KEY")`),
+// in any case. The match ends at the name; whatever follows on the line (a default argument, a fallback
+// literal) is hidden with it.
+const ENV_NAMED = /(?:process\.env|import\.meta\.env|os\.environ|Deno\.env)(?:\.get\(\s*["']([A-Za-z_]\w*)["']|\.([A-Za-z_]\w*)|\[\s*["']([A-Za-z_]\w*)["'])|(?<![\w$])(?:os\.getenv|System\.getenv|getenv|ENV\.fetch)\(\s*["']([A-Za-z_]\w*)["']|(?<![\w$.])ENV\[\s*["']([A-Za-z_]\w*)["']/g;
 
-// An environment read of one upper-snake name: `process.env.KEY`, `import.meta.env.VITE_KEY`,
-// `os.environ["KEY"]`, `Deno.env.get("KEY")`, or the bare root.
-const ENV_READ = /(?:process\.env|import\.meta\.env|os\.environ|Deno\.env)(?:\.[A-Z_][A-Z0-9_]*(?![\w$])|\.get(?:\(\s*["'][A-Z_][A-Z0-9_]*["']\s*\))?(?![\w$])|\[\s*["'][A-Z_][A-Z0-9_]*["']\s*\])?/y;
-
-// Where an exempt value ends in `text`, or undefined when the value at from..to is not exempt (519-S3-1,
-// 519-S4-1): an environment read (ENV_READ), an upper-snake shell variable (`$VAR`, `${VAR}`), an
-// angle-bracket placeholder of letters, spaces and hyphens, asterisks or an ellipsis, or a PROSE_WORDS noun.
-function exemptEnd(text: string, from: number, to: number): number | undefined {
-  const start = from + /^[`'"([{]*/.exec(text.slice(from, to))![0].length;
-  ENV_READ.lastIndex = start;
-  if (ENV_READ.exec(text)) return ENV_READ.lastIndex;
-  const v = text.slice(start, to).replace(/[`'".,:;([)\]}]+$/, "");
-  const exempt = v === ""
-    || /^(?:\$\{[A-Z_][A-Z0-9_]*\}?|\$[A-Z_][A-Z0-9_]*)$/.test(v) // the closing brace is trimmed with the punctuation above
-    || /^<[A-Za-z][A-Za-z -]*>$/.test(v)
-    || /^(?:\*+|\.{3}|…)$/.test(v)
-    || PROSE_WORDS.has(v.toLowerCase());
-  return exempt ? to : undefined;
-}
-
-// A bare environment root names where a value is read, never the value ("an api_key assignment to process.env").
-const ENV_ROOT = /^(?:process\.env|import\.meta\.env|os\.environ|Deno\.env)$/;
-
-// Words that join a fallback to an exempt value in code (`x or "pw"`, `a if c else pw`).
-const FALLBACK_WORDS = new Set(["or", "else", "otherwise", "fallback", "default"]);
-
-// An exemption holds only when the rest of the line after the exempt value is provably harmless
-// (519-S4-1): closing punctuation (not `?`, the ternary), lower-case words and bare environment roots,
-// nothing else. A fallback literal, an operator, a quote, a digit, a capital or anything not foreseen
-// refuses. Inside an inline code span the rest ends at the span's closing backtick; outside one a
-// backtick is not a word and refuses. Code continues across lines, so the next non-blank line must open
-// as prose does (a letter, a digit, `#`, or a list or quote marker and a space) and not with a fallback
-// word; otherwise it is part of the rest and refuses.
-const SAFE_LINE_START = /^(?:[A-Za-z0-9#]|[-*>] )/;
-
-function rest(text: string, at: number): { end: number; continued: boolean } {
-  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
-  const lineEnd = text.indexOf("\n", at) < 0 ? text.length : text.indexOf("\n", at);
-  if ((text.slice(lineStart, at).split("`").length - 1) % 2 === 1) {
-    const close = text.indexOf("`", at);
-    if (close >= 0 && close < lineEnd) return { end: close, continued: false };
-  }
-  const next = /^(?:[ \t]*\n)+[ \t]*([^\n]*)/.exec(text.slice(lineEnd));
-  const line = next?.[1] ?? "";
-  const first = /^[A-Za-z]+/.exec(line)?.[0].toLowerCase();
-  if (line === "" || (SAFE_LINE_START.test(line) && !(first && FALLBACK_WORDS.has(first)))) return { end: lineEnd, continued: false };
-  return { end: lineEnd + next![0].length, continued: true };
-}
-const restEnd = (text: string, at: number): number => rest(text, at).end;
-
-function plainRest(text: string, at: number): boolean {
-  const { end, continued } = rest(text, at);
-  return !continued && text.slice(at, end).split(/\s+/).every((token) => {
-    const w = token.replace(/[.,;!)\]}]+$/, "");
-    return w === "" || ENV_ROOT.test(w) || (/^[a-z]+(?:-[a-z]+)*$/.test(w) && !FALLBACK_WORDS.has(w));
-  });
-}
-
-// The span to hide when the value at from..to is not exempt, or undefined when it is. A value that is
-// exempt in itself but followed by more than plain prose hides the rest of the line too, where the
-// fallback literal sits.
-function unexempted(text: string, from: number, to: number): { from: number; to: number } | undefined {
-  const end = exemptEnd(text, from, to);
-  if (end === undefined) return { from, to };
-  return plainRest(text, end) ? undefined : { from, to: Math.max(to, restEnd(text, end)) };
-}
-
-// An environment read whose own name is a credential name (`process.env.API_KEY`), in any case. The match
-// ends at the name, so a default argument (`os.environ.get("API_KEY", "...")`) is in the rest.
-const ENV_NAMED = /(?:process\.env|import\.meta\.env|os\.environ|Deno\.env)(?:\.get\(\s*["']([A-Za-z_]\w*)["']|\.([A-Za-z_]\w*)|\[\s*["']([A-Za-z_]\w*)["'])/g;
+const lineEnd = (text: string, at: number): number => (text.indexOf("\n", at) < 0 ? text.length : text.indexOf("\n", at));
 
 // The name test is redact-secrets' own (environmentCredentialValues holds a value only under a credential
 // name), so the two never disagree; a name ending in _KEY, _SECRET or _TOKEN counts as well.
@@ -229,7 +147,7 @@ const credentialName = (name: string): boolean => {
   return /_(?:KEY|SECRET|TOKEN)$/i.test(n) || environmentCredentialValues({ [n]: "xxxxxxxx" }).length > 0;
 };
 
-const ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?(<[^<>\n]{1,40}>|[^\s"'`,;]+)/dgi;
+const ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
 
 const VENDOR_PREFIX = /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-proj-|sk-|npm_|sb_secret_|AGE-SECRET-KEY-|gh[opsu]_|github_pat_|glpat-|xox[abp]-)[A-Za-z0-9_-]{8,}/g;
 
@@ -294,14 +212,10 @@ function credentialHits(text: string, secrets: readonly string[]): { hits: Hit[]
   const hits: Hit[] = [];
   for (const m of text.matchAll(ASSIGNMENT)) {
     const [from, to] = m.indices![3]!;
-    const hide = credentialName(m[2]!) ? unexempted(text, from, to) : undefined;
-    if (hide) hits.push({ ...hide, rule: "credential-named value" });
+    if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
   }
-  // A credential-named environment read is a credential name too: whatever follows it on its line must be
-  // plain prose, so a fallback literal (`process.env.API_KEY ?? "..."`) refuses under any variable name.
   for (const m of text.matchAll(ENV_NAMED)) {
-    const end = m.index + m[0].length;
-    if (credentialName(m[1] ?? m[2] ?? m[3]!) && !plainRest(text, end)) hits.push({ from: end, to: restEnd(text, end), rule: "code after a credential-named environment read" });
+    if (credentialName(m.slice(1).find((g) => g !== undefined)!)) hits.push({ from: m.index, to: lineEnd(text, m.index), rule: "credential-named environment read" });
   }
   for (const m of text.matchAll(VENDOR_PREFIX)) {
     if (/^npm_[a-z_]+$/.test(m[0])) continue;
@@ -318,10 +232,7 @@ function credentialHits(text: string, secrets: readonly string[]): { hits: Hit[]
   if (!withHeld || !patterns) return { hits: [...hits, { from: 0, to: text.length, rule: "redaction that could not be located" }], shown: undefined };
   for (const s of withHeld) {
     if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: "this environment's credential value" });
-    else {
-      const hide = unexempted(text, s.from, s.to);
-      if (hide) hits.push({ ...hide, rule: "credential pattern" });
-    }
+    else hits.push({ from: s.from, to: Math.max(s.to, lineEnd(text, s.to)), rule: "credential pattern" });
   }
   return { hits, shown: withHeld };
 }
@@ -346,7 +257,12 @@ function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }
     at = m.to;
   }
   masked += text.slice(at);
-  return marks.map((m) => `${m.rules}: "${masked.slice(Math.max(0, m.from - 40), m.to + 40).replace(/\s*\n\s*/g, " ⏎ ")}"`);
+  // Context stays on the hit's own line: a literal continued on the next line is never shown (519-S5-1).
+  return marks.map((m) => {
+    const from = Math.max(0, m.from - 40, masked.lastIndexOf("\n", m.from - 1) + 1);
+    const next = masked.indexOf("\n", m.to);
+    return `${m.rules}: "${masked.slice(from, Math.min(m.to + 40, next < 0 ? masked.length : next))}"`;
+  });
 }
 
 // Every body made publishable or the whole run refused: paths replaced, credential shapes refused.

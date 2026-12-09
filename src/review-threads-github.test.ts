@@ -124,7 +124,7 @@ describe("postFindingsGithub", () => {
 // 519-S1-1, 519-S2-1, 519-R2-1: the repository is public. A local path is sent as a placeholder and
 // counted; a credential shape refuses the whole run, naming the rule and a hidden excerpt. Every planted
 // value is built from pieces so this file holds no whole credential-shaped literal.
-describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
+describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S5-1)", () => {
   const one = (why: string, id = "9-R1-1"): ReturnType<typeof parseVerdict> => parseVerdict({ mr: 9, pass: "defect", findings: [{ id, class: "c", severity: "important", why }] });
   // Posts one finding for real against the fake and returns what reached addThread, or the refusal.
   const send = (why: string, secrets: string[] = NO_SECRETS): { sent?: string; rewritten?: string[]; error?: string; writes: string[] } => {
@@ -168,7 +168,8 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     const r = send(`the child printed ${value} at startup`);
     expect(r.writes).toEqual([]);
     expect(rulesOf(r.error, "9-R1-1")).toContain(rule);
-    expect(r.error).toMatch(/printed [^"]*\[hidden: [^\]]+\] at startup/);
+    // A credential-named value or a redactSecrets pattern hides the rest of its line too (519-S5-1).
+    expect(r.error).toMatch(/printed [^"]*\[hidden: [^\]]+\](?: at startup)?"/);
     expect(r.error).not.toContain(value);
   });
 
@@ -206,8 +207,19 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     for (const piece of [head, tail, "pre.fix", "x~y"]) expect(r.error).not.toContain(piece);
   });
 
-  // 519-S3-1: a value next to a credential name is exempt only on a closed list. The six shapes the
-  // round-3 probe saw sent, and two more, each refused on its own.
+  // 519-S3-1 to 519-S5-1: four fix rounds each found a value an exemption let through, so a credential
+  // name followed by `=` or `:` and a value is refused whatever the value, and so is a credential-named
+  // environment read. The value and the rest of its line are hidden, and the excerpt never shows another line.
+  const credentialRules = ["credential-named value", "credential pattern", "credential-named environment read"];
+  const P = "hunter2" + "hunter2";
+  const Q = "Sup3r" + "S3cretFallback";
+  const refusedHiding = (why: string, literal?: string): void => {
+    const r = send(why);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1").some((rule) => credentialRules.includes(rule))).toBe(true);
+    if (literal !== undefined) expect(r.error).not.toContain(literal);
+  };
+
   it.each([
     ["an 8-letter word password", "password=" + "sunshine"],
     ["an 11-letter capitalised word", "DB_PASSWORD=" + "Footballers"],
@@ -217,16 +229,15 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     ["a letters-only dotted name", "secret=" + "Alpha.Bravo.Charlie"],
     ["a short word under a credential name", "GH_TOKEN=" + "abc"],
     ["a bracketed phrase", "secret=" + "[my secret]"],
-  ])("refuses %s", (_name, why) => {
-    const r = send(why);
-    expect(r.writes).toEqual([]);
-    expect(rulesOf(r.error, "9-R1-1").some((rule) => rule === "credential-named value" || rule === "credential pattern")).toBe(true);
-  });
+  ])("refuses %s", (_name, why) => refusedHiding(why));
+
+  // The forms rounds 3 and 4 sent as exempt are refused now: no value next to a credential name is sent.
   it.each([
     ["process.env", "api_key = process.env.KEY"],
     ["import.meta.env", "VITE_API_KEY: import.meta.env.VITE_API_KEY"],
     ["os.environ", "token = os.environ"],
-    ["Deno.env", "token = Deno.env.get"],
+    ["a bracketed environment read", "token = os.environ[\"API_TOKEN\"]"],
+    ["Deno.env", "token = Deno.env.get(\"API_TOKEN\")"],
     ["a braced shell variable", "GITLAB_TOKEN=${GITLAB_TOKEN}"],
     ["a shell variable", "GITLAB_TOKEN=$CI_JOB_TOKEN"],
     ["an angle-bracket placeholder", "API_KEY=<your key here>"],
@@ -236,19 +247,15 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     ["a vocabulary noun after Bearer", "an Authorization: Bearer header reaches the log"],
     ["the redaction marker", "secret: [REDACTED]"],
     ["a vocabulary state", "token: undefined when unset"],
-    ["a word measured in a reviewer verdict", "an api_key assignment to process.env"],
-  ])("sends a value exempt as %s", (_name, why) => {
-    const r = send(why);
-    expect(r.error).toBeUndefined();
-    expect(r.sent).toContain(why);
-  });
+    ["a credential-named read followed by prose", "process.env.API_KEY is read once at startup."],
+    ["an assignment inside a code span", "passes `api_key = process.env.KEY` to the child"],
+  ])("refuses the formerly exempt %s", (_name, why) => refusedHiding(why));
 
-  // 519-S4-1: an exempt value counts only when the rest of its line is plain prose. The five fallback lines
-  // the round-4 probe saw sent, and the forms its tightening names, each refused on its own.
-  const credentialRules = ["credential-named value", "credential pattern", "code after a credential-named environment read"];
+  // 519-S4-1 and 519-S5-1: the fallback lines the round-4 and round-5 probes saw sent, each refused with the
+  // literal absent from the error.
   it.each([
-    ["an || fallback in double quotes", "api_key = process.env.KEY || \"", "hunter2hunter2", "\""],
-    ["an || fallback in single quotes", "api_key = process.env.KEY || '", "Sup3rS3cretFallback", "'"],
+    ["an || fallback in double quotes", "api_key = process.env.KEY || \"", P, "\""],
+    ["an || fallback in single quotes", "api_key = process.env.KEY || '", Q, "'"],
     ["a ?? fallback under a name that is not a credential name", "const key = process.env.API_KEY ?? \"", "Q1w2E3r4T5y6", "\""],
     ["a weak-word fallback after a credential-named read", "password: process.env.DB_PASSWORD || \"", "sunshine", "\""],
     ["an unquoted fallback", "token = process.env.T || ", "abc123XYZ789", ""],
@@ -256,78 +263,77 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     ["a mixed-case shell variable", "password=$", "uperSecret123", ""],
     ["a mixed-case braced shell variable", "password=${", "Hunter2Hunter2", "}"],
     ["a placeholder with digits", "token: <", "Sup3rS3cr3tValue", ">"],
-    ["an environment read with a lower-case, digit-bearing name", "password=process.env.", "hunter2hunter2", ""],
-  ])("refuses %s, and shows nothing of the literal", (_name, head, literal, tail) => {
-    const r = send(head + literal + tail);
-    expect(r.writes).toEqual([]);
-    expect(rulesOf(r.error, "9-R1-1").some((rule) => credentialRules.includes(rule))).toBe(true);
-    expect(r.error).not.toContain(literal);
-  });
+    ["an environment read with a lower-case, digit-bearing name", "password=process.env.", P, ""],
+    ["S5-1: a fallback quoted in a second code span", "`api_key = process.env.KEY` falls back to `\"", P, "\"`"],
+    ["S5-1: a fallback in parentheses after the span", "`api_key = process.env.KEY` (fallback: `", Q, "`)"],
+    ["S5-1: a default after a credential-named read in a span", "`SECRET_KEY = os.environ.get(\"SECRET_KEY\")` default `", Q, "`"],
+    ["S5-1: an else after an os.environ read in a span", "`api_key = os.environ[\"KEY\"]` else `\"", P, "\"`"],
+    ["S5-1: a test value after a placeholder in a span", "`token: <your token>` is replaced by `", Q, "` in tests"],
+  ])("refuses %s, and shows nothing of the literal", (_name, head, literal, tail) => refusedHiding(head + literal + tail, literal));
+
+  // Environment reads in other languages, under a variable name that is not a credential name.
   it.each([
-    ["a bracketed environment read", "token = os.environ[\"API_TOKEN\"]"],
-    ["a Deno get call", "token = Deno.env.get(\"API_TOKEN\")"],
-    ["a credential-named read followed by prose", "process.env.API_KEY is read once at startup."],
-    ["an exempt read inside a code span followed by other text", "passes `api_key = process.env.KEY` to the child (see the README)"],
-  ])("sends %s", (_name, why) => {
-    const r = send(why);
-    expect(r.error).toBeUndefined();
-    expect(r.sent).toContain(why);
+    ["os.getenv", "key = os.getenv(\"API_KEY\", \"", P, "\")"],
+    ["getenv", "$key = getenv('API_KEY') ?: '", P, "'"],
+    ["System.getenv", "String key = System.getenv(\"API_KEY\") != null ? x : \"", P, "\""],
+    ["ENV[...]", "key = ENV['API_KEY'] || '", P, "'"],
+    ["ENV.fetch", "k = ENV.fetch(\"API_KEY\", \"", P, "\")"],
+  ])("refuses a credential-named read by %s", (_name, head, literal, tail) => {
+    refusedHiding(head + literal + tail, literal);
+    expect(rulesOf(send(head + literal + tail).error, "9-R1-1")).toContain("credential-named environment read");
   });
 
-  // Every exempt form, alone and with each fallback or trailing shape after it: alone it is sent, and
-  // with any suffix it is refused, and the suffix's literal never reaches the error.
-  const exemptForms = [
+  // Every former exempt form, alone and with each fallback or trailing shape after it, is refused, and the
+  // suffix's literal never reaches the error.
+  const forms = [
     "api_key = process.env.KEY", "VITE_API_KEY: import.meta.env.VITE_API_KEY", "token = os.environ", "token = os.environ[\"API_TOKEN\"]",
     "token = Deno.env.get", "token = Deno.env.get(\"API_TOKEN\")", "GITLAB_TOKEN=${GITLAB_TOKEN}", "GITLAB_TOKEN=$CI_JOB_TOKEN",
     "API_KEY=<your key here>", "password: ****", "token: ...", "set token: value", "secret: [REDACTED]", "token: undefined",
-    "const key = process.env.API_KEY",
+    "const key = process.env.API_KEY", "`api_key = process.env.KEY`",
   ];
   const suffixes: [string, string][] = [
-    [" || \"hunter2hunter2\"", "hunter2hunter2"], [" || 'Sup3rS3cret'", "Sup3rS3cret"], [" || abc123XYZ789", "abc123XYZ789"], [" || sunshine", "sunshine"],
+    ["", ""], [" || \"" + P + "\"", P], [" || '" + Q + "'", Q], [" || abc123XYZ789", "abc123XYZ789"], [" || sunshine", "sunshine"],
     [" ?? \"Q1w2E3r4T5y6\"", "Q1w2E3r4T5y6"], [" ?? sunshine", "sunshine"], [" ? \"a\" : \"sunshine\"", "sunshine"], [" : sunshine", "sunshine"],
     [" + \"sunshine\"", "sunshine"], [" + sunshine", "sunshine"], [" || `sunshine${x}`", "sunshine"], [" `sunshine`", "sunshine"],
     [" or \"sunshine\"", "sunshine"], [" or sunshine", "sunshine"], [" else sunshine", "sunshine"], [" \"sunshine\"", "sunshine"],
     [" 'sunshine'", "sunshine"], ["||sunshine", "sunshine"], [" = sunshine", "sunshine"], [", \"sunshine\"", "sunshine"],
-    [" Sunshine", "Sunshine"], [" sunshine2", "sunshine2"],
+    [" Sunshine", "Sunshine"], [" sunshine2", "sunshine2"], [" falls back to `\"" + P + "\"`", P], ["\n" + P, P], ["\n  || \"" + P + "\"", P],
   ];
-  it.each(exemptForms)("sends the exempt form %s alone", (form) => {
-    expect(send(form).sent).toContain(form);
-  });
-  it.each(exemptForms.flatMap((form) => suffixes.map(([suffix, literal]) => [form, suffix, literal] as const)))("refuses %s followed by %s", (form, suffix, literal) => {
-    const r = send(form + suffix);
-    expect(r.writes).toEqual([]);
-    expect(rulesOf(r.error, "9-R1-1").some((rule) => credentialRules.includes(rule))).toBe(true);
-    expect(r.error).not.toContain(literal);
+  it.each(forms.flatMap((form) => suffixes.map(([suffix, literal]) => [form, JSON.stringify(suffix), suffix, literal] as const)))("refuses %s followed by %s", (form, _shown, suffix, literal) => {
+    refusedHiding(form + suffix, literal || undefined);
   });
 
   // Several assignments in one body are judged one by one, in either order.
   const clean = "the api_key = process.env.KEY line";
   const fallback = "password: process.env.DB_PASSWORD || '" + "sunshine" + "'";
   it.each([
-    ["clean then fallback", `${clean}\n${fallback}`],
-    ["fallback then clean", `${fallback}\n${clean}`],
+    ["one then the other", `${clean}\n${fallback}`],
+    ["the other then one", `${fallback}\n${clean}`],
     ["both on one line", `${clean}; ${fallback}`],
-  ])("refuses a body with a fallback among exempt reads: %s", (_name, why) => {
-    const r = send(why);
-    expect(r.writes).toEqual([]);
-    expect(r.error).not.toContain("sunshine");
+    ["prose, then an assignment, then prose", `an Authorization header reaches the log\n${fallback}\nthe token is read from the environment`],
+  ])("refuses a body with an assignment among other lines: %s", (_name, why) => refusedHiding(why, "sunshine"));
+  it("hides the rest of the line after a run redactSecrets hides, where a fallback literal sits", () => {
+    const r = send(`the fixture sets password princess or ${Q} in CI`);
+    expect(rulesOf(r.error, "9-R1-1")).toEqual(["credential pattern"]);
+    expect(r.error).not.toContain(Q);
   });
-  it("sends a body of several exempt reads on their own lines", () => {
-    const why = `${clean}\nset token: value in the header\nGITLAB_TOKEN=$CI_JOB_TOKEN\n\n- one more point\n> quoted\n2 rows`;
-    expect(send(why).sent).toContain(why);
+  it("keeps an excerpt to its hit's line, so a literal on the line before or after is not shown", () => {
+    refusedHiding(`the old default was ${P}\napi_key = process.env.KEY\n${Q} is the new one`, P);
+    expect(send(`the old default was ${P}\napi_key = process.env.KEY\n${Q} is the new one`).error).not.toContain(Q);
   });
 
-  // A fallback continued onto the next line is still the rest of the exempt value's expression.
+  // Ordinary prose that names a credential without a `name = value` or `name: value` form is still sent.
   it.each([
-    ["an || on the next line", "api_key = process.env.KEY\n  || \""],
-    ["a ?? after a blank line", "password: process.env.DB_PASSWORD\n\n  ?? '"],
-    ["a Python default argument on the next line", "token = os.environ.get(\"API_TOKEN\",\n  \""],
-    ["an or on the next line", "api_key = process.env.KEY\n  or \""],
-  ])("refuses %s", (_name, head) => {
-    const r = send(head + "sunshine" + "\"");
-    expect(r.writes).toEqual([]);
-    expect(rulesOf(r.error, "9-R1-1").some((rule) => credentialRules.includes(rule))).toBe(true);
-    expect(r.error).not.toContain("sunshine");
+    "an Authorization header reaches the log",
+    "the token is read from the environment",
+    "the api_key setting is read at startup",
+    "process.env.npm_lifecycle_event in a build",
+    "the secret stays in the operator's keychain",
+    "an Authorization header reaches the log\nthe token is read from the environment\n\n- one more point",
+  ])("sends ordinary prose: %s", (why) => {
+    const r = send(why);
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain(why);
   });
 
   // 519-R2-1: the six ordinary sentences the round-2 probe saw refused, and its other rows, each
@@ -336,12 +342,12 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     ["Probe /private/tmp/" + "claude-0/s/000000000000/scratchpad/r519/probe.ts printed run2 skipped", { sent: "Probe [local path] printed run2 skipped", paths: 1 }],
     ["Raw log at /Users/" + "jdoe/.cache/claude-raw-logs/Harvey/x.log", { sent: "Raw log at [local path]", paths: 1 }],
     ["mkdtemp under os.tmpdir() writes /tmp/x", { sent: "mkdtemp under os.tmpdir() writes [local path]", paths: 1 }],
-    ["an Authorization: Bearer header reaches the log", { sent: "an Authorization: Bearer header reaches the log", paths: 0 }],
-    ["the api_key = process.env.KEY line", { sent: "the api_key = process.env.KEY line", paths: 0 }],
+    ["an Authorization: Bearer header reaches the log", { refused: "credential-named value" }],
+    ["the api_key = process.env.KEY line", { refused: "credential-named value" }],
     ["the /home/runner/work path in CI", { sent: "the [local path] path in CI", paths: 1 }],
     ["Raw log at ~/.cache/claude-raw-logs/Harvey/2026-12-09-x.log.", { sent: "Raw log at [local path].", paths: 1 }],
     ["checked out under /Volumes/ClientDisk/atc and /root/.config/gh", { sent: "checked out under [local path] and [local path]", paths: 2 }],
-    ["set token: value in the header", { sent: "set token: value in the header", paths: 0 }],
+    ["set token: value in the header", { refused: "credential-named value" }],
     ["see https://github.com/john-harveyqa/Harvey/actions/runs/48263882915/job/148164265994", { sent: "actions/runs/48263882915/job/148164265994", paths: 0 }],
     ["redactSecretsWithoutQuotedValues on feature/sweep-2723-review-threads-github-long", { sent: "redactSecretsWithoutQuotedValues on feature/sweep-2723-review-threads-github-long", paths: 0 }],
     ["process.env.npm_lifecycle_event in a build", { sent: "process.env.npm_lifecycle_event in a build", paths: 0 }],
@@ -378,7 +384,7 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
       try { postFindingsGithub(g.api, REPO, 9, v, dryRun, NO_SECRETS); } catch (e) { message = (e as Error).message; }
       expect(writes(g.calls)).toEqual([]);
       expect(message).toMatch(/^refusing to publish to GitHub; nothing was sent/);
-      expect(message.split("\n").slice(1)).toEqual([expect.stringMatching(/^ {2}9-R1-2: vendor key prefix(, [a-z0-9 +-]+)*: "[^"]*wrote \[local path\] holding \[hidden: [^\]]+\] on line 3/)]);
+      expect(message.split("\n").slice(1)).toEqual([expect.stringMatching(/^ {2}9-R1-2: vendor key prefix(, [a-z0-9 +-]+)*: "[^"]*wrote \[local path\] holding \[hidden: [^\]]+\](?: on line 3)?"$/)]);
       expect(message).not.toContain(token);
       expect(message).not.toContain("/Users/someone");
     }
@@ -426,13 +432,13 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
     const g = fakeGh();
     let message = "";
     try { resolveFindingGithub(g.api, REPO, 9, "9-R1-1", "fixed", `token ${token} rotated`, NO_SECRETS); } catch (e) { message = (e as Error).message; }
-    expect(message).toMatch(/9-R1-1: vendor key prefix[^"]*: "Resolution: fixed token \[hidden: [^\]]+\] rotated"/);
+    expect(message).toMatch(/9-R1-1: vendor key prefix[^"]*: "Resolution: fixed token \[hidden: [^\]]+\](?: rotated)?"/);
     expect(message).not.toContain(token);
     expect(g.calls).toEqual([]);
     const [f] = parseVerdict(verdict);
     const ok = fakeGh({ threads: { 9: threadsPage([{ id: "T_hit", bodies: [threadBody(f!)] }]) } });
-    expect(resolveFindingGithub(ok.api, REPO, 9, "9-R1-1", "wrong", "see /home/runner/work/x and an Authorization: Bearer header", NO_SECRETS)).toEqual({ rewritten: ["9-R1-1: 1 local path replaced with [local path]"] });
-    expect(ok.calls.find((c) => c.document === "reply")!.variables.body).toBe("Resolution: wrong see [local path] and an Authorization: Bearer header");
+    expect(resolveFindingGithub(ok.api, REPO, 9, "9-R1-1", "wrong", "see /home/runner/work/x and an Authorization header", NO_SECRETS)).toEqual({ rewritten: ["9-R1-1: 1 local path replaced with [local path]"] });
+    expect(ok.calls.find((c) => c.document === "reply")!.variables.body).toBe("Resolution: wrong see [local path] and an Authorization header");
   });
 });
 
