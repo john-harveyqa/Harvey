@@ -322,7 +322,7 @@ interface ParsedCriteria {
  * neither ends the Acceptance section nor adds a criterion. Which lines those are, and why the page hides
  * every one of them, is stated on `criteriaHiddenLines`. FAIL SAFE (!514 round 2): when it stops at a hazard
  * anywhere in the body, the lines removed are exactly main's (`mainHiddenLines`) for the WHOLE body, so the
- * reader returns main's exact answer for every body it cannot read to the end; it departs from main only on a
+ * reader returns main's exact answer for every body it does not read to the end; it departs from main only on a
  * body whose every line it read.
  * When a removed line is one main's reader would have read as structure (a heading, label, bullet or
  * checkbox), every bullet indented 0-3 spaces counts as a criterion (a visible list
@@ -1051,7 +1051,7 @@ function structure(l: string, item: number | undefined): { item: number | undefi
  *   - a fence-like line in raw HTML, and a comment or script indented `w` columns whose stretch holds a line indented
  *     less: the container may have ended early, and the fence pairing that decides what is code is no longer known;
  *   - a chained comment that closes, or a script that ends past its HTML block: the stretch is Markdown stepped over
- *     unread, so the reader cannot go on past it;
+ *     unread, so the reader stops there;
  *   - a comment closed by `--!>` (the page shows the rest of that HTML block as text), a `<?`, `<!X` or CDATA
  *     block, and front matter holding a line that would close GitLab's substituted fence early.
  */
