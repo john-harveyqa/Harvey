@@ -9,6 +9,9 @@ import { EXTERNAL_CORPUS } from "./scan/external-corpus.js";
 import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
 import { censusPopulation, ENVIRONMENT_CLASSES, type EnvironmentInventory } from "./environment-dependency-census-schema.js";
 
+/** The GitHub-hosted workflows (GitLab #2721). A new file under .github/ is added here on review. */
+const GITHUB_VENUES = [".github/workflows/light-verify.yml"];
+
 /** The CI tree the census must account for, in full. A new file under ci/gitlab/ is added here on review. */
 const GITLAB_VENUES = [
   ".gitlab-ci.yml",
@@ -95,9 +98,9 @@ export function populationProblems(inventory: EnvironmentInventory): string[] {
   if (!semgrep || semgrep.observedIdentity !== "1.164.0" || semgrep.state !== "recorded" || semgrep.pinSource !== null) problems.push("historical mechanical-run fixture no longer records Semgrep 1.164.0 unpinned");
   const m2 = inventory.rows.find((r) => r.dependency === "historical-M2-stack");
   if (!m2 || m2.state !== "recorded" || m2.resolution !== "dynamic" || m2.freshness.enforcedBy !== null) problems.push("historical-M2-stack row is not recorded/dynamic with no freshness enforcer");
-  // #1480 removed the GitHub tree; a census still holding a .github venue reads a stale tree.
+  // #1480 removed the GitHub-era tree; #2721 brings hosted workflows back one reviewed file at a time.
   const github = inventory.venues.filter((venue) => venue.path.startsWith(".github/")).map((venue) => venue.path);
-  if (github.length > 0) problems.push(`.github venues present: ${github.join(", ")}`);
+  if (!same(github, GITHUB_VENUES)) problems.push(`.github venues differ from the reviewed list: have [${github.join(", ")}], expected [${GITHUB_VENUES.join(", ")}]`);
   if (!inventory.rows.filter((r) => r.venue === "docs/tier1-runbook.md" && r.decision?.reference.includes("#1367")).every((r) => r.state === "wholly-unbound" && r.decision?.disposition === "unverified")) problems.push("a docs/tier1-runbook.md #1367 decision row is no longer wholly-unbound/unverified");
   if (!inventory.rows.some((r) => r.venue === "reports/atc/captures/m8-mutation-broad.json" && r.dependency === "historical-audit-environment")) problems.push("reports/atc/captures/m8-mutation-broad.json has no historical-audit-environment row");
   const gitLabVenues = inventory.venues.filter((venue) => venue.path === ".gitlab-ci.yml" || venue.path.startsWith("ci/gitlab/")).map((venue) => venue.path);

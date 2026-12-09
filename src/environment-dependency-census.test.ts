@@ -391,8 +391,8 @@ describe("population contract of this repository (#1906, GitLab #1688)", () => {
     expect(problems.some((problem) => problem.startsWith(".gitlab-ci.yml dependency classes"))).toBe(true);
   });
 
-  it("names a .github venue, which only a census of a tree older than #1480 can hold", () => {
+  it("names a .github venue that is not on the reviewed list (#2721)", () => {
     const problems = populationProblems(repository({ ".github/workflows/old.yml": "jobs:\n  evidence:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo proof\n" }).committed());
-    expect(problems).toContain(".github venues present: .github/workflows/old.yml");
+    expect(problems).toContain(".github venues differ from the reviewed list: have [.github/workflows/old.yml], expected [.github/workflows/light-verify.yml]");
   });
 });

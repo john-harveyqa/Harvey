@@ -1,8 +1,8 @@
 # GitLab #2721: the hosted light suite on GitHub. It runs the same body as GitLab's light:verify
 # (.gitlab-ci.yml) in the same pinned image, through the same ci/gitlab helper scripts, so the two
 # hosts cannot drift apart in what "verify" means. Differences, each deliberate:
-#  - No test selection and no manifest publish: src/test-deps.ts reads GitLab's CI_* variables, finds
-#    none here, and runs the full light suite on every event.
+#  - No test selection and no manifest publish yet: the manifest lives in GitLab's package registry,
+#    which a runner here does not read, so the test step prints FULL and runs the whole light suite.
 #  - No container-memory readout: ci/gitlab/cgroup-memory-readout.sh is sized for the owned runners.
 #  - @harvieux/verify-guard is fetched from this account's ci-infrastructure copy; the lockfile still
 #    names the GitLab URL, and the pinned commit is the same on both hosts.
@@ -42,6 +42,8 @@ jobs:
       - name: Prepare the runtime and install
         env:
           CI_INFRASTRUCTURE_READ_TOKEN: ${{ secrets.CI_INFRASTRUCTURE_READ_TOKEN }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           export CI_PROJECT_DIR="$PWD"
@@ -57,6 +59,16 @@ jobs:
           if [[ -n "${CI_INFRASTRUCTURE_READ_TOKEN:-}" ]]; then mirror="x-access-token:${CI_INFRASTRUCTURE_READ_TOKEN}@${mirror}"; fi
           ci/gitlab/run-unprivileged.sh git config --global url."https://${mirror}".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
           MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
+          # The census gate and test selection compare against a base commit and fail closed in CI
+          # without one (src/verify-artifacts.ts). GitLab supplied it as CI_MERGE_REQUEST_DIFF_BASE_SHA.
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push) if [[ "$GITHUB_REF" == refs/heads/main && "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]]; then base="$PUSH_BEFORE"; else base=$(ci/gitlab/run-unprivileged.sh git merge-base origin/main HEAD); fi ;;
+            *) base=$(ci/gitlab/run-unprivileged.sh git merge-base origin/main HEAD) ;;
+          esac
+          ci/gitlab/run-unprivileged.sh git cat-file -e "${base}^{commit}"
+          echo "HARVEY_TEST_SELECTION_BASE=${base}" >> "$GITHUB_ENV"
+          echo "comparison base: ${base}"
       - name: pnpm verify
         run: |
           set -euo pipefail
