@@ -207,8 +207,8 @@ function entriesByName(fields: Record<string, unknown>): Map<string, DependencyE
 }
 
 /**
- * GitLab #2705, 516-R1-1, 516-S2-1: each dependency name whose entries changed and that the head cannot be shown to
- * resolve to the same registry package as the base, as its head entries `section.name: "spec"`. A name is compared
+ * GitLab #2705, 516-R1-1, 516-S2-1: each dependency name whose entries changed and whose head is not shown to resolve
+ * to the same registry package as the base, as its head entries `section.name: "spec"`. A name is compared
  * across every specifier section at once, because pnpm installs one package per name from whichever section ranks
  * highest (MEASURED with pnpm 11.1.3 `install --lockfile-only`: optionalDependencies over dependencies over
  * devDependencies over peerDependencies; peerDependencies takes no alias). A change is ordinary only when every head
