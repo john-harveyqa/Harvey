@@ -10,7 +10,7 @@ import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
 import { censusPopulation, ENVIRONMENT_CLASSES, type EnvironmentInventory } from "./environment-dependency-census-schema.js";
 
 /** The GitHub-hosted workflows (GitLab #2721). A new file under .github/ is added here on review. */
-const GITHUB_VENUES = [".github/workflows/light-verify.yml"];
+const GITHUB_VENUES = [".github/actions/prepare/action.yml", ".github/workflows/ci.yml"];
 
 /** The CI tree the census must account for, in full. A new file under ci/gitlab/ is added here on review. */
 const GITLAB_VENUES = [

@@ -1,0 +1,42 @@
+# GitLab #2721: the setup every hosted job shares, the same steps as the default before_script in
+# .gitlab-ci.yml, run in the same pinned image through the same ci/gitlab helper scripts.
+name: Prepare the Harvey runtime
+description: Runtime packages, pinned pnpm, the unprivileged user, the frozen install and the comparison base.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PUSH_BEFORE: ${{ github.event.before }}
+      run: |
+        set -euo pipefail
+        export CI_PROJECT_DIR="$PWD"
+        export COREPACK_HOME=/opt/harvey-corepack
+        ci/gitlab/bootstrap-runtime.sh
+        corepack enable pnpm
+        corepack prepare pnpm@11.1.3 --activate
+        test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn
+        test "$(yarn --version)" = 1.22.22
+        ci/gitlab/prepare-unprivileged.sh
+        ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PWD/node_modules/.cache/pnpm"
+        # @harvieux/verify-guard: the lockfile names the GitLab URL; this account's public copy holds
+        # the same pinned commit, so no credential is involved.
+        ci/gitlab/run-unprivileged.sh git config --global url."https://github.com/john-harveyqa/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
+        MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
+        # The census gate and test selection compare against a base commit and fail closed in CI
+        # without one (src/verify-artifacts.ts). GitLab supplied it as CI_MERGE_REQUEST_DIFF_BASE_SHA.
+        if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          base="$PR_BASE_SHA"
+        elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+          base="$PUSH_BEFORE"
+        else
+          base=$(ci/gitlab/run-unprivileged.sh git merge-base origin/main HEAD)
+        fi
+        ci/gitlab/run-unprivileged.sh git cat-file -e "${base}^{commit}"
+        echo "comparison base: ${base}"
+        {
+          echo "HARVEY_TEST_SELECTION_BASE=${base}"
+          echo "CI_PROJECT_DIR=${CI_PROJECT_DIR}"
+          echo "COREPACK_HOME=${COREPACK_HOME}"
+        } >> "$GITHUB_ENV"
