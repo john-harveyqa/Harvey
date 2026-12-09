@@ -34,6 +34,9 @@ jobs:
     timeout-minutes: 60
     container:
       image: node:24.19.0-bookworm
+      # An init process reaps orphaned children. Without one a killed grandchild stays a zombie that
+      # still answers kill(pid, 0), and every process-ownership test reads it as a survivor.
+      options: --init
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,4 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           export COREPACK_HOME=/opt/harvey-corepack
-          ci/gitlab/run-unprivileged.sh pnpm verify </dev/null
+          # The runner's command files belong to root; a CLI that still writes GITHUB_OUTPUT when it is
+          # set (src/cli/dry-run-drift.ts) would fail on them as the unprivileged user.
+          env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
+            ci/gitlab/run-unprivileged.sh pnpm verify </dev/null
