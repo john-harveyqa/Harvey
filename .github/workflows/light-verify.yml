@@ -1,0 +1,64 @@
+# GitLab #2721: the hosted light suite on GitHub. It runs the same body as GitLab's light:verify
+# (.gitlab-ci.yml) in the same pinned image, through the same ci/gitlab helper scripts, so the two
+# hosts cannot drift apart in what "verify" means. Differences, each deliberate:
+#  - No test selection and no manifest publish: src/test-deps.ts reads GitLab's CI_* variables, finds
+#    none here, and runs the full light suite on every event.
+#  - No container-memory readout: ci/gitlab/cgroup-memory-readout.sh is sized for the owned runners.
+#  - @harvieux/verify-guard is fetched from this account's ci-infrastructure copy; the lockfile still
+#    names the GitLab URL, and the pinned commit is the same on both hosts.
+# Third-party corpus campaigns and the macOS sandbox tests never run here (operator ruling 2026-12-08).
+name: light-verify
+
+on:
+  push:
+    branches:
+      - main
+      - "gh-ci/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: light-verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: node:24.19.0-bookworm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare the runtime and install
+        env:
+          CI_INFRASTRUCTURE_READ_TOKEN: ${{ secrets.CI_INFRASTRUCTURE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          export CI_PROJECT_DIR="$PWD"
+          ci/gitlab/bootstrap-runtime.sh
+          export COREPACK_HOME=/opt/harvey-corepack
+          corepack enable pnpm
+          corepack prepare pnpm@11.1.3 --activate
+          test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn
+          test "$(yarn --version)" = 1.22.22
+          ci/gitlab/prepare-unprivileged.sh
+          ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PWD/node_modules/.cache/pnpm"
+          mirror=github.com/john-harveyqa/ci-infrastructure.git
+          if [[ -n "${CI_INFRASTRUCTURE_READ_TOKEN:-}" ]]; then mirror="x-access-token:${CI_INFRASTRUCTURE_READ_TOKEN}@${mirror}"; fi
+          ci/gitlab/run-unprivileged.sh git config --global url."https://${mirror}".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
+          MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
+      - name: pnpm verify
+        run: |
+          set -euo pipefail
+          export COREPACK_HOME=/opt/harvey-corepack
+          ci/gitlab/run-unprivileged.sh pnpm verify </dev/null
