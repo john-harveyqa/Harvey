@@ -236,23 +236,32 @@ function allPages<T>(src: Pick<EscapeSource, "api">, path: string): T[] {
 interface CollectOptions {
   /** Which host's pipelines give main's red hours; default `auto` (see GITHUB ACTIONS above). Without `src.github`, `auto` reads GitLab only. */
   redSource?: RedSource;
-  /** The instant main's checks moved to GitHub. Default: the creation time of the first GitHub run of main, which the unfiltered listing shows only while it holds at most GITHUB_LIST_CAP runs. */
+  /** The instant main's checks moved to GitHub. Default: found from one query for runs created before the lookback, else the earliest run inside it. */
   githubSince?: Date;
 }
-/** GitHub returns at most this many runs for a listing filtered by branch and event, so the earliest run is not visible past it. */
+/** GitHub returns at most this many results for a listing filtered by branch, event or creation time. */
 const GITHUB_LIST_CAP = 1000;
 
-/** Main's push runs of the GitHub `ci` workflow, and the instant the GitLab pipelines stop counting. */
-function readGithubRuns(gh: NonNullable<EscapeSource["github"]>, githubSince: Date | undefined): { runs: GithubRun[]; cutover: Date | null } {
+/**
+ * Main's push runs of the GitHub `ci` workflow created in [lookbackStart, until] (a bounded listing, so the cap is
+ * reached only by a window of about a thousand pushes), and the instant the GitLab pipelines stop counting: --github-since
+ * when given; else lookbackStart when one query for runs created before it finds any (the move is older than the
+ * lookback, so every GitLab pipeline read is after it); else the earliest run read.
+ */
+function readGithubRuns(gh: NonNullable<EscapeSource["github"]>, lookbackStart: Date, until: Date, githubSince: Date | undefined): { runs: GithubRun[]; cutover: Date | null } {
+  const lower = githubSince && githubSince.getTime() > lookbackStart.getTime() ? githubSince : lookbackStart;
+  const base = `repos/${gh.repo}/actions/workflows/ci.yml/runs?branch=main&event=push`;
   const runs: GithubRun[] = [];
-  const filter = githubSince ? `&created=${encodeURIComponent(`>=${githubSince.toISOString()}`)}` : "";
+  const range = encodeURIComponent(`${lower.toISOString()}..${until.toISOString()}`);
   for (let page = 1; ; page++) {
-    const read = gh.api(`repos/${gh.repo}/actions/workflows/ci.yml/runs?branch=main&event=push${filter}&per_page=${PAGE}&page=${page}`) as { total_count: number; workflow_runs: GithubRun[] };
+    const read = gh.api(`${base}&created=${range}&per_page=${PAGE}&page=${page}`) as { workflow_runs: GithubRun[] };
     runs.push(...read.workflow_runs);
     if (read.workflow_runs.length < PAGE) break;
-    if (runs.length >= GITHUB_LIST_CAP && read.total_count > runs.length) throw new Error(`GitHub lists at most ${GITHUB_LIST_CAP} runs of main, so the first one is not visible; pass --github-since with the instant the checks moved to GitHub`);
+    if (runs.length >= GITHUB_LIST_CAP) throw new Error(`GitHub lists at most ${GITHUB_LIST_CAP} runs per query and the window holds that many runs of main; narrow it with --days or --since`);
   }
   if (githubSince) return { runs, cutover: githubSince };
+  const before = gh.api(`${base}&created=${encodeURIComponent(`<${lookbackStart.toISOString()}`)}&per_page=1`) as { total_count: number };
+  if (before.total_count > 0) return { runs, cutover: lookbackStart };
   const first = runs.reduce<number | null>((lo, r) => { const at = Date.parse(r.created_at); return lo === null || at < lo ? at : lo; }, null);
   return { runs, cutover: first === null ? null : new Date(first) };
 }
@@ -261,9 +270,9 @@ function readGithubRuns(gh: NonNullable<EscapeSource["github"]>, githubSince: Da
 export function collectEscapeReport(src: EscapeSource, since: Date, until: Date, now: Date, ref: string, options: CollectOptions = {}): EscapeReport {
   const mode = options.redSource ?? "auto";
   if (mode === "github" && !src.github) throw new Error("--ci github needs a GitHub read, and none was given");
-  const github = mode !== "gitlab" && src.github ? readGithubRuns(src.github, options.githubSince) : { runs: [], cutover: null };
-  const cutover = github.cutover;
   const lookbackStart = new Date(since.getTime() - LOOKBACK_MS);
+  const github = mode !== "gitlab" && src.github ? readGithubRuns(src.github, lookbackStart, until, options.githubSince) : { runs: [], cutover: null };
+  const cutover = github.cutover;
   const listed = mode === "github" ? [] : allPages<PipelineRow>(src, `projects/:id/pipelines?ref=main&source=push&updated_after=${lookbackStart.toISOString()}&updated_before=${until.toISOString()}`);
   const pipelines = cutover === null ? listed : listed.filter((row) => Date.parse(row.updated_at) < cutover.getTime());
   for (const row of pipelines) {

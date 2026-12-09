@@ -10,8 +10,8 @@ import "./sync-stdio.js";
 // RED HOURS: only ref=main, source=push pipelines count (GitLab #1858); schedule pipelines never do.
 // Since GitLab #2726 main's checks run in the GitHub `ci` workflow: `--ci auto` (the default) counts the GitLab
 // pipelines up to the first GitHub run of main and the GitHub runs after it (`--github-since` names that
-// instant when GitHub's 1000-run listing no longer shows the first run), `--ci gitlab` or `--ci github` reads one
-// host. GitHub is read with `gh`, which must be logged in. The printed report says how many of each were read.
+// instant when it is known; otherwise it is found from the window), `--ci gitlab` or `--ci github` reads one
+// host. Only the window and its 7-day lookback are listed from GitHub, so the run count is bounded by the window. GitHub is read with `gh`, which must be logged in. The printed report says how many of each were read.
 // A `failed` push pipeline starts a red interval at its finish time; the next `success` push
 // pipeline ends it at its finish time. `canceled`/`skipped` pipelines are neither (counted and
 // disclosed); a still-red main runs to the end of the window and is flagged. A failed pipeline

@@ -218,9 +218,11 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
  * until then gitlabReads() lists the commands of the run that try either one (its comment says what it does not see).
  *
  * `ghConfigDir` does the same for `gh` (GitLab #2726): GH_CONFIG_DIR names an empty directory, so a `gh` call the
- * reviewer makes as it is finds no login in the config. GH_TOKEN and GITHUB_TOKEN are not on the allowlist. As with
- * glab, HOME stays, and `gh` may still find the operator's login in the keychain, so this is not a closed route:
- * gitlabReads() lists the attempt, and the brief says in words that GitHub is closed.
+ * reviewer makes as it is finds no login in the config. GH_TOKEN and GITHUB_TOKEN are not on the allowlist. HOME stays.
+ * Review 523-S1-1 measured (gh 2.92): with an empty GH_CONFIG_DIR `gh api user` exits 4 (logged out, and no keychain
+ * fallback was observed); with the variable unset gh reads the operator's configuration and login, and git's
+ * github.com credential helper (`gh auth git-credential`) follows the same route. So a command that unsets the variable
+ * reads GitHub as the operator: gitlabReads() lists the attempt, and the brief says in words that GitHub is closed.
  */
 export function replayEnv(env: NodeJS.ProcessEnv, glabConfigDir?: string, ghConfigDir?: string): NodeJS.ProcessEnv {
   const keep = /^(HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|LC_CTYPE|TERM|CLAUDE_CONFIG_DIR|ANTHROPIC_[A-Z_]+)$/;

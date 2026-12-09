@@ -82,7 +82,10 @@ describe("escape-rate CLI reads GitHub through gh (GitLab #2726)", () => {
   it("asks GitHub for main's push runs of the ci workflow by default, and reports GitLab alone when it lists none", () => {
     const r = cli(["--days", "7", "--json"]);
     expect(r.code, r.stderr).toBe(0);
-    expect(ghLog()).toEqual(["api repos/john-harveyqa/Harvey/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100&page=1"]);
+    // The window and its lookback, then one query for runs from before the lookback (523-R1-1); never an unbounded listing.
+    expect(ghLog()).toHaveLength(2);
+    expect(ghLog()[0]).toMatch(/^api repos\/john-harveyqa\/Harvey\/actions\/workflows\/ci\.yml\/runs\?branch=main&event=push&created=\S+&per_page=100&page=1$/);
+    expect(ghLog()[1]).toMatch(/&created=%3C\S+&per_page=1$/);
     expect((JSON.parse(r.stdout) as { red: { sources: { mode: string; github: number; cutover: null } } }).red.sources).toMatchObject({ mode: "auto", github: 0, cutover: null });
   });
 

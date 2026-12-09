@@ -296,6 +296,21 @@ describe("GitHub Actions runs as red hours (GitLab #2726)", () => {
     expect(red.excluded.notMainPush).toBe(2);
   });
 
+  // A GitHub listing as the real one answers it: newest first, filtered by `created` (`a..b`, `<a`, `>=a`), and never more than 1000 results (523-R1-1).
+  const fakeGithub = (runs: GithubRun[], paths: string[] = []): NonNullable<EscapeSource["github"]> => ({
+    repo: "o/r",
+    api(path) {
+      paths.push(path);
+      const u = new URL(`https://x/${path}`);
+      const page = Number(u.searchParams.get("page") ?? 1), perPage = Number(u.searchParams.get("per_page") ?? 30), created = u.searchParams.get("created");
+      const at = (r: GithubRun): number => Date.parse(r.created_at);
+      const range = created === null ? undefined : created.includes("..") ? created.split("..").map((x) => Date.parse(x)) : undefined;
+      const keep = (r: GithubRun): boolean => (created === null ? true : range ? at(r) >= range[0]! && at(r) <= range[1]! : created.startsWith("<") ? at(r) < Date.parse(created.slice(1)) : at(r) >= Date.parse(created.slice(2)));
+      const pool = runs.filter(keep).sort((a, b) => at(b) - at(a));
+      return { total_count: pool.length, workflow_runs: pool.slice(0, 1000).slice((page - 1) * perPage, page * perPage) };
+    },
+  });
+
   // GitLab pipelines up to the first GitHub run of main, GitHub runs from there, so a window across the move is read from each side once.
   describe("a window that spans the move", () => {
     const gl = (id: number, status: string, at: string): PipelineRow => ({ id, ref: "main", source: "push", status, created_at: at, updated_at: at, finished_at: at });
@@ -314,7 +329,7 @@ describe("GitHub Actions runs as red hours (GitLab #2726)", () => {
         throw new Error(`unexpected ${path}`);
       },
       mergeCount: () => 0,
-      github: { repo: "o/r", api: (path) => { paths.push(path); const page = /[?&]page=(\d+)/.exec(path)?.[1]; return { total_count: runs.length, workflow_runs: page === "1" ? runs : [] }; } },
+      github: fakeGithub(runs, paths),
     });
     const collect = (src: EscapeSource, mode: "auto" | "gitlab" | "github" = "auto") => collectEscapeReport(src, d("2026-12-07T00:00:00Z"), d("2026-12-10T00:00:00Z"), d("2026-12-10T00:00:00Z"), "origin/main", { redSource: mode });
 
@@ -352,18 +367,55 @@ describe("GitHub Actions runs as red hours (GitLab #2726)", () => {
     it("asks GitHub for main's push runs of the ci workflow only, and for the failed-job reasons of GitLab pipelines only", () => {
       const paths: string[] = [];
       collect(source(gitlabRows, githubRuns, paths));
-      expect(paths.filter((p) => p.startsWith("repos/"))).toEqual(["repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100&page=1"]);
+      const base = "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push";
+      // The window's lookback start to its end, then one query for runs created before the lookback to find whether the move is older than it.
+      expect(paths.filter((p) => p.startsWith("repos/"))).toEqual([`${base}&created=${encodeURIComponent("2026-11-30T00:00:00.000Z..2026-12-10T00:00:00.000Z")}&per_page=100&page=1`, `${base}&created=${encodeURIComponent("<2026-11-30T00:00:00.000Z")}&per_page=1`]);
       expect(paths.filter((p) => /\/jobs\?/.test(p))).toHaveLength(1);
     });
 
-    it("takes the cut-over from --github-since when given, filters the listing by it, and refuses a listing too long to show the first run", () => {
+    it("takes the cut-over from --github-since when given, and lists only the window and its lookback from it", () => {
       const paths: string[] = [];
       const red = collectEscapeReport(source(gitlabRows, githubRuns, paths), d("2026-12-07T00:00:00Z"), d("2026-12-10T00:00:00Z"), d("2026-12-10T00:00:00Z"), "origin/main", { githubSince: d("2026-12-09T00:00:00Z") }).red;
       expect(red.sources?.cutover).toBe("2026-12-09T00:00:00.000Z");
-      expect(paths.find((p) => p.startsWith("repos/"))).toContain("&created=%3E%3D2026-12-09T00%3A00%3A00.000Z");
-      const many = Array.from({ length: 100 }, (_, i) => run(1000 + i, "success", "2026-12-09T09:00:00Z"));
-      const capped: EscapeSource = { ...source([], []), github: { repo: "o/r", api: () => ({ total_count: 1500, workflow_runs: many }) } };
-      expect(() => collect(capped)).toThrow(/at most 1000 runs of main/);
+      expect(paths.filter((p) => p.startsWith("repos/"))).toEqual([`repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&created=${encodeURIComponent("2026-12-09T00:00:00.000Z..2026-12-10T00:00:00.000Z")}&per_page=100&page=1`]);
+    });
+
+    // 523-R1-1: a listing of every run since the move hit GitHub's 1000-result cap and refused every report. 1100 runs, one every 2 h.
+    describe("more than 1000 runs since the move", () => {
+      const first = Date.parse("2026-12-09T07:46:10Z");
+      const many = Array.from({ length: 1100 }, (_, i) => run(48_000_000_000 + i, "success", new Date(first + i * 2 * 3600_000).toISOString()));
+      const until = new Date(first + 1099 * 2 * 3600_000 + 3600_000), since = new Date(until.getTime() - 7 * 86_400_000);
+      const collectMany = (opts: { githubSince?: Date }, paths: string[] = []) => collectEscapeReport({ api: () => [], mergeCount: () => 0, github: fakeGithub(many, paths) }, since, until, until, "origin/main", opts);
+
+      it("reports the last 7 days, with and without --github-since, from a bounded listing", () => {
+        for (const opts of [{}, { githubSince: new Date(first) }]) {
+          const paths: string[] = [];
+          const r = collectMany(opts, paths).red;
+          expect(r.sources?.github, JSON.stringify(opts)).toBe(14 * 12);
+          expect(r.hours).toBe(0);
+          expect(paths.length).toBeLessThanOrEqual(4);
+        }
+        // The move is older than the lookback: GitLab rows of the window are all after it.
+        expect(collectMany({}).red.sources?.cutover).toBe(new Date(since.getTime() - 7 * 86_400_000).toISOString());
+        expect(collectMany({ githubSince: new Date(first) }).red.sources?.cutover).toBe(new Date(first).toISOString());
+      });
+
+      it("still refuses, naming the window, when the window itself holds a thousand runs", () => {
+        expect(() => collectEscapeReport({ api: () => [], mergeCount: () => 0, github: fakeGithub(many) }, new Date(first), until, until, "origin/main")).toThrow(/at most 1000 runs per query.*narrow it with --days or --since/);
+      });
+    });
+
+    // The lookback is the state before the window, read from GitHub as GitLab reads it: a red that began inside it counts into the window; one before it is not read, on either host.
+    it("counts a red span that began inside the lookback into the window, as the GitLab read does", () => {
+      const sinceW = d("2026-12-07T00:00:00Z"), untilW = d("2026-12-10T00:00:00Z");
+      const at = "2026-12-03T00:00:00Z";
+      const viaGithub = collectEscapeReport({ api: () => [], mergeCount: () => 0, github: fakeGithub([run(1, "failure", at)]) }, sinceW, untilW, untilW, "origin/main").red;
+      const viaGitlab = collectEscapeReport({ api: (p: string) => (/page=1$/.test(p) && p.startsWith("projects/:id/pipelines?") ? [{ id: 1, ref: "main", source: "push", status: "failed", created_at: at, updated_at: at, finished_at: at }] : /\/jobs\?/.test(p) && /page=1$/.test(p) ? [{ failure_reason: "script_failure" }] : /pipelines\/1$/.test(p) ? { finished_at: at } : []), mergeCount: () => 0 }, sinceW, untilW, untilW, "origin/main").red;
+      expect(viaGithub.hours).toBeCloseTo(72, 5);
+      expect(viaGithub.intervals[0]).toMatchObject({ openAtEnd: true, start: sinceW.toISOString() });
+      expect(viaGitlab.hours).toBeCloseTo(viaGithub.hours, 5);
+      const older = collectEscapeReport({ api: () => [], mergeCount: () => 0, github: fakeGithub([run(1, "failure", "2026-11-20T00:00:00Z")]) }, sinceW, untilW, untilW, "origin/main").red;
+      expect(older.hours).toBe(0);
     });
 
     it("prints where the red hours were read from", () => {
