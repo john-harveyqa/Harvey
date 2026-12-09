@@ -3,10 +3,15 @@ import "./sync-stdio.js";
 // time; nothing is stored.
 //
 //   tools/harvey-tsx src/cli/escape-rate.ts [--days N | --since ISO] [--until ISO] [--ref origin/main] [--json]
+//                                           [--ci auto|gitlab|github] [--github-since ISO] [--github-repo owner/name]
 //
 // Defaults: the last 30 days, ref origin/main (run `git fetch origin main` first for fresh merges).
 //
 // RED HOURS: only ref=main, source=push pipelines count (GitLab #1858); schedule pipelines never do.
+// Since GitLab #2726 main's checks run in the GitHub `ci` workflow: `--ci auto` (the default) counts the GitLab
+// pipelines up to the first GitHub run of main and the GitHub runs after it (`--github-since` names that
+// instant when GitHub's 1000-run listing no longer shows the first run), `--ci gitlab` or `--ci github` reads one
+// host. GitHub is read with `gh`, which must be logged in. The printed report says how many of each were read.
 // A `failed` push pipeline starts a red interval at its finish time; the next `success` push
 // pipeline ends it at its finish time. `canceled`/`skipped` pipelines are neither (counted and
 // disclosed); a still-red main runs to the end of the window and is flagged. A failed pipeline
@@ -19,18 +24,19 @@ import "./sync-stdio.js";
 // (`git rev-list --merges --first-parent`), so a merge brought in by another merge counts once.
 //
 // TRACED BUGS: issues labelled `bug`, created in the window, whose description or notes carry the
-// line-anchored trace `Introduced-by: !<MR iid>` (or `none`) and
+// line-anchored trace `Introduced-by: !<MR iid>` or `Introduced-by: PR #<GitHub pull request>` (or `none`) and
 // `Should-have-caught: pipeline|acceptance-verifier|defect-review|none`. The MR must exist and be
 // merged to count as traced. Issues with no Introduced-by line are listed as untraced, not guessed.
 //
-// Exit: 0 reported; 2 bad flags; 1 GitLab or git unreachable, or a rate limit that did not clear within the
+// Exit: 0 reported; 2 bad flags; 1 GitLab, GitHub or git unreachable, or a rate limit that did not clear within the
 // retries (nothing is reported from partial data).
 import { execFileSync } from "node:child_process";
 import { arg, assertKnownFlags } from "./args.js";
-import { collectEscapeReport, formatEscapeReport } from "../escape-rate.js";
+import { collectEscapeReport, formatEscapeReport, type RedSource } from "../escape-rate.js";
+import { GITHUB_REPO, githubApi } from "../github-read.js";
 import { blockingSleep, retryOnRateLimit } from "../rate-limit-retry.js";
 
-const FLAGS = ["--days", "--since", "--until", "--ref", "--json"] as const;
+const FLAGS = ["--days", "--since", "--until", "--ref", "--json", "--ci", "--github-since", "--github-repo"] as const;
 assertKnownFlags(FLAGS);
 
 function parseDate(flag: string, value: string): Date {
@@ -53,15 +59,22 @@ if (!Number.isFinite(days) || days <= 0) { console.error(`--days: not a positive
 const sinceFlag = arg("--since");
 const since = sinceFlag ? parseDate("--since", sinceFlag) : new Date(until.getTime() - days * 86_400_000);
 const ref = arg("--ref") ?? "origin/main";
+const ci = arg("--ci") ?? "auto";
+if (ci !== "auto" && ci !== "gitlab" && ci !== "github") { console.error(`--ci: not auto, gitlab or github: ${ci}`); process.exit(2); }
+const githubSinceFlag = arg("--github-since");
+const githubSince = githubSinceFlag ? parseDate("--github-since", githubSinceFlag) : undefined;
+const githubRepo = arg("--github-repo") ?? GITHUB_REPO;
+if (!/^[\w.-]+\/[\w.-]+$/.test(githubRepo)) { console.error(`--github-repo: not owner/name: ${githubRepo}`); process.exit(2); }
 
 try {
   const report = collectEscapeReport({
     api: glabWithBackoff,
     mergeCount: (from, to, r) => Number(execFileSync("git", ["rev-list", "--merges", "--first-parent", "--count", `--since=${from.toISOString()}`, `--until=${to.toISOString()}`, r], { encoding: "utf8" }).trim()),
-  }, since, until, now, ref);
+    github: { repo: githubRepo, api: githubApi },
+  }, since, until, now, ref, { redSource: ci as RedSource, githubSince });
   if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
   else for (const line of formatEscapeReport(report)) console.log(line);
 } catch (e) {
-  console.error(`escape-rate: could not read GitLab or git, so nothing is reported: ${e instanceof Error ? e.message : String(e)}`);
+  console.error(`escape-rate: could not read GitLab, GitHub or git, so nothing is reported: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(1);
 }

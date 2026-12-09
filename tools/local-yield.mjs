@@ -52,6 +52,16 @@
 //      default, not a measured nightly duration); at it the run is refused with exit 75. If both flags
 //      are given, the wider --wait-for-hosted set applies.
 //
+//   4. ONLY WHAT STILL RUNS ON THIS MAC (GitLab #2726). Code review and the light checks moved to GitHub, whose
+//      runners are not this machine (GitLab #2721). What stays here is what GitLab's local runners still serve:
+//      the heavy:* jobs, the macOS sandbox runner, and any light job until its runner is paused. A job that is
+//      running or preparing always counts (it holds a runner now). A job that is only queued (pending,
+//      waiting_for_resource or created-and-able-to-run) counts only while an online, unpaused runner carries
+//      all of its tags, read once per tag set per poll from `projects/<id>/runners`; otherwise nobody here will
+//      ever start it, and holding for it would stall every local test run until the deadline. The skipped job
+//      is named in a printed line, so a job ignored is never silent. A runner read that fails counts the queued
+//      job as before (the deadline bounds it). No call goes to GitHub: nothing GitHub runs shares this host.
+//
 // Under CI (CI, GITLAB_CI or GITHUB_ACTIONS set) the command runs exactly as given, with nothing
 // printed: hosted light:verify runs `pnpm verify` too, and must neither wait on itself nor change.
 // HARVEY_LOCAL_YIELD=off skips both mechanisms and prints that it did, so a bypass is never silent.
@@ -80,6 +90,9 @@ const HEAVY_SCHEDULE_KINDS = ["heavy", "connected"];
 const SCHEDULE_MARGIN_MS = 15 * 60_000;
 /** Hold this long after next_run_at while GitLab has not moved it on (it does so just before creating the pipeline). MEASURED 2026-12-06 and -07: due 08:00Z, pipelines created 08:08-08:10Z; 30 minutes is a chosen allowance of about three times that. */
 const SCHEDULE_GRACE_MS = 30 * 60_000;
+/** Runners that could start a job with these tags: online and unpaused. The server filters on the tags (the sweep runbook reads the macOS runner the same way). */
+const runnersServingPath = (tags) => `projects/${PROJECT_ID}/runners?status=online&paused=false&tag_list=${tags.map(encodeURIComponent).join(",")}&per_page=100`;
+const QUEUED = ["pending", "waiting_for_resource", "created"];
 const pipelineManualPath = (pipeline) => `projects/${PROJECT_ID}/pipelines/${pipeline}/jobs?scope[]=manual&per_page=100`;
 const OPT_OUT = "HARVEY_LOCAL_YIELD";
 /** Set on the wrapped command's environment, so the inner links of `pnpm verify` know they are inside it. */
@@ -143,6 +156,39 @@ async function busyJobs(jobs, blockedPipeline, log, isWatched = hostedHeavy, ver
     }
   }
   return busy;
+}
+
+/**
+ * `jobs` without the watched jobs that are only queued and that no online, unpaused local runner could
+ * start (see mechanism 4 in the header). Jobs with no tag list, running jobs and unwatched jobs pass
+ * through. `answers` holds one answer per tag set for the whole run; a failed read is not kept.
+ */
+export async function runnerBackedJobs(jobs, isWatched, listRunners, log, answers = new Map(), warned = new Set()) {
+  const kept = [];
+  for (const job of jobs) {
+    const tags = Array.isArray(job?.tag_list) ? [...job.tag_list].sort() : [];
+    if (typeof job?.name !== "string" || !isWatched(job.name) || !QUEUED.includes(job.status) || tags.length === 0) {
+      kept.push(job);
+      continue;
+    }
+    const key = tags.join(",");
+    if (!answers.has(key)) {
+      const read = await listRunners(runnersServingPath(tags));
+      if (read.error) {
+        if (!warned.has(`error:${key}`)) log(`local-yield: WARNING: could not tell whether a runner serves tags ${key} (${read.error}); counting ${describe(job)} as before.`);
+        warned.add(`error:${key}`);
+        kept.push(job);
+        continue;
+      }
+      answers.set(key, read.jobs.some((runner) => runner?.online !== false && runner?.paused !== true && runner?.active !== false));
+    }
+    if (answers.get(key)) kept.push(job);
+    else if (!warned.has(key)) {
+      warned.add(key);
+      log(`local-yield: not waiting for queued jobs tagged ${key} (first: ${describe(job)}): no online, unpaused runner serves those tags, so nothing on this machine will start them.`);
+    }
+  }
+  return kept;
 }
 
 /** `glab api <path>` parsed as a JSON array, or the reason it could not be. Exit status only, never output. */
@@ -264,6 +310,7 @@ export async function run(
     listPage = glabList,
     activeJobs = () => pagedActiveJobs(listPage),
     heavySchedules = (at) => dueHeavySchedules(at),
+    listRunners = glabList,
     wallClock = () => Date.now(),
     blockedPipeline = glabBlockedPipeline,
     sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -307,6 +354,7 @@ export async function run(
     let announced = false;
     const verdicts = new Map();
     const warnedUnreadable = new Set();
+    const runnerWarned = new Set();
     for (;;) {
       const read = await activeJobs();
       if (read.error) {
@@ -319,7 +367,9 @@ export async function run(
             `${read.partialError ? `, then ${read.partialError}` : ""}); a heavy job past that point is not seen, so this hold may release too early.`,
         );
       }
-      const busy = (await busyJobs(read.jobs, blockedPipeline, log, waitsForHosted ? hostedHeavy : heavyOnly, verdicts)).map(describe);
+      const isWatched = waitsForHosted ? hostedHeavy : heavyOnly;
+      const here = await runnerBackedJobs(read.jobs, isWatched, listRunners, log, new Map(), runnerWarned);
+      const busy = (await busyJobs(here, blockedPipeline, log, isWatched, verdicts)).map(describe);
       const schedules = await heavySchedules(wallClock());
       if (schedules.error) {
         log(`local-yield: WARNING: could not read pipeline schedules (${schedules.error}); not holding for a heavy schedule that is due.`);

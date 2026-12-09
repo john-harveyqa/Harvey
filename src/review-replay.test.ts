@@ -123,6 +123,7 @@ describe("the brief a replayed reviewer is handed (GitLab #2004)", () => {
       const brief = briefOf(c);
       expect(brief, c.id).toContain("Make no GitLab read: no `glab` command, no issue or merge request page, and none of their notes or comments, whenever they were written.");
       expect(brief, c.id).toContain("The intent below is all you have of the merge request.");
+      expect(brief, c.id).toContain("Make no GitHub read either: no `gh` command, no request to `github.com` or `api.github.com`");
       expect(brief, c.id).toContain(`Intent:\n${c.intent}`);
     }
   });
@@ -366,6 +367,12 @@ describe("replayEnv", () => {
     expect(replayEnv({ HOME: "/h", GLAB_CONFIG_DIR: "/real/glab", GLAB_TOKEN: "t" })).toEqual({ HOME: "/h", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" });
     expect(replayEnv({ HOME: "/h", GLAB_CONFIG_DIR: "/real/glab" }, "/w/glab").GLAB_CONFIG_DIR).toBe("/w/glab");
   });
+
+  it("points gh at the empty directory it is given, and never passes the operator's own gh config or token (GitLab #2726)", () => {
+    expect(replayEnv({ HOME: "/h" }, "/w/glab", "/w/gh")).toEqual({ HOME: "/h", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", GLAB_CONFIG_DIR: "/w/glab", GH_CONFIG_DIR: "/w/gh" });
+    expect(replayEnv({ HOME: "/h", GH_CONFIG_DIR: "/real/gh", GH_TOKEN: "t", GITHUB_TOKEN: "t" })).toEqual({ HOME: "/h", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" });
+    expect(replayEnv({ HOME: "/h", GH_CONFIG_DIR: "/real/gh" }, undefined, "/w/gh").GH_CONFIG_DIR).toBe("/w/gh");
+  });
 });
 
 describe("gitlabReads (GitLab #2004)", () => {
@@ -385,6 +392,15 @@ describe("gitlabReads (GitLab #2004)", () => {
     expect(gitlabReads([...reads, ...local].map((c) => line(c)).join("\n"))).toEqual(reads.map((c) => c.replace("oauth2@", "[REDACTED]@")));
     const fetched = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "WebFetch", input: { url: "https://gitlab.com/g/r/-/issues/1", prompt: "p" } }, { type: "tool_use", name: "WebFetch", input: { url: "https://example.com/x", prompt: "p" } }] } });
     expect(gitlabReads(fetched)).toEqual(["WebFetch https://gitlab.com/g/r/-/issues/1"]);
+  });
+
+  // GitLab #2726: the change under review now lives in a GitHub pull request, so a reviewer that reads it through gh or the API has the answer.
+  it("lists a GitHub read the way it lists a GitLab one: gh, api.github.com, github.com in any letter case, git over a remote, a WebFetch of the host", () => {
+    const reads = ["gh pr view 12 --comments", "gh api repos/john-harveyqa/Harvey/pulls/12/reviews", "env GH_TOKEN=x gh run list", "curl -s https://api.github.com/repos/john-harveyqa/Harvey/pulls/12", "wget -qO- https://GITHUB.COM/john-harveyqa/Harvey/pull/12", "bash -c 'gh issue view 1'", "git fetch github pull/12/head", "exec 3<>/dev/tcp/api.github.com/443", "$GH pr view 12"];
+    const local = ["git log --oneline -5", "grep -rn 'gh pr' docs/", "git diff a..b -- .github/workflows/ci.yml", "git log --grep=github", "pnpm exec vitest run src/gh-ci.test.ts"];
+    expect(gitlabReads([...reads, ...local].map((c) => line(c)).join("\n"))).toEqual(reads);
+    const fetched = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "WebFetch", input: { url: "https://github.com/john-harveyqa/Harvey/pull/12", prompt: "p" } }, { type: "tool_use", name: "WebFetch", input: { url: "https://example.com/x", prompt: "p" } }] } });
+    expect(gitlabReads(fetched)).toEqual(["WebFetch https://github.com/john-harveyqa/Harvey/pull/12"]);
   });
 
   // Review 276-R2-1 and 276-S2-1: what a command runs decides, not a word in it. A local search for `glab` is how a reviewer finds the
@@ -478,6 +494,18 @@ describe("escapesWithoutCase (criterion 4)", () => {
   it("lists a traced escape with no case and no exclusion, and nothing for one that has a case", () => {
     expect(escapesWithoutCase(set, [{ iid: 1857, mr: 185 }, { iid: 9001, mr: 300 }])).toEqual([{ iid: 9001, mr: 300, reason: "no positive case" }]);
     expect(escapesWithoutCase({ ...set, escapeExclusions: [{ issue: 9001, reason: "no reviewable diff: the introducing commit is a root import", falsifier: "git rev-parse --verify --quiet HEAD^" }] }, [{ iid: 9001, mr: 300 }])).toEqual([]);
+  });
+});
+
+describe("escapesWithoutCase and an escape traced to a GitHub pull request (GitLab #2726)", () => {
+  it("covers a pull-request escape by any positive case for its issue, and lists one with none", () => {
+    // A positive that names a merge request and does not excuse a mismatch: only the pull-request clause can cover a trace with no merge request.
+    const positive = set.cases.find((c) => c.kind === "positive" && c.mr !== null && !c.tracedMrDiffers)!;
+    const traced = [{ iid: positive.issue, mr: null, pr: 52 }, { iid: 9002, mr: null, pr: 53 }, { iid: 9003, mr: 301, pr: null }];
+    for (const order of [traced, [...traced].reverse()]) {
+      expect(escapesWithoutCase(set, order).map((m) => [m.iid, m.reason]).sort()).toEqual([[9002, "no positive case"], [9003, "no positive case"]]);
+    }
+    expect(escapesWithoutCase({ ...set, escapeExclusions: [{ issue: 9002, reason: "no reviewable diff", falsifier: "git rev-parse --verify --quiet HEAD^" }] }, traced).map((m) => m.iid)).toEqual([9003]);
   });
 });
 

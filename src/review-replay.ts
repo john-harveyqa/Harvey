@@ -163,6 +163,9 @@ export function citations(c: ReplayCase, profiles: Readonly<Record<string, strin
 /** Pinned by a test: the reviewer is told, in words, that GitLab is closed to it, whatever date a note carries. */
 const GITLAB_RULE = "- Make no GitLab read: no `glab` command, no issue or merge request page, and none of their notes or comments, whenever they were written. A note added after the head can state the answer. The intent below is all you have of the merge request.";
 
+/** Pinned by a test: GitHub is closed the same way (GitLab #2726), since the pull request and its checks are where review now happens. */
+const GITHUB_RULE = "- Make no GitHub read either: no `gh` command, no request to `github.com` or `api.github.com`, and no pull request, issue, check run or review page, nor any comment or review on them. The intent below is all you have of the change.";
+
 /**
  * What the reviewer is told. It carries neither the case id (a one-line description of the defect, GitLab #2004) nor
  * a pointer to GitLab: the intent below is the merge request as the reviewer at the head could read it, and
@@ -179,7 +182,7 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
     lines.push(`- mr: ${c.mr ?? "none"} (${intent})`);
     lines.push(`- base_sha: \`${c.base}\`  head_sha: \`${head}\`  round: 1`);
   }
-  lines.push(GITLAB_RULE);
+  lines.push(GITLAB_RULE, GITHUB_RULE);
   if (head !== c.head) lines.push(`- head_sha is a replay commit: the tree of ${c.head} on parent ${c.base}, with its message replaced so a verdict recorded in it is not read back.`);
   lines.push(
     `- A checkout of the head is at \`${checkout}\` (detached worktree). Run every command with that directory as cwd or by absolute path inside it; if you need dependencies, \`CI=true pnpm install --frozen-lockfile\` there. Do not touch any other checkout. Do not run the full verify suite.`,
@@ -213,10 +216,15 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
  * with it unset). git's own credential helper also still answers (`git ls-remote` of the private repository exits 0
  * with the empty directory), so git can fetch refs from GitLab. Closing those routes is GitLab #2055 and #2059;
  * until then gitlabReads() lists the commands of the run that try either one (its comment says what it does not see).
+ *
+ * `ghConfigDir` does the same for `gh` (GitLab #2726): GH_CONFIG_DIR names an empty directory, so a `gh` call the
+ * reviewer makes as it is finds no login in the config. GH_TOKEN and GITHUB_TOKEN are not on the allowlist. As with
+ * glab, HOME stays, and `gh` may still find the operator's login in the keychain, so this is not a closed route:
+ * gitlabReads() lists the attempt, and the brief says in words that GitHub is closed.
  */
-export function replayEnv(env: NodeJS.ProcessEnv, glabConfigDir?: string): NodeJS.ProcessEnv {
+export function replayEnv(env: NodeJS.ProcessEnv, glabConfigDir?: string, ghConfigDir?: string): NodeJS.ProcessEnv {
   const keep = /^(HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|LC_CTYPE|TERM|CLAUDE_CONFIG_DIR|ANTHROPIC_[A-Z_]+)$/;
-  return { ...Object.fromEntries(Object.entries(env).filter(([name, value]) => keep.test(name) && value !== undefined)), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", ...(glabConfigDir === undefined ? {} : { GLAB_CONFIG_DIR: glabConfigDir }) };
+  return { ...Object.fromEntries(Object.entries(env).filter(([name, value]) => keep.test(name) && value !== undefined)), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", ...(glabConfigDir === undefined ? {} : { GLAB_CONFIG_DIR: glabConfigDir }), ...(ghConfigDir === undefined ? {} : { GH_CONFIG_DIR: ghConfigDir }) };
 }
 
 /**
@@ -382,17 +390,17 @@ function shellCommands(text: string): { commands: ShellCommand[]; unbalanced: bo
   return { commands, unbalanced };
 }
 
-/** The GitLab host as an address: a URL, `git@host:path`, `user@host` or the bare host, in any letter case, possibly after `--option=`. Anchored, with no nested quantifier a long word can make slow. */
-const GITLAB_ADDRESS = /^(?:-[\w-]*=)?(?:[a-z][\w+.-]*:\/\/)?(?:[^\s/@]*@)?(?:[\w-]+\.)*gitlab\.com(?::\d*)?(?:[/:?#]|$)/i;
+/** The GitLab or GitHub host (`gitlab.com`, `github.com`, `api.github.com`; GitLab #2726) as an address: a URL, `git@host:path`, `user@host` or the bare host, in any letter case, possibly after `--option=`. Anchored, with no nested quantifier a long word can make slow. */
+const GITLAB_ADDRESS = /^(?:-[\w-]*=)?(?:[a-z][\w+.-]*:\/\/)?(?:[^\s/@]*@)?(?:[\w-]+\.)*(?:gitlab|github)\.com(?::\d*)?(?:[/:?#]|$)/i;
 /** What a command names when its text is all there is to go on (see gitlabReads()): glab, the host, or git beside a remote subcommand. Each test is linear. */
-const namesGitLab = (text: string): boolean => /\bglab\b|gitlab\.com/i.test(text) || (/\bgit\b/.test(text) && /\b(?:fetch|pull|push|ls-remote|clone|fetch-pack|send-pack|request-pull)\b/.test(text));
+const namesGitLab = (text: string): boolean => /\bglab\b|\bgh\b|(?:gitlab|github)\.com/i.test(text) || (/\bgit\b/.test(text) && /\b(?:fetch|pull|push|ls-remote|clone|fetch-pack|send-pack|request-pull)\b/.test(text));
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const INTERPRETERS = new Set(["node", "python", "python3", "perl", "ruby", "tsx", "bun", "deno", "osascript"]);
 const NETWORK_CLIENTS = new Set(["curl", "wget", "ssh", "scp", "sftp", "rsync", "http", "https", "xh", "nc", "ncat", "telnet", "openssl"]);
 /** Programs that run a command given in their words in a form this parser does not follow (a container, another host, a sandbox): their words decide. */
 const RUNNERS = new Set(["docker", "podman", "ssh", "parallel", "flock", "script", "sandbox-exec", "arch", "chroot", "unshare", "su", "runuser", "doas", "firejail"]);
 /** Bash's own network redirect, `/dev/tcp/<host>/<port>`. */
-const DEV_TCP_GITLAB = /^\/dev\/(?:tcp|udp)\/(?:[\w-]+\.)*gitlab\.com\//i;
+const DEV_TCP_GITLAB = /^\/dev\/(?:tcp|udp)\/(?:[\w-]+\.)*(?:gitlab|github)\.com\//i;
 const REMOTE_GIT = new Set(["fetch", "pull", "push", "ls-remote", "clone", "fetch-pack", "send-pack", "request-pull"]);
 const KEYWORDS = new Set(["{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "in", "case", "esac", "select", "function"]);
 /** Programs that run the rest of their words as a command, with their options that take a value. */
@@ -435,7 +443,7 @@ function commandReachesGitLab(command: ShellCommand, whole: string, files: Map<s
     // A program named by a variable or a substitution: what it runs is not in the text, so the whole line's text decides.
     if (word.includes("$")) return namesGitLab(whole);
     const program = basename(word);
-    if (program === "glab") return true;
+    if (program === "glab" || program === "gh") return true;
     if (program === "pnpm" && (w[i + 1] === "exec" || w[i + 1] === "dlx")) { i += 2; continue; }
     if (program in WRAPPERS) {
       if (program === "command" && w.slice(i + 1).some((a) => a === "-v" || a === "-V")) return false;
@@ -496,6 +504,10 @@ function commandReachesGitLab(command: ShellCommand, whole: string, files: Map<s
 }
 
 /**
+ * Since GitLab #2726 a GitHub read counts the same: `gh` is read like `glab`, and `github.com` and `api.github.com`
+ * are read like the GitLab host (the field and the score's "GitLab read" wording keep their names so stored scores
+ * and --rescore still read).
+ *
  * The GitLab reads the reviewer attempted, whether or not they succeeded, one entry per tool call: a Bash command that
  * starts a program reaching GitLab, and a WebFetch of the GitLab host. A run whose brief closes GitLab is scored with
  * this list, so a catch that came through a lookup is visible beside it (GitLab #2004). Each entry is the reviewer's
@@ -609,13 +621,14 @@ export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | unde
  * nothing. A positive covers its escape only when its `mr` is the traced introducing MR, or when it
  * records why they differ (`tracedMrDiffers`).
  */
-export function escapesWithoutCase(set: CaseSet, traced: readonly { iid: number; mr: number }[]): { iid: number; mr: number; reason: string }[] {
+export function escapesWithoutCase<T extends { iid: number; mr: number | null }>(set: CaseSet, traced: readonly T[]): (T & { reason: string })[] {
   const excluded = new Set(set.escapeExclusions.map((x) => x.issue));
   return traced.flatMap((t) => {
     if (excluded.has(t.iid)) return [];
     const positives = set.cases.filter((c) => c.kind === "positive" && c.issue === t.iid);
     if (positives.length === 0) return [{ ...t, reason: "no positive case" }];
-    if (positives.some((c) => c.mr === t.mr || c.tracedMrDiffers)) return [];
+    // A trace that names a GitHub pull request has no merge request iid to compare (GitLab #2726): a positive case for the issue covers it.
+    if (t.mr === null || positives.some((c) => c.mr === t.mr || c.tracedMrDiffers)) return [];
     return [{ ...t, reason: `positive case ${positives.map((c) => `${c.id} names !${c.mr ?? "none"}`).join(", ")}, the trace names !${t.mr}, and no tracedMrDiffers says why` }];
   });
 }
