@@ -787,19 +787,28 @@ const LINE_COMMENT = /^ {0,3}<!--/;
 const ATX_LINE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 // A line that would end a paragraph rather than continue it (CommonMark: ATX heading, fence, quote, HTML block,
 // a list item that may interrupt a paragraph, a thematic break or setext underline). `<` covers every HTML block.
-const PARAGRAPH_ENDS = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|<|[-*+](?:[ \t]|$)|0{0,8}1[.)](?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|=+[ \t]*$)/;
+const PARAGRAPH_ENDS = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|<|[-*+](?:[ \t]|$)|0{0,8}1[.)](?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|=+[ \t]*$|-+[ \t]*$)/;
+// A fence opened after list, quote or footnote markers (`- ```, `2. ~~~`, `> ```, `[^1]: ```): code this reader
+// does not track.
+const MARKER_FENCE = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|\[\^[^\]]+\]:))+[ \t]*(?:`{3,}|~{3,})/;
 const INLINE_RISK = /[`\\$]|<[A-Za-z/!?]/;
-// gems/gitlab-banzai/lib/gitlab/front_matter.rb (PATTERN_UNTRUSTED), with RE2's \s spelled out.
-const FRONT_MATTER = /(?<![\s\S])(?:[^\n]*coding:[^\n]*\n)?(?:[\t\f\r ]*\n)*(?:---|\+\+\+|;;;)[ \t]*[^\t\n\f\r ]*\n[\s\S]*?^(?:---|\+\+\+|;;;|\.{3})[\t\f ]*$/m;
+// gems/gitlab-banzai/lib/gitlab/front_matter.rb (PATTERN_UNTRUSTED), with RE2's \s spelled out. Its optional
+// encoding line (any first line holding `coding:`) is tried separately in frontMatterEnd: inside the pattern, a
+// first line with many `coding:` made the match quadratic.
+const FRONT_MATTER = /(?<![\s\S])(?:[\t\f\r ]*\n)*(?:---|\+\+\+|;;;)[ \t]*[^\t\n\f\r ]*\n[\s\S]*?^(?:---|\+\+\+|;;;|\.{3})[\t\f ]*$/m;
 const LINK_DEFINITION = /^ {0,3}\[(?!\^)((?:[^\\[\]]|\\.)+)\]:[ \t]*(?:<(?:[^\\<>\n]|\\.)*>|([^\s<]\S*))(?:[ \t]+(["'(])(.*)|[ \t]*)$/;
 
 const continuesParagraph = (l: string | undefined): boolean => l !== undefined && l.trim() !== "" && !PARAGRAPH_ENDS.test(l) && !l.includes("|");
 
 /** The last line of GitLab front matter, -1 when there is none, or "hazard" when a line in it would close the fence GitLab substitutes for it. */
 function frontMatterEnd(src: string[]): number | "hazard" {
-  const m = FRONT_MATTER.exec(src.join("\n").replace(/^\uFEFF/, ""));
+  const text = src.join("\n").replace(/^\uFEFF/, "");
+  const firstEnd = text.indexOf("\n");
+  // GitLab's optional group prefers to consume an encoding line, so that reading is tried first.
+  const encoded = firstEnd >= 0 && text.slice(0, firstEnd).includes("coding:") ? FRONT_MATTER.exec(text.slice(firstEnd + 1)) : null;
+  const m = encoded ?? FRONT_MATTER.exec(text);
   if (m === null) return -1;
-  const last = m[0].split("\n").length - 1;
+  const last = m[0].split("\n").length - 1 + (encoded ? 1 : 0);
   return src.slice(0, last).some((l) => /^ {0,3}`{3,}[ \t]*$/.test(l)) ? "hazard" : last;
 }
 
@@ -844,14 +853,14 @@ function namesRawTextElement(l: string, tickAbove: boolean): boolean {
 
 /**
  * The line a link title opened with `q` at column `col` of line `line` closes on, with nothing after it; undefined
- * when it does not, or meets a line that would end the paragraph. In a list (`inList`) any numbered line may start
- * the next item, so it ends the paragraph too.
+ * when it does not, or meets a line that would end the paragraph, or any line a criteria bullet would match (in a
+ * list a numbered line starts the next item; dropping one is never worth the doubt).
  */
-function titleEnd(src: string[], line: number, col: number, q: string, inList: boolean): number | undefined {
+function titleEnd(src: string[], line: number, col: number, q: string): number | undefined {
   const close = q === "(" ? ")" : q;
   for (let k = line; k < src.length; k++) {
     const l = src[k]!;
-    if (k > line && (!continuesParagraph(l) || (inList && BULLET.test(l)))) return undefined;
+    if (k > line && (!continuesParagraph(l) || BULLET.test(l))) return undefined;
     for (let c = k === line ? col : 0; c < l.length; c++) {
       if (l[c] === "\\") c++;
       else if (q === "(" && l[c] === "(") return undefined;
@@ -901,35 +910,32 @@ function balancedDestination(dest: string): boolean {
 }
 
 /** The last line of a link-reference definition starting at line `i` (i itself for a one-line one), or undefined when line `i` starts none. */
-function definitionEnd(src: string[], i: number, inList: boolean): number | undefined {
+function definitionEnd(src: string[], i: number): number | undefined {
   const d = LINK_DEFINITION.exec(src[i]!);
   if (d === null || d[1]!.trim() === "" || (d[2] !== undefined && !balancedDestination(d[2]))) return undefined;
-  if (d[3] !== undefined) return titleEnd(src, i, src[i]!.length - d[4]!.length, d[3], inList);
+  if (d[3] !== undefined) return titleEnd(src, i, src[i]!.length - d[4]!.length, d[3]);
   // A title may start on the next line; when it does not close there validly, the definition ends at line i.
   const t = /^[ \t]*(["'(])/.exec(src[i + 1] ?? "");
-  return (t && titleEnd(src, i + 1, t[0].length, t[1]!, inList)) ?? i;
+  return (t && titleEnd(src, i + 1, t[0].length, t[1]!)) ?? i;
 }
 
 /**
  * A `<!--` left open in the raw text after a comment's closer (`<!-- a --> <!--`) opens a browser comment that
  * ends at the next RAW closer, so every line up to the next closer in the source is hidden, whatever that closer
  * is. When the stretch holds no `<` at all and the text after the first comment is Markdown, that closer is
- * escaped text and the comment runs on to the next one. Returns the last hidden line, or undefined when nothing
+ * escaped text and the comment runs on to the next one. Returns the last line it hides, and `stop` when nothing
  * after it may be dropped: no closer follows (the rest is hidden), or the stretch held a fence or an HTML line,
- * whose effect on the Markdown after it this reader does not follow.
+ * whose effect on the Markdown after it this reader does not follow. The stretch itself is hidden either way.
  */
-function chainedComment(src: string[], from: number, markdown: boolean, hide: (a: number, b: number) => void): number | undefined {
+function chainedComment(src: string[], from: number, markdown: boolean): { to: number; stop: boolean } {
   for (let k = from; ; ) {
     let m = k + 1;
     while (m < src.length && closerEnd(src[m]!, 0) < 0) m++;
-    if (m >= src.length) {
-      hide(k + 1, src.length - 1);
-      return undefined;
-    }
-    hide(k + 1, m);
+    // No closer follows at all: no raw one either, so the comment runs to the end of the page.
+    if (m >= src.length) return { to: src.length - 1, stop: true };
     const stretch = src.slice(k + 1, m + 1);
-    if (stretch.some((x) => FENCE_LINE.test(x) || HTML_START.test(x))) return undefined;
-    if (!markdown || stretch.some((x) => x.includes("<"))) return m;
+    if (stretch.some((x) => FENCE_LINE.test(x) || MARKER_FENCE.test(x) || HTML_START.test(x))) return { to: m, stop: true };
+    if (!markdown || stretch.some((x) => x.includes("<"))) return { to: m, stop: false };
     k = m;
   }
 }
@@ -950,19 +956,22 @@ function chainedComment(src: string[], from: number, markdown: boolean, hide: (a
  *     `<!--` in it opens another comment (`chainedComment`).
  *   - a `<!--` in the middle of a paragraph line, when nothing earlier in the paragraph can make it code or text
  *     (no backtick, backslash, `$` or tag before it) and `-->` closes it before the paragraph ends: an inline
- *     comment, read by GitLab under CommonMark 0.31 (`<!-- a -- b -->` is one). The lines after the opener go. In
- *     a list a numbered line may start the next item, which ends the paragraph, so it ends the scan there.
+ *     comment, read by GitLab under CommonMark 0.31 (`<!-- a -- b -->` is one). The lines after the opener go. Any
+ *     line a criteria bullet would match, and a setext underline, ends the scan, so it never drops a list item.
  *   - a `<script>` block at the start of a line, through where a browser ends it (`scriptCloseAt`, followed over
- *     GitLab's HTML block, which is all raw): GitLab's sanitizer removes the element with its text. When the
- *     block ends with the script still open, it is hidden through the next line holding `</script`, the
- *     earliest the element can end, and nothing after that is dropped.
+ *     GitLab's HTML block, which is all raw): GitLab's sanitizer removes the element with its text. Only outside any
+ *     other HTML block, in a list item whose lines all stay inside it, with a complete start tag. When the block ends with
+ *     the script still open, it is hidden through the next line holding `</script`, the earliest the element can
+ *     end, and nothing after that is dropped.
  *   - a link-reference definition whose title runs over several lines: a definition renders nothing, and its
- *     title can only hold paragraph continuation (a heading, list item that may interrupt, fence, quote, HTML
- *     line, rule or blank line ends the paragraph and turns the whole definition into visible text).
+ *     title can only hold paragraph continuation (a heading, list item, fence, quote, HTML line, rule, setext
+ *     underline or blank line ends the paragraph and turns the whole definition into visible text; any line a
+ *     criteria bullet would match ends the scan too).
  * HAZARDS: what could make an opener text or code stops the dropping from that line on, which leaves main's raw
- * reading for the rest of the body:
+ * reading for the rest of the body. Every hazard of a stretch is checked before any of it is dropped (GitLab
+ * #2671, !514 round 1), so a stretch in doubt drops nothing:
  *   - fenced code (visibleView's opener and closer rules) and GitLab front matter (FRONT_MATTER, GitLab's own
- *     pattern) are code, never openers;
+ *     pattern) are code, never openers; a fence opened after list or quote markers (MARKER_FENCE) is a hazard;
  *   - a raw-text element (`namesRawTextElement`), or raw HTML that does not close on its line (`rawHtmlLine`),
  *     can make what follows text or an attribute;
  *   - a fence-like line in raw HTML, one indented 4 or more in a list, a list fence whose block holds a line
@@ -1028,8 +1037,12 @@ function criteriaHiddenLines(src: string[]): boolean[] {
       prevBlank = false;
       continue;
     }
-    if (f !== null && inList) return drop;
+    if ((f !== null && inList) || MARKER_FENCE.test(l)) return drop;
 
+    // What decides whether the opener is real (a fence, front matter, a raw-text element or raw HTML above) is a
+    // hazard before this line is reached. Whether the stretch is raw HTML (a list item or HTML block that may end
+    // inside it) is checked before any of it is dropped, so a stretch in doubt drops nothing. A hazard in the raw
+    // text after the closer, or in a chained comment, concerns only what follows a stretch the page hides.
     if (LINE_COMMENT.test(l)) {
       const at = l.indexOf("<!--");
       let j = i;
@@ -1039,18 +1052,18 @@ function criteriaHiddenLines(src: string[]): boolean[] {
         hide(i, src.length - 1);
         return drop;
       }
-      if (src[j]!.slice(0, end).endsWith("--!>")) return drop;
-      hide(i, j);
       const region = src.slice(i, j + 1);
-      if (leftItem(i, j, w) || (html === "type1" && region.some((x) => TYPE1_END.test(x)))) return drop;
-      if (html !== undefined && region.some((x) => x.trim() === "") && region.some((x) => FENCE_LINE.test(x))) return drop;
+      if (src[j]!.slice(0, end).endsWith("--!>") || leftItem(i, j, w) || (html === "type1" && region.some((x) => TYPE1_END.test(x)))) return drop;
+      if (html !== undefined && region.some((x) => x.trim() === "") && region.some((x) => FENCE_LINE.test(x) || MARKER_FENCE.test(x))) return drop;
+      hide(i, j);
       const tail = rawHtmlLine(src[j]!, end);
       if (tail === "hazard") return drop;
       if (typeof tail === "number") {
-        const last = chainedComment(src, j, html === undefined, hide);
-        if (last === undefined) return drop;
-        afterStretch(i, last);
-        i = last;
+        const chain = chainedComment(src, j, html === undefined);
+        hide(j + 1, chain.to);
+        if (chain.stop) return drop;
+        afterStretch(i, chain.to);
+        i = chain.to;
         continue;
       }
       afterStretch(i, j);
@@ -1059,21 +1072,18 @@ function criteriaHiddenLines(src: string[]): boolean[] {
     }
 
     if (SCRIPT_BLOCK.test(l)) {
-      // GitLab's HTML block runs to the first line holding `</script>`, `</pre>`, `</style>` or `</textarea>`, all of
-      // it raw, so a browser's script states can be followed exactly up to there.
+      // Followed only where the whole stretch is certainly raw script text: outside any other HTML block (inside
+      // one, a blank line returns to Markdown), not in a list item that may end early, with a complete start tag.
+      // GitLab's HTML block then runs to the first line holding `</script>`, `</pre>`, `</style>` or `</textarea>`,
+      // all of it raw, so a browser's script states can be followed exactly up to there.
       let blockEnd = i;
       while (blockEnd + 1 < src.length && !TYPE1_END.test(src[blockEnd]!)) blockEnd++;
       const start = l.search(/<script/i);
-      if (leftItem(i, blockEnd, w)) {
-        // The list item, and the block with it, may end sooner, leaving Markdown whose escaped text a browser never
-        // sees: hidden only through the first `</script`, the earliest the element can end.
-        let n = /<\/script/i.test(l.slice(start + 7)) ? i : i + 1;
-        while (n < src.length && !/<\/script/i.test(src[n]!)) n++;
-        hide(i, Math.min(n, src.length - 1));
-        return drop;
-      }
-      const text = [l.slice(start), ...src.slice(i + 1, blockEnd + 1)].join("\n");
-      const close = scriptCloseAt(text, text.indexOf(">") + 1);
+      OPEN_TAG.lastIndex = start;
+      if (html !== undefined || leftItem(i, blockEnd, w) || !OPEN_TAG.test(l)) return drop;
+      const tagEnd = OPEN_TAG.lastIndex;
+      const text = [l.slice(tagEnd), ...src.slice(i + 1, blockEnd + 1)].join("\n");
+      const close = scriptCloseAt(text, 0);
       if (close < 0) {
         // Still a script where the block ends: the element ends no earlier than the next `</script` in the source.
         let n = blockEnd + 1;
@@ -1082,9 +1092,9 @@ function criteriaHiddenLines(src: string[]): boolean[] {
         return drop;
       }
       const j = i + text.slice(0, close).split("\n").length - 1;
+      const closeCol = (j === i ? tagEnd : 0) + close - (text.lastIndexOf("\n", close) + 1) + "</script".length;
+      if (j !== blockEnd || rawHtmlLine(src[j]!, src[j]!.indexOf(">", closeCol) + 1) !== "ok") return drop;
       hide(i, j);
-      const closeCol = (j === i ? start : 0) + close - (text.lastIndexOf("\n", close) + 1) + "</script".length;
-      if (j !== blockEnd || html === "type1" || leftItem(i, j, w) || rawHtmlLine(src[j]!, src[j]!.indexOf(">", closeCol) + 1) !== "ok") return drop;
       afterStretch(i, j);
       i = j;
       continue;
@@ -1107,7 +1117,7 @@ function criteriaHiddenLines(src: string[]): boolean[] {
     }
 
     if (namesRawTextElement(l, tickAbove)) return drop;
-    const definition = defAllowed && w <= 3 ? definitionEnd(src, i, inList) : undefined;
+    const definition = defAllowed && w <= 3 ? definitionEnd(src, i) : undefined;
     if (definition !== undefined) {
       if (definition > i) hide(i, definition);
       afterStretch(i, definition);
@@ -1120,7 +1130,8 @@ function criteriaHiddenLines(src: string[]): boolean[] {
     if (at >= 0 && !heading && !riskAbove && w < 4 && !l.includes("|") && !INLINE_RISK.test(l.slice(0, at))) {
       let k = i;
       let end = commentEnd(l, at);
-      while (end < 0 && continuesParagraph(src[k + 1]) && !(inList && BULLET.test(src[k + 1]!))) end = closerEnd(src[++k]!, 0);
+      // A line a criteria bullet would match ends the scan: a dropped stretch never holds one.
+      while (end < 0 && continuesParagraph(src[k + 1]) && !BULLET.test(src[k + 1]!)) end = closerEnd(src[++k]!, 0);
       if (end >= 0 && k > i && src[k]!.slice(0, end).endsWith("-->")) {
         hide(i + 1, k);
         prevBlank = false;

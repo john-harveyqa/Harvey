@@ -40,15 +40,18 @@ function pageCriteria(html: string): string[] {
     if (name === "ul" || name === "ol") depth += close ? -1 : 1;
     else if (name === "p" && !close && depth === 0 && rest.slice(after, rest.indexOf("</p>", after)).split("\n").some((l) => LABEL.test(decode(l)))) break;
     else if (name === "li" && !close && depth === 1) {
-      // An item left empty (its text was a comment) states no criterion.
-      const text = decode(rest.slice(after).split(/<\/li>|<ul\b|<ol\b/i)[0]!).trim().split("\n")[0]!.trim();
+      // An item left empty (its text was a comment) states no criterion; one that opens with a code block is named
+      // CODE_BLOCK, as readerCriteria names a bullet whose text is a fence.
+      const body = rest.slice(after).split(/<\/li>|<ul\b|<ol\b/i)[0]!;
+      const text = /^\s*(?:<div\b[^>]*>\s*)?<pre\b/.test(body) ? CODE_BLOCK : decode(body).trim().split("\n")[0]!.trim();
       if (text !== "") out.push(text);
     }
   }
   return out;
 }
 
-const readerCriteria = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
+const CODE_BLOCK = "(a code block)";
+const readerCriteria = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => (/^(?:`{3,}|~{3,})/.test(c.text) ? CODE_BLOCK : c.text));
 
 const isSubsequence = (small: string[], big: string[]): boolean => {
   let k = 0;
@@ -103,6 +106,21 @@ describe("the closing gate grades what the page shows (#2671)", () => {
     const r = record(n, body(name));
     expect(checkAcceptance(one(n), lookupOf(r)).ok).toBe(false);
     expect(checkAcceptance(two(n), lookupOf(r)).ok).toBe(true);
+  });
+
+  // !514 round 1: each reviewer body from both verdicts. Dispositioning one criterion fewer than the page shows must
+  // not close the issue; at the reviewed head it did, because the reader dropped a visible criterion.
+  const reviewRows = fixture.rows.filter((r) => r.name.includes("review !514 514-") && !r.name.includes("control:"));
+  it("holds a gate row for every reviewer body", () => {
+    expect(reviewRows.length).toBeGreaterThanOrEqual(17);
+  });
+  reviewRows.forEach((row, k) => {
+    it(`#${40 + k} (${row.name}): one disposition fewer than the page's criteria does not close it`, () => {
+      const n = 40 + k;
+      const shown = pageCriteria(row.html).length;
+      const text = [`Closes #${n}`, "", ...Array.from({ length: shown - 1 }, (_, i) => `ACCEPTANCE #${n}.${i + 1} met: \`pnpm verify\` green`)].join("\n");
+      expect(checkAcceptance(text, lookupOf(record(n, row.body))).ok).toBe(false);
+    });
   });
 
   it("#37 (shape 7): a bullet the page hides after a comment that never closes is not asked for", () => {

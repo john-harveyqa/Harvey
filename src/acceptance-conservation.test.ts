@@ -225,6 +225,11 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts(body)).toEqual(["crit B"]);
     });
 
+    it("an encoding line holding `coding:` many times still opens front matter (read apart from the pattern, !514 round 1)", () => {
+      expect(texts(`${"coding:".repeat(2000)}\n---\n## Acceptance\n<!--\n- crit A\n-->\n---\n- crit B`)).toEqual(["crit A", "crit B"]);
+      expect(texts(`${"coding:".repeat(2000)}\n## Acceptance\n<!--\n- crit A\n-->\n- crit B`)).toEqual(["crit B"]);
+    });
+
     it("front matter holding a line that would close GitLab's substituted fence removes nothing (main's reading)", () => {
       expect(texts("---\na: 1\n```\n---\n## Acceptance\n- one\n\n<!--\n## Notes\n-->\n\n- two\n```\n- three")).toEqual(["one"]);
     });
@@ -336,6 +341,30 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n\n<?x\n\n<!--\n## Notes\n-->\n\n- two\n")).toEqual(["one"]);
     });
 
+    // !514 round 1 (514-R1-3, 514-S1-1): a fence on a marker line is code this reader does not track, so a `<!--` or
+    // `<script>` inside it is not an opener; every later criterion is main's reading.
+    it.each([
+      ["a bullet", "## Acceptance\n- one\n- ```\n  <!--\n  ```\n- two\n-->\n", ["one", "```", "two"]],
+      ["a numbered item, tilde fence", "## Acceptance\n1. one\n2. ~~~\n   <!--\n   ~~~\n3. two\n\n-->\n", ["one", "~~~", "two"]],
+      ["a bullet, script", "## Acceptance\n- one\n- ```\n  <script>\n  ```\n- two\n</script>\n- three\n", ["one", "```", "two", "three"]],
+      ["a quote, inline comment", "## Acceptance\n1. one\n\n> ~~~ <!--\n2. two\n-->\n3. three\n", ["one", "two", "three"]],
+      ["a footnote", "## Acceptance\n- one\n\n[^1]: ```\n  <!--\n- two\n-->\n", ["one", "two"]],
+    ])("a fence opened on %s line stops the dropping", (_name, body, want) => {
+      expect(texts(body)).toEqual(want);
+    });
+
+    // !514 round 1 (514-R1-2): the script walk runs only over certainly raw script text.
+    it.each([
+      ["inside a div block that a blank line ends", "## Acceptance\n- one\n\n<div>\n<script>\n\n`<!-- <script>`\n</script>\n- two\n</script>\n"],
+      ["with `>` inside a start-tag attribute", "## Acceptance\n- one\n<script title=\"a><!--<script>\">\n</script>\n- two\n</script>\n"],
+    ])("a script %s drops nothing", (_name, body) => {
+      expect(texts(body)).toContain("two");
+    });
+
+    it("a setext underline ends a multi-line link title, so the definition is text and `two` stays a criterion", () => {
+      expect(texts("# Acceptance\n- one\n\n[a]: /u \"t\n--\n2. two\n\"\n")).toEqual(["one", "two"]);
+    });
+
     it("a `--!>` closer: the raw text after it is not read as a fence, so a later fence's bullet still counts", () => {
       expect(texts("## Acceptance\n- a\n\n<!--\n--!>\n```\n-->\n```\n<!--\n- ghost\n-->\n```\n")).toEqual(["a", "ghost"]);
     });
@@ -353,7 +382,7 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n<script>\n<!--\n</script>\nNotes:\n- two\n")).toEqual(["one"]);
     });
 
-    it("a script in a list item that ends early is hidden only to its first `</script`: escaped Markdown cannot keep it open", () => {
+    it("a script in a list item that may end early drops nothing: escaped Markdown could make the walk run long", () => {
       expect(texts("## Acceptance\n- a\n  <script>\nt `<!--` u\n`<script>`\n</script>\n- b\n</script>\n- c\n")).toEqual(["a", "b", "c"]);
     });
 
@@ -361,8 +390,11 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
       expect(texts("## Acceptance\n- one\n\nan `x` then\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
       expect(texts("## Acceptance\n- one\n\ncost $5\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
-      // Outside a list a numbered line does not start one inside a paragraph, so it is hidden with the comment.
-      expect(texts("## Acceptance\n- one\n\ntext <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
+      // Any line a criteria bullet matches ends the scan, so a dropped stretch never holds a list item (!514 round 1).
+      // Here GitLab hides `2. step` and `Notes:`; the reader keeps main's reading, listed on GitLab #2716.
+      expect(texts("## Acceptance\n- one\n\ntext <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "step"]);
+      // A setext underline ends the paragraph, so the inline comment is escaped text and `two` stays a criterion.
+      expect(texts("# Acceptance\n- one\n\nIntro <!-- x\n--\n2. two\n-->\n")).toEqual(["one", "two"]);
       // A numbered line ends the scan: in a list it starts the next item, which ends the paragraph.
       expect(texts("## Acceptance\n1. one <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one <!-- a", "step"]);
     });
