@@ -240,7 +240,7 @@ describe("runMechanicalScan skipNetworkChecks", () => {
     // the scope is `incomplete`, and why SUP-LICENSE-00 has to say the transitive tier was never
     // in scope rather than staying silent.
     expect(checkLicenseCompliance).toHaveBeenCalledWith(
-      expect.objectContaining({ candidates: [{ name: "react", version: "18.2.0", direct: true }], completeness: "incomplete" }),
+      expect.objectContaining({ candidates: [{ name: "react", version: "18.2.0", section: "dependencies", direct: true }], completeness: "incomplete" }),
       expect.objectContaining({ skipRegistry: undefined, emitAssessment: true }),
     );
   });

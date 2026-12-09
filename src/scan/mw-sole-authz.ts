@@ -91,6 +91,7 @@ import { mechanicalFinding } from "./common.js";
 import { redactedSourceText } from "./evidence-label.js";
 import type { ResolvedTree } from "./dependencies.js";
 import { parseJsonObject } from "../workspaces.js";
+import { declaredSpecForReport } from "../sbom.js";
 import { leftOutOfQueryScan } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
@@ -1125,6 +1126,9 @@ const overridesNext = (block: unknown) => overridesPackage(block, "next");
 // A registry version or range (`^14.2.25`, `16.x`, `>=15.2.3`, `latest`): no `file:`, `link:`,
 // `npm:` alias, `workspace:`, git or URL specifier, all of which carry a `:`, `/` or `#`.
 const registrySpec = (spec: unknown) => typeof spec === "string" && spec.trim() !== "" && !/[:/#]/.test(spec);
+// GitLab #2701: a declared specifier is judged raw and printed through the structural strip, since a git or tarball
+// source can carry a credential. A value that is not a string is not a specifier and is printed as its kind.
+const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.stringify(declaredSpecForReport(spec)) : typeof spec === "object" && spec !== null ? "a value that is not a string" : JSON.stringify(spec);
 
 // CVE-2025-29927: a request carrying `x-middleware-subrequest` skipped middleware entirely, so a
 // middleware.* is a gate only on a Next provably at or above the fix for its release line
@@ -1196,7 +1200,7 @@ function scanPackages(projectRoot: string, packages: readonly string[], files: R
       const spec = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].map((k) => (pkg[k] as Record<string, unknown> | undefined)?.[name]).find((v) => v !== undefined);
       if (spec === undefined) continue;
       declared.add(name);
-      if (!registrySpec(spec)) return { problem: `${dir}package.json declares ${name} as ${JSON.stringify(spec)}, which is not a registry version, so the import may not be the library` };
+      if (!registrySpec(spec)) return { problem: `${dir}package.json declares ${name} as ${printedSpec(spec)}, which is not a registry version, so the import may not be the library` };
       if (name === "next") next = { dir, spec };
     }
   }
@@ -1346,11 +1350,11 @@ function packageProblem(projectRoot: string, imported: readonly string[], files:
   // stale, and an install resolves the declaration, not the lockfile.
   if (installed !== undefined) {
     const sat = typeof spec === "string" ? satisfiesSpec(installed, spec) : undefined;
-    if (sat === undefined) return `${advisory}, and ${dir}package.json declares next ${JSON.stringify(spec)}, a form this pass does not check against the next ${installed} that ${lockAt} records`;
-    if (!sat) return `${advisory}, and the lockfile's next does not match what package.json declares: ${dir}package.json declares next ${JSON.stringify(spec)} and ${lockAt} records ${installed}`;
+    if (sat === undefined) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, a form this pass does not check against the next ${installed} that ${lockAt} records`;
+    if (!sat) return `${advisory}, and the lockfile's next does not match what package.json declares: ${dir}package.json declares next ${printedSpec(spec)} and ${lockAt} records ${installed}`;
   }
   if (installed !== undefined && !patchedRange29927(installed)) return `${advisory}, and ${lockAt} installs next ${installed}${pre(installed)}`;
-  if (installed === undefined && !(typeof spec === "string" && patchedRange29927(spec))) return `${advisory}, and ${dir}package.json declares next ${JSON.stringify(spec)}, whose lowest admitted version is not provably patched${typeof spec === "string" ? pre(spec) : ""}`;
+  if (installed === undefined && !(typeof spec === "string" && patchedRange29927(spec))) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, whose lowest admitted version is not provably patched${typeof spec === "string" ? pre(spec) : ""}`;
   // Operator ruling 2026-11-03: a gate library the middleware imports must be LISTED in a
   // package.json at or above the app; an unlisted one may resolve to anything on the module path
   // (a hoisted transitive copy, a stub), so the import is not proven to be the library.
@@ -1386,7 +1390,7 @@ function proxyVersionProblem(projectRoot: string, files: ReadonlyMap<string, Sou
   }
   if (declared === undefined) return `${lead}, and no package.json this pass reads declares this app's Next version`;
   const { dir, range } = declared;
-  return typeof range === "string" && provablyNext16(range) ? undefined : `${lead}, and ${dir}package.json declares next ${JSON.stringify(range)}, which is not provably 16 or later`;
+  return typeof range === "string" && provablyNext16(range) ? undefined : `${lead}, and ${dir}package.json declares next ${printedSpec(range)}, which is not provably 16 or later`;
 }
 
 interface RouteShape {

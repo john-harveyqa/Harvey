@@ -157,6 +157,9 @@ function structurallyStripped(raw: string): string {
   if (shorthand) return `${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`;
   const alias = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@([\w.^~<>=*| -]{0,64}))?$/.exec(raw);
   if (alias) return `npm:${alias[1]}${alias[2] === undefined ? "" : `@${alias[2]}`}`;
+  // A manifest's bare `owner/repo` is npm's GitHub shorthand (GitLab #2700); it keeps its fragment on the same terms.
+  const bare = /^([\w.-]+\/[\w.-]+)(?:#([\s\S]*))?$/.exec(raw);
+  if (bare) return `${bare[1]}${safeFragment(bare[2] ?? "")}`;
   const gitPrefixed = /^git\+/i.test(raw);
   let url: URL;
   try {
@@ -206,11 +209,11 @@ const SHORT_WORD = /^[\w.+-]{1,19}$/;
  * credential); each of those is followed by where its first copy sits (`where`: an install path or a lockfile line),
  * which names no credential, so each stays its own component, identity and bom-ref.
  */
-export function reportVersions(copies: readonly { name: string; raw: string; where: string }[]): (name: string, raw: string) => string {
+export function reportVersions(copies: readonly { name: string; raw: string; where: string }[], print: (raw: string) => string = lockfileVersionForReport): (name: string, raw: string) => string {
   const first = new Map<string, { name: string; where: string; printed: string }>();
   for (const copy of copies) {
     const key = JSON.stringify([copy.name, copy.raw]);
-    if (!first.has(key)) first.set(key, { name: copy.name, where: copy.where, printed: lockfileVersionForReport(copy.raw) });
+    if (!first.has(key)) first.set(key, { name: copy.name, where: copy.where, printed: print(copy.raw) });
   }
   const sharing = new Map<string, number>();
   for (const copy of first.values()) {
@@ -219,7 +222,7 @@ export function reportVersions(copies: readonly { name: string; raw: string; whe
   }
   return (name, raw) => {
     const copy = first.get(JSON.stringify([name, raw]));
-    if (!copy) return lockfileVersionForReport(raw);
+    if (!copy) return print(raw);
     return (sharing.get(JSON.stringify([name, copy.printed])) ?? 0) > 1 ? `${copy.printed} (${copy.where})` : copy.printed;
   };
 }
@@ -227,9 +230,23 @@ export function reportVersions(copies: readonly { name: string; raw: string; whe
 // A registry range: comparators, numbers, wildcards and `||`, with no scheme, host, path or user, so it addresses nothing.
 const REGISTRY_RANGE = /^[\w.^~<>=*|+ -]{0,512}$/;
 
+// A semantic version or x-range written as one token: `1.2.3`, `v1.2.3`, `1.x`, `1.2.3-beta.1+build.5`.
+const VERSION_TOKEN = /^v?\d+(?:\.(?:\d+|[xX*])){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/**
+ * 512-S1-1: a registry range as the report may print it. A range is kept whole, but a range that is one word (a
+ * dist-tag such as `latest`) gets the treatment lockfileVersionForReport gives a word in a version slot: a version
+ * token is kept, a word under 20 characters goes through redactSecrets, and a longer one, the length of a bare token
+ * (`ghp_…`, a 40-hex digest), prints as its kind.
+ */
+function registryRangeForReport(range: string): string {
+  if (!/^[\w.+-]+$/.test(range) || VERSION_TOKEN.test(range)) return range;
+  return SHORT_WORD.test(range) ? redactSecrets(range) : lockfileSourceForReport(range);
+}
+
 /** 509-R1-2: the target range of an `npm:` alias as the report may print it: a registry range whole, anything else through lockfileSourceForReport. */
 export function aliasRangeForReport(range: string): string {
-  return REGISTRY_RANGE.test(range) ? range : lockfileSourceForReport(range);
+  return REGISTRY_RANGE.test(range) ? registryRangeForReport(range) : lockfileSourceForReport(range);
 }
 
 /**
@@ -242,6 +259,44 @@ export function aliasForReport(declared: string): string {
   const alias = /^npm:((?:@[^/@\s]+\/)?[^/@\s]+)@([\s\S]*)$/.exec(declared);
   if (alias && validPackageName(alias[1]!)) return `npm:${alias[1]}@${aliasRangeForReport(alias[2]!)}`;
   return /^npm:(?:@[^/@\s]+\/)?[^/@\s]+$/.test(declared) ? declared : lockfileSourceForReport(declared);
+}
+
+/**
+ * GitLab #2700: a specifier a package.json declares, as the report may print it. A registry range or dist-tag is
+ * printed exactly as declared, an `npm:` alias through aliasForReport, and any other specifier (a git, tarball or file
+ * source, which can carry a credential) through lockfileSourceForReport. This is a print step only: the scan matches,
+ * compares and dedups the raw declaration, and calls this where a declaration becomes text (a finding, an SBOM field).
+ *
+ * 512-R1-2: a package-manager protocol that addresses no host is not a URL and is printed as what it is: pnpm's
+ * `catalog:` and `catalog:<name>` as written, `jsr:<@scope/name>@<range>` with its range, Yarn's `patch:` as the
+ * package it patches, and any other `<scheme>:` as a specifier with that protocol. A drive letter (`C:`) is a path.
+ */
+export function declaredSpecForReport(spec: string): string {
+  if (spec.startsWith("npm:")) return aliasForReport(spec);
+  const scheme = /^([a-z][a-z+.-]{1,15}):/i.exec(spec)?.[1]?.toLowerCase();
+  const rest = scheme === undefined ? "" : spec.slice(scheme.length + 1);
+  if (scheme === undefined || SOURCE_SCHEMES.has(scheme) || scheme.startsWith("git+") || rest.startsWith("//")) return aliasRangeForReport(spec);
+  if (scheme === "catalog") return rest === "" ? "catalog:" : SHORT_WORD.test(rest) ? `catalog:${redactSecrets(rest)}` : "a pnpm catalog reference";
+  if (scheme === "jsr") {
+    const jsr = /^(@[\w.-]+\/[\w.-]+)(?:@([\s\S]*))?$/.exec(rest);
+    if (jsr && jsr[2] === undefined) return `jsr:${jsr[1]}`;
+    return jsr && REGISTRY_RANGE.test(jsr[2]!) ? `jsr:${jsr[1]}@${registryRangeForReport(jsr[2]!)}` : "a specifier with the jsr: protocol";
+  }
+  if (scheme === "patch") {
+    let descriptor = rest.split("#")[0]!;
+    try { descriptor = decodeURIComponent(descriptor); } catch { /* an undecodable descriptor names no package */ }
+    const patched = /^((?:@[\w.-]+\/)?[\w.-]+)@/.exec(descriptor)?.[1];
+    return patched && validPackageName(patched) ? `a Yarn patch of ${patched}` : "a Yarn patch";
+  }
+  return `a specifier with the ${scheme}: protocol`;
+}
+
+// Schemes the structural strip reads as a source or a local path, so a specifier with one goes through it.
+const SOURCE_SCHEMES = new Set(["http", "https", "git", "ssh", "file", "link", "portal", "workspace", "github", "gitlab", "bitbucket", "gist", "npm"]);
+
+/** The version text a registry lookup may carry (GitLab #2700): an exact semantic version, never a range or a source. */
+export function isPublishedRelease(version: string): boolean {
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version);
 }
 
 const WHY_NO_VERSION = "the lockfile entry records no version";
@@ -1125,6 +1180,13 @@ export function collectDependencies(dir: string): DependencySource {
 export interface LicenseCandidate {
   name: string;
   version?: string;
+  /**
+   * 512-R1-1: the manifest section that declares this copy, for a manifest-only inventory, whose versions are declared
+   * specifiers (manifestVersionForReport). Absent for a lockfile inventory, whose versions are printed at parse.
+   */
+  section?: "dependencies" | "devDependencies";
+  /** 512-R1-1: another declaration of this package prints alike once stripped, so the printed version names its section. */
+  printsAlike?: true;
   // A manifest's npm alias key is not a published-package identity until a matching
   // installation proves the target and selected version. Keep the declaration intact
   // so the license consumer can disclose this gap without querying the alias key.
@@ -1146,6 +1208,17 @@ export interface LicenseCandidate {
     license?: string;
     hasInstallScript: boolean;
   };
+}
+
+/**
+ * 512-R1-1: a candidate's version as the license coordinate and the SBOM print it. A manifest-only candidate (one
+ * carrying its `section`) holds a declared specifier, printed through declaredSpecForReport and followed by its section
+ * when another declaration of the package prints alike (`printsAlike`, which licenseScope sets from reportVersions, keyed
+ * on the name and the raw spec, as !509 tells lockfile copies apart). A lockfile candidate's version is already printed.
+ */
+export function manifestVersionForReport(version: string, section?: LicenseCandidate["section"], printsAlike?: true): string {
+  if (section === undefined) return version;
+  return printsAlike ? `${declaredSpecForReport(version)} (${section})` : declaredSpecForReport(version);
 }
 
 /** Stable receipt identity for one metadata candidate, including proved local provenance. */
@@ -1346,10 +1419,16 @@ export function licenseScope(dir: string): LicenseScope {
     const key = `ordinary\u0000${name}`;
     if (![...accepted.values()].some((component) => component.name === name) && ![...unresolved.values()].some((candidate) => candidate.name === name)) unresolved.set(key, { name, direct: true });
   }
+  // 512-R1-1: which manifest declarations print alike once stripped, told apart by name and raw spec (reportVersions).
+  const printed = deps.source === "package.json"
+    ? reportVersions([...accepted.values()].map((c) => ({ name: c.name, raw: c.version, where: c.dev ? "devDependencies" : "dependencies" })), declaredSpecForReport)
+    : undefined;
   for (const c of accepted.values()) {
     candidates.push({
       name: c.name,
       ...(c.version ? { version: c.version } : {}),
+      ...(printed ? { section: c.dev ? "devDependencies" as const : "dependencies" as const } : {}),
+      ...(printed && c.version && printed(c.name, c.version) !== declaredSpecForReport(c.version) ? { printsAlike: true as const } : {}),
       ...(c.license ? { license: c.license } : {}),
       ...(c.hasInstallScript !== undefined ? { hasInstallScript: c.hasInstallScript } : {}),
       direct: directResolved.has(`${c.name}\u0000${c.version}`),
@@ -1438,7 +1517,12 @@ export function buildSbom(dir: string, opts: { targetName?: string; timestamp?: 
     })).values()];
   const completeness: SbomCompleteness = aliasGaps.length > 0 && deps.completeness === "complete" ? "incomplete" : deps.completeness;
   const note = aliasGaps.length > 0 ? `${deps.note} Unresolved alias identity: ${aliasGaps.join("; ")}.` : deps.note;
-  const ref = (c: SbomComponent): string => `${c.name}@${c.version}`;
+  // GitLab #2700, 512-R1-1: a manifest-only inventory's versions are the declared specifiers, matched above raw and
+  // printed through manifestVersionForReport, the same text the license coordinate prints.
+  const printedVersions = new Map(scope.candidates.flatMap((candidate) => candidate.section === undefined || candidate.version === undefined ? []
+    : [[`${candidate.name}\u0000${candidate.version}`, manifestVersionForReport(candidate.version, candidate.section, candidate.printsAlike)] as const]));
+  const shown = (c: SbomComponent): SbomComponent => ({ ...c, version: printedVersions.get(`${c.name}\u0000${c.version}`) ?? c.version });
+  const ref = (c: SbomComponent): string => `${c.name}@${shown(c).version}`;
   const componentHashes = new Map(components.map((component) => [component, hashes(component)]));
 
   const bom = {
@@ -1466,8 +1550,8 @@ export function buildSbom(dir: string, opts: { targetName?: string; timestamp?: 
       type: "library",
       "bom-ref": ref(c),
       name: c.name,
-      version: c.version,
-      purl: purl(c),
+      version: shown(c).version,
+      purl: purl(shown(c)),
       // CycloneDX scope: dev-only dependencies are not part of the shipped artifact.
       ...(c.dev ? { scope: "optional" as const } : {}),
       ...(licenses(c) ? { licenses: licenses(c) } : {}),

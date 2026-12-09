@@ -417,8 +417,10 @@ describe("round 9: config allowlist, package declarations, CVE-2025-29927, reque
     }
   });
   it("discloses a gate library declared with anything but a registry version, or overridden (K1, K2, K4)", () => {
-    for (const spec of ["file:./vendor/stub", "link:../x", "npm:not-next-auth@1.0.0", "github:a/b", "https://x.example/a.tgz", "workspace:*"]) {
-      expect(why(run({ "package.json": pkg({ "next-auth": spec }) }))).toContain(`package.json declares next-auth as ${JSON.stringify(spec)}, which is not a registry version`);
+    // GitLab #2701: the specifier is printed through the structural strip, so a tarball URL keeps its host and file name.
+    const printed: Record<string, string> = { "file:./vendor/stub": "file:./vendor/stub", "link:../x": "link:../x", "npm:not-next-auth@1.0.0": "npm:not-next-auth@1.0.0", "github:a/b": "github:a/b", "https://x.example/a.tgz": "https://x.example/…/a.tgz", "workspace:*": "workspace:*" };
+    for (const [spec, shown] of Object.entries(printed)) {
+      expect(why(run({ "package.json": pkg({ "next-auth": spec }) }))).toContain(`package.json declares next-auth as ${JSON.stringify(shown)}, which is not a registry version`);
     }
     expect(why(run({ "package.json": pkg({}, { overrides: { "next-auth": "4.0.0" } }) }))).toContain("package.json overrides the installed next-auth");
     expect(why(analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE }), undefined, [".pnpmfile.cjs"]))).toContain(".pnpmfile can rewrite any dependency at install");

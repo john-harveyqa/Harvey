@@ -30,6 +30,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import { declaredSpecForReport } from "../sbom.js";
 import { curatedAdvisoryIds, osvImpact, osvVulnerableFunctions, relateMaliciousRecords, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
 import { DEV_ONLY_DECLARED, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 
@@ -162,12 +163,15 @@ interface DeclaredRange {
   exact?: Version;
 }
 
-const NOT_A_RANGE = /^(?:workspace:|file:|link:|portal:|git[+:]|github:|gitlab:|bitbucket:|https?:|[\w.-]+\/[\w.-]+(?:#.*)?$)/;
+// An scp-style git address (`user@host:path`) is a git source too, not a dist-tag (GitLab #2700).
+const NOT_A_RANGE = /^(?:workspace:|file:|link:|portal:|git[+:]|github:|gitlab:|bitbucket:|https?:|[\w.-]+\/[\w.-]+(?:#.*)?$|[^\s/:@]+@[^\s/:@]+:)/;
 
 /** A declared specifier as the version intervals it admits, or the reason it is not assessable. */
 function parseDeclaredRange(spec: string): DeclaredRange | { reason: string } {
   const trimmed = spec.trim();
-  if (NOT_A_RANGE.test(trimmed)) return { reason: `"${spec}" is not a registry version range (workspace/file/git/URL source)` };
+  if (NOT_A_RANGE.test(trimmed)) return { reason: `"${declaredSpecForReport(spec)}" is not a registry version range (workspace/file/git/URL source)` };
+  // 512-R1-2: any other `<scheme>:` (pnpm `catalog:`, `jsr:`, Yarn `patch:` or `exec:`) is a protocol, not a dist-tag.
+  if (/^[a-z][a-z+.-]{1,15}:/i.test(trimmed)) return { reason: `"${declaredSpecForReport(spec)}" is a package-manager protocol specifier, not an npm registry version range` };
   const normalized = trimmed.replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1");
   const intervals: Interval[] = [];
   for (const alternative of normalized.split(/\s*\|\|\s*/)) {
@@ -176,16 +180,16 @@ function parseDeclaredRange(spec: string): DeclaredRange | { reason: string } {
     if (hyphen) {
       const from = parsePartial(hyphen[1]!);
       const to = parsePartial(hyphen[2]!);
-      if (!from || !to) return { reason: `"${spec}" has a hyphen range Harvey cannot parse` };
+      if (!from || !to) return { reason: `"${declaredSpecForReport(spec)}" has a hyphen range Harvey cannot parse` };
       interval = { lo: { version: floorOf(from), inclusive: true }, hi: to.patch !== undefined ? { version: floorOf(to), inclusive: true } : { version: xCeiling(to), inclusive: false } };
     } else {
       for (const token of alternative.split(/\s+/)) {
         const bound = comparator(token);
-        if (bound === undefined) return { reason: `"${spec}" is not a semver range (a dist-tag such as "latest" resolves to whatever is newest when installed)` };
+        if (bound === undefined) return { reason: `"${declaredSpecForReport(spec)}" is not a semver range (a dist-tag such as "latest" resolves to whatever is newest when installed)` };
         if (bound !== "any") interval = intersect(interval, bound);
       }
     }
-    if (!interval.lo && !interval.hi) return { reason: `"${spec}" admits every published version, so no declared floor bounds what an install resolves` };
+    if (!interval.lo && !interval.hi) return { reason: `"${declaredSpecForReport(spec)}" admits every published version, so no declared floor bounds what an install resolves` };
     intervals.push(interval);
   }
   const only = intervals.length === 1 ? intervals[0]! : undefined;
@@ -540,7 +544,8 @@ interface ManifestOsvInput {
 export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promise<Finding[]> {
   const declared = input.manifests.flatMap((manifest) => Object.entries(manifest.dependencies).map(([name, raw]) => {
     // An npm alias ("npm:real-name@^1.2.3") installs the aliased package, so that is what is queried.
-    const alias = /^npm:((?:@[^/@]+\/)?[^@]+)@(.+)$/.exec(raw.trim());
+    // The target name is what the OSV query sends, so only a name with no scheme, path or space is read as one (GitLab #2700).
+    const alias = /^npm:((?:@[^/@:\s]+\/)?[^/@:\s]+)@(.+)$/.exec(raw.trim());
     return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true };
   }));
   const unassessed: Unassessed[] = input.manifests.filter((m) => m.unreadable).map((m) => ({ subject: m.path, reason: m.unreadable! }));
