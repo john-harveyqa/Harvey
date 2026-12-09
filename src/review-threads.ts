@@ -13,8 +13,9 @@ export const RESOLUTIONS = ["fixed", "wrong", "intentional", "not-material"] as 
 export type Resolution = (typeof RESOLUTIONS)[number];
 
 // `files` are the finding's instance files: a GitHub review thread hangs on a file of the diff, and
-// one of these is the honest place for it when the pull request changes it (GitLab #2723).
-export interface ReviewFinding { id: string; source: string; title: string; body: string; files?: string[] }
+// one of these is the honest place for it when the pull request changes it (GitLab #2723). `severity`
+// is what a public GitHub thread carries of a security finding in place of its text (519-S1-1).
+export interface ReviewFinding { id: string; source: string; title: string; body: string; files?: string[]; severity?: string }
 
 export interface GlabApi {
   get(path: string): unknown;
@@ -46,7 +47,7 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
       const located = Array.isArray(f.instances) ? (f.instances as { file: string; line: number }[]) : [];
       const instances = located.map((i) => `${i.file}:${i.line}`).join(", ");
       const body = [`**${str(f.class)}**`, "", str(f.why), instances ? `\nInstances: ${instances}` : "", f.fix ? `\nFix: ${str(f.fix)}` : "", f.confirmation ? `\nConfirmation: ${str(f.confirmation)}` : ""].join("\n").trim();
-      out.push({ id: f.id, source: `${pass}-reviewer`, title: str(f.class), body, files: located.map((i) => i.file).filter((x): x is string => typeof x === "string") });
+      out.push({ id: f.id, source: `${pass}-reviewer`, title: str(f.class), body, files: located.map((i) => i.file).filter((x): x is string => typeof x === "string"), severity: str(f.severity) });
     }
   }
   if (Array.isArray(v.blocking_concerns)) {

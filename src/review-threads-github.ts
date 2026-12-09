@@ -12,19 +12,31 @@
 // Threads are added to one pending review that this run creates and then submits as COMMENT, because a
 // thread added outside a review sits in the author's pending review, unseen by anyone else, until it is
 // submitted (MEASURED on the scratch pull request john-harveyqa/Harvey#1, 2026-12-09). A pending review
-// the operator already holds on the pull request is refused rather than published with ours.
+// the operator already holds on the pull request is refused rather than published with ours, and a
+// thread still in a pending review never counts as posted (519-R1-1).
+//
+// The repository is public (519-S1-1). Every body sent is checked first: a credential-shaped value
+// (redactSecrets, with this environment's credential values) or a home, scratch or temp path refuses
+// the whole run, naming the finding, so the verdict is fixed rather than published redacted. A
+// security-pass finding is published as its id, severity and files only; its text stays with the
+// supervisor.
+//
+// Anyone can comment on a public pull request (519-S1-2). A marker thread counts only when the caller
+// wrote its first comment, and a Resolution reply only from the caller or an OWNER, MEMBER or
+// COLLABORATOR; every other one is reported as foreign, never used.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
+import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
 
 interface GhRepo { owner: string; name: string }
 
 // The allowlist: the only GraphQL documents this module sends. Every variable travels in the request
 // body file, never in argv.
 const DOCUMENTS = {
-  threads: `query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(first:100){totalCount nodes{body createdAt pullRequestReview{state}}}}}}}}`,
+  threads: `query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(first:100){totalCount nodes{body createdAt viewerDidAuthor authorAssociation pullRequestReview{state}}}}}}}}`,
   files: `query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){id reviews(states:PENDING,first:1){totalCount} files(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{path}}}}}`,
   pullRequests: `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number updatedAt}}}}`,
   openReview: `mutation($pr:ID!){addPullRequestReview(input:{pullRequestId:$pr}){pullRequestReview{id}}}`,
@@ -86,8 +98,37 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
   return node;
 }
 
-interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: number; nodes: { body: string; createdAt: string; pullRequestReview: { state: string } | null }[] } }
-interface Thread { d: Discussion; resolved: boolean; pending: boolean }
+// The public-body check (519-S1-1). Placeholders only make the change visible: a changed body is refused,
+// never sent.
+const PRIVATE_PATH = /\/(?:Users|home)\/[^/\s`'"]+|\/private\/(?:var|tmp)\/|\/var\/folders\/|\/tmp\//g;
+
+function redactForPublic(text: string, secrets: readonly string[]): string {
+  let out = redactSecrets(text, secrets);
+  for (const root of [homedir(), tmpdir()]) if (root.length > 1) out = out.split(`${root}/`).join("<private-path>/");
+  return out.replace(PRIVATE_PATH, "<private-path>/");
+}
+
+function refuseUnpublishable(bodies: { id: string; body: string }[], secrets: readonly string[]): void {
+  const refused = bodies.filter((b) => redactForPublic(b.body, secrets) !== b.body).map((b) => b.id);
+  if (refused.length) throw new Error(`refusing to publish to GitHub: ${refused.join(", ")} carr${refused.length === 1 ? "ies" : "y"} a credential-shaped value or a home, scratch or temp path; reword the verdict or reply. Nothing was sent.`);
+}
+
+const SECURITY_HELD = "The full text of this security finding is held privately by the supervisor and is not published on this public repository.";
+
+// A security-pass finding is known by its source or by its `-S` id, so a verdict that drops `pass` still
+// keeps its text off the public thread.
+function publicFinding(f: ReviewFinding): ReviewFinding {
+  if (f.source !== "security-reviewer" && !/-S\d+-\d+$/.test(f.id)) return f;
+  return { ...f, body: `Severity: ${f.severity ?? "unstated"}\nFiles: ${(f.files ?? []).join(", ") || "none named"}\n\n${SECURITY_HELD}` };
+}
+
+interface CommentNode { body: string; createdAt: string; viewerDidAuthor: boolean; authorAssociation: string; pullRequestReview: { state: string } | null }
+interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: number; nodes: CommentNode[] } }
+interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[] }
+
+const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const RESOLUTION_LINE = /^\s*Resolution:/im;
+const trusted = (c: CommentNode): boolean => c.viewerDidAuthor === true || TRUSTED_ASSOCIATIONS.has(c.authorAssociation);
 
 function listThreads(api: GhApi, repo: GhRepo, pr: number): Thread[] {
   const nodes = pages((after) => pullRequestOf<"reviewThreads", Page<ThreadNode>>(api.graphql("threads", { ...repo, pr, after }), pr).reviewThreads);
@@ -95,11 +136,24 @@ function listThreads(api: GhApi, repo: GhRepo, pr: number): Thread[] {
     // classifyThread reads the LAST Resolution reply, so a thread whose tail is not read would be
     // misclassified; fail rather than count it.
     if (t.comments.totalCount > t.comments.nodes.length) throw new Error(`review thread ${t.id} on #${pr} has ${t.comments.totalCount} comments; only ${t.comments.nodes.length} are read`);
+    const [head, ...replies] = t.comments.nodes;
     return {
-      d: { id: t.id, notes: t.comments.nodes.map((c) => ({ body: c.body, created_at: c.createdAt })) },
+      d: { id: t.id, notes: [head, ...replies.filter(trusted)].filter((c): c is CommentNode => c !== undefined).map((c) => ({ body: c.body, created_at: c.createdAt })) },
       resolved: t.isResolved,
-      pending: t.comments.nodes[0]?.pullRequestReview?.state === "PENDING",
+      pending: head?.pullRequestReview?.state === "PENDING",
+      ours: head?.viewerDidAuthor === true,
+      foreignAnswers: replies.filter((c) => !trusted(c) && RESOLUTION_LINE.test(c.body)).map((c) => c.authorAssociation),
     };
+  });
+}
+
+// Every marker thread or Resolution reply not used, said once per pull request so none is skipped silently.
+function foreignOf(threads: Thread[], pr: number): string[] {
+  return threads.flatMap((t) => {
+    const id = findingIdOf(t.d);
+    if (id === undefined) return [];
+    if (!t.ours) return [`#${pr} ${id}: marker thread ${t.d.id} not written by you, not used`];
+    return t.foreignAnswers.length ? [`#${pr} ${id}: ${t.foreignAnswers.length} Resolution repl${t.foreignAnswers.length === 1 ? "y" : "ies"} from ${t.foreignAnswers.join(", ")}, not counted`] : [];
   });
 }
 
@@ -110,9 +164,15 @@ function anchorPath(f: ReviewFinding, changed: string[]): string {
   return path;
 }
 
-export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, findings: ReviewFinding[], dryRun: boolean): { posted: string[]; skipped: string[] } {
-  const { post, skipped } = planPosts(findings, listThreads(api, repo, pr).map((t) => t.d));
-  if (dryRun || post.length === 0) return { posted: post.map((f) => f.id), skipped };
+const why = (x: unknown): string => (x instanceof Error ? x.message : String(x));
+
+export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, findings: ReviewFinding[], dryRun: boolean, secrets: readonly string[] = environmentCredentialValues(process.env)): { posted: string[]; skipped: string[]; foreign: string[] } {
+  const threads = listThreads(api, repo, pr);
+  const foreign = foreignOf(threads, pr);
+  const { post, skipped } = planPosts(findings, threads.filter((t) => t.ours && !t.pending).map((t) => t.d));
+  const bodies = post.map((f) => ({ f, body: threadBody(publicFinding(f)) }));
+  refuseUnpublishable(bodies.map(({ f, body }) => ({ id: f.id, body })), secrets);
+  if (dryRun || post.length === 0) return { posted: post.map((f) => f.id), skipped, foreign };
   let id = "";
   let pendingReviews = 0;
   const changed = pages((after) => {
@@ -124,24 +184,25 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
   if (pendingReviews > 0) throw new Error(`#${pr} already has a pending review of yours; submit or discard it first, so its drafts are not published with these findings`);
   const review = (api.graphql("openReview", { pr: id }) as { addPullRequestReview: { pullRequestReview: { id: string } } }).addPullRequestReview.pullRequestReview.id;
   try {
-    for (const f of post) {
+    for (const { f, body } of bodies) {
       const path = anchorPath(f, changed);
       const where = (f.files ?? []).includes(path) ? `Anchored on \`${path}\`, a file this finding names.` : `Anchored on \`${path}\`, the pull request's first changed file: this finding names no file the pull request changes.`;
-      api.graphql("addThread", { review, path, body: `${threadBody(f)}\n\n${where}` });
+      api.graphql("addThread", { review, path, body: `${body}\n\n${where}` });
     }
+    api.graphql("submitReview", { review });
   } catch (e) {
-    const why = (x: unknown): string => (x instanceof Error ? x.message : String(x));
-    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding the threads added so far was not discarded either: ${why(d)}`); }
+    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either, so a later post refuses until it is submitted or discarded: ${why(d)}`); }
     throw e;
   }
-  api.graphql("submitReview", { review });
-  return { posted: post.map((f) => f.id), skipped };
+  return { posted: post.map((f) => f.id), skipped, foreign };
 }
 
-export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: string, reason: Resolution, text: string): void {
-  const hit = listThreads(api, repo, pr).find((t) => !t.pending && findingIdOf(t.d) === id);
-  if (!hit) throw new Error(`no thread for finding ${id} on pull request #${pr}`);
-  api.graphql("reply", { thread: hit.d.id, body: `Resolution: ${reason} ${text}`.trim() });
+export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: string, reason: Resolution, text: string, secrets: readonly string[] = environmentCredentialValues(process.env)): void {
+  const body = `Resolution: ${reason} ${text}`.trim();
+  refuseUnpublishable([{ id, body }], secrets);
+  const hit = listThreads(api, repo, pr).find((t) => t.ours && !t.pending && findingIdOf(t.d) === id);
+  if (!hit) throw new Error(`no thread of yours for finding ${id} on pull request #${pr}`);
+  api.graphql("reply", { thread: hit.d.id, body });
   api.graphql("resolve", { thread: hit.d.id });
 }
 
@@ -159,9 +220,15 @@ export function prsUpdatedSince(api: GhApi, repo: GhRepo, since: Date): number[]
 }
 
 // A thread still in a pending review is the author's unpublished draft, so it is not counted.
-export function collectRowsGithub(api: GhApi, repo: GhRepo, prs: number[]): { mrIid: number; id: string; createdAt: string; answer: ReturnType<typeof classifyThread> }[] {
-  return prs.flatMap((pr) => listThreads(api, repo, pr).flatMap(({ d, resolved, pending }) => {
-    const id = findingIdOf(d);
-    return id && !pending ? [{ mrIid: pr, id, createdAt: d.notes[0]?.created_at ?? "", answer: classifyThread(d, resolved) }] : [];
-  }));
+export function collectRowsGithub(api: GhApi, repo: GhRepo, prs: number[]): { rows: { mrIid: number; id: string; createdAt: string; answer: ReturnType<typeof classifyThread> }[]; foreign: string[] } {
+  const foreign: string[] = [];
+  const rows = prs.flatMap((pr) => {
+    const threads = listThreads(api, repo, pr);
+    foreign.push(...foreignOf(threads, pr));
+    return threads.flatMap(({ d, resolved, pending, ours }) => {
+      const id = findingIdOf(d);
+      return id && ours && !pending ? [{ mrIid: pr, id, createdAt: d.notes[0]?.created_at ?? "", answer: classifyThread(d, resolved) }] : [];
+    });
+  });
+  return { rows, foreign };
 }

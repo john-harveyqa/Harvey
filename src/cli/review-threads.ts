@@ -9,7 +9,10 @@ import "./sync-stdio.js";
 // GitHub: add `--forge github` and name the pull request with `--pr N` instead of `--mr N`
 // (`--repo owner/name`, default john-harveyqa/Harvey). `--mr` always means a GitLab merge request.
 // `count --forge github` counts GitHub pull requests only, and `count` without it GitLab merge requests
-// only; each prints which.
+// only; each prints which. The GitHub repository is public: a body carrying a credential-shaped value or
+// a home, scratch or temp path is refused (exit 1, nothing sent), a security-pass finding is published
+// as id, severity and files only, and marker threads or Resolution replies from other authors are
+// printed as `foreign:` and not used (src/review-threads-github.ts).
 //
 // post: one resolvable thread per blocking finding; a finding already carrying a thread (its id
 // is in a hidden marker) is skipped, so re-posting a later round never duplicates.
@@ -41,8 +44,9 @@ try {
     let findings: ReturnType<typeof parseVerdict> = [];
     try { findings = parseVerdict(JSON.parse(readFileSync(file, "utf8"))); } catch (e) { bad(`${file}: ${e instanceof Error ? e.message : String(e)}`); }
     const dry = cmd === "plan";
-    const r = github ? postFindingsGithub(createGhApi(), repo, prNumber(), findings, dry) : postFindings(createGlabApi(), mrNumber(), findings, dry);
+    const r = github ? postFindingsGithub(createGhApi(), repo, prNumber(), findings, dry) : { ...postFindings(createGlabApi(), mrNumber(), findings, dry), foreign: [] };
     console.log(`${dry ? "would post" : "posted"} ${r.posted.length}: ${r.posted.join(", ") || "-"}; already threaded ${r.skipped.length}: ${r.skipped.join(", ") || "-"}`);
+    for (const line of r.foreign) console.log(`foreign: ${line}`);
   } else if (cmd === "resolve") {
     const reason = arg("--reason");
     if (!reason || !(RESOLUTIONS as readonly string[]).includes(reason)) bad(`--reason must be one of ${RESOLUTIONS.join("|")}`);
@@ -55,13 +59,13 @@ try {
     const days = Number(arg("--days") ?? 30);
     const since = arg("--since") ? new Date(arg("--since")!) : new Date(until.getTime() - days * 86_400_000);
     if (Number.isNaN(since.getTime()) || Number.isNaN(until.getTime()) || !(days > 0)) bad("--days, --since and --until must be a positive number or valid dates");
-    const rows = github ? collectRowsGithub(createGhApi(), repo, prsUpdatedSince(createGhApi(), repo, since)) : collectRows(createGlabApi(), mrsUpdatedSince(createGlabApi(), since));
+    const { rows, foreign } = github ? collectRowsGithub(createGhApi(), repo, prsUpdatedSince(createGhApi(), repo, since)) : { rows: collectRows(createGlabApi(), mrsUpdatedSince(createGlabApi(), since)), foreign: [] };
     const c = countAnswers(rows, since, until);
     const scope = github
       ? `scope: GitHub pull requests of ${repo.owner}/${repo.name} only; GitLab merge-request threads are not included (run count without --forge github for those)`
       : "scope: GitLab merge requests only; GitHub pull-request threads are not included (run count --forge github for those)";
-    if (process.argv.includes("--json")) console.log(JSON.stringify({ forge, scope, ...c }, null, 2));
-    else for (const line of [...formatCounts(c, since, until), scope]) console.log(line);
+    if (process.argv.includes("--json")) console.log(JSON.stringify(github ? { forge, scope, foreign, ...c } : { forge, scope, ...c }, null, 2));
+    else for (const line of [...formatCounts(c, since, until), scope, ...foreign.map((f) => `foreign: ${f}`)]) console.log(line);
   } else bad("expected a command: plan | post | resolve | count");
 } catch (e) {
   console.error(`review-threads: ${e instanceof Error ? e.message : String(e)}`);

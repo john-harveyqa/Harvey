@@ -30,7 +30,9 @@ const ghAnswers = {
 const ghFake = join(scratch, "gh-fake.cjs");
 writeFileSync(ghFake, `const fs = require("fs");
 const argv = process.argv.slice(2);
-const q = JSON.parse(fs.readFileSync(argv[argv.indexOf("--input") + 1], "utf8")).query;
+const input = fs.readFileSync(argv[argv.indexOf("--input") + 1], "utf8");
+fs.appendFileSync(${JSON.stringify(join(scratch, "gh-inputs.log"))}, input + "\\n");
+const q = JSON.parse(input).query;
 const op = ["reviewThreads", "files(", "pullRequests(", "addPullRequestReviewThread(", "addPullRequestReview(", "submitPullRequestReview", "deletePullRequestReview", "addPullRequestReviewThreadReply", "resolveReviewThread"].find((k) => q.includes(k)).replace("(", "");
 fs.appendFileSync(${JSON.stringify(calls)}, "gh " + argv.slice(0, 6).join(" ") + " " + op + "\\n");
 const answers = ${JSON.stringify(ghAnswers)};
@@ -90,6 +92,21 @@ describe("review-threads CLI", () => {
     for (const [args, message] of cases) {
       const r = cli(["plan", ...args, "--verdict", verdict]);
       expect({ args, code: r.code, calls: r.gh.length + r.writes.length, refused: r.stderr.includes(message) }).toEqual({ args, code: 2, calls: 0, refused: true });
+    }
+  });
+
+  it("with --forge github, a verdict or reply carrying a token or a home path exits 1 and no request body sent to gh holds it (519-S1-1)", () => {
+    const inputs = join(scratch, "gh-inputs.log");
+    const leaks = ["glpat-abcdefghij1234567890", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "Bearer abcdef1234567890abcdef", "API_KEY=supersecretvalue123", "/Users/someone/proj/x.ts"];
+    const leaky = join(scratch, "leaky.json");
+    writeFileSync(leaky, JSON.stringify({ mr: 77, findings: leaks.map((why, i) => ({ id: `77-R1-${i + 1}`, class: "c", severity: "important", why })) }));
+    for (const args of [["plan", "--forge", "github", "--pr", "77", "--verdict", leaky], ["post", "--forge", "github", "--pr", "77", "--verdict", leaky], ["resolve", "--forge", "github", "--pr", "77", "--id", "77-R1-1", "--reason", "fixed", "--text", leaks[1]!]]) {
+      writeFileSync(inputs, "");
+      const r = cli(args);
+      expect({ args, code: r.code, writes: r.gh.filter((op) => !["reviewThreads", "files", "pullRequests"].includes(op)) }).toEqual({ args, code: 1, writes: [] });
+      expect(r.stderr).toContain("refusing to publish to GitHub");
+      const sent = readFileSync(inputs, "utf8");
+      for (const leak of leaks) expect(sent).not.toContain(leak.replace(/^(Bearer |API_KEY=)/, ""));
     }
   });
 
