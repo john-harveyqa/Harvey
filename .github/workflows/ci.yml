@@ -8,8 +8,10 @@
 #    job starts with the push.
 #  - runtime-freshness always starts and decides from the diff inside the job, where GitLab's
 #    light:runtime-freshness is left out of the pipeline by a `changes:` rule.
-# Every GitLab job that starts on its own on a merge request or on main has a job here; the
-# scheduled, on-demand and local-only jobs are listed on GitLab #2728 and #2729.
+# Every GitLab job that starts on its own on a merge request or on main has a job here. No other
+# GitLab job runs here yet; where each is to end up is tracked on GitLab: dependency:renovate on
+# #2727, the scheduled, on-demand (the four manual:* jobs included) and local-only jobs on #2728,
+# and the third-party corpus campaigns on #2729.
 # Third-party corpus campaigns and the macOS sandbox tests never run here (operator ruling 2026-12-08).
 name: ci
 
