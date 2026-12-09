@@ -67,7 +67,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readNamesSafe } from "./fs-walk.js";
-import { githubRunScripts, githubWorkflowFiles, isPosixShell, startsWithPipefail } from "./github-workflow-scripts.js";
+import { githubRunScripts, githubWorkflowFiles } from "./github-workflow-scripts.js";
 
 /** A real shell pipeline, as distinct from `case` alternation — see the header. `||` is not one. */
 const PIPELINE = /(?<!\|)\s\|\s(?!\|)/;
@@ -146,7 +146,7 @@ function githubScripts(files: string[], read: (file: string) => string): Script[
       const heredoc = BASH_HEREDOC.exec(step.run);
       return heredoc
         ? { file, where: step.where, text: heredoc[3]!, pipefail: /pipefail/.test(heredoc[1]!) }
-        : { file, where: step.where, text: step.run, pipefail: startsWithPipefail(step.shell) };
+        : { file, where: step.where, text: step.run, pipefail: step.pipefail };
     }),
   );
 }
@@ -251,7 +251,7 @@ describe("a piped CI command keeps its first stage's exit code (#1422)", () => {
       expect(files).toEqual(expect.arrayContaining([".github/workflows/ci.yml", ".github/actions/prepare/action.yml"]));
       const steps = files.flatMap((file) => githubRunScripts(file, readFileSync(join(root, file), "utf8")));
       expect(steps.length).toBeGreaterThan(8);
-      expect(steps.filter((s) => !isPosixShell(s.shell)).map((s) => `${s.file} ${s.where}`)).toEqual([]);
+      expect(steps.filter((s) => !s.posix).map((s) => `${s.file} ${s.where}`)).toEqual([]);
       expect(realScripts().filter((s) => s.file.startsWith(".github/")).length).toBe(steps.length);
     });
 

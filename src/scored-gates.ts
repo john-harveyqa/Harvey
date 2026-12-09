@@ -118,7 +118,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse, parseDocument } from "yaml";
-import { githubWorkflowFiles } from "./github-workflow-scripts.js";
+import { githubRunScripts, githubWorkflowFiles } from "./github-workflow-scripts.js";
 import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
 import { readNamesSafe, readRecursiveSafe, statSafe } from "./fs-walk.js";
 import { topLevelCommands } from "./shell-top-level.js";
@@ -387,8 +387,7 @@ export function jobExecutedLines(venues: Readonly<Record<string, string>>, file:
   if (isGithubWorkflow(file)) {
     const hosted = githubJob(venues, file, job);
     if (typeof hosted === "string") return hosted;
-    const steps = Array.isArray(hosted.job.steps) ? hosted.job.steps : [];
-    entries = steps.flatMap((step) => (isMapping(step) && typeof step.run === "string" ? [step.run] : []));
+    entries = githubRunScripts(file, venues[file]!).filter((step) => step.where.startsWith(`${job}.steps[`)).map((step) => step.run);
   } else {
     const found = jobDefinition(venues, file, job);
     if (typeof found === "string") return found;

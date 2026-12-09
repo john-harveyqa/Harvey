@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { readNamesSafe, statSafe } from "./fs-walk.js";
 
-export interface GithubRunScript {
+interface GithubRunScript {
   /** Repo-relative path of the workflow or composite action file. */
   readonly file: string;
   /** `<job>.steps[<n>]` in a workflow, `runs.steps[<n>]` in a composite action. */
@@ -24,18 +24,22 @@ export interface GithubRunScript {
   readonly run: string;
   /** The `shell:` that applies to the step, or undefined when none is set anywhere. */
   readonly shell: string | undefined;
+  /** True when the shell reads POSIX shell text (bash or sh), not python or pwsh. */
+  readonly posix: boolean;
+  /** True when GitHub's own invocation of that shell starts with pipefail on. */
+  readonly pipefail: boolean;
 }
 
 type Mapping = Record<string, unknown>;
 const isMapping = (value: unknown): value is Mapping => value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** True when the shell GitHub starts reads POSIX shell text (a bash/sh script), not python or pwsh. */
-export function isPosixShell(shell: string | undefined): boolean {
+function isPosixShell(shell: string | undefined): boolean {
   return shell === undefined || /^(?:bash|sh)(?:\s|$)/.test(shell.trim());
 }
 
 /** Whether GitHub's own invocation of the step's shell sets pipefail, which is the shell state the script starts in. */
-export function startsWithPipefail(shell: string | undefined): boolean {
+function startsWithPipefail(shell: string | undefined): boolean {
   if (shell === undefined) return false;
   const text = shell.trim();
   if (text === "bash") return true;
@@ -55,7 +59,8 @@ function stepScripts(file: string, label: string, steps: unknown, inherited: str
   steps.forEach((step, index) => {
     if (!isMapping(step) || typeof step.run !== "string") return;
     const own = typeof step.shell === "string" ? step.shell : undefined;
-    out.push({ file, where: `${label}.steps[${index}]`, run: step.run, shell: own ?? inherited });
+    const shell = own ?? inherited;
+    out.push({ file, where: `${label}.steps[${index}]`, run: step.run, shell, posix: isPosixShell(shell), pipefail: startsWithPipefail(shell) });
   });
   return out;
 }
