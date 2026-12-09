@@ -124,7 +124,7 @@ describe("postFindingsGithub", () => {
 // 519-S1-1, 519-S2-1, 519-R2-1: the repository is public. A local path is sent as a placeholder and
 // counted; a credential shape refuses the whole run, naming the rule and a hidden excerpt. Every planted
 // value is built from pieces so this file holds no whole credential-shaped literal.
-describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1)", () => {
+describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1)", () => {
   const one = (why: string, id = "9-R1-1"): ReturnType<typeof parseVerdict> => parseVerdict({ mr: 9, pass: "defect", findings: [{ id, class: "c", severity: "important", why }] });
   // Posts one finding for real against the fake and returns what reached addThread, or the refusal.
   const send = (why: string, secrets: string[] = NO_SECRETS): { sent?: string; rewritten?: string[]; error?: string; writes: string[] } => {
@@ -162,7 +162,7 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1)", () => {
     ["bare xoxp-", "xoxp-" + "1234567890-ab", "vendor key prefix"],
     ["a bare 40-character AWS secret", "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY", "base64 run of 32+"],
     ["a 32-character base64 run", "QUJDREVGR0hJSktMTU5PUFFS" + "U1RVVldYWVo0", "base64 run of 32+"],
-    ["a bare 64-hex key", "9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", "hex run of 64+"],
+    ["a bare 64-hex key", "9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", "hex run of key length"],
   ];
   it.each(shapes)("refuses %s, naming its rule, and sends and prints nothing of it", (_name, value, rule) => {
     const r = send(`the child printed ${value} at startup`);
@@ -172,24 +172,88 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1)", () => {
     expect(r.error).not.toContain(value);
   });
 
-  it("sends a 40-hex commit sha and a 12-hex short sha, which are evidence, and refuses the 64-hex run of the same alphabet", () => {
-    const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";
-    for (const why of [`fixed in ${sha}`, `sha: ${sha}`, `fixed in ${sha.slice(0, 12)}`]) expect(send(why).sent, why).toContain(why);
-    expect(send(`fixed in ${sha}${sha.slice(0, 24)}`).error).toContain("hex run of 64+");
+  // Pure hex is sent only at 7 to 31 characters or as exactly 40 lower-case (a git sha); every other length
+  // of 32 or more, and an upper-case run of 32 or more, is a key length.
+  const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";
+  it.each([
+    ["a 40-hex commit sha", `fixed in ${sha}`],
+    ["a 40-hex sha after a non-credential name", `sha: ${sha}`],
+    ["a 12-hex short sha", `fixed in ${sha.slice(0, 12)}`],
+    ["a 16-hex callKey hash", "src/review-threads-github.ts#createGhApi.graphql:execFileSync:" + "769e515656e1029d" + ":1"],
+    ["a 31-hex run", `digest ${sha.slice(0, 31)}`],
+  ])("sends %s", (_name, why) => {
+    expect(send(why).sent, why).toContain(why);
+  });
+  it.each([
+    ["a bare 32-hex token", "0f1e2d3c4b5a6978" + "8796a5b4c3d2e1f0"],
+    ["a 39-hex run", sha.slice(0, 39)],
+    ["a 41-hex run", sha + "a"],
+    ["a 63-hex run", sha + sha.slice(0, 23)],
+    ["a 64-hex run", sha + sha.slice(0, 24)],
+    ["a 40-hex upper-case run", sha.toUpperCase()],
+    ["a 32-hex upper-case run", sha.slice(0, 32).toUpperCase()],
+  ])("refuses %s as a key length", (_name, value) => {
+    const r = send(`the value ${value} leaked`);
+    expect(rulesOf(r.error, "9-R1-1")).toContain("hex run of key length");
+    expect(r.error).not.toContain(value);
+  });
+
+  it("hides the whole token a vendor prefix sits in, so the excerpt shows none of its other pieces", () => {
+    const head = "abc" + "123456789";
+    const tail = "XyZsecret" + "Tail12345";
+    const r = send(`key pre.fix+sk-ant-${head}.${tail}/=x~y done`);
+    expect(r.error).toMatch(/key \[hidden: vendor key prefix\] done/);
+    for (const piece of [head, tail, "pre.fix", "x~y"]) expect(r.error).not.toContain(piece);
+  });
+
+  // 519-S3-1: a value next to a credential name is exempt only on a closed list. The six shapes the
+  // round-3 probe saw sent, and two more, each refused on its own.
+  it.each([
+    ["an 8-letter word password", "password=" + "sunshine"],
+    ["an 11-letter capitalised word", "DB_PASSWORD=" + "Footballers"],
+    ["a database default", "password: " + "postgres"],
+    ["a word after a credential word with no separator", "the fixture sets password " + "princess"],
+    ["a constant name", "token=" + "PROD_KEY_2024"],
+    ["a letters-only dotted name", "secret=" + "Alpha.Bravo.Charlie"],
+    ["a short word under a credential name", "GH_TOKEN=" + "abc"],
+    ["a bracketed phrase", "secret=" + "[my secret]"],
+  ])("refuses %s", (_name, why) => {
+    const r = send(why);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1").some((rule) => rule === "credential-named value" || rule === "credential pattern")).toBe(true);
+  });
+  it.each([
+    ["process.env", "api_key = process.env.KEY"],
+    ["import.meta.env", "VITE_API_KEY: import.meta.env.VITE_API_KEY"],
+    ["os.environ", "token = os.environ"],
+    ["Deno.env", "token = Deno.env.get"],
+    ["a braced shell variable", "GITLAB_TOKEN=${GITLAB_TOKEN}"],
+    ["a shell variable", "GITLAB_TOKEN=$CI_JOB_TOKEN"],
+    ["an angle-bracket placeholder", "API_KEY=<your key here>"],
+    ["asterisks", "password: ****"],
+    ["an ellipsis", "token: ..."],
+    ["a vocabulary noun", "set token: value in the header"],
+    ["a vocabulary noun after Bearer", "an Authorization: Bearer header reaches the log"],
+    ["the redaction marker", "secret: [REDACTED]"],
+    ["a vocabulary state", "token: undefined when unset"],
+    ["a word measured in a reviewer verdict", "an api_key assignment to process.env"],
+  ])("sends a value exempt as %s", (_name, why) => {
+    const r = send(why);
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain(why);
   });
 
   // 519-R2-1: the six ordinary sentences the round-2 probe saw refused, and its other rows, each
   // asserted on its own: [sentence, what is sent, or the rule that refuses it].
   const sentences: [string, { sent: string; paths: number } | { refused: string }][] = [
-    ["Probe /private/tmp/claude-501/s/342247672080/scratchpad/r519/probe.ts printed run2 skipped", { sent: "Probe [local path] printed run2 skipped", paths: 1 }],
-    ["Raw log at /Users/johnharvieux/.cache/claude-raw-logs/Harvey/x.log", { sent: "Raw log at [local path]", paths: 1 }],
+    ["Probe /private/tmp/" + "claude-0/s/000000000000/scratchpad/r519/probe.ts printed run2 skipped", { sent: "Probe [local path] printed run2 skipped", paths: 1 }],
+    ["Raw log at /Users/" + "jdoe/.cache/claude-raw-logs/Harvey/x.log", { sent: "Raw log at [local path]", paths: 1 }],
     ["mkdtemp under os.tmpdir() writes /tmp/x", { sent: "mkdtemp under os.tmpdir() writes [local path]", paths: 1 }],
     ["an Authorization: Bearer header reaches the log", { sent: "an Authorization: Bearer header reaches the log", paths: 0 }],
     ["the api_key = process.env.KEY line", { sent: "the api_key = process.env.KEY line", paths: 0 }],
     ["the /home/runner/work path in CI", { sent: "the [local path] path in CI", paths: 1 }],
     ["Raw log at ~/.cache/claude-raw-logs/Harvey/2026-12-09-x.log.", { sent: "Raw log at [local path].", paths: 1 }],
     ["checked out under /Volumes/ClientDisk/atc and /root/.config/gh", { sent: "checked out under [local path] and [local path]", paths: 2 }],
-    ["GH_TOKEN=abc stays in gh's config", { sent: "GH_TOKEN=abc stays in gh's config", paths: 0 }],
     ["set token: value in the header", { sent: "set token: value in the header", paths: 0 }],
     ["see https://github.com/john-harveyqa/Harvey/actions/runs/48263882915/job/148164265994", { sent: "actions/runs/48263882915/job/148164265994", paths: 0 }],
     ["redactSecretsWithoutQuotedValues on feature/sweep-2723-review-threads-github-long", { sent: "redactSecretsWithoutQuotedValues on feature/sweep-2723-review-threads-github-long", paths: 0 }],
