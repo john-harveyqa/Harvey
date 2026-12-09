@@ -1,23 +1,21 @@
-# Merge request self-review checklist
+# Pull request self-review checklist
 
-Run this before opening a merge request. It does not replace the pipeline or the independent reviewers; it catches what needs a read of the whole diff at once.
+Run this before opening a GitHub pull request (PR). It does not replace the pipeline or the independent reviewers; it catches what needs a read of the whole diff at once.
 
-## Two commands
+## Before you push
 
 ```bash
 git fetch origin
-pnpm verify:changed              # the path-sensitive gate against the merge base of origin/main
-git diff origin/main...HEAD      # read the whole diff once, against the list below
+pnpm typecheck:measured && pnpm lint   # the only verify steps that run on this Mac
+git diff origin/main...HEAD            # read the whole diff once, against the list below
 ```
 
-`pnpm verify:changed` picks its depth from the change set. A change made only of root operating Markdown, `docs/**/*.md` or `.codex/agents/*.toml` takes the focused path: a whitespace check, a TOML parse and four test files. Any other change runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The full chain stops at the first failing step: after fixing a failure, run the steps that were skipped before reporting the gate.
-
-A delegated sweep executor does not run `pnpm verify:changed`: it runs each test file it changed with `pnpm test:file <path>`, one at a time, plus the light-suite files that `tools/harvey-tsx src/cli/test-deps.ts readers <path>` lists for any manifest or shared config it changed, and the non-test verify steps one by one, and leaves the full suite to the hosted pipeline (GitLab #2375).
+No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch to GitHub and read the PR's hosted checks for the pushed head. The hosted `verify` job runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The chain stops at the first failing step: after fixing a failure, push again and read the steps that were skipped before reporting the gate.
 
 ## Diff-read checklist
 
 - [ ] A changed detector's output reaches the rendered client deliverable, not only a ledger or a green gate.
-- [ ] Every new or changed test fails when the production change is reverted, and I watched it fail.
+- [ ] Every new or changed test fails when the production change is reverted, and I watched it fail (a one-off probe, or a throwaway `gh-ci/` branch's failed hosted run).
 - [ ] No scan path, file extension, language or branch silently reduces scope; anything not assessed is disclosed with a reason, provenance and falsifier.
 - [ ] Every suppression, dedup, cap and not-applicable classification carries a client-legible reason, and the conservation equation still holds.
 - [ ] Every baseline change is explained row by row; an increase or hand edit has the operator's authorization.
@@ -26,9 +24,9 @@ A delegated sweep executor does not run `pnpm verify:changed`: it runs each test
 - [ ] New environment or file reads have their census rows read and acknowledged with `Census-Ack:` trailers.
 - [ ] A change to a credential or spawn path (`tools/harvey-tsx`, `src/secret-spawn-policy.json` inputs, `src/cli/sync-stdio.ts`) is re-stamped from the guard's printed value, and a new CLI imports `./sync-stdio.js` first.
 - [ ] No sensitive path (listed in `CLAUDE.md`) changed without the operator's authorization.
-- [ ] No closing keyword anywhere; issue references are GitLab iids written `refs #N`.
+- [ ] No closing keyword anywhere; issue references are GitLab iids written `refs GitLab#N`, with no space.
 - [ ] Comments say why, not what; no single-call helpers, rethrow-only try/catch, or TODOs without an issue.
-- [ ] The merge request's Risk and How to revert sections are filled in.
+- [ ] The PR's Risk and How to revert sections (`.github/pull_request_template.md`) are filled in.
 
 ## Rebasing over the spawn policy
 
@@ -45,4 +43,4 @@ Add the check here. This file is approval-gated, so propose the exact wording to
 
 ## What this does not cover
 
-Heavy child-process tests, the browser lanes and the connected or live tier. Run them when the change touches those areas; `CLAUDE.md` "Verification" names the commands.
+Heavy child-process tests, the browser lanes and the connected or live tier. The heavy jobs run on the local GitLab runners against GitLab's copy of `main`, after the merge; when the change touches those areas, say so in the PR so the supervisor reads the next run. `CLAUDE.md` "Verification" names them.

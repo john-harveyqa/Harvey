@@ -2,8 +2,9 @@
 // GitHub pull-request template (GitLab #2724) and the Claude and Codex sweep-executor profiles. The
 // previous GitHub template drifted from the profiles for weeks (it still said `Closes #N`) because
 // nothing compared them. This test reads all four and fails when the verb set or a rule sentence
-// differs. On GitHub a GitLab issue is written `GitLab#N` (a bare #N links GitHub's own N), so that
-// copy is compared with `GitLab#` read as `#`, and it carries the host rule besides. It only READS
+// differs. On GitHub a GitLab issue is written `GitLab#N` (a bare #N links GitHub's own N), so the
+// GitHub template and the two executor profiles, which write GitHub PR bodies since GitLab #2721, are
+// compared with `GitLab#` read as `#`; the GitHub template carries the host rule besides. It only READS
 // the profiles; they are instruction files and are edited by the supervisor alone.
 //
 // Because this test reads the template, the template has a measured light-suite dependency: an edit
@@ -29,9 +30,9 @@ function plain(text: string): string {
   return text.replace(/[*`]/g, "").replace(/\s+/g, " ").toLowerCase();
 }
 
-/** The text a rule is read from: on the GitHub copy `GitLab#N` reads as the `#N` the other copies write. */
+/** The text a rule is read from: in a copy written for a GitHub PR `GitLab#N` reads as the `#N` the MR template writes. */
 function ruleText(copy: Copy, text: string): string {
-  return copy === "github" ? plain(text).replace(/gitlab#/g, "#") : plain(text);
+  return copy === "template" ? plain(text) : plain(text).replace(/gitlab#/g, "#");
 }
 
 /** Verbs after `ACCEPTANCE [GitLab]#<issue>[.<n>]`, expanded over `<a|b|c>` alternations, deduplicated. */
@@ -56,7 +57,8 @@ const ALL_COPIES = Object.keys(COPIES) as Copy[];
 
 // One entry per rule sentence the copies must carry. Wording differs between the template
 // (a comment block) and the profiles (bullets); each pattern names the rule, not the sentence.
-// `copies` limits a rule to the copies that carry it; the template has no pre-MR form, since the MR exists when it is read.
+// `copies` limits a rule to the copies that carry it. The MR template keeps the GitLab `--mr` form; the GitHub
+// template and the executor profiles carry the GitHub PR forms (GitLab #2721).
 const RULES: ReadonlyArray<{ rule: string; pattern: RegExp; copies?: ReadonlyArray<Copy> }> = [
   { rule: "criteria are numbered positionally by the Acceptance bullets", pattern: /positionally.*## acceptance/ },
   { rule: "one line per disposition", pattern: /disposition on one line|one line each/ },
@@ -65,17 +67,16 @@ const RULES: ReadonlyArray<{ rule: string; pattern: RegExp; copies?: ReadonlyArr
   { rule: "evidence needs a backticked command, path, identifier or test name", pattern: /backticked command, path, identifier,? or test name/ },
   { rule: "do not name a criterion the issue does not state", pattern: /(?:do not name|naming) a criterion the issue does not state/ },
   { rule: "do not skip a criterion", pattern: /skip(?:ping)? one/ },
-  { rule: "one disposition per criterion across the MR body and every comment", pattern: /exactly one disposition across (?:the mr body|this description) and every (?:issue )?comment/ },
+  { rule: "one disposition per criterion across the MR or PR body and every comment", pattern: /exactly one disposition across (?:the (?:mr|pr) body|this description) and every (?:issue )?comment/ },
   { rule: "refs #N, never a closing keyword", pattern: /refs #n/ },
   { rule: "follow-up lines are written as `follow-up: #N`", pattern: /follow-up: #<issue/ },
   { rule: "Gate 2 lives in src/acceptance-conservation.ts", pattern: /src\/acceptance-conservation\.ts/ },
   { rule: "a split names its remainder as `to #N` or `remainder #N`", pattern: /to #n or remainder #n \(gitlab #1772\)/ },
   { rule: "pnpm validate-acceptance is not run", pattern: /do not run (?:it|pnpm validate-acceptance)/ },
-  { rule: "GitLab pre-flight before the MR exists (--body-file form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --body-file/, copies: ["claude", "codex"] },
-  { rule: "GitLab pre-flight after the MR exists (--mr form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --mr/, copies: ["template", "claude", "codex"] },
-  { rule: "pre-flight before the pull request exists (--github-body form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --body-file <path> --github-body --github-repo \S+/, copies: ["github"] },
+  { rule: "GitLab pre-flight after the MR exists (--mr form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --mr/, copies: ["template"] },
+  { rule: "pre-flight before the pull request exists (--github-body form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --body-file <path> --github-body --github-repo \S+/, copies: ["github", "claude", "codex"] },
   { rule: "close check reading the merged pull requests too (522-R1-2)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --closed-issue <issue> --github-repo \S+/, copies: ["github"] },
-  { rule: "pre-flight after the pull request exists (--github-pr form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --github-repo \S+ --github-pr/, copies: ["github"] },
+  { rule: "pre-flight after the pull request exists (--github-pr form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --github-repo \S+ --github-pr/, copies: ["github", "claude", "codex"] },
 ];
 
 // GitLab #2724: the rule only the GitHub copy states, read without the `GitLab#` rewrite above.

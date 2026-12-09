@@ -8,6 +8,13 @@ history that made the problem diagnosable.
 Ported to GitLab 2026-10-17. The GitHub-era incident record it grew from is preserved below, from
 "GitHub-era incident record" onward; it is history, not instructions.
 
+Since review and merging moved to GitHub (GitLab #2721), a change merges as a GitHub pull request,
+gated by required checks and branch protection, so GitHub's check rollup gates merges again and the
+GitLab procedure below applies only to a GitLab merge request. For a stuck pull request, start from
+`gh pr view <number> -R john-harveyqa/Harvey --json headRefOid,mergeStateStatus,statusCheckRollup` and
+the required set in `gh api repos/john-harveyqa/Harvey/branches/main/protection`, and compare each
+required check's run with the pull request's head before acting.
+
 > **Scope, stated plainly.** The GitLab procedure below is assembled from this project's live
 > settings and API, each value measured on 2026-10-17 and named at the point it is used. It has
 > **not yet been exercised against a stuck merge** — no such MR has arisen since the migration. Treat
@@ -106,8 +113,8 @@ Stop at the first step that resolves it, and re-record the evidence above afterw
 ## GitHub-era incident record
 
 Everything from here is the preserved GitHub-era record: the `acceptance` workflow, `gh pr checks`,
-and GitHub's required-check rollup. That workflow lives in `.github/workflows/`, which no longer
-runs. Retained because the controls it documents are evidence about how the acceptance validator
+and GitHub's required-check rollup. That workflow is gone; the `acceptance` workflow on GitHub since GitLab #2724 is a
+new one, designed in its own file's header. Retained because the controls it documents are evidence about how the acceptance validator
 behaves, and because the rollup-vs-client-dedup discrepancy it measured is the reason the GitLab
 section above states its single-`head_pipeline` model so explicitly.
 

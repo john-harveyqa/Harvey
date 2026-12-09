@@ -6,7 +6,7 @@ What the primary supervisor runs at the start of a sweep and before each merge. 
 
 ### Pipeline schedules
 
-Read every pipeline schedule's last run and file or route any failure.
+Read every schedule's last run on both hosts, and main's latest checks on GitHub, and file or route any failure. The GitLab schedules run against GitLab's copy of `main`, which the supervisor pushes after each merge (`git push -o ci.skip gitlab main`); read them as below, and read each one's `active` field rather than assume it. A schedule on GitHub is read with `gh run list -R john-harveyqa/Harvey --event schedule --limit 30 --json workflowName,conclusion,createdAt,databaseId,url`, and a scheduled workflow with no run in its window is a finding. Main's latest checks: `gh run list -R john-harveyqa/Harvey --workflow ci --branch main --event push --limit 5 --json databaseId,conclusion,status,createdAt,headSha`; a `failure` there is red main.
 
 - `glab api projects/:id/pipeline_schedules` lists the schedules. The list leaves out `last_pipeline.status`, so read each schedule on its own: `glab api projects/:id/pipeline_schedules/<schedule id>`. Check every schedule, not only freshness.
 - A `canceled` last pipeline is a failure to route, not "no result": no job ran and no failure email was sent (GitLab #1740).
@@ -25,25 +25,26 @@ Read every pipeline schedule's last run and file or route any failure.
 
 ### Reader report
 
-Before each review round, and again at the head you play `ci:ready` on, check the executor's `reader_report` for that head (GitLab #2695). Run the check from your own clean checkout of main, never from the executor's worktree. `--repo` names a checkout that holds both the MR head and main's current commit, `--head` is the MR's full 40-character head sha, and `--base` is its `diff_refs.base_sha`:
+Before each review round, and again at the head you merge, check the executor's `reader_report` for that head (GitLab #2695). Run the check from your own clean checkout of main, never from the executor's worktree. `--repo` names a checkout that holds both the PR head and main's current commit, `--head` is the PR's full 40-character head sha, and `--base` is the merge base of that head and main:
 
 ```bash
-glab api projects/:id/merge_requests/<iid> | jq -r '.sha, .diff_refs.base_sha'
-glab api user > /dev/null && GITLAB_TOKEN="$(glab config get token --host gitlab.com)" HARVEY_GITLAB_PROJECT_ID=87481294 \
-  tools/harvey-tsx src/cli/reader-report.ts check --repo <MR checkout> --head <sha> --base <base_sha> --main <origin/main sha> --report <the executor's report JSON> </dev/null
+gh pr view <number> -R john-harveyqa/Harvey --json headRefOid --jq .headRefOid
+git -C <PR checkout> merge-base <origin/main sha> <head sha>
+GH_TOKEN="$(gh auth token --hostname github.com)" HARVEY_GITHUB_REPOSITORY=john-harveyqa/Harvey \
+  tools/harvey-tsx src/cli/reader-report.ts check --repo <PR checkout> --head <sha> --base <merge base> --main <origin/main sha> --report <the executor's report JSON> </dev/null
 ```
 
-The token stays in the command's environment; never print it. The command fetches main's test-dependency manifest itself and uses it only when GitLab records it as published by main.
+The token stays in the command's environment; never print it. The command fetches main's test-dependency manifest itself and uses it only when GitHub records it as uploaded by a push or manual run of `main` (`src/cli/test-deps.ts`, GitLab #2722).
 
-- Exit 0: every reader of every changed file is accounted for. Read the `NOT RUN` lines it prints: a `NOT RUN (broadReason)` line is a broad reader covered by its row's one reason, and every other `NOT RUN` line is one reader with its own reason. Before you play `ci:ready`, run yourself, one at a time (`pnpm test:file <path>`), any reader whose reason does not hold up, or send the MR back.
+- Exit 0: every reader of every changed file is accounted for. Read the `NOT RUN` lines it prints: a `NOT RUN (broadReason)` line is a broad reader covered by its row's one reason, and every other `NOT RUN` line is one reader with its own reason. A reader NOT RUN because it is left to the hosted `verify` job is covered once `verify` is green on that head and its printed selection (`N of M` with a reason per file, or `FULL: <reason>`) names it. Before you merge, send the PR back for any reader whose reason does not hold up or that the selection left out; run no test on this Mac yourself.
 - Exit 1 with `FAIL` lines on stderr: send the MR back. Each line names a changed file with no row, a missing reader, a reader `run` without a positive count, or a reader `NOT RUN` without a reason.
 - Exit 1 without `FAIL` lines is a crash, for example a `--repo` that does not exist (GitLab #2699): fix the command and run it again.
 - Exit 2: it could not answer, and it says why: for example its own code is not HEAD's of the checkout it runs from, no manifest (no credential, a failed fetch, or one main did not publish), a ref that is not a commit in `--repo`, a base that is not an ancestor of the head or of `--main`, no changed file, or an unreadable report. Fix that and run it again; exit 2 is not a pass.
 - The command takes the report's counts as written and does not tie them to a head, so use the report the executor returned with that head.
 
-### Starting the full pipeline
+### Hosted checks
 
-A push to a merge request runs only the cheap jobs. Once the reviews are clean, play the pipeline's `ci:ready` job (`glab ci trigger <job id>`); `light:verify`, `light:delivery` and `light:site-build` start only then, and the merge request is not mergeable until they pass (GitLab #2375). Play one at a time, and not while main's post-merge `light:verify` is pending or running. A watcher reads a `manual` pipeline (GitLab displays it as "Blocked") as waiting for `ci:ready`. Cancelling an MR pipeline cancels its cheap jobs and `ci:ready` too; re-create one with `glab api -X POST projects/:id/merge_requests/<iid>/pipelines`, then play its `ci:ready`.
+On GitHub every check of a PR starts with the push; there is no `ci:ready` job to play (`.github/workflows/ci.yml`). Read the checks of the PR's current head with `gh pr view <number> -R john-harveyqa/Harvey --json headRefOid,mergeStateStatus,statusCheckRollup`, and the required set from `gh api repos/john-harveyqa/Harvey/branches/main/protection`. Main's protection does not require a branch to be up to date with `main`, so a PR merges with a merge commit once its required checks are green, with no rebase onto `main` first. Two changes that each pass alone can break `main` together, so after every merge read `main`'s push run of the `ci` workflow to its end (`gh run list -R john-harveyqa/Harvey --workflow ci --branch main --event push --limit 1 --json databaseId,status,conclusion,headSha`, whose `headSha` is the merge commit) and treat a `failure` as red main. Then push the merged `main` to GitLab with `git push -o ci.skip gitlab main`, from a local `main` fast-forwarded to `origin/main`. The heavy and corpus jobs stay on the local GitLab runners and are not among the required checks.
 
 ### Risk tier and reviews
 
@@ -59,7 +60,7 @@ The output names the tier, the reason for each changed path, the reviews the MR 
 
 - **Low** takes no review of its own: Markdown on the focused prose path outside the Sensitive paths, or a generated baseline that only loses rows.
 - **Medium** takes the acceptance verifier: any path no other rule names, a docs-only edit to a Sensitive path, a spawn-policy re-stamp that changes only fingerprints when no file the policy names changed, a test's spawn line that neither passes nor strips an environment, the doctrine approval baseline.
-- **High** takes the defect and security reviews side by side, then the acceptance verifier: credential, spawn and redaction changes as the security trigger reads them, any use of a launch or redaction guard's export, any change to a non-test file the spawn policy names as a call site or input, a change the diff shows as binary, `.gitlab-ci.yml` and `ci/gitlab/`, the other Sensitive paths in `CLAUDE.md`, and the `src/` code the report renderer's bindings reach, the finding schema among it.
+- **High** takes the defect and security reviews side by side, then the acceptance verifier: credential, spawn and redaction changes as the security trigger reads them, any use of a launch or redaction guard's export, any change to a non-test file the spawn policy names as a call site or input, a change the diff shows as binary, `.gitlab-ci.yml`, `ci/gitlab/` and `.github/`, the other Sensitive paths in `CLAUDE.md`, and the `src/` code the report renderer's bindings reach, the finding schema among it.
 
 ### Operator sign-off
 
