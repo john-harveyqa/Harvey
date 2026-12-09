@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedPublication, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
+  buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
+  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication,
+  type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
-import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
+import { githubRun, verifyDiffBase, VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 import lightConfig from "../vitest.config.js";
 
 /** A fixture affects-nothing rule: the real list is empty, so the branch is exercised through injection. */
@@ -311,7 +312,7 @@ describe("selectTests: fail-safe triggers", () => {
   });
 
   it("the base comes from the explicit variable or a merge-request pipeline; main, schedules and bare runs are full", () => {
-    expect(selectionBase({})).toEqual({ full: "no selection base (not a merge-request pipeline and HARVEY_TEST_SELECTION_BASE unset)" });
+    expect(selectionBase({})).toEqual({ full: "no selection base (not a merge-request or pull-request run and HARVEY_TEST_SELECTION_BASE unset)" });
     expect(selectionBase({ HARVEY_TEST_SELECTION_BASE: "abc" })).toEqual({ base: "abc" });
     expect(selectionBase({ CI_PIPELINE_SOURCE: "merge_request_event", CI_MERGE_REQUEST_DIFF_BASE_SHA: "def" })).toEqual({ base: "def" });
     expect(selectionBase({ CI_PIPELINE_SOURCE: "merge_request_event" })).toMatchObject({ full: expect.stringMatching(/no selection base/) });
@@ -370,6 +371,122 @@ describe("selectTests: fail-safe triggers", () => {
       expect(trustedPublication([main], FILE, "unlisted", COMMIT, "main")).toEqual({ reason: expect.stringContaining("is listed in the package, so its publisher is unknown") });
       expect(trustedPublication([{ ...main, file_name: "other.gz" }], FILE, "good", COMMIT, "main")).toEqual({ reason: expect.stringContaining("publisher is unknown") });
       expect(trustedPublication([main], FILE, "good", COMMIT, "trunk")).toEqual({ reason: expect.stringContaining("not by a pipeline on trunk") });
+    });
+  });
+
+  // GitLab #2722: on GitHub the event payload stands in for GitLab's CI_ variables. Each row builds the
+  // variables and payload a real run of that event carries, and reads them through githubRun.
+  describe("GitHub runs (GitLab #2722)", () => {
+    const BASE = "b".repeat(40);
+    const MERGE_BASE = "c".repeat(40);
+    function gh(event: string, ref: string, payload: unknown, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+      return { GITHUB_ACTIONS: "true", CI: "true", GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_EVENT_PATH: `/payload/${event}`, PAYLOAD: JSON.stringify(payload), ...extra };
+    }
+    const read = (env: NodeJS.ProcessEnv) => (path: string): string => { if (path !== env.GITHUB_EVENT_PATH || env.PAYLOAD === undefined) throw new Error("ENOENT"); return env.PAYLOAD; };
+    const run = (env: NodeJS.ProcessEnv) => githubRun(env, read(env));
+    const repository = { default_branch: "main" };
+    const pr = gh("pull_request", "refs/pull/7/merge", { repository, pull_request: { base: { sha: BASE } } });
+    const mainPush = gh("push", "refs/heads/main", { repository });
+    const mainManual = gh("workflow_dispatch", "refs/heads/main", { repository });
+    const probe = gh("push", "refs/heads/gh-ci/sweep-2722", { repository });
+    const schedule = gh("schedule", "refs/heads/main", { schedule: "0 3 * * *" });
+    const mergeBase = (ref: string): string | null => (ref === "origin/main" ? MERGE_BASE : null);
+
+    it("reads the event, default branch and pull-request base from the payload, and nothing from an unreadable one", () => {
+      expect(run(pr)).toEqual({ event: "pull_request", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: BASE, otherBranch: null });
+      expect(run(mainPush)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: true, pullRequestBase: null, otherBranch: null });
+      expect(run(probe)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: null, otherBranch: "gh-ci/sweep-2722" });
+      expect(run(schedule)).toMatchObject({ onDefaultBranch: true, defaultBranch: null });
+      expect(run({ ...pr, PAYLOAD: undefined })).toEqual({ event: "pull_request", defaultBranch: null, onDefaultBranch: false, pullRequestBase: null, otherBranch: null });
+      expect(run(gh("pull_request", "refs/pull/7/merge", { pull_request: { base: { sha: "not-a-sha" } } }))?.pullRequestBase).toBeNull();
+      // A push of a branch the payload does not call the default one is never main's run, whatever its name.
+      expect(run(gh("push", "refs/heads/main", { repository: { default_branch: "trunk" } }))).toMatchObject({ onDefaultBranch: false, otherBranch: "main" });
+      expect(githubRun({ GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" })).toBeNull();
+    });
+
+    it("selects against a pull request's base or a branch run's merge base; main, schedules and runs with no base are FULL", () => {
+      expect(selectionBase(pr, run(pr), mergeBase)).toEqual({ base: BASE });
+      expect(selectionBase(probe, run(probe), mergeBase)).toEqual({ base: MERGE_BASE });
+      expect(selectionBase(probe, run(probe), () => null)).toEqual({ full: "no selection base (a GitHub push run of gh-ci/sweep-2722 with no merge base with origin/main)" });
+      expect(selectionBase(mainPush, run(mainPush), mergeBase)).toEqual({ full: "pipeline on the default branch main" });
+      expect(selectionBase(mainManual, run(mainManual), mergeBase)).toEqual({ full: "pipeline on the default branch main" });
+      expect(selectionBase(schedule, run(schedule), mergeBase)).toEqual({ full: "scheduled pipeline" });
+      const unreadable = { ...pr, PAYLOAD: undefined };
+      expect(selectionBase(unreadable, run(unreadable), mergeBase)).toEqual({ full: "no selection base (a GitHub pull_request run with no pull-request base in its event payload)" });
+      const noDefault = gh("push", "refs/heads/gh-ci/x", {});
+      expect(selectionBase(noDefault, run(noDefault), mergeBase)).toEqual({ full: "no selection base (a GitHub push run of gh-ci/x whose event payload names no default branch)" });
+      expect(verifyDiffBase(pr, run(pr))).toBe(BASE);
+      expect(verifyDiffBase(probe, run(probe))).toBeNull();
+      expect(verifyDiffBase({ ...pr, HARVEY_TEST_SELECTION_BASE: "explicit" }, run(pr))).toBe("explicit");
+    });
+
+    it("publishes from a push or manual run of the default branch only, and refuses every other run before any write", () => {
+      expect(publishReason(mainPush, run(mainPush))).toBe("GitHub push run of the default branch main");
+      expect(publishReason(mainManual, run(mainManual))).toBe("GitHub workflow_dispatch run of the default branch main");
+      expect(publishVersion(mainPush, run(mainPush))).toEqual({ version: "main" });
+      for (const env of [pr, probe, schedule, { ...mainPush, PAYLOAD: undefined }]) {
+        expect(publishReason(env, run(env)), env.GITHUB_EVENT_NAME).toBeNull();
+        expect(publishVersion(env, run(env))).toEqual({ reason: expect.stringContaining("only a push or manual run of the default branch publishes it") });
+      }
+      expect(publishVersion(probe, run(probe))).toEqual({ reason: "refusing to publish test-deps-manifest/main from a GitHub push run of branch gh-ci/sweep-2722: only a push or manual run of the default branch publishes it" });
+      expect(publishVersion({ ...mainPush, HARVEY_TEST_DEPS_PACKAGE_VERSION: "probe" }, run(mainPush))).toEqual({ reason: expect.stringContaining("GitHub keeps only main's manifest") });
+    });
+  });
+
+  // GitLab #2722: any run can upload an artifact of any name, a pull request's (with its own copy of the
+  // workflow) and a fork's (from a branch the fork may call main) included. Trust comes from what GitHub
+  // records about the run that uploaded the downloaded bytes, never from the artifact's name.
+  describe("trustedGithubPublication and githubManifestCandidate (GitLab #2722)", () => {
+    const NAME = "test-deps-manifest.json.gz";
+    const REPO = 100;
+    const FORK = 200;
+    const COMMIT = "a".repeat(40);
+    const artifact = (id: number, created: string, run: Partial<NonNullable<GithubArtifactRecord["workflow_run"]>>, extra: Partial<GithubArtifactRecord> = {}): GithubArtifactRecord => ({
+      id, name: NAME, expired: false, digest: "sha256:good", created_at: created, archive_download_url: `https://api.github.com/repos/o/r/actions/artifacts/${id}/zip`,
+      workflow_run: { id: id * 10, repository_id: REPO, head_repository_id: REPO, head_branch: "main", head_sha: COMMIT, ...run }, ...extra,
+    });
+    const mainOld = artifact(1, "2026-12-01T00:00:00Z", {});
+    const mainNew = artifact(2, "2026-12-02T00:00:00Z", {});
+    const pullRequest = artifact(3, "2026-12-03T00:00:00Z", { head_branch: "feature/x" });
+    const forkMain = artifact(4, "2026-12-04T00:00:00Z", { head_repository_id: FORK });
+    const probeBranch = artifact(5, "2026-12-05T00:00:00Z", { head_branch: "gh-ci/x" });
+    const expired = artifact(6, "2026-12-06T00:00:00Z", {}, { expired: true });
+    const otherName = artifact(7, "2026-12-07T00:00:00Z", {}, { name: "report-pdf-acceptance" });
+    const run = (a: GithubArtifactRecord, extra: Partial<GithubRunRecord> = {}): GithubRunRecord => ({
+      id: a.workflow_run!.id, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: COMMIT, repository: { id: REPO }, head_repository: { id: REPO }, ...extra,
+    });
+
+    it("downloads the newest default-branch artifact of this repository, whatever else the list holds and in any order", () => {
+      const all = [mainOld, mainNew, pullRequest, forkMain, probeBranch, expired, otherName];
+      for (const list of [all, [...all].reverse(), [pullRequest, mainOld, forkMain, mainNew, otherName, expired, probeBranch]]) {
+        expect(githubManifestCandidate(list, NAME, REPO, "main")?.id, JSON.stringify(list.map((a) => a.id))).toBe(2);
+      }
+      expect(githubManifestCandidate([pullRequest, forkMain, probeBranch, expired, otherName], NAME, REPO, "main")).toBeNull();
+      expect(githubManifestCandidate([mainNew], NAME, REPO, "trunk")).toBeNull();
+    });
+
+    it("trusts the bytes of a push or manual run of ci.yml in this repository on main at the manifest's commit", () => {
+      expect(trustedGithubPublication(mainNew, run(mainNew), "good", COMMIT, REPO, "main")).toEqual({ run: 20 });
+      expect(trustedGithubPublication(mainNew, run(mainNew, { event: "workflow_dispatch" }), "good", COMMIT, REPO, "main")).toEqual({ run: 20 });
+    });
+
+    it("refuses bytes whose digest, run, repository, workflow, event, branch or commit is not main's", () => {
+      const refused: Array<[string, GithubArtifactRecord, GithubRunRecord, string, string]> = [
+        ["bytes that differ from the recorded digest", mainNew, run(mainNew), "forged", "but GitHub records digest sha256:good"],
+        ["an artifact with no recorded digest", { ...mainNew, digest: undefined }, run(mainNew), "good", "GitHub records no digest"],
+        ["a run other than the artifact's", mainNew, run(mainNew, { id: 999 }), "good", "it is not the run the artifact names (20)"],
+        ["a fork's pull request from its own main", forkMain, run(forkMain, { event: "pull_request", head_repository: { id: FORK } }), "good", "it is not a run of this repository's own code (100); its event is not push or workflow_dispatch"],
+        ["a pull request's run that claims main", mainNew, run(mainNew, { event: "pull_request" }), "good", "its event is not push or workflow_dispatch"],
+        ["another workflow on main", mainNew, run(mainNew, { path: ".github/workflows/other.yml" }), "good", "it is not a run of .github/workflows/ci.yml"],
+        ["a scheduled run", mainNew, run(mainNew, { event: "schedule" }), "good", "its event is not push or workflow_dispatch"],
+        ["a branch push", probeBranch, run(probeBranch, { head_branch: "gh-ci/x" }), "good", "it is not on main"],
+        ["main's run at another commit", mainNew, run(mainNew, { head_sha: "c".repeat(40) }), "good", `it is not at the manifest's commit ${COMMIT}`],
+      ];
+      for (const [what, a, r, sha, says] of refused) {
+        const verdict = trustedGithubPublication(a, r, sha, COMMIT, REPO, "main");
+        expect(verdict, what).toEqual({ reason: expect.stringContaining(says) });
+      }
+      expect(trustedGithubPublication(mainNew, run(mainNew), "good", COMMIT, REPO, "trunk")).toEqual({ reason: expect.stringContaining("it is not on trunk") });
     });
   });
 

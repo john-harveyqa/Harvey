@@ -1,8 +1,11 @@
 # GitLab #2721: Harvey's light checks on GitHub. Each job runs the body of the GitLab job of the same
 # name (.gitlab-ci.yml) in the same pinned image, through the same ci/gitlab helper scripts, so the two
 # hosts cannot drift apart in what a check means. Differences, each deliberate:
-#  - No test selection and no manifest publish yet: the manifest lives in GitLab's package registry,
-#    which a runner here does not read, so `verify` prints FULL and runs the whole light suite.
+#  - The test-dependency manifest (GitLab #2722) is an artifact of this workflow's runs of main, not a
+#    package in GitLab's registry: a push or manual run of main traces the suite and uploads it, and a
+#    pull-request run (or a gh-ci/** push) fetches it with the run's read-only token and selects from it
+#    only when GitHub's records show a main run of this workflow uploaded it (src/cli/test-deps.ts).
+#  - The comparison base is read from the event payload by src/verify-artifacts.ts, not set here.
 #  - No container-memory readout: ci/gitlab/cgroup-memory-readout.sh is sized for the owned runners.
 #  - No ci:ready step and no path filter on site-build: hosted runners are not this Mac, so every
 #    job starts with the push.
@@ -44,6 +47,11 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    # actions: read lets the test selection list and download main's manifest artifact. A fork's pull
+    # request gets the same scopes read-only, which is all the fetch needs.
+    permissions:
+      contents: read
+      actions: read
     container:
       image: node:24.19.0-bookworm
       # An init process reaps orphaned children. Without one a killed grandchild stays a zombie that
@@ -56,7 +64,22 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - name: pnpm verify
+        # The token is for the manifest fetch; src/cli/test-deps.ts removes it from the test processes' environment.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: $AS_NODE pnpm verify </dev/null
+      # The publish half of GitLab #2722: on exactly the runs src/test-deps.ts publishReason names (a push or
+      # manual run of the default branch), the traced run staged the gzipped manifest and this step makes it
+      # the run's artifact. A missing file fails the run, so selecting runs never fall to FULL unnoticed.
+      - name: Publish the test-dependency manifest
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: .harvey-verify/test-deps-manifest.json.gz
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
 
   migration-contract:
     runs-on: ubuntu-24.04
@@ -214,5 +237,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/prepare
+      # A pull request's base sha; empty on a gh-ci/** push, where the gate builds the digest in full.
       - name: Effectiveness digest
-        run: CI_MERGE_REQUEST_DIFF_BASE_SHA="$HARVEY_TEST_SELECTION_BASE" $AS_NODE ci/gitlab/effectiveness-digest-gate.sh </dev/null
+        env:
+          CI_MERGE_REQUEST_DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: $AS_NODE ci/gitlab/effectiveness-digest-gate.sh </dev/null

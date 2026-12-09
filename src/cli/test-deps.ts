@@ -3,8 +3,9 @@ import "./sync-stdio.js";
 //
 //   test-deps [--full]          trace the stale rows (or all) and write .harvey-verify/test-deps-manifest.json
 //   test-deps --check           recompute every receipt from the tree and report any difference
-//   test-deps fetch             download main's latest published manifest from the package registry
-//   test-deps publish           upload .harvey-verify/test-deps-manifest.json to the package registry
+//   test-deps fetch             download main's latest published manifest (GitHub artifact or GitLab package registry)
+//   test-deps publish           publish .harvey-verify/test-deps-manifest.json: upload it to the GitLab package
+//                               registry, or on GitHub stage it gzipped beside itself for the workflow to upload
 //   test-deps select [--base R] print the selection the run would make, without running anything
 //   test-deps readers <path>    list the light-suite files whose measured inputs include <path> (GitLab #2375);
 //                               <path> is read against the working directory and must be in the manifest
@@ -18,9 +19,20 @@ import "./sync-stdio.js";
 // fetches it from there by job token (CI_JOB_TOKEN) and never selects from a copy already on disk
 // (GitLab #2676); a local run with no manifest on disk fetches it by private token (GITLAB_TOKEN), and
 // one with a manifest on disk prints where it came from and how old it is, from the record a fetch or
-// a trace writes beside it. `pnpm test-deps:fetch` fetches with glab's token. A fetched manifest
+// a trace writes beside it. A fetched manifest
 // is used only when GitLab records its exact bytes as published by a pipeline on the default branch
-// at the commit the manifest names, and lists that commit on the default branch (GitLab #2647). The registry, not a
+// at the commit the manifest names, and lists that commit on the default branch (GitLab #2647).
+//
+// On GitHub (GitLab #2722) a push or manual run of the default branch stages the gzipped manifest and the
+// workflow uploads it as artifact test-deps-manifest.json.gz of that run (.github/workflows/ci.yml): the
+// job's commands run as an unprivileged user with the runner's command files cleared, so the upload is the
+// workflow's step, and a missing file fails it. A selecting GitHub run fetches with the run's read-only
+// GITHUB_TOKEN (actions: read; a fork's pull request gets the same read-only token) and uses the bytes only
+// when GitHub's digest of the artifact is their SHA-256 and GitHub records the run that uploaded it as a
+// push or manual run of ci.yml in this repository on the default branch, at the commit the manifest names,
+// and that commit on the default branch. Locally, HARVEY_GITHUB_REPOSITORY with GH_TOKEN selects GitHub
+// first, then GitLab while HARVEY_GITLAB_PROJECT_ID is set; `pnpm test-deps:fetch` sets all four from gh
+// and glab. GitLab's registry, not a
 // job artifact, because artifact download by job token is a Premium feature (MEASURED 2026-10-31:
 // HTTP 401 from a merge-request pipeline on the by-ref raw endpoint; GitLab docs list `job_token`
 // there as Premium and Ultimate only) and the project drops to Free on 2026-11-10, while the
@@ -29,7 +41,9 @@ import "./sync-stdio.js";
 //
 // The base is `--base`, else the manifest's own commit when that commit is an ancestor of HEAD (the
 // tree the receipts describe, so the diff is exactly what changed since the trace), else
-// HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline.
+// HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline, else on
+// GitHub the pull request's base from the event payload, or for a run of another branch its merge
+// base with the default branch.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -38,11 +52,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  buildManifest, checkManifest, classifyTrace, formatSelection, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedPublication, type ChangedPath, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
+  buildManifest, checkManifest, classifyTrace, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication,
+  type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
-import { VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
+import { githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
@@ -75,6 +90,25 @@ function gitUniverse(root: string): Set<string> {
 
 function head(root: string): string {
   return git(root, ["rev-parse", "--verify", "HEAD^{commit}"]).trim();
+}
+
+/** The merge base of HEAD and `ref`, or null when it does not resolve. */
+function mergeBaseWith(root: string, ref: string): string | null {
+  try {
+    return git(root, ["merge-base", "--end-of-options", ref, "HEAD"]).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** GitLab #2722: on GitHub the run's token reaches this process for the manifest fetch alone; the test processes it starts do not get it. */
+function testEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (env.GITHUB_ACTIONS === "true") {
+    delete env.GITHUB_TOKEN;
+    delete env.GH_TOKEN;
+  }
+  return env;
 }
 
 function isAncestor(root: string, commit: string): boolean {
@@ -117,7 +151,7 @@ function readManifestOrReason(path: string): { manifest: Manifest; text: string 
 // GitLab #2676: a fetch or a trace records, beside the manifest it wrote, the SHA-256 of the bytes and where they came
 // from, so a local run that selects from a manifest already on disk can say where it came from and how old it is.
 const provenancePath = (manifestPath: string): string => `${manifestPath}.provenance.json`;
-const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+const sha256 = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 
 function recordProvenance(manifestPath: string, text: string, source: string): void {
   writeFileSync(provenancePath(manifestPath), `${JSON.stringify({ sha256: sha256(text), recordedAt: new Date().toISOString(), source }, null, 2)}\n`);
@@ -148,17 +182,66 @@ function isSuiteTestIn(suite: readonly string[]): (path: string) => boolean {
  * `~/.cache/claude-raw-logs/Harvey/2026-10-31-sweep-1688-registry-probe-local.log`), so a selecting
  * run always reads main's latest and lets the receipts decide whether that tree is close enough.
  */
-function registrySource(env: NodeJS.ProcessEnv): { url: string; project: string; version: string; headers: Record<string, string> } | { reason: string } {
+interface RegistrySource { kind: "gitlab"; url: string; project: string; version: string; headers: Record<string, string> }
+
+function registrySource(env: NodeJS.ProcessEnv): RegistrySource | { reason: string } {
   const api = env.CI_API_V4_URL ?? "https://gitlab.com/api/v4";
   const projectId = env.CI_PROJECT_ID ?? env.HARVEY_GITLAB_PROJECT_ID;
   if (!projectId) return { reason: "no project id (CI_PROJECT_ID or HARVEY_GITLAB_PROJECT_ID)" };
   const project = `${api}/projects/${encodeURIComponent(projectId)}`;
   const version = env.HARVEY_TEST_DEPS_PACKAGE_VERSION ?? PUBLISHED_VERSION;
   const url = `${project}/packages/generic/${PACKAGE_NAME}/${encodeURIComponent(version)}/${PACKAGE_FILE}`;
-  if (env.CI_JOB_TOKEN) return { url, project, version, headers: { "JOB-TOKEN": env.CI_JOB_TOKEN } };
+  if (env.CI_JOB_TOKEN) return { kind: "gitlab", url, project, version, headers: { "JOB-TOKEN": env.CI_JOB_TOKEN } };
   // Bearer, not PRIVATE-TOKEN: glab's login stores an OAuth token, which GitLab accepts only as Bearer (`pnpm test-deps:fetch`).
-  if (env.GITLAB_TOKEN) return { url, project, version, headers: { Authorization: `Bearer ${env.GITLAB_TOKEN}` } };
+  if (env.GITLAB_TOKEN) return { kind: "gitlab", url, project, version, headers: { Authorization: `Bearer ${env.GITLAB_TOKEN}` } };
   return { reason: "no credential (CI_JOB_TOKEN or GITLAB_TOKEN); locally run `pnpm test-deps:fetch`" };
+}
+
+/** The artifact name a GitHub main run uploads the gzipped manifest under (ci.yml uploads the staged file unarchived, so its name is the file's). */
+const GITHUB_ARTIFACT = PACKAGE_FILE;
+
+interface GithubSource { kind: "github"; api: string; repository: string; headers: Record<string, string> }
+
+/**
+ * GitLab #2722: GitHub's API and credential. In GitHub Actions the repository is the run's own and the
+ * token is the run's GITHUB_TOKEN, which ci.yml passes to the verify step with `actions: read`; locally
+ * HARVEY_GITHUB_REPOSITORY names it and GH_TOKEN (gh's token, `pnpm test-deps:fetch`) authenticates. An
+ * artifact download needs a token even from a public repository (MEASURED 2026-12-09: HTTP 401 without
+ * one, 200 with one, on a public repository's artifact).
+ */
+function githubSource(env: NodeJS.ProcessEnv): GithubSource | { reason: string } {
+  const actions = env.GITHUB_ACTIONS === "true";
+  const repository = actions ? env.GITHUB_REPOSITORY : env.HARVEY_GITHUB_REPOSITORY;
+  if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) return { reason: `no GitHub repository (${actions ? "GITHUB_REPOSITORY" : "HARVEY_GITHUB_REPOSITORY"} names none of the form owner/name)` };
+  const token = actions ? env.GITHUB_TOKEN : env.GH_TOKEN || env.GITHUB_TOKEN;
+  if (!token) return { reason: actions ? "no GITHUB_TOKEN: ci.yml passes the run's read-only token (actions: read) to the verify step, and GitHub serves no artifact download without one" : "no GitHub credential (GH_TOKEN or GITHUB_TOKEN); locally run `pnpm test-deps:fetch`" };
+  const api = (env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
+  return { kind: "github", api, repository, headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "harvey-test-deps" } };
+}
+
+type ManifestSource = RegistrySource | GithubSource;
+
+/**
+ * Where this run fetches main's manifest from. A CI run reads only its own host's: GitHub Actions the
+ * GitHub artifact, any other run with a job token the GitLab registry. A developer machine reads GitHub
+ * first when HARVEY_GITHUB_REPOSITORY names it, then GitLab when a project id is set, so the GitLab
+ * manifest stays usable until GitHub's main publishes one (GitLab #2722).
+ */
+function manifestSources(env: NodeJS.ProcessEnv): { sources: ManifestSource[]; unusable: string[] } | { reason: string } {
+  if (env.GITHUB_ACTIONS === "true") {
+    const github = githubSource(env);
+    return "reason" in github ? github : { sources: [github], unusable: [] };
+  }
+  const gitlab = registrySource(env);
+  if (!env.HARVEY_GITHUB_REPOSITORY || env.CI_JOB_TOKEN) return "reason" in gitlab ? gitlab : { sources: [gitlab], unusable: [] };
+  const github = githubSource(env);
+  const sources: ManifestSource[] = [];
+  const unusable: string[] = [];
+  if ("reason" in github) unusable.push(`GitHub: ${github.reason}`);
+  else sources.push(github);
+  if (!("reason" in gitlab)) sources.push(gitlab);
+  else if (env.CI_PROJECT_ID ?? env.HARVEY_GITLAB_PROJECT_ID) unusable.push(`GitLab: ${gitlab.reason}`);
+  return sources.length > 0 ? { sources, unusable } : { reason: unusable.join("; ") };
 }
 
 /** Pages a provenance list may span before the run gives up and is FULL: 500 entries, far above the package's file count. */
@@ -192,7 +275,7 @@ async function listAll(url: string, headers: Record<string, string>): Promise<{ 
  * default branch at the manifest's own commit and GitLab places that commit on the default branch.
  * Everything else, including a list this run was not allowed to read, is a reason and the run is FULL.
  */
-async function publicationProvenance(source: { project: string; version: string; headers: Record<string, string> }, body: Buffer, commit: string): Promise<{ pipeline: number } | { reason: string }> {
+async function publicationProvenance(source: RegistrySource, body: Buffer, commit: string): Promise<{ pipeline: number } | { reason: string }> {
   const defaultBranch = process.env.CI_DEFAULT_BRANCH ?? PUBLISHED_VERSION;
   const packages = await listAll(`${source.project}/packages?package_type=generic&package_name=${PACKAGE_NAME}&package_version=${encodeURIComponent(source.version)}`, source.headers);
   if ("reason" in packages) return packages;
@@ -215,34 +298,121 @@ async function publicationProvenance(source: { project: string; version: string;
   return trusted;
 }
 
-/** Download the published manifest to `manifestPath` and return the verified manifest. Returns the reason when nothing was written. */
-export async function fetchManifest(manifestPath: string): Promise<{ manifest: Manifest } | { reason: string }> {
-  const source = registrySource(process.env);
-  if ("reason" in source) return source;
+type Fetched = { manifest: Manifest; text: string; gzipped: number; origin: string };
+
+/** GET `url` and the gunzipped, parsed manifest in its body, or the reason there is none. */
+async function download(url: string, headers: Record<string, string>): Promise<{ body: Buffer; text: string; manifest: Manifest } | { reason: string }> {
   let response: Response;
   try {
-    response = await fetch(source.url, { headers: source.headers });
+    response = await fetch(url, { headers });
   } catch (error) {
-    return { reason: `GET ${source.url} failed: ${error instanceof Error ? error.message : String(error)}` };
+    return { reason: `GET ${url} failed: ${error instanceof Error ? error.message : String(error)}` };
   }
-  if (!response.ok) return { reason: `GET ${source.url} returned HTTP ${response.status}` };
+  if (!response.ok) return { reason: `GET ${url} returned HTTP ${response.status}` };
   const body = Buffer.from(await response.arrayBuffer());
-  let text: string;
-  let manifest: Manifest;
   try {
-    text = gunzipSync(body).toString("utf8");
-    manifest = parseManifest(text);
+    const text = gunzipSync(body).toString("utf8");
+    return { body, text, manifest: parseManifest(text) };
   } catch (error) {
-    return { reason: `GET ${source.url} returned ${body.length} bytes that are not a gzipped manifest: ${error instanceof Error ? error.message : String(error)}` };
+    return { reason: `GET ${url} returned ${body.length} bytes that are not a gzipped manifest: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const provenance = await publicationProvenance(source, body, manifest.commit);
+}
+
+async function fetchFromGitlab(source: RegistrySource): Promise<Fetched | { reason: string }> {
+  const got = await download(source.url, source.headers);
+  if ("reason" in got) return got;
+  const provenance = await publicationProvenance(source, got.body, got.manifest.commit);
   if ("reason" in provenance) return { reason: `UNTRUSTED manifest from GET ${source.url}, not used: ${provenance.reason}` };
-  mkdirSync(dirname(manifestPath), { recursive: true });
-  writeFileSync(manifestPath, text);
-  const origin = `fetched from GET ${source.url}, published by pipeline ${provenance.pipeline} on ${process.env.CI_DEFAULT_BRANCH ?? PUBLISHED_VERSION} at ${manifest.commit}`;
-  recordProvenance(manifestPath, text, origin);
-  console.log(`test-deps: ${manifestPath} (${text.length} bytes, ${body.length} gzipped) ${origin}`);
-  return { manifest };
+  return { ...got, gzipped: got.body.length, origin: `fetched from GET ${source.url}, published by pipeline ${provenance.pipeline} on ${process.env.CI_DEFAULT_BRANCH ?? PUBLISHED_VERSION} at ${got.manifest.commit}` };
+}
+
+/** One GitHub API read as JSON, or the reason it was not read. */
+async function githubJson(url: string, headers: Record<string, string>): Promise<{ body: Record<string, unknown> } | { reason: string }> {
+  let response: Response;
+  try {
+    response = await fetch(url, { headers });
+  } catch (error) {
+    return { reason: `GET ${url} failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (!response.ok) return { reason: `GET ${url} returned HTTP ${response.status}` };
+  const body: unknown = await response.json().catch(() => null);
+  return body && typeof body === "object" && !Array.isArray(body) ? { body: body as Record<string, unknown> } : { reason: `GET ${url} did not return a JSON object` };
+}
+
+/**
+ * GitLab #2722: the newest artifact a run of the default branch uploaded, downloaded, and trusted only on
+ * GitHub's own records (trustedGithubPublication) and GitHub placing the manifest's commit on the default
+ * branch. Every failure is a reason, and the run is FULL.
+ */
+async function fetchFromGithub(source: GithubSource): Promise<Fetched | { reason: string }> {
+  const repo = `${source.api}/repos/${source.repository}`;
+  const info = await githubJson(repo, source.headers);
+  if ("reason" in info) return info;
+  const repositoryId = info.body.id;
+  const defaultBranch = info.body.default_branch;
+  if (typeof repositoryId !== "number" || typeof defaultBranch !== "string") return { reason: `GET ${repo} names no repository id and default branch` };
+  let artifact: GithubArtifactRecord | null = null;
+  for (let page = 1; page <= MAX_PAGES && !artifact; page++) {
+    const list = await githubJson(`${repo}/actions/artifacts?name=${encodeURIComponent(GITHUB_ARTIFACT)}&per_page=100&page=${page}`, source.headers);
+    if ("reason" in list) return list;
+    const artifacts = Array.isArray(list.body.artifacts) ? (list.body.artifacts as GithubArtifactRecord[]) : [];
+    artifact = githubManifestCandidate(artifacts, GITHUB_ARTIFACT, repositoryId, defaultBranch);
+    if (artifacts.length < 100) break;
+  }
+  if (!artifact) return { reason: `GitHub lists no unexpired ${GITHUB_ARTIFACT} artifact uploaded by a run of ${source.repository}'s ${defaultBranch} (within ${MAX_PAGES} pages of the newest)` };
+  const url = artifact.archive_download_url as string;
+  // The token goes only to this repository's artifact endpoint; GitHub redirects the download to storage that needs none.
+  if (!url.startsWith(`${repo}/actions/artifacts/`)) return { reason: `artifact ${String(artifact.id)} names download URL ${url}, outside ${repo}/actions/artifacts/` };
+  const got = await download(url, source.headers);
+  if ("reason" in got) return got;
+  const runId = artifact.workflow_run!.id as number;
+  const run = await githubJson(`${repo}/actions/runs/${runId}`, source.headers);
+  if ("reason" in run) return { reason: `UNTRUSTED manifest from GET ${url}, not used: ${run.reason}` };
+  const trusted = trustedGithubPublication(artifact, run.body as GithubRunRecord, sha256(got.body), got.manifest.commit, repositoryId, defaultBranch);
+  if ("reason" in trusted) return { reason: `UNTRUSTED manifest from GET ${url}, not used: ${trusted.reason}` };
+  const compare = await githubJson(`${repo}/compare/${got.manifest.commit}...${encodeURIComponent(defaultBranch)}?per_page=1`, source.headers);
+  if ("reason" in compare) return { reason: `UNTRUSTED manifest from GET ${url}, not used: ${compare.reason}` };
+  if (!["identical", "ahead"].includes(String(compare.body.status)) || compare.body.behind_by !== 0) {
+    return { reason: `UNTRUSTED manifest from GET ${url}, not used: GitHub compares ${got.manifest.commit}, uploaded by run ${trusted.run}, with ${defaultBranch} as ${String(compare.body.status)} (behind by ${String(compare.body.behind_by)}), so the commit is not on ${defaultBranch}` };
+  }
+  return { ...got, gzipped: got.body.length, origin: `fetched from GET ${url}, uploaded by run ${trusted.run} of .github/workflows/ci.yml on ${defaultBranch} at ${got.manifest.commit}` };
+}
+
+/** Download the published manifest to `manifestPath` and return the verified manifest. Returns the reason when nothing was written. */
+export async function fetchManifest(manifestPath: string): Promise<{ manifest: Manifest } | { reason: string }> {
+  const plan = manifestSources(process.env);
+  if ("reason" in plan) return plan;
+  const reasons = [...plan.unusable];
+  const labelled = plan.sources.length + plan.unusable.length > 1;
+  for (const source of plan.sources) {
+    const fetched = source.kind === "github" ? await fetchFromGithub(source) : await fetchFromGitlab(source);
+    if ("reason" in fetched) {
+      reasons.push(labelled ? `${source.kind === "github" ? "GitHub" : "GitLab"}: ${fetched.reason}` : fetched.reason);
+      continue;
+    }
+    mkdirSync(dirname(manifestPath), { recursive: true });
+    writeFileSync(manifestPath, fetched.text);
+    recordProvenance(manifestPath, fetched.text, fetched.origin);
+    for (const reason of reasons) console.log(`test-deps: not used: ${reason}`);
+    console.log(`test-deps: ${manifestPath} (${fetched.text.length} bytes, ${fetched.gzipped} gzipped) ${fetched.origin}`);
+    return { manifest: fetched.manifest };
+  }
+  return { reason: reasons.join("; ") };
+}
+
+/**
+ * GitLab #2722: on GitHub the job's own commands cannot upload an artifact (they run unprivileged, with the
+ * runner's command files cleared), so publishing writes the gzipped manifest beside itself and ci.yml's
+ * next step uploads that file as the run's artifact, failing the run when it is missing.
+ */
+function stageGithubArtifact(manifestPath: string): { published: true } | { reason: string } {
+  const manifest = readManifest(manifestPath);
+  if (!manifest) return { reason: `${manifestPath} is missing` };
+  const body = gzipSync(readFileSync(manifestPath));
+  const staged = join(dirname(manifestPath), GITHUB_ARTIFACT);
+  writeFileSync(staged, body);
+  console.log(`test-deps: staged ${staged} traced at ${manifest.commit} (${body.length} bytes gzipped, SHA-256 ${sha256(body)}) for the workflow to upload as artifact ${GITHUB_ARTIFACT} of run ${process.env.GITHUB_RUN_ID ?? "(no GITHUB_RUN_ID)"}`);
+  return { published: true };
 }
 
 /** Upload the manifest on disk to the registry. Returns the reason when nothing was published. */
@@ -251,6 +421,7 @@ async function publishManifest(manifestPath: string): Promise<{ published: true 
   // never overwrite the version every selecting run trusts.
   const target = publishVersion(process.env);
   if ("reason" in target) return target;
+  if (process.env.GITHUB_ACTIONS === "true") return stageGithubArtifact(manifestPath);
   const source = registrySource(process.env);
   if ("reason" in source) return source;
   const manifest = readManifest(manifestPath);
@@ -279,7 +450,7 @@ async function traceRun(root: string, files: readonly string[], out: string, res
   const { status, received } = await runInOwnGroup(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", `--reporter=${INFRASTRUCTURE_REPORTER}`, "--reporter=json", `--outputFile.json=${results}`, ...extraArgs, ...files.map((f) => join(root, f))], {
     cwd: root,
     stdio: "inherit",
-    env: { ...process.env, HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out, HARVEY_WORKER_DEATH_MARKER: workerDeath },
+    env: { ...testEnv(), HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out, HARVEY_WORKER_DEATH_MARKER: workerDeath },
   });
   if (received) throw new TraceSignalled(status, received);
   let failed: string[] = [];
@@ -393,7 +564,7 @@ function changedPaths(root: string, base: string): ChangedPath[] | null {
 }
 
 async function select(root: string, manifestPath: string, baseFlag: string | undefined): Promise<{ files: string[] | null; text: string }> {
-  const where = baseFlag ? { base: baseFlag } : selectionBase(process.env);
+  const where = baseFlag ? { base: baseFlag } : selectionBase(process.env, githubRun(process.env), (ref) => mergeBaseWith(root, ref));
   if ("full" in where) return { files: null, text: `test selection: FULL: ${where.full}` };
   const notes: string[] = [];
   let manifest: Manifest;
@@ -463,7 +634,7 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
     }
   }
   const args = files === null ? ["run", "--passWithNoTests"] : ["run", ...files.map((f) => join(root, f))];
-  return (await runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: process.env })).status;
+  return (await runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: testEnv() })).status;
 }
 
 /**

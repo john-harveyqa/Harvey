@@ -1947,7 +1947,7 @@ const REVIEWED_CODE: Review = {
 /** Rule 2: shell, CI YAML and Python files, with the number of lines that start git. */
 const REVIEWED_TEXT: Review = {
   ".github/workflows/ci.yml": { count: 1, reason: `${CI}: lists the files a pull request changed in the job's own checkout, to decide whether the runtime-feed check runs (GitLab #2721)` },
-  ".github/actions/prepare/action.yml": { count: 3, reason: `${CI}: one url rewrite in the job's own global configuration, and the comparison base read from the job's own checkout (GitLab #2721)` },
+  ".github/actions/prepare/action.yml": { count: 1, reason: `${CI}: one url rewrite in the job's own global configuration (GitLab #2721); the comparison base is read from the event payload since GitLab #2722` },
   ".gitlab-ci.yml": { count: 4, reason: `${CI}: url rewrites in the job's own global configuration` },
   "ci/gitlab/bootstrap-runtime.sh": { count: 1, reason: `${CI}: git is named in the list of binaries the runtime must have; nothing is run in a repository` },
   "ci/gitlab/deploy-production.sh": { count: 1, reason: CI },

@@ -2,7 +2,8 @@
   "ignoreBinaries": [
     "tools/harvey-tsx",
     "tools/typecheck-parts.sh",
-    "glab"
+    "glab",
+    "gh"
   ],
   "workspaces": {
     ".": {

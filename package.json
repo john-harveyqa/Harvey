@@ -90,7 +90,7 @@
     "validate:doctrine": "tools/harvey-tsx src/cli/doctrine.ts check",
     "validate:env-census": "tools/harvey-tsx src/cli/environment-dependency-census.ts --check",
     "test-deps": "tools/harvey-tsx src/cli/test-deps.ts",
-    "test-deps:fetch": "glab api user > /dev/null && GITLAB_TOKEN=\"$(glab config get token --host gitlab.com)\" HARVEY_GITLAB_PROJECT_ID=87481294 tools/harvey-tsx src/cli/test-deps.ts fetch",
+    "test-deps:fetch": "(glab api user > /dev/null 2>&1 || true) && GH_TOKEN=\"$(gh auth token --hostname github.com 2>/dev/null)\" HARVEY_GITHUB_REPOSITORY=john-harveyqa/Harvey GITLAB_TOKEN=\"$(glab config get token --host gitlab.com 2>/dev/null)\" HARVEY_GITLAB_PROJECT_ID=87481294 tools/harvey-tsx src/cli/test-deps.ts fetch",
     "validate:test-deps": "tools/harvey-tsx src/cli/test-deps.ts --check",
     "test:select": "tools/harvey-tsx src/cli/test-deps.ts run",
     "verify": "node tools/local-yield.mjs --wait-for-hosted -- pnpm verify:guarded",
