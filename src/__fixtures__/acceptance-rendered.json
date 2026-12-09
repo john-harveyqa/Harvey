@@ -34,12 +34,6 @@
       "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-7:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-6:5\">one\n<!--\nNotes:\n- ghost\n-->\n</li>\n<li data-sourcepos=\"7:1-7:5\">two</li>\n</ul>"
     },
     {
-      "name": "shape 1 mirror: a nested bullet before the comment counts (the #2654 nesting rule after a removal)",
-      "kind": "never-fewer",
-      "body": "## Acceptance\n- a\n  - a1\n<!--\n## Notes\n-->\n- b",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-3:6\" dir=\"auto\">\n<li data-sourcepos=\"2:1-3:6\">a\n<ul data-sourcepos=\"3:3-3:6\">\n<li data-sourcepos=\"3:3-3:6\">a1</li>\n</ul>\n</li>\n</ul>\n<!--\n## Notes\n-->\n<ul data-sourcepos=\"7:1-7:3\" dir=\"auto\">\n<li data-sourcepos=\"7:1-7:3\">b</li>\n</ul>"
-    },
-    {
       "name": "shape 1: a comment 3 spaces in under a two-digit item",
       "kind": "exact",
       "body": "## Acceptance\n10. a\n   <!--\n   Notes:\n   -->\n11. b",
@@ -89,15 +83,24 @@
     },
     {
       "name": "shape 2: a second opener after the closer, its closer escaped, then a raw one",
-      "kind": "exact",
+      "kind": "main",
       "body": "## Acceptance\n- one\n\n<!-- a --> <!--\n- two\n\n## Notes\n-->\n- three\n\n<!--\nx\n-->\n- four",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!-- a --> <!--\n<ul data-sourcepos=\"5:1-5:5\">\n<li data-sourcepos=\"5:1-5:5\">two</li>\n</ul>\n<h2 id=\"user-content-notes\" data-sourcepos=\"7:1-7:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<p data-sourcepos=\"8:1-8:3\">--&gt;</p>\n<ul data-sourcepos=\"9:1-9:7\">\n<li data-sourcepos=\"9:1-9:7\">three</li>\n</ul>\n<!--\nx\n-->\n<ul data-sourcepos=\"14:1-14:6\" dir=\"auto\">\n<li data-sourcepos=\"14:1-14:6\">four</li>\n</ul>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!-- a --> <!--\n<ul data-sourcepos=\"5:1-5:5\">\n<li data-sourcepos=\"5:1-5:5\">two</li>\n</ul>\n<h2 id=\"user-content-notes\" data-sourcepos=\"7:1-7:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<p data-sourcepos=\"8:1-8:3\">--&gt;</p>\n<ul data-sourcepos=\"9:1-9:7\">\n<li data-sourcepos=\"9:1-9:7\">three</li>\n</ul>\n<!--\nx\n-->\n<ul data-sourcepos=\"14:1-14:6\" dir=\"auto\">\n<li data-sourcepos=\"14:1-14:6\">four</li>\n</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
     },
     {
       "name": "shape 2: a second opener after the closer, closed by a raw comment",
-      "kind": "exact",
+      "kind": "main",
       "body": "## Acceptance\n- one\n\n<!-- a --> <!--\n- two\n<!--\ny\n-->\n- three",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!-- a --> <!--\n<ul data-sourcepos=\"5:1-5:5\">\n<li data-sourcepos=\"5:1-5:5\">two</li>\n</ul>\n<!--\ny\n-->\n<ul data-sourcepos=\"9:1-9:7\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:7\">three</li>\n</ul>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!-- a --> <!--\n<ul data-sourcepos=\"5:1-5:5\">\n<li data-sourcepos=\"5:1-5:5\">two</li>\n</ul>\n<!--\ny\n-->\n<ul data-sourcepos=\"9:1-9:7\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:7\">three</li>\n</ul>",
+      "main": [
+        "one",
+        "two",
+        "three"
+      ]
     },
     {
       "name": "shape 2: a second opener after the closer that never closes",
@@ -107,9 +110,12 @@
     },
     {
       "name": "shape 2 mirror: an unclosed attribute after the closer",
-      "kind": "never-fewer",
+      "kind": "main",
       "body": "## Acceptance\n- one\n\n<!--\n## Notes\n--> <span title=\"x\n\n- two\n\n\"> end\n\n- three",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!--\n## Notes\n--> <span title=\"x\n&lt;ul data-sourcepos=\">\ntwo\n\n<p data-sourcepos=\"10:1-10:6\">\"&gt; end</p>\n<ul data-sourcepos=\"12:1-12:7\">\n<li data-sourcepos=\"12:1-12:7\">three</li>\n</ul></span>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!--\n## Notes\n--> <span title=\"x\n&lt;ul data-sourcepos=\">\ntwo\n\n<p data-sourcepos=\"10:1-10:6\">\"&gt; end</p>\n<ul data-sourcepos=\"12:1-12:7\">\n<li data-sourcepos=\"12:1-12:7\">three</li>\n</ul></span>",
+      "main": [
+        "one"
+      ]
     },
     {
       "name": "shape 2 mirror: a comment closed by --!>, then a fence",
@@ -143,9 +149,12 @@
     },
     {
       "name": "shape 3 mirror: a raw-text element after the comment swallows what follows it",
-      "kind": "never-fewer",
+      "kind": "main",
       "body": "## Acceptance\n- one\n\n<!--\n## Notes\n-->\n\n- two\n\nsee <textarea> here\n\n- three",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!--\n## Notes\n-->\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>\n<p data-sourcepos=\"10:1-10:19\" dir=\"auto\">see  here&lt;/p&gt;\n&lt;ul data-sourcepos=\"12:1-12:7\"&gt;\n&lt;li data-sourcepos=\"12:1-12:7\"&gt;three&lt;/li&gt;\n&lt;/ul&gt;</p>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!--\n## Notes\n-->\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>\n<p data-sourcepos=\"10:1-10:19\" dir=\"auto\">see  here&lt;/p&gt;\n&lt;ul data-sourcepos=\"12:1-12:7\"&gt;\n&lt;li data-sourcepos=\"12:1-12:7\"&gt;three&lt;/li&gt;\n&lt;/ul&gt;</p>",
+      "main": [
+        "one"
+      ]
     },
     {
       "name": "shape 3 mirror: a bare raw-text element before the comment",
@@ -275,9 +284,12 @@
     },
     {
       "name": "shape 5: a script holding a comment and a nested script tag (double-escaped)",
-      "kind": "exact",
+      "kind": "main",
       "body": "## Acceptance\n- one\n<script>\n<!--\n<script>\n</script>\n## Notes\n-->\n</script>\n- two",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<p dir=\"auto\"></p>\n<ul data-sourcepos=\"10:1-10:5\" dir=\"auto\">\n<li data-sourcepos=\"10:1-10:5\">two</li>\n</ul>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<p dir=\"auto\"></p>\n<ul data-sourcepos=\"10:1-10:5\" dir=\"auto\">\n<li data-sourcepos=\"10:1-10:5\">two</li>\n</ul>",
+      "main": [
+        "one"
+      ]
     },
     {
       "name": "shape 5 mirror: a script block closed inside a code span, then raw text",
@@ -365,9 +377,12 @@
     },
     {
       "name": "shape 6: an inline comment across paragraph lines",
-      "kind": "exact",
+      "kind": "main",
       "body": "## Acceptance\n- one\n\ntext <!-- a -- b\nNotes:\n--> more\n\n- two",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<p data-sourcepos=\"4:1-6:8\" dir=\"auto\">text <!-- a -- b\nNotes:\n--> more</p>\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<p data-sourcepos=\"4:1-6:8\" dir=\"auto\">text <!-- a -- b\nNotes:\n--> more</p>\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>",
+      "main": [
+        "one"
+      ]
     },
     {
       "name": "shape 6: a comment after a table",
@@ -560,6 +575,126 @@
       "kind": "exact",
       "body": "# Acceptance\n- one\n\n[a]: /u \"t\n--\nNotes:\n\"\n- two",
       "html": "<h1 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:12\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h1>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<h2 id=\"user-content-a-u-t\" data-sourcepos=\"4:1-5:2\" dir=\"auto\">[a]: /u \"t<a href=\"#a-u-t\" aria-label=\"Link to heading '[a]: /u &quot;t'\" data-heading-content=\"[a]: /u &quot;t\" class=\"anchor\"></a></h2>\n<p data-sourcepos=\"6:1-7:1\" dir=\"auto\">Notes:\n\"</p>\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 6 mirror: review !514 514-S2-1 item-indented-code-inline",
+      "kind": "exact",
+      "body": "Intro\n\n-     code <!--\nAcceptance:  \n-->\n\n- crit one\n- crit two\n",
+      "html": "<p data-sourcepos=\"1:1-1:5\" dir=\"auto\">Intro</p>\n<ul data-sourcepos=\"3:1-3:15\" dir=\"auto\">\n<li data-sourcepos=\"3:1-3:15\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:7-3:15\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">code &lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n<p data-sourcepos=\"4:1-5:3\" dir=\"auto\">Acceptance:<br data-sourcepos=\"4:12-4:14\">\n--&gt;</p>\n<ul data-sourcepos=\"7:1-8:10\" dir=\"auto\">\n<li data-sourcepos=\"7:1-7:10\">crit one</li>\n<li data-sourcepos=\"8:1-8:10\">crit two</li>\n</ul>"
+    },
+    {
+      "name": "shape 6 mirror: review !514 514-S2-1 quote-indented-code-inline",
+      "kind": "exact",
+      "body": "Intro\n\n>     code <!--\nAcceptance:  \n-->\n\n- crit one\n- crit two\n",
+      "html": "<p data-sourcepos=\"1:1-1:5\" dir=\"auto\">Intro</p>\n<blockquote data-sourcepos=\"3:1-3:15\" dir=\"auto\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:7-3:15\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">code &lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</blockquote>\n<p data-sourcepos=\"4:1-5:3\" dir=\"auto\">Acceptance:<br data-sourcepos=\"4:12-4:14\">\n--&gt;</p>\n<ul data-sourcepos=\"7:1-8:10\" dir=\"auto\">\n<li data-sourcepos=\"7:1-7:10\">crit one</li>\n<li data-sourcepos=\"8:1-8:10\">crit two</li>\n</ul>"
+    },
+    {
+      "name": "shape 6 mirror: review !514 514-S2-1 control: item-indented-code-inline-heading-sec",
+      "kind": "exact",
+      "body": "## Acceptance\n- one\n\n-     code <!--\nNotes  \n-->\n\n- two\n",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-4:15\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">\n<p data-sourcepos=\"2:3-2:5\">one</p>\n</li>\n<li data-sourcepos=\"4:1-4:15\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"4:7-4:15\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">code &lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n<p data-sourcepos=\"5:1-6:3\" dir=\"auto\">Notes<br data-sourcepos=\"5:6-5:8\">\n--&gt;</p>\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-S2-1 control: task-fence",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n- [ ] ```\n  <!--\n- two\n  -->\n- three\n",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul class=\"task-list\" data-sourcepos=\"2:1-7:7\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n<li class=\"task-list-item\" data-sourcepos=\"3:1-4:6\"><input type=\"checkbox\" data-checkbox-sourcepos=\"3:4-3:4\" class=\"task-list-item-checkbox\" disabled=\"\" aria-label=\"Check option: ```\n\n&lt;/li&gt;\n&lt;li data-sourcepos=&quot;5:1-6:5&quot;&gt;two\n--&amp;gt;&lt;/li&gt;\n&lt;li…\"> ```\n<!--\n</li>\n<li data-sourcepos=\"5:1-6:5\">two\n--&gt;</li>\n<li data-sourcepos=\"7:1-7:7\">three</li>\n</ul>--></li></ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-S2-1 control: tab-marker-fence",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n-\t```\n  <!--\n- two\n  -->\n- three\n",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n<li data-sourcepos=\"3:1-3:5\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:3-3:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n  <!--\n- two\n  -->\n<ul data-sourcepos=\"7:1-7:7\" dir=\"auto\">\n<li data-sourcepos=\"7:1-7:7\">three</li>\n</ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-S2-1 control: nested-marker-fence",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n- - ```\n    <!--\n- two\n    -->\n- three\n",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-7:7\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n<li data-sourcepos=\"3:1-4:8\">\n<ul data-sourcepos=\"3:3-4:8\">\n<li data-sourcepos=\"3:3-4:8\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:5-4:8\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">&lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n</li>\n<li data-sourcepos=\"5:1-6:7\">two\n--&gt;</li>\n<li data-sourcepos=\"7:1-7:7\">three</li>\n</ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-S2-1 control: star-quote-fence",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n* > ```\n  <!--\n- two\n  -->\n- three\n",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<ul data-sourcepos=\"3:1-4:6\" dir=\"auto\">\n<li data-sourcepos=\"3:1-4:6\">\n<blockquote data-sourcepos=\"3:3-3:7\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:5-3:7\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</blockquote>\n<!--\n</li>\n</ul>\n<ul data-sourcepos=\"5:1-7:7\">\n<li data-sourcepos=\"5:1-6:5\">two\n--&gt;</li>\n<li data-sourcepos=\"7:1-7:7\">three</li>\n</ul>--></li></ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-S2-1 control: paren-ordered-fence",
+      "kind": "exact",
+      "body": "## Acceptance\n1) one\n2) ```\n   <!--\n3) two\n   -->\n4) three\n",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ol data-sourcepos=\"2:1-7:8\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:6\">one</li>\n<li data-sourcepos=\"3:1-4:7\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:4-4:7\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">&lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n<li data-sourcepos=\"5:1-6:6\">two\n--&gt;</li>\n<li data-sourcepos=\"7:1-7:8\">three</li>\n</ol>"
+    },
+    {
+      "name": "shape 6 mirror: review !514 514-S2-1 control: bang-only-plain-line",
+      "kind": "exact",
+      "body": "## Acceptance\n- one\n\ntext <!--\nfoo\n-->\n- two\n",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<p data-sourcepos=\"4:1-6:3\" dir=\"auto\">text <!--\nfoo\n--></p>\n<ul data-sourcepos=\"7:1-7:5\" dir=\"auto\">\n<li data-sourcepos=\"7:1-7:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-R2-1 control: empty-marker item holds a script, item ends early, code span fakes double-escape",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n\n-\n  <script>\n`<!-- <script>`\n</script>\n- two\n</script>",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-5:10\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">\n<p data-sourcepos=\"2:3-2:5\">one</p>\n</li>\n<li data-sourcepos=\"4:1-5:10\">\n<p></p>\n<ul data-sourcepos=\"8:1-8:5\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>\n</li></ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-R2-1 control: $$ display math holds the opener",
+      "kind": "exact",
+      "body": "## Acceptance\n- one\n\n$$\n<!--\n$$\n\n- two\n\n-->",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<p data-sourcepos=\"4:1-4:2\" dir=\"auto\">$$</p>\n<!--\n$$\n\n- two\n\n-->"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-R2-1 control: >>> multiline quote holds the opener",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n\n>>>\n<!--\n>>>\n\n- two\n\n-->",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<blockquote data-sourcepos=\"4:1-6:3\" dir=\"auto\">\n<!--\n</blockquote>\n<ul data-sourcepos=\"8:1-8:5\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>\n<p data-sourcepos=\"10:1-10:3\">--&gt;</p>--></blockquote>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-R2-1 empty-marker fence flip + later backticked raw-text tag",
+      "kind": "exact",
+      "body": "## Acceptance\n- one\n\n-\n  ```\nx\n```\n<!--\n```\n- two\n-->\n\nSee `<textarea>` here.",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-5:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">\n<p data-sourcepos=\"2:3-2:5\">one</p>\n</li>\n<li data-sourcepos=\"4:1-5:5\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"5:3-5:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n<p data-sourcepos=\"6:1-6:1\" dir=\"auto\">x</p>\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"7:1-9:3\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">&lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n<ul data-sourcepos=\"10:1-11:3\" dir=\"auto\">\n<li data-sourcepos=\"10:1-11:3\">two\n--&gt;</li>\n</ul>\n<p data-sourcepos=\"13:1-13:22\" dir=\"auto\">See <code data-sourcepos=\"13:5-13:16\">&lt;textarea&gt;</code> here.</p>"
+    },
+    {
+      "name": "shape 4 mirror: review !514 514-R2-1 empty-marker fence flip + front matter like first line",
+      "kind": "exact",
+      "body": "Title\n---\n\n## Acceptance\n- one\n\n-\n  ```\nx\n```\n<!--\n```\n- two\n-->",
+      "html": "<h2 id=\"user-content-title\" data-sourcepos=\"1:1-2:3\" dir=\"auto\">Title<a href=\"#title\" aria-label=\"Link to heading 'Title'\" data-heading-content=\"Title\" class=\"anchor\"></a></h2>\n<h2 id=\"user-content-acceptance\" data-sourcepos=\"4:1-4:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"5:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"5:1-5:5\">\n<p data-sourcepos=\"5:3-5:5\">one</p>\n</li>\n<li data-sourcepos=\"7:1-8:5\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"8:3-8:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n<p data-sourcepos=\"9:1-9:1\" dir=\"auto\">x</p>\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"10:1-12:3\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">&lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n<ul data-sourcepos=\"13:1-14:3\" dir=\"auto\">\n<li data-sourcepos=\"13:1-14:3\">two\n--&gt;</li>\n</ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-R2-1 control: empty-marker fence flip, opener in a list",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n\n-\n  ```\nx\n```\n- <!--\n```\n- two\n-->",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-5:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">\n<p data-sourcepos=\"2:3-2:5\">one</p>\n</li>\n<li data-sourcepos=\"4:1-5:5\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"5:3-5:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n<p data-sourcepos=\"6:1-6:1\" dir=\"auto\">x</p>\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"7:1-9:3\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">- &lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n<ul data-sourcepos=\"10:1-11:3\" dir=\"auto\">\n<li data-sourcepos=\"10:1-11:3\">two\n--&gt;</li>\n</ul>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-R2-1 control: departure: tail hazard after a real closer",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n<!--\n## Notes\n--> <div title=\"\n- two\n\n- three",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!--\n## Notes\n--> <div title=\"\n&lt;ul data-sourcepos=\">\n\n<p data-sourcepos=\"6:3-6:5\">two</p>\n\n\n<p data-sourcepos=\"8:3-8:7\">three</p>\n\n</div>"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-R2-1 control: departure: chained comment with a marker fence in the stretch",
+      "kind": "never-fewer",
+      "body": "## Acceptance\n- one\n<!-- a --> <!--\n- ```\n-->\n```\n- two",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<!-- a --> <!--\n<ul data-sourcepos=\"4:1-4:5\">\n<li data-sourcepos=\"4:1-4:5\">\n<pre data-sourcepos=\"4:3-4:5\"><code></code></pre>\n</li>\n</ul>\n<p data-sourcepos=\"5:1-5:3\">--&gt;</p>\n<pre data-sourcepos=\"6:1-7:5\"><code>- two</code></pre>-->"
+    },
+    {
+      "name": "shape 1 mirror: review !514 514-R2-1 empty marker star + fence flip + textarea later",
+      "kind": "exact",
+      "body": "## Acceptance\n- one\n\n*\n  ~~~\nx\n~~~\n<!--\n~~~\n- two\n-->\n\n`<style>` note",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<ul data-sourcepos=\"4:1-5:5\" dir=\"auto\">\n<li data-sourcepos=\"4:1-5:5\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"5:3-5:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n<p data-sourcepos=\"6:1-6:1\" dir=\"auto\">x</p>\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"7:1-9:3\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">&lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n<ul data-sourcepos=\"10:1-11:3\" dir=\"auto\">\n<li data-sourcepos=\"10:1-11:3\">two\n--&gt;</li>\n</ul>\n<p data-sourcepos=\"13:1-13:14\" dir=\"auto\"><code data-sourcepos=\"13:1-13:9\">&lt;style&gt;</code> note</p>"
+    },
+    {
+      "name": "shape 6 mirror: review !514 514-R2-diff a footnote line inside an inline comment's paragraph (round-2 differential)",
+      "kind": "exact",
+      "body": "---\ntitle: x\n---\n\n  x\nIntro <!-- x\nAcceptance:  \n[^1]: note\n  **Bold**\n--> tail\n-\n      code\n\"\n|---|---|\n2. two\nNotes:",
+      "html": "<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"1:1-3:3\" data-canonical-lang=\"yaml\" data-lang-params=\"frontmatter\" class=\"code highlight js-syntax-highlight language-yaml\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"yaml\"><span class=\"na\">title</span><span class=\"pi\">:</span> <span class=\"s\">x</span></span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n<p data-sourcepos=\"5:3-7:13\" dir=\"auto\">x\nIntro &lt;!-- x\nAcceptance:</p>\n<ul data-sourcepos=\"11:1-12:10\" dir=\"auto\">\n<li data-sourcepos=\"11:1-12:10\">\n<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"12:7-12:10\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">code</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>\n</li>\n</ul>\n<p data-sourcepos=\"13:1-16:6\" dir=\"auto\">\"\n|---|---|\n2. two\nNotes:</p>"
+    },
+    {
+      "name": "shape 6 mirror: review !514 514-R2-diff a `<!--->` after an inline opener (round-2 differential)",
+      "kind": "exact",
+      "body": "See [a] <!-- note\n\"\n    indented\nAcceptance:\ntext <!---> y\n  - nested\nprose\n  --  \n-\n--\n-\n# Title\n=",
+      "html": "<p data-sourcepos=\"1:1-5:13\" dir=\"auto\">See [a] &lt;!-- note\n\"\nindented\nAcceptance:\ntext &lt;!---&gt; y</p>\n<ul data-sourcepos=\"6:3-9:1\" dir=\"auto\">\n<li data-sourcepos=\"6:3-8:6\">nested\nprose\n--</li>\n<li data-sourcepos=\"9:1-9:1\"></li>\n</ul>\n<h2 id=\"user-content---\" data-sourcepos=\"10:1-11:1\" dir=\"auto\">--<a href=\"#--\" aria-label=\"Link to heading '--'\" data-heading-content=\"--\" class=\"anchor\"></a></h2>\n<h1 id=\"user-content-title\" data-sourcepos=\"12:1-12:7\" dir=\"auto\">Title<a href=\"#title\" aria-label=\"Link to heading 'Title'\" data-heading-content=\"Title\" class=\"anchor\"></a></h1>\n<p data-sourcepos=\"13:1-13:1\" dir=\"auto\">=</p>"
     }
   ]
 }

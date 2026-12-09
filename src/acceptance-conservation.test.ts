@@ -283,8 +283,11 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts(`## Acceptance\n- one\n\n${prose}\n\n<!--\n- two\n-->\n\n- three\n`)).toEqual(["one", "three"]);
     });
 
-    it("a raw-text element AFTER a comment leaves that comment hidden", () => {
-      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n-->\n\nsee <textarea> here\n\n<!--\n- four\n-->\n- five\n")).toEqual(["one", "four", "five"]);
+    // !514 round 2, fail safe: a raw-text element that may be a real tag is a hazard wherever it sits, so the whole body
+    // reads as main reads it (main removes nothing from a body that names one), the earlier comment included.
+    it("a raw-text element even AFTER a comment: the whole body reads as main reads it", () => {
+      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n-->\n\nsee <textarea> here\n\n<!--\n- four\n-->\n- five\n")).toEqual(["one", "two", "four", "five"]);
+      expect(texts("## Acceptance\n- one\n\n<!--\n- two\n-->\n\nsee here\n\n<!--\n- four\n-->\n- five\n")).toEqual(["one", "five"]);
     });
 
     it.each(["encoding: utf-8", "<!-- coding: utf-8 -->", "-*- coding: utf-8 -*-", "Note the coding: here"])(
@@ -320,7 +323,7 @@ describe("parseAcceptanceCriteria", () => {
   // GitLab #2671. What may NOT be dropped: every rule that removes lines stops where an opener could be text or
   // code. The page shows none of these bullets as list items, so the rendered oracle has none to compare; they guard
   // the #2680 decision that a bullet in a code block is a criterion, and the fence pairing that decides it.
-  describe("hazards keep main's reading after them (#2671)", () => {
+  describe("a hazard anywhere gives main's reading for the whole body (#2671)", () => {
     const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
 
     it("a list fence closed by the item ending, not by its marker: a later fence's comment is code, its bullet counts", () => {
@@ -348,9 +351,58 @@ describe("parseAcceptanceCriteria", () => {
       ["a numbered item, tilde fence", "## Acceptance\n1. one\n2. ~~~\n   <!--\n   ~~~\n3. two\n\n-->\n", ["one", "~~~", "two"]],
       ["a bullet, script", "## Acceptance\n- one\n- ```\n  <script>\n  ```\n- two\n</script>\n- three\n", ["one", "```", "two", "three"]],
       ["a quote, inline comment", "## Acceptance\n1. one\n\n> ~~~ <!--\n2. two\n-->\n3. three\n", ["one", "two", "three"]],
-      ["a footnote", "## Acceptance\n- one\n\n[^1]: ```\n  <!--\n- two\n-->\n", ["one", "two"]],
     ])("a fence opened on %s line stops the dropping", (_name, body, want) => {
       expect(texts(body)).toEqual(want);
+    });
+
+    // !514 round 2 (514-S2-1, 514-R2-1): dropping goes on only while every line is structurally plain (`structure`).
+    // After any other line a later commented-out bullet keeps main's reading (`ghost` is listed); after a plain one it
+    // is dropped. Each hazard row is one shape the positive test does not admit.
+    // The comment sits directly under an item, which main does not hide (GitLab #2654), so after a hazard it stays listed.
+    const after = (line: string): string[] => texts(`## Acceptance\n- one\n${line}\n\n- two\n<!--\n- ghost\n-->\n- three\n`);
+    it.each([
+      ["a marker alone on its line", "-"],
+      ["a numbered marker alone", "2."],
+      ["a marker followed by two spaces", "-  two spaces"],
+      ["a marker followed by a tab", "-\ttab"],
+      ["a nested item", "  - nested"],
+      ["a quote", "> quoted"],
+      ["a footnote definition", "[^1]: note"],
+      ["indented code at the margin", "\nprose\n\n    code"],
+      ["indented code in an item", "\n      code"],
+      ["a fence indented under an item", "  ```\n  x\n  ```"],
+      ["a tab in the indent", "\tlazy"],
+      ["an item whose content opens a quote", "- > quoted"],
+    ])("after %s, nothing more is dropped", (_name, line) => {
+      expect(after(line)).toContain("ghost");
+    });
+    it.each([
+      ["a simple item", "- plain"],
+      ["a numbered item", "3. plain"],
+      ["an item continuation at its content column", "  more of one"],
+      ["a margin paragraph", "prose"],
+      ["a fence at the margin", "```\nx\n```"],
+    ])("after %s, a commented-out bullet is still dropped", (_name, line) => {
+      expect(after(line)).not.toContain("ghost");
+    });
+
+    // After a hazard the reader is main's (GitLab #2654), not raw: main hides a comment at the margin after a blank line,
+    // so the reader does too (a raw fallback would list `ghost` and read worse than main where main is right).
+    it("with a hazard the body reads as main's #2654 reader, not raw", () => {
+      expect(texts("## Acceptance\n- one\n-\n\n<!--\n- ghost\n-->\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    // Fail-safe readings the round-2 rule chose over following further (each one is main's reading, listed on #2716).
+    it("an inline comment on a list-item line is not read (rule 2 of !514 round 2)", () => {
+      expect(texts("## Acceptance\n- one <!-- x\nNotes:\n-->\n- two\n")).toEqual(["one <!-- x"]);
+    });
+
+    it("an HTML block that opens inside a list item stops the dropping", () => {
+      expect(texts("## Acceptance\n- one\n  <div>\n\n<!--\n- ghost\n-->\n- two\n")).toContain("ghost");
+    });
+
+    it("nothing after a chained comment is dropped: its stretch is Markdown read unread", () => {
+      expect(texts("## Acceptance\n- one\n\n<!-- a --> <!--\n- two\n<!--\ny\n-->\n- three\n<!--\n- ghost\n-->\n- four\n")).toContain("ghost");
     });
 
     // !514 round 1 (514-R1-2): the script walk runs only over certainly raw script text.
@@ -375,9 +427,10 @@ describe("parseAcceptanceCriteria", () => {
 
     // A browser's script states (scriptCloseAt): `<!--` then `<script` enters the double-escaped state, where a
     // `</script` does not end the element. GitLab's block ends at that `</script>` line while the browser still
-    // hides what follows, through the next `</script` (rendered in the fixture).
-    it("a script holding `<!--` and then `<script`: hidden through the `</script` that really ends it", () => {
-      expect(texts("## Acceptance\n- one\n<script>\n<!--\n<script>\n</script>\n## Notes\n-->\n</script>\n- two\n")).toEqual(["one", "two"]);
+    // hides what follows. That stretch is Markdown the reader steps over unread, so it is a hazard and the body reads
+    // as main reads it (main removes nothing from a body naming `<script>`; the page shows `two`, GitLab #2716).
+    it("a script holding `<!--` and then `<script`: a hazard when it runs past its block, else hidden to its end", () => {
+      expect(texts("## Acceptance\n- one\n<script>\n<!--\n<script>\n</script>\n## Notes\n-->\n</script>\n- two\n")).toEqual(["one"]);
       expect(texts("## Acceptance\n- one\n<script>\n<!--\n</script>\n- two\n")).toEqual(["one", "two"]);
       expect(texts("## Acceptance\n- one\n<script>\n<!--\n</script>\nNotes:\n- two\n")).toEqual(["one"]);
     });
@@ -397,6 +450,76 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts("# Acceptance\n- one\n\nIntro <!-- x\n--\n2. two\n-->\n")).toEqual(["one", "two"]);
       // A numbered line ends the scan: in a list it starts the next item, which ends the paragraph.
       expect(texts("## Acceptance\n1. one <!-- a\n2. step\nNotes:\n--> more\n\n- two\n")).toEqual(["one <!-- a", "step"]);
+    });
+
+    // !514 round 2 (fail safe): an inline comment is read only over plain lines, from the first line of a paragraph, to
+    // a closer both CommonMark 0.30 and 0.31 read as ending one comment. Anything else keeps `Notes:`, so the section
+    // ends there as on main. The footnote and `<!--->` rows read worse than main at the round-2 head.
+    const inline = (opener: string, line: string, closer = "--> more"): string[] => texts(`## Acceptance\n- one\n\n${opener}\n${line}\nNotes:\n${closer}\n\n- two\n`);
+    it.each([
+      ["a footnote definition", "[^1]: note"],
+      ["display math", "$$"],
+      ["a GitLab multi-line quote", ">>> x"],
+      ["a tag", "<b>x</b>"],
+      ["a code span", "`x`"],
+      ["a table cell", "a | b"],
+      ["indented text", "    indented"],
+      ["a tab", "\tx"],
+      ["emphasis", "*x*"],
+    ])("an inline comment over %s is not read", (_name, line) => {
+      expect(inline("text <!-- a", line)).toEqual(["one"]);
+    });
+    it.each([
+      ["a list item", "- item"],
+      ["a numbered item", "2) item"],
+    ])("an inline comment over %s is not read, and the item is a criterion", (_name, line) => {
+      expect(inline("text <!-- a", line)).toEqual(["one", "item"]);
+    });
+    it("an inline comment over plain lines is read", () => {
+      expect(inline("text <!-- a", "plain words, 3 (more): ok")).toEqual(["one", "two"]);
+    });
+    it.each([
+      ["a closer inside `<!--->`", "text <!-- a", "x <!---> y"],
+      ["`--` inside the comment", "text <!-- a -- b", "--> more"],
+      ["a closer line with a table pipe", "text <!-- a", "--> a | b"],
+    ])("an inline comment ended by %s is not read", (_name, opener, closer) => {
+      expect(inline(opener, "plain", closer)).toEqual(["one"]);
+    });
+    it.each([
+      ["a code span", "an `x` then <!-- a"],
+      ["a tag", "a <b>x</b> <!-- a"],
+      ["math", "cost $5 <!-- a"],
+      ["a link", "see [a] <!-- a"],
+      ["an indent (a fail-safe choice: only a line at the margin is read)", " text <!-- a"],
+    ])("an inline comment after %s on its line is not read", (_name, opener) => {
+      expect(inline(opener, "plain")).toEqual(["one"]);
+    });
+    it("an inline comment is read when every earlier line of its paragraph is plain, and not after any other line", () => {
+      expect(texts("## Acceptance\n- one\n\nprose\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one", "two"]);
+      expect(texts("## Acceptance\n- one\n\npro*se\nmore\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
+      expect(texts("## Acceptance\n- one\n\na <b>tag</b>\ntext <!-- a\nNotes:\n--> more\n\n- two\n")).toEqual(["one"]);
+    });
+    it("a table delimiter after the closer line is not read: the closer line may be a table header", () => {
+      expect(texts("## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n|---|\n\n- two\n")).toEqual(["one"]);
+    });
+    // GitLab renders the paragraph as a setext heading, which ends the section there as `Notes:` does on main.
+    it.each(["===", "---", "prose\n==="])("a setext underline after the comment's paragraph (%s): it is not read", (after) => {
+      expect(texts(`## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n${after}\n\n- two\n`)).toEqual(["one"]);
+    });
+    // The page shows `Notes:` alone on that line once the comment is hidden: a label, which ends the section there.
+    it("an inline comment whose visible line is a label is not read", () => {
+      expect(texts("## Acceptance\n- one\n\nNotes: <!-- a\nplain\n-->\n\n- two\n")).toEqual(["one", "two"]);
+      expect(texts("## Acceptance\n- one\n\nNotes: <!-- a\nAcceptance:\n-->\n\n- two\n")).toEqual(["one"]);
+    });
+    it("a list item right after the closer line ends the paragraph as a paragraph: it is read", () => {
+      expect(texts("## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    // !514 round 2: the fallback covers the whole body, not the lines after the hazard. Main does not hide a comment
+    // directly under a list item, so with a quote anywhere in the body `ghost` is listed, as on main.
+    it("a hazard after a comment the reader would drop gives main's reading for that comment too", () => {
+      expect(texts("## Acceptance\n- one\n<!--\n- ghost\n-->\n- two\n")).toEqual(["one", "two"]);
+      expect(texts("## Acceptance\n- one\n<!--\n- ghost\n-->\n- two\n\n> quote\n")).toEqual(["one", "ghost", "two"]);
     });
 
     it("a numbered line in a link title inside a list item is the next item, so the definition is text", () => {
