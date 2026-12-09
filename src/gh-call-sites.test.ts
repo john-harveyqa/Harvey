@@ -7,6 +7,8 @@
 //   shape 2 — portable, but the population changes: re-pointing the call silently changes what it
 //             counts, so a port must restate the population in code, or the call is retired by DECISION.
 //   shape 3 — historical: reads a jharvieux/* GitHub repo that no longer resolves at all.
+//   shape 4 — live GitHub (GitLab #2723): reads or writes john-harveyqa/Harvey, where code review and
+//             merging moved under GitLab #2721. Nothing to port back; it must name what it touches.
 //
 // Populations MEASURED 2026-10-21: GitLab Harvey has 47 merged MRs and 203 open issues
 // (`glab api --include 'projects/:id/merge_requests?state=merged&per_page=1'` X-Total, same for
@@ -23,7 +25,7 @@ import { describe, expect, it } from "vitest";
 import { readRecursiveSafe } from "./fs-walk.js";
 
 interface Site {
-  readonly shape: 1 | 2 | 3;
+  readonly shape: 1 | 2 | 3 | 4;
   /** What the call reads or writes today. */
   readonly reads: string;
   /** For shape 2: the population a port would measure instead, named so the change is visible. */
@@ -44,6 +46,10 @@ const SITES: Readonly<Record<string, readonly Site[]>> = {
     shape: 3,
     reads: "GraphQL over `--repo jharvieux/Harvey` (the default): closed issues and their comments. The repository answers 404; a GitLab re-founding is the shape-2 decision on #1423.",
     population: "as written: the suspended GitHub tracker's closed issues. Re-founded: GitLab issues, whose closed/open state was set by the migration import (#1426), not by the original close events",
+  }],
+  "src/review-threads-github.ts": [{
+    shape: 4,
+    reads: "createGhApi: `gh api --hostname github.com --method POST graphql --input <file>` under `review-threads.ts --forge github`, against john-harveyqa/Harvey unless `--repo` names another, sending only the module's allowlisted GraphQL documents: a pull request's review threads, changed files and pending-review count, the repository's pull requests by update time, and the review, thread, reply and resolve mutations that post and answer reviewer findings. The GitLab path stays on `glab` in src/review-threads.ts.",
   }],
   "src/cli/validate-acceptance.ts": [
     {
@@ -106,8 +112,10 @@ describe("#1423 — every production gh call site is classified by what a GitLab
   it("classifies every discovered site and carries no stale row", () => {
     const discovered = discover(ROOT);
     expect(problems(discovered, SITES), JSON.stringify(discovered)).toEqual([]);
-    // The population is the issue's: 11 lines across 8 files on 2026-10-17. A port SHRINKS it.
-    expect(Object.values(discovered).reduce((a, b) => a + b, 0)).toBe(11);
+    // The population is the issue's: 11 lines across 8 files on 2026-10-17. A port SHRINKS it; a live
+    // GitHub call (shape 4) adds one: 12 with src/review-threads-github.ts (GitLab #2723).
+    expect(Object.values(discovered).reduce((a, b) => a + b, 0)).toBe(12);
+    expect(Object.values(SITES).flat().filter((s) => s.shape !== 4)).toHaveLength(11);
   });
 
   it("CONTROL — a new unclassified gh line fails", () => {

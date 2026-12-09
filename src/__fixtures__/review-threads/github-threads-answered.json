@@ -1,0 +1,108 @@
+{
+  "repository": {
+    "pullRequest": {
+      "reviewThreads": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wOVQwNjowMzowOFrOwZeuAw=="
+        },
+        "nodes": [
+          {
+            "id": "PRRT_kwDOWMWbVc7Bl31C",
+            "isResolved": false,
+            "comments": {
+              "totalCount": 1,
+              "nodes": [
+                {
+                  "body": "probe: a file-level thread with :id and {owner} prose kept verbatim",
+                  "createdAt": "2026-12-09T06:00:24Z",
+                  "pullRequestReview": {
+                    "state": "COMMENTED"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "PRRT_kwDOWMWbVc7Bl60B",
+            "isResolved": true,
+            "comments": {
+              "totalCount": 2,
+              "nodes": [
+                {
+                  "body": "<!-- harvey-review-finding: 1-R1-1 -->\n**Review finding 1-R1-1** (defect-reviewer)\n\n**Throwaway live proof: a finding with a diff file**\n\nThis text mentions :id, {owner} and {repo}; it must arrive unexpanded.\n\nInstances: scratch/sweep-2723.txt:1\n\nFix: none, throwaway\n\nConfirmation: live round trip\n\nAnswer by replying with one line `Resolution: fixed|wrong|intentional|not-material` and a reason (a fix: `Resolution: fixed <commit sha>`), then resolve the thread. A fix alone is not counted: a thread resolved without that line is tallied as resolved-without-reason.\n\nAnchored on `scratch/sweep-2723.txt`, a file this finding names.",
+                  "createdAt": "2026-12-09T06:03:06Z",
+                  "pullRequestReview": {
+                    "state": "COMMENTED"
+                  }
+                },
+                {
+                  "body": "Resolution: fixed bc6105b74 throwaway",
+                  "createdAt": "2026-12-09T06:03:23Z",
+                  "pullRequestReview": {
+                    "state": "COMMENTED"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "PRRT_kwDOWMWbVc7Bl61Y",
+            "isResolved": true,
+            "comments": {
+              "totalCount": 2,
+              "nodes": [
+                {
+                  "body": "<!-- harvey-review-finding: 1-R1-2 -->\n**Review finding 1-R1-2** (defect-reviewer)\n\n**Throwaway live proof: a finding naming no changed file**\n\nIts instance file is not in this pull request's diff.\n\nInstances: src/review-threads.ts:1\n\nAnswer by replying with one line `Resolution: fixed|wrong|intentional|not-material` and a reason (a fix: `Resolution: fixed <commit sha>`), then resolve the thread. A fix alone is not counted: a thread resolved without that line is tallied as resolved-without-reason.\n\nAnchored on `scratch/sweep-2723.txt`, the pull request's first changed file: this finding names no file the pull request changes.",
+                  "createdAt": "2026-12-09T06:03:06Z",
+                  "pullRequestReview": {
+                    "state": "COMMENTED"
+                  }
+                },
+                {
+                  "body": "Resolution: wrong throwaway: the :id route is {owner}'s",
+                  "createdAt": "2026-12-09T06:03:25Z",
+                  "pullRequestReview": {
+                    "state": "COMMENTED"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "PRRT_kwDOWMWbVc7Bl62f",
+            "isResolved": true,
+            "comments": {
+              "totalCount": 1,
+              "nodes": [
+                {
+                  "body": "<!-- harvey-review-finding: 1-R1-3 -->\n**Review finding 1-R1-3** (defect-reviewer)\n\n**Throwaway live proof: a thread answered without a Resolution line**\n\nResolved by hand with no reason, to be counted as resolved-without-reason.\n\nAnswer by replying with one line `Resolution: fixed|wrong|intentional|not-material` and a reason (a fix: `Resolution: fixed <commit sha>`), then resolve the thread. A fix alone is not counted: a thread resolved without that line is tallied as resolved-without-reason.\n\nAnchored on `scratch/sweep-2723.txt`, the pull request's first changed file: this finding names no file the pull request changes.",
+                  "createdAt": "2026-12-09T06:03:07Z",
+                  "pullRequestReview": {
+                    "state": "COMMENTED"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "PRRT_kwDOWMWbVc7Bl64D",
+            "isResolved": false,
+            "comments": {
+              "totalCount": 1,
+              "nodes": [
+                {
+                  "body": "<!-- harvey-review-finding: 1-V-97f6752f -->\n**Review finding 1-V-97f6752f** (acceptance-verifier)\n\nThrowaway live proof: an acceptance-verifier concern with no file at all\n\nAnswer by replying with one line `Resolution: fixed|wrong|intentional|not-material` and a reason (a fix: `Resolution: fixed <commit sha>`), then resolve the thread. A fix alone is not counted: a thread resolved without that line is tallied as resolved-without-reason.\n\nAnchored on `scratch/sweep-2723.txt`, the pull request's first changed file: this finding names no file the pull request changes.",
+                  "createdAt": "2026-12-09T06:03:08Z",
+                  "pullRequestReview": {
+                    "state": "COMMENTED"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
