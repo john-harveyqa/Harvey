@@ -67,7 +67,7 @@ import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { recordDeclaredNoOp, recordMeasured } from "../ci-liveness.js";
 import { assertNoSecretInArgv } from "../secret-argv.js";
@@ -94,7 +94,7 @@ import {
   type IssueRecord,
 } from "../acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
-import { asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, withGitHubVenues } from "../acceptance-github-pr.js";
+import { asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLOSE_LABEL = "acceptance-unaccounted";
@@ -147,14 +147,13 @@ if (args.includes("--selftest") || args.includes("--selftest-close")) {
  * `checkAcceptance` called without an `EvidenceWorld` — and the design doc says so rather than
  * describing a CLI branch that cannot be reached.
  */
-function evidenceWorld(): EvidenceWorld {
-  const testNames = new Set<string>();
-  const TITLE = /^\s*(?:it|test|describe)(?:\.\w+)?\(\s*"([^"]{8,})"/gm;
+function evidenceWorld(): EvidenceWorld & { titlesByFile: Map<string, string[]> } {
+  const titlesByFile = new Map<string, string[]>();
   const walk = (dir: string): void => {
     for (const e of readEntriesSafe(dir).entries) {
       const p = join(dir, e.name);
       if (e.isDirectory) walk(p);
-      else if (e.name.endsWith(".test.ts")) for (const m of readFileSync(p, "utf8").matchAll(TITLE)) testNames.add(m[1]!);
+      else if (e.name.endsWith(".test.ts")) titlesByFile.set(relative(REPO_ROOT, p).split(sep).join("/"), testTitles(readFileSync(p, "utf8")));
     }
   };
   walk(join(REPO_ROOT, "src"));
@@ -163,7 +162,8 @@ function evidenceWorld(): EvidenceWorld {
     topLevelEntries: new Set(readNamesSafe(REPO_ROOT).filter((n) => !n.startsWith("."))),
     pathExists: (p) => existsSync(resolve(REPO_ROOT, p)),
     scripts: new Set(Object.keys(pkg.scripts ?? {})),
-    testNames,
+    testNames: new Set([...titlesByFile.values()].flat()),
+    titlesByFile,
   };
 }
 
@@ -224,6 +224,21 @@ if (args.includes("--github-pr")) {
   if (!repoFlag) die("--github-pr needs --repo <group/project>: the GitLab project is read over HTTP, with no glab to resolve it from this checkout");
   if (process.env.GITHUB_ACTIONS === "true" && args.includes("--json")) die("--json would print GitLab issue text into a public GitHub Actions log; run it locally");
   if (!process.env.GITLAB_TOKEN) die("--github-pr needs GITLAB_TOKEN, a GitLab token with read_api that can read the project. In GitHub Actions it is the repository secret HARVEY_GITLAB_READ_TOKEN (.github/workflows/acceptance.yml); without it nothing was checked, so this is not a pass");
+} else if (args.includes("--github-repo")) {
+  // 522-R1-2: the close path, and the --body-file pre-flight, read the same venues as the pull request gate, so
+  // each takes the GitHub repository whose merged pull requests disposition GitLab issues.
+  if (!(args.includes("--closed-issue") || args.includes("--body-file")) || !onGitLab) die("--github-repo needs --github-pr <n>, or --closed-issue <n> or --body-file <path> with --forge gitlab");
+  if (!githubRepo) die("--github-repo needs <owner/name>");
+}
+
+/** The merged pull requests of the GitHub repository, every page; a read that fails stops the run (exit 2). */
+async function mergedOnGitHub(repo: string) {
+  try {
+    return await gitHubPulls(httpGet, process.env.GITHUB_API_URL || "https://api.github.com", repo, process.env.GH_TOKEN || process.env.GITHUB_TOKEN || undefined).mergedPullRequests();
+  } catch (e) {
+    if (e instanceof GitHubReadError) die(e.message);
+    throw e;
+  }
 }
 
 /** GitLab #2724: the GitHub side, and the GitLab tracker served over HTTP. A read that fails stops the run (exit 2). */
@@ -231,10 +246,11 @@ async function openGitHubPullRequest(pr: number, repo: string, project: string) 
   const env = process.env;
   const gitlab = asyncGitLab(gitLabHttp(httpGet, env.HARVEY_GITLAB_API_URL || "https://gitlab.com/api/v4", env.GITLAB_TOKEN || undefined));
   try {
+    // First, before any read: a pull request from another repository is refused here, not after a GitLab read.
+    const event = eventHead(env, (p) => readFileSync(p, "utf8"), repo, pr);
     const pulls = gitHubPulls(httpGet, env.GITHUB_API_URL || "https://api.github.com", repo, env.GH_TOKEN || env.GITHUB_TOKEN || undefined);
     const base = gitLabTracker(gitlab.api, await gitlab.settle(() => resolveProject(gitlab.api, project)));
     const merged = await pulls.mergedPullRequests();
-    const event = eventHead(env, (p) => readFileSync(p, "utf8"), repo, pr);
     return { repo, pr, pulls, settle: gitlab.settle, merged: merged.length, event, tracker: { ...base, lookup: withGitHubVenues(base.lookup, merged, repo, pr) } };
   } catch (e) {
     if (e instanceof GitHubReadError || e instanceof GitLabReadError) die(e.message);
@@ -243,9 +259,14 @@ async function openGitHubPullRequest(pr: number, repo: string, project: string) 
 }
 
 const remote = githubPrFlag && githubRepo && repoFlag ? await openGitHubPullRequest(Number(githubPrFlag), githubRepo, repoFlag) : undefined;
-const tracker: GitLabTracker | undefined = remote ? remote.tracker : onGitLab ? fromGitLab(() => gitLabTracker(glab, resolveProject(glab, repoFlag))) : undefined;
+const closeMerged = !remote && onGitLab && githubRepo ? await mergedOnGitHub(githubRepo) : undefined;
+const glabTracker = !remote && onGitLab ? fromGitLab(() => gitLabTracker(glab, resolveProject(glab, repoFlag))) : undefined;
+const tracker: GitLabTracker | undefined = remote
+  ? remote.tracker
+  : glabTracker && closeMerged && githubRepo ? { ...glabTracker, lookup: withGitHubVenues(glabTracker.lookup, closeMerged, githubRepo, 0) } : glabTracker;
 if (tracker) console.log(`ℹ GitLab project ${tracker.project.path} (id ${tracker.project.id}), ${repoFlag ? "named by --repo" : "resolved by glab from this checkout's remote"}. A #N here is an issue of this project.\n`);
 if (remote) console.log(`ℹ GitHub pull request ${remote.repo}#${remote.pr}: its body is read from GitHub, its issues from GitLab, and ${remote.merged} merged pull request(s) of ${remote.repo} as linked venues beside the merged MRs.\n`);
+if (closeMerged) console.log(`ℹ ${closeMerged.length} merged pull request(s) of ${githubRepo} read from GitHub as linked venues beside the merged MRs, as the pull request gate reads them.\n`);
 
 // Resolved once, before anything can look an issue up: the lookup itself needs it to tell a
 // cross-repo linked PR from a local one.
@@ -542,7 +563,13 @@ if (seeded.length > 0) console.log("  The gate MUST exit 1 below. Exit 0 means i
 
 // `selfPr` keeps this PR from being read twice: it is one of its issues' linked PRs as well as the
 // body under test (#1581).
-const world = evidenceWorld();
+// GitLab #2724: in --github-pr mode `met` evidence is checked against the pull request's head, read from GitHub
+// as data; in Actions this checkout is the base branch, which lacks whatever the pull request adds.
+const local = evidenceWorld();
+const world = remote && initialPr ? await remote.pulls.evidenceAt(Number(prFlag), initialPr.head, local.titlesByFile).catch((e: unknown) => {
+  if (e instanceof GitHubReadError) die(e.message);
+  throw e;
+}) : local;
 const score = () => checkAcceptance(body, readIssue, self, world, {
   linkedCloses,
   selfPr: prFlag ? (remote ? `${remote.repo}#${prFlag}` : onGitLab ? `!${prFlag}` : `#${prFlag}`) : undefined,
@@ -550,7 +577,11 @@ const score = () => checkAcceptance(body, readIssue, self, world, {
   ...(onGitLab ? { localOnly: true, bodyOrder: initialPr?.order ?? UNMERGED_ORDER } : {}),
 });
 // GitLab #2724: over HTTP the GitLab reads are asynchronous, so scoring is re-run until every read it needs is served.
-const report = remote ? await remote.settle(score) : score();
+// A read that fails during scoring, or the read cap, means nothing was scored: exit 2, never a verdict (522-R1-1).
+const report = remote ? await remote.settle(score).catch((e: unknown) => {
+  if (e instanceof GitLabReadError || e instanceof GitHubReadError) die(`${e.message} (during scoring; no acceptance verdict is available)`);
+  throw e;
+}) : score();
 if (hostProblems.length > 0) {
   report.parseErrors.unshift(...hostProblems);
   report.noop = false;
@@ -569,5 +600,10 @@ if (remote && process.env.GITHUB_ACTIONS === "true") {
 // #1568. A PR that closes nothing is a legitimate green no-op, so it is DECLARED rather than left
 // as an empty receipt — which is what a run that died before reading the PR would also leave.
 if (report.noop) recordDeclaredNoOp("acceptance-pr", "this PR body carries no closing keyword, GitHub records no closing reference and there is no `remainder:` or `follow-up:` line, so there were no criteria to conserve");
-else recordMeasured("acceptance-pr", report.issues.length + report.remainders.length, `issue(s) and remainder(s) held to their stated criteria from ${source}`);
+else if (report.issues.length + report.remainders.length === 0 && report.parseErrors.length > 0 && !report.ok) {
+  // 522-R1-3: every grammar line was refused or malformed (a GitHub body written with bare #N, say), so nothing
+  // was scored and the run fails on its parse errors. No liveness record: zero units is not a measurement, and
+  // recordMeasured would end the log on a stack trace instead of on the reason.
+  console.log(`\n✗ nothing was scored: the ${source} carries ${report.parseErrors.length} refused or malformed grammar line(s), listed above, and no line the gate could score. Fix them and run again.`);
+} else recordMeasured("acceptance-pr", report.issues.length + report.remainders.length, `issue(s) and remainder(s) held to their stated criteria from ${source}`);
 process.exit(report.ok ? 0 : 1);

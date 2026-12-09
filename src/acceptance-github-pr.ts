@@ -12,7 +12,7 @@
 // `GitLab#N`, a number inside a backtick code span excepted, and a closing keyword is refused outright: GitHub
 // acts on `Closes #N` against its own N. The gate rewrites `GitLab#N` to the `#N` the shared parser reads and
 // fails every grammar line that still carries another `#N`.
-import { checkAcceptance, parseBody, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
+import { checkAcceptance, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
 
 /** The venue label checkAcceptance gives the body under test; a parse error from any other venue quotes GitLab text. */
@@ -112,7 +112,7 @@ const MAX_READS = 2000;
  * pure, so it is run again after each missing path is read, until it completes with every read it needs served
  * from the cache. More than MAX_READS reads stops the run rather than scoring a partial read.
  */
-export function asyncGitLab(read: (path: string) => Promise<GlabResult>): { api: GlabApi; settle: <T>(compute: () => T) => Promise<T> } {
+export function asyncGitLab(read: (path: string) => Promise<GlabResult>, maxReads = MAX_READS): { api: GlabApi; settle: <T>(compute: () => T) => Promise<T> } {
   const cache = new Map<string, GlabResult>();
   const api: GlabApi = (path) => {
     const hit = cache.get(path);
@@ -125,7 +125,7 @@ export function asyncGitLab(read: (path: string) => Promise<GlabResult>): { api:
         return compute();
       } catch (e) {
         if (!(e instanceof PendingRead) || cache.has(e.path)) throw e;
-        if (cache.size >= MAX_READS) throw new GitLabReadError(`more than ${MAX_READS} GitLab reads; refusing a partial read`);
+        if (cache.size >= maxReads) throw new GitLabReadError(`more than ${maxReads} GitLab reads; refusing a partial read`);
         cache.set(e.path, await read(e.path));
       }
     }
@@ -196,7 +196,63 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
       }
       throw new GitHubReadError("more than 50 pages of closed pull requests; refusing a partial read");
     },
+    /**
+     * What `met` evidence is checked against: the pull request's head, read as data. In GitHub Actions the gate
+     * runs the base branch's code (.github/workflows/acceptance.yml), so the checkout holds the base tree and not
+     * the files the pull request adds. Paths and top-level entries come from the head's git tree, scripts from its
+     * package.json, and test names from the head's copy of each test file the pull request changes and the
+     * base's copy (`baseTitles`, keyed by repo-relative path) of every other test file the head tree holds.
+     */
+    evidenceAt: async (pr: number, head: string, baseTitles: ReadonlyMap<string, readonly string[]>): Promise<EvidenceWorld> => {
+      if (!/^[a-f0-9]{40}$/.test(head)) throw new GitHubReadError(`evidence needs a 40-character head sha, got ${JSON.stringify(head)}`);
+      const tree = await json(`/git/trees/${head}?recursive=1`);
+      if (!isRecord(tree) || !Array.isArray(tree.tree) || tree.truncated !== false) throw new GitHubReadError(`the git tree of ${head} is missing or truncated; refusing to check evidence against part of it`);
+      const paths = new Set<string>();
+      for (const e of tree.tree) if (isRecord(e) && typeof e.path === "string") paths.add(e.path);
+      const changed = new Set<string>();
+      for (let page = 1; ; page++) {
+        if (page > 30) throw new GitHubReadError(`pull request #${pr} lists 3,000 changed files or more, GitHub's limit; refusing to check evidence against a partial list`);
+        const rows = await json(`/pulls/${pr}/files?per_page=100&page=${page}`);
+        if (!Array.isArray(rows)) throw new GitHubReadError(`changed files page ${page} of pull request #${pr} is not a list`);
+        for (const r of rows) if (isRecord(r) && typeof r.filename === "string" && r.status !== "removed") changed.add(r.filename);
+        if (rows.length < 100) break;
+      }
+      const text = async (path: string): Promise<string> => {
+        const file = await json(`/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${head}`);
+        if (!isRecord(file) || file.encoding !== "base64" || typeof file.content !== "string") throw new GitHubReadError(`${path} at ${head} has no base64 content (a file over 1 MB, or not a file); refusing to check evidence without it`);
+        return Buffer.from(file.content, "base64").toString("utf8");
+      };
+      const testNames = new Set<string>();
+      for (const path of paths) {
+        if (!TEST_FILE.test(path)) continue;
+        const titles = changed.has(path) ? testTitles(await text(path)) : baseTitles.get(path) ?? [];
+        for (const t of titles) testNames.add(t);
+      }
+      let scripts: unknown;
+      try {
+        scripts = (JSON.parse(await text("package.json")) as { scripts?: unknown }).scripts;
+      } catch (e) {
+        if (e instanceof GitHubReadError) throw e;
+        throw new GitHubReadError(`package.json at ${head} is not JSON`);
+      }
+      const clean = (p: string): string => p.replace(/^\.\//, "").replace(/\/+$/, "");
+      return {
+        topLevelEntries: new Set([...paths].filter((p) => !p.includes("/") && !p.startsWith("."))),
+        pathExists: (p) => paths.has(clean(p)),
+        scripts: new Set(isRecord(scripts) ? Object.keys(scripts) : []),
+        testNames,
+      };
+    },
   };
+}
+
+/** A test file whose titles `met` evidence may name: one under src/, as the CLI's own walk reads. */
+const TEST_FILE = /^src\/.*\.test\.ts$/;
+const TITLE = /^\s*(?:it|test|describe)(?:\.\w+)?\(\s*"([^"]{8,})"/gm;
+
+/** The `it`/`test`/`describe` titles of one test file, as `met` evidence may name them. */
+export function testTitles(source: string): string[] {
+  return [...source.matchAll(TITLE)].map((m) => m[1]!);
 }
 
 /**
@@ -222,19 +278,28 @@ export function withGitHubVenues(
   };
 }
 
-/** The head and action a pull_request event names, bound to this repository and number, or undefined off such an event. */
+/**
+ * The head and action a pull_request or pull_request_target event names, bound to this repository and number, or
+ * undefined off such an event. A pull request whose head branch lives in another repository (a fork) is refused:
+ * the workflow hands this run a GitLab credential, and it serves branches of this repository only.
+ */
 export function eventHead(env: NodeJS.ProcessEnv, readFile: (path: string) => string, repo: string, pr: number): { head: string; action: string } | undefined {
-  if (env.GITHUB_EVENT_NAME !== "pull_request") return undefined;
+  if (env.GITHUB_EVENT_NAME !== "pull_request" && env.GITHUB_EVENT_NAME !== "pull_request_target") return undefined;
   let event: unknown;
   try {
     event = JSON.parse(readFile(env.GITHUB_EVENT_PATH ?? ""));
   } catch {
-    throw new GitHubReadError("the pull_request event cannot be read; refusing an acceptance verdict without its source head");
+    throw new GitHubReadError(`the ${env.GITHUB_EVENT_NAME} event cannot be read; refusing an acceptance verdict without its source head`);
   }
-  const head = isRecord(event) && isRecord(event.pull_request) && isRecord(event.pull_request.head) ? event.pull_request.head.sha : undefined;
+  const headRef = isRecord(event) && isRecord(event.pull_request) && isRecord(event.pull_request.head) ? event.pull_request.head : undefined;
+  const head = headRef?.sha;
+  const headRepo = headRef && isRecord(headRef.repo) ? headRef.repo.full_name : undefined;
   const name = isRecord(event) && isRecord(event.repository) ? event.repository.full_name : undefined;
   if (!isRecord(event) || event.number !== pr || typeof event.action !== "string" || typeof name !== "string" || name.toLowerCase() !== repo.toLowerCase() || typeof head !== "string" || !/^[a-f0-9]{40}$/i.test(head)) {
-    throw new GitHubReadError("the pull_request event does not name this repository, pull request and source head; refusing an unbound acceptance verdict");
+    throw new GitHubReadError(`the ${env.GITHUB_EVENT_NAME} event does not name this repository, pull request and source head; refusing an unbound acceptance verdict`);
+  }
+  if (typeof headRepo !== "string" || headRepo.toLowerCase() !== repo.toLowerCase()) {
+    throw new GitHubReadError(`pull request #${pr} comes from ${typeof headRepo === "string" ? JSON.stringify(headRepo) : "a repository the event does not name"}, not ${repo}: this gate holds a GitLab credential and runs only for a branch of ${repo}. Push the branch to ${repo} and open the pull request from there.`);
   }
   return { head: head.toLowerCase(), action: event.action };
 }

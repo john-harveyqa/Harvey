@@ -187,6 +187,23 @@ describe("the gate reads the pull request from GitHub and its issues from GitLab
     await expect(gate({ 5: { description: CRITERIA(1) } }, [{ number: 3, body: `${met(5, 1)}\n` }], 3, override)).rejects.toBeInstanceOf(kind);
   });
 
+  it("stops at the read cap with a GitLabReadError, the error the CLI turns into exit 2 (522-R1-1)", async () => {
+    let reads = 0;
+    const capped = (n: number) => {
+      const gitlab = asyncGitLab(async () => {
+        reads++;
+        return { status: 0, stdout: "{}", stderr: "" };
+      }, 5);
+      return gitlab.settle(() => {
+        for (let i = 0; i < n; i++) gitlab.api(`projects/42/issues/${i}`);
+        return "scored";
+      });
+    };
+    await expect(capped(6)).rejects.toThrow(new GitLabReadError("more than 5 GitLab reads; refusing a partial read"));
+    expect(reads).toBe(5);
+    await expect(capped(5)).resolves.toBe("scored");
+  });
+
   it("refuses a 51st page of merged pull requests rather than scoring a partial list", async () => {
     const full = async () => ({ status: 200, text: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ number: i + 1, body: "", head: { sha: HEAD }, merged_at: "2026-12-01T00:00:00Z" }))) });
     await expect(gitHubPulls(full, GH, REPO, undefined).mergedPullRequests()).rejects.toThrow("more than 50 pages");
@@ -194,10 +211,20 @@ describe("the gate reads the pull request from GitHub and its issues from GitLab
 });
 
 describe("the pull_request event binds the verdict to its source head (GitLab #2724)", () => {
-  const event = (over: Record<string, unknown> = {}) => JSON.stringify({ action: "edited", number: 3, repository: { full_name: "Owner/Widgets" }, pull_request: { head: { sha: HEAD.toUpperCase() } }, ...over });
-  it("reads the head off this repository's pull_request event, and nothing off any other event", () => {
+  const event = (over: Record<string, unknown> = {}) => JSON.stringify({ action: "edited", number: 3, repository: { full_name: "Owner/Widgets" }, pull_request: { head: { sha: HEAD.toUpperCase(), repo: { full_name: "owner/widgets" } } }, ...over });
+  it("reads the head off this repository's pull_request or pull_request_target event, and nothing off any other event", () => {
     expect(eventHead({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: "e" }, () => event(), REPO, 3)).toEqual({ head: HEAD, action: "edited" });
+    expect(eventHead({ GITHUB_EVENT_NAME: "pull_request_target", GITHUB_EVENT_PATH: "e" }, () => event(), REPO, 3)).toEqual({ head: HEAD, action: "edited" });
     expect(eventHead({ GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: "e" }, () => event(), REPO, 3)).toBeUndefined();
+  });
+  it.each([
+    ["a fork", { full_name: "stranger/widgets" }, 'comes from "stranger/widgets", not owner/widgets'],
+    ["no head repository (a deleted fork)", null, "comes from a repository the event does not name"],
+  ])("refuses a pull request whose head branch lives in %s, on either event", (_name, repo, message) => {
+    const text = event({ pull_request: { head: { sha: HEAD, repo } } });
+    for (const name of ["pull_request", "pull_request_target"]) {
+      expect(() => eventHead({ GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: "e" }, () => text, REPO, 3)).toThrow(message);
+    }
   });
   it.each([
     ["another pull request", event({ number: 4 })],
@@ -206,6 +233,79 @@ describe("the pull_request event binds the verdict to its source head (GitLab #2
     ["unreadable JSON", "{"],
   ])("refuses an event naming %s", (_name, text) => {
     expect(() => eventHead({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: "e" }, () => text, REPO, 3)).toThrow(GitHubReadError);
+  });
+});
+
+describe("met evidence is checked against the pull request's head, read from GitHub as data (GitLab #2724)", () => {
+  const b64 = (s: string): string => JSON.stringify({ encoding: "base64", content: Buffer.from(s).toString("base64") });
+  interface HeadOpts { tree?: string[]; truncated?: boolean; changed?: { filename: string; status: string }[]; contents?: Record<string, string>; noContent?: string }
+  /** The head tree, the changed files and the contents of each, every page as GitHub pages them. */
+  function headHost(opts: HeadOpts = {}) {
+    const tree = opts.tree ?? ["src", "src/new.ts", "src/new.test.ts", "src/kept.test.ts", "src/edited.test.ts", "package.json", ".github"];
+    const changed = opts.changed ?? [{ filename: "src/new.ts", status: "added" }, { filename: "src/new.test.ts", status: "added" }, { filename: "src/edited.test.ts", status: "modified" }, { filename: "src/gone.test.ts", status: "removed" }];
+    const contents: Record<string, string> = { "package.json": '{"scripts":{"verify":"x"}}', "src/new.test.ts": 'it("a title only the head carries", () => {});', "src/edited.test.ts": 'it("the edited title at the head", () => {});', ...opts.contents };
+    const calls: string[] = [];
+    const get: HttpGet = async (raw) => {
+      calls.push(raw);
+      const url = new URL(raw);
+      const ok = (text: string) => ({ status: 200, text });
+      if (url.pathname === `/repos/${REPO}/git/trees/${HEAD}` && url.searchParams.get("recursive") === "1") return ok(JSON.stringify({ truncated: opts.truncated ?? false, tree: tree.map((path) => ({ path, type: path.includes(".") ? "blob" : "tree" })) }));
+      if (url.pathname === `/repos/${REPO}/pulls/3/files`) {
+        const n = Number(url.searchParams.get("page"));
+        return ok(JSON.stringify(changed.slice((n - 1) * 100, n * 100)));
+      }
+      const file = new RegExp(`^/repos/${REPO}/contents/(.+)$`).exec(url.pathname);
+      const name = file ? decodeURIComponent(file[1]!) : "";
+      if (name === opts.noContent) return ok('{"encoding":"none","content":""}');
+      if (file && url.searchParams.get("ref") === HEAD && name in contents) return ok(b64(contents[name]!));
+      return { status: 404, text: "{}" };
+    };
+    return { get, calls };
+  }
+  const base = new Map<string, string[]>([["src/kept.test.ts", ["a title the base and head share"]], ["src/edited.test.ts", ["the edited title at the base"]], ["src/gone.test.ts", ["a title the head deleted"]]]);
+
+  it("holds paths, scripts and test titles to the head: added ones exist, removed and edited-away ones do not", async () => {
+    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(3, HEAD, base);
+    expect(world.pathExists("src/new.ts")).toBe(true);
+    expect(world.pathExists("./src/")).toBe(true);
+    expect(world.pathExists("src/cli/validate-acceptance.ts")).toBe(false);
+    expect([...world.topLevelEntries].sort()).toEqual(["package.json", "src"]);
+    expect([...world.scripts]).toEqual(["verify"]);
+    expect([...world.testNames].sort()).toEqual(["a title only the head carries", "a title the base and head share", "the edited title at the head"]);
+  });
+
+  it("scores a met line through checkAcceptance against the head world, in both directions", async () => {
+    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(3, HEAD, base);
+    const issues = { 5: { description: CRITERIA(1) } };
+    const score = async (evidence: string) => {
+      const { get } = hosts(issues, []);
+      const gitlab = asyncGitLab(gitLabHttp(get, GL, "gl-token"));
+      const project = await gitlab.settle(() => resolveProject(gitlab.api, "acme/widgets"));
+      const tracker = gitLabTracker(gitlab.api, project);
+      const body = `ACCEPTANCE #5.1 met: ${evidence}\n`;
+      const r = await gitlab.settle(() => checkAcceptance(body, tracker.lookup, project.path, world, { linkedCloses: dispositionedIssues(body, project.path), localOnly: true, bodyOrder: UNMERGED_ORDER }));
+      expect(r.noop).toBe(false);
+      return r.ok;
+    };
+    expect(await score("`src/new.ts` holds the change")).toBe(true);
+    expect(await score('"a title only the head carries" passes')).toBe(true);
+    expect(await score("`src/cli/validate-acceptance.ts` holds the change")).toBe(false);
+    expect(await score('"a title the head deleted" passes')).toBe(false);
+  });
+
+  it("reads every page of the changed files, so a test file on page 2 is read at the head", async () => {
+    const filler = Array.from({ length: 100 }, (_, i) => ({ filename: `docs/f${i}.md`, status: "added" }));
+    const { get, calls } = headHost({ changed: [...filler, { filename: "src/new.test.ts", status: "added" }] });
+    const world = await gitHubPulls(get, GH, REPO, undefined).evidenceAt(3, HEAD, base);
+    expect(world.testNames.has("a title only the head carries")).toBe(true);
+    expect(calls.filter((c) => c.includes("/pulls/3/files")).length).toBe(2);
+  });
+
+  it.each<[string, HeadOpts, string]>([
+    ["a truncated tree", { truncated: true }, "truncated"],
+    ["a changed test file served with no content", { noContent: "src/new.test.ts" }, "src/new.test.ts at"],
+  ])("refuses %s rather than checking evidence against part of the head", async (_name, opts, message) => {
+    await expect(gitHubPulls(headHost(opts).get, GH, REPO, undefined).evidenceAt(3, HEAD, base)).rejects.toThrow(message);
   });
 });
 

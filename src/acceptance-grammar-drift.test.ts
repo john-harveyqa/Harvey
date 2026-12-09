@@ -73,7 +73,8 @@ const RULES: ReadonlyArray<{ rule: string; pattern: RegExp; copies?: ReadonlyArr
   { rule: "pnpm validate-acceptance is not run", pattern: /do not run (?:it|pnpm validate-acceptance)/ },
   { rule: "GitLab pre-flight before the MR exists (--body-file form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --body-file/, copies: ["claude", "codex"] },
   { rule: "GitLab pre-flight after the MR exists (--mr form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --mr/, copies: ["template", "claude", "codex"] },
-  { rule: "pre-flight before the pull request exists (--github-body form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --body-file <path> --github-body/, copies: ["github"] },
+  { rule: "pre-flight before the pull request exists (--github-body form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --body-file <path> --github-body --github-repo \S+/, copies: ["github"] },
+  { rule: "close check reading the merged pull requests too (522-R1-2)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --closed-issue <issue> --github-repo \S+/, copies: ["github"] },
   { rule: "pre-flight after the pull request exists (--github-pr form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --github-repo \S+ --github-pr/, copies: ["github"] },
 ];
 

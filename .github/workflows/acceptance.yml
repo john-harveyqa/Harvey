@@ -5,21 +5,36 @@
 # pull request is read from GitHub and each issue, its notes and its merged changes from GitLab
 # (src/acceptance-github-pr.ts). In the body a GitLab issue is written GitLab#N: a bare #N links GitHub's own N.
 #
-# Its own workflow, not a job of ci.yml: the gate reads the pull request BODY, so it runs on `edited` too, which
-# ci.yml's reviewed triggers do not include (src/hosted-workflow-contract.test.ts), and it mirrors no GitLab job.
-# No `paths:` filter and no job-level `if:`: a required check must report on every pull request.
+# THIS JOB HOLDS A SECRET, SO IT RUNS ONLY BASE-BRANCH CODE (522-S1-1). The trigger is pull_request_target, so
+# this file is read from the base branch, and the checkout is the base commit, never the pull request's head or
+# merge ref: the prepare action, the lockfile install, tsx and the gate are all the base branch's. The pull
+# request reaches this job only as data: its body and its files, read over GitHub's API by the gate. The
+# consequence: a pull request that changes the gate is checked here by the gate already on main. Its own gate
+# code runs in .github/workflows/acceptance-selftest.yml, which holds no secret.
+# - A pull request whose head branch lives in another repository fails at the first step, before any read; it is
+#   a failure, not a skip, because a skipped job satisfies a required check. The gate refuses it again itself.
+# - The secret reaches the one step that runs the gate, through that step's env, and nothing else: not the job,
+#   not the workflow, not the install. Nothing from the event is written into a script; the pull request number
+#   arrives through env and the gate validates it.
+# - Permissions: contents read, pull-requests read. The image is pinned by digest: refresh it by reading the index
+#   digest of the tag (`docker buildx imagetools inspect node:24.19.0-bookworm`, the `Digest:` line) and
+#   replacing both the tag and the digest here; src/acceptance-workflow-contract.test.ts pins the value.
+# The shape of this file, the self-test workflow and the list of workflows are pinned by
+# src/acceptance-workflow-contract.test.ts.
 #
-# The GitLab read needs a credential this workflow cannot mint: the repository secret HARVEY_GITLAB_READ_TOKEN, a
-# GitLab token with the read_api scope that can read harvieux-enterprises-group/Harvey. Without it the gate exits
-# 2 (could not run) and names the secret; it never passes. The log of a public repository is public, so in Actions
-# the report prints issue and criterion numbers and verdicts, never GitLab issue text.
+# PRECONDITION, an operator action: the repository secret HARVEY_GITLAB_READ_TOKEN is a token of a dedicated GitLab
+# user with the Reporter role on harvieux-enterprises-group/Harvey only and the read_api scope, never a personal
+# token of the project's owner (GitLab Free has no project access tokens). Without it the gate exits 2 (could not
+# run) and names the secret; it never passes. The log of a public repository is public, so the report prints issue
+# and criterion numbers and verdicts, never GitLab issue text.
 #
-# The self-test is the negative control: it scores hermetic bodies that must pass and planted violations (a
-# dropped disposition among them) that must fail, so a green job means the gate passed AND can still fail.
+# Its own workflow, not a job of ci.yml: the gate reads the pull request BODY, so it runs on `edited` too, and it
+# mirrors no GitLab job. No `paths:` filter and no job-level `if:`: a required check must report on every pull
+# request.
 name: acceptance
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -41,12 +56,20 @@ jobs:
       contents: read
       pull-requests: read
     container:
-      image: node:24.19.0-bookworm
+      image: node:24.19.0-bookworm@sha256:4196d66a565c6f195728d9952f161f4adfe2ad753052a08b7ec7f1c5a6bda42b
       options: --init
     steps:
+      - name: Refuse a pull request from another repository
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            printf 'Refused: the head branch of this pull request lives in %s, not %s. This job holds a GitLab credential and runs only for a branch of %s; push the branch there and open the pull request from it.\n' "$HEAD_REPO" "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - name: Acceptance conservation
@@ -54,10 +77,4 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-          source ci/gitlab/independent-gates.sh
-          gate acceptance-selftest tools/harvey-tsx src/cli/validate-acceptance.ts --selftest
-          gate acceptance-pr tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --github-repo "$GITHUB_REPOSITORY" --github-pr "$PR_NUMBER"
-          gates_verdict acceptance-selftest acceptance-pr
-          HARVEY_CI_SCRIPT
+        run: $AS_NODE tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --github-repo "$GITHUB_REPOSITORY" --github-pr "$PR_NUMBER" </dev/null

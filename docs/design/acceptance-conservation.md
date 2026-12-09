@@ -437,20 +437,48 @@ tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-e
   because GitHub would act on it against its own N. GitLab issue notes and MR descriptions keep the bare `#N`.
   `.github/pull_request_template.md` carries the grammar in this form; `src/acceptance-grammar-drift.test.ts` holds
   it to the executor profiles, and `src/issue-references.test.ts` states the spelling.
-- **Pre-flight.** Before the pull request exists, `--forge gitlab --repo <project> --body-file <path> --github-body`
-  holds a file to the same rule and reads GitLab through `glab`.
+- **Evidence at the head.** `met` evidence (a path, a `pnpm` script, a quoted test title) is checked against the
+  pull request's head, read from GitHub as data: its git tree for paths and top-level entries, its `package.json`
+  for scripts, and its copy of each test file the pull request changes, beside the checkout's copy of every other
+  test file the head still holds, for test titles. In Actions the checkout is the base branch (below), which lacks
+  whatever the pull request adds. A truncated tree, 3,000 or more changed files, or a changed test file GitHub serves
+  without content stops the run (exit 2).
+- **Pre-flight and the close check.** Before the pull request exists, `--forge gitlab --repo <project> --body-file
+  <path> --github-body --github-repo <owner/name>` holds a file to the same rule, reads GitLab through `glab` and the
+  repository's merged pull requests from GitHub. Before a GitLab issue is closed by hand, `--forge gitlab --repo
+  <project> --closed-issue <issue> --github-repo <owner/name>` reads the same venues as the pull request gate, the
+  merged pull requests among them, so an issue delivered by a GitHub pull request scores alike on both paths
+  (522-R1-2).
 - **Credentials.** `GITLAB_TOKEN` (a GitLab token with `read_api`, sent as a Bearer token) is required: without it
-  the run exits 2 before any read. `GH_TOKEN` or `GITHUB_TOKEN` is used for GitHub when set.
-- **Event binding.** On a `pull_request` event the pull request's head must equal the event's head, and the head,
-  body and close set are read again after scoring, as on the other modes.
+  the run exits 2 before any read. `GH_TOKEN` or `GITHUB_TOKEN` is used for GitHub when set. PRECONDITION, an
+  operator action: in GitHub Actions it is the repository secret `HARVEY_GITLAB_READ_TOKEN`, a token of a dedicated
+  GitLab user with the Reporter role on `harvieux-enterprises-group/Harvey` only and the `read_api` scope, never a
+  personal token of the project's owner (GitLab Free has no project access tokens).
+- **Exit codes.** A read on either host that fails, before or during scoring, and the read cap, end the run with
+  exit 2 (could not run), never a verdict (522-R1-1). A body whose every grammar line is refused or malformed scores
+  nothing: it fails (exit 1) on those lines and ends on that reason, with no liveness record (522-R1-3).
+- **Event binding.** On a `pull_request` or `pull_request_target` event the pull request's head must equal the
+  event's head, and the head, body and close set are read again after scoring, as on the other modes. A pull request
+  whose head branch lives in another repository is refused before any read (exit 2).
 - **A public log.** The GitLab project is private and the GitHub repository is public, so in GitHub Actions
   (`GITHUB_ACTIONS=true`) the report prints issue and criterion numbers, dispositions and condition verdicts and
   parse errors read from the pull request body, never criterion text or notes, and `--json` is refused. The last
   line names the local command for the full report.
-- **Wiring.** `.github/workflows/acceptance.yml`, job `acceptance`, on `opened`, `edited`, `synchronize`, `reopened`
-  and `ready_for_review`, runs `--selftest` (the negative control) and the gate under `ci/gitlab/independent-gates.sh`.
-  It reads the repository secret `HARVEY_GITLAB_READ_TOKEN` as `GITLAB_TOKEN`. Making the check required is a branch
-  protection setting on GitHub.
+- **Wiring: two workflows, because one of them holds a secret (522-S1-1).** `.github/workflows/acceptance.yml`, job
+  `acceptance`, runs the gate on `pull_request_target` (`opened`, `edited`, `synchronize`, `reopened`,
+  `ready_for_review`). That trigger reads the workflow from the base branch, and the job checks out the base commit
+  (`github.event.pull_request.base.sha`, credentials not persisted), so every piece of code that runs beside the
+  token (the prepare action, the lockfile install, tsx, the gate) is the base branch's; the pull request reaches it
+  only as data read over the API. Its first step fails a pull request from another repository (a failure, not a
+  skip, since a skipped job satisfies a required check). The token is in the env of the one gate step only; the
+  pull request number arrives through env and the gate validates it; permissions are `contents: read` and
+  `pull-requests: read`; the image is pinned by digest. The consequence: a pull request that changes the gate is
+  checked by the gate already on the base branch. `.github/workflows/acceptance-selftest.yml`, job `selftest`, on
+  `pull_request`, runs the pull request's own gate through `--selftest` (the negative control: hermetic bodies that
+  must pass and planted violations that must fail) and holds no secret. `src/acceptance-workflow-contract.test.ts`
+  pins both files value for value, refuses a workflow file that is not on its reviewed list (the "unknown workflow
+  file" half of GitLab #2733), allows a secret at that one step only, and refuses `${{ }}` in any `run:` script.
+  Making both checks required is a branch protection setting on GitHub.
 - **`priority-census.ts --github-repo <owner/name> --github-pr <number>`** reads the same body from GitHub and holds
   its `follow-up: GitLab#N` lines to an open GitLab issue with exactly one priority label, through `glab`.
 

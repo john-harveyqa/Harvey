@@ -16,8 +16,17 @@ const CLI = join(REPO_ROOT, "src", "cli", "validate-acceptance.ts");
 const HEAD = "c".repeat(40);
 const CANARY = "CANARY-private-criterion";
 
-interface World { body: string; head?: string; issues: Record<number, { description: string; labels?: string[]; state?: string }>; githubStatus?: number }
+interface World {
+  body: string; head?: string; issues: Record<number, { description: string; labels?: string[]; state?: string }>; githubStatus?: number; tree?: string[]; truncated?: boolean;
+  /** Pull request 3 is merged: listed among the closed pull requests and answered with a merge time. */
+  merged?: boolean;
+  /** The connection drops on GitLab's read of this issue, during scoring. */
+  dropIssue?: number;
+}
 let world: World = { body: "", issues: {} };
+/** The head tree the stub serves: what `met` evidence is checked against, not this checkout. */
+const HEAD_TREE = ["src", "src/cli", "src/cli/validate-acceptance-github-pr.test.ts", "src/only-at-head.ts", "src/head.test.ts", "package.json"];
+const HEAD_FILES: Record<string, string> = { "package.json": '{"scripts":{"verify":"x"}}', "src/head.test.ts": 'it("a title only the head carries", () => {});' };
 const calls: string[] = [];
 let server: Server;
 let base = "";
@@ -30,11 +39,21 @@ beforeAll(async () => {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(typeof value === "string" ? value : JSON.stringify(value));
     };
+    const three = { number: 3, body: world.body, head: { sha: world.head ?? HEAD }, merged_at: world.merged ? "2026-12-09T00:00:00Z" : null };
     if (url.pathname === "/gh/repos/acme/widgets/pulls/3") {
       if (world.githubStatus) return send(world.githubStatus, "{}");
-      return send(200, { number: 3, body: world.body, head: { sha: world.head ?? HEAD }, merged_at: null });
+      return send(200, three);
     }
-    if (url.pathname === "/gh/repos/acme/widgets/pulls") return send(200, []);
+    if (url.pathname === "/gh/repos/acme/widgets/pulls") return send(200, world.merged && url.searchParams.get("page") === "1" ? [three] : []);
+    if (world.dropIssue !== undefined && url.pathname === `/gl/projects/42/issues/${world.dropIssue}`) {
+      req.socket.destroy();
+      return;
+    }
+    if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path })) });
+    if (url.pathname === "/gh/repos/acme/widgets/pulls/3/files") return send(200, url.searchParams.get("page") === "1" ? [{ filename: "src/head.test.ts", status: "added" }] : []);
+    const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname);
+    const text = file ? HEAD_FILES[decodeURIComponent(file[1]!)] : undefined;
+    if (text !== undefined) return send(200, { encoding: "base64", content: Buffer.from(text).toString("base64") });
     if (url.pathname === "/gl/projects/acme%2Fwidgets") return send(200, { id: 42, path_with_namespace: "acme/widgets" });
     const m = /^\/gl\/projects\/42\/issues\/(\d+)(\/notes|\/related_merge_requests)?$/.exec(url.pathname);
     const issue = m ? world.issues[Number(m[1])] : undefined;
@@ -123,14 +142,39 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     const dir = mkdtempSync(join(tmpdir(), "harvey-gh-event-"));
     dirs.push(dir);
     const event = join(dir, "event.json");
-    const at = (sha: string) => writeFileSync(event, JSON.stringify({ action: "edited", number: 3, repository: { full_name: "acme/widgets" }, pull_request: { head: { sha } } }));
-    at(HEAD);
-    const same = await run(ARGS, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event });
-    expect(same.code, same.out).toBe(0);
-    at("d".repeat(40));
-    const moved = await run(ARGS, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event });
-    expect(moved.code, moved.out).toBe(1);
-    expect(moved.out).toContain("source head differs from this event's source head");
+    const at = (sha: string, from = "acme/widgets") => writeFileSync(event, JSON.stringify({ action: "edited", number: 3, repository: { full_name: "acme/widgets" }, pull_request: { head: { sha, repo: { full_name: from } } } }));
+    // pull_request_target is the event the token-holding job runs on (.github/workflows/acceptance.yml).
+    for (const name of ["pull_request", "pull_request_target"]) {
+      at(HEAD);
+      const same = await run(ARGS, { GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: event });
+      expect(same.code, same.out).toBe(0);
+      at("d".repeat(40));
+      const moved = await run(ARGS, { GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: event });
+      expect(moved.code, moved.out).toBe(1);
+      expect(moved.out).toContain("source head differs from this event's source head");
+      at(HEAD, "stranger/widgets");
+      calls.length = 0;
+      const fork = await run(ARGS, { GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: event });
+      expect(fork.code, fork.out).toBe(2);
+      expect(fork.out).toContain('comes from "stranger/widgets", not acme/widgets');
+      expect(calls, "a fork is refused before any read").toEqual([]);
+    }
+  });
+
+  it("checks met evidence against the pull request's head read from GitHub, not against this checkout", async () => {
+    const at = (evidence: string) => ({ body: `ACCEPTANCE GitLab#5.1 met: ${evidence}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } } });
+    world = at("`src/only-at-head.ts` holds it, and \"a title only the head carries\" passes");
+    const head = await run(ARGS);
+    expect(head.code, head.out).toBe(0);
+    expect(calls).toContain(`/gh/repos/acme/widgets/git/trees/${HEAD} Bearer gh-test-token`);
+    world = at("`src/cli/validate-acceptance.ts` holds it");
+    const local = await run(ARGS);
+    expect(local.code, local.out).toBe(1);
+    expect(local.out).toContain("cites `src/cli/validate-acceptance.ts`, which does not exist");
+    world = { ...at("`src/only-at-head.ts` holds it"), truncated: true };
+    const partial = await run(ARGS);
+    expect(partial.code, partial.out).toBe(2);
+    expect(partial.out).toContain("truncated");
   });
 
   it("exits 2, could not run, when GitHub does not answer the pull request", async () => {
@@ -150,6 +194,25 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(r.code, r.out).toBe(2);
     expect(r.out).toContain(message);
     expect(calls).toEqual([]);
+  });
+
+  it("exits 2, could not run, when a GitLab read fails during scoring, with or without the seeded drop (522-R1-1)", async () => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, dropIssue: 5 };
+    for (const extra of [[], ["--seed-drop-disposition"]]) {
+      const r = await run([...ARGS, ...extra]);
+      expect(r.code, r.out).toBe(2);
+      expect(r.out).toContain("GET projects/42/issues/5 on GitLab failed");
+      expect(r.out).toContain("no acceptance verdict is available");
+      expect(r.out, "no stack trace").not.toMatch(/\n\s+at /);
+    }
+  });
+
+  it("ends on the reason, not a stack trace, when every grammar line is refused and nothing was scored (522-R1-3)", async () => {
+    world = { body: "ACCEPTANCE #5.1 met: `src/x.ts` holds\nACCEPTANCE #5.2 met: `src/x.ts` holds\n", issues: { 5: { description: CRITERIA } } };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).not.toMatch(/gate-liveness|\n\s+at /);
+    expect(r.out.trim().split("\n").at(-1)).toContain("nothing was scored");
   });
 
   it("exits 2 before any read when no GitLab credential is set, naming the Actions secret", async () => {
@@ -231,5 +294,52 @@ describe("validate-acceptance --body-file --github-body (GitLab #2724)", () => {
     expect(bare.out).toContain("line 2: #5 is not written GitLab#N");
     const alone = await run(["--forge", "gitlab", "--repo", "acme/widgets", "--github-body", "--mr", "7"], path);
     expect(alone.code, alone.out).toBe(2);
+  });
+
+  it("ends on the reason, not a stack trace, when a GitLab body's only grammar lines are malformed (522-R1-3)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-glab-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "glab"), FAKE_GLAB);
+    chmodSync(join(dir, "glab"), 0o755);
+    const file = join(dir, "body.md");
+    writeFileSync(file, "ACCEPTANCE #5.1 mett: `src/x.ts` holds\n");
+    const r = await run(["--forge", "gitlab", "--repo", "acme/widgets", "--body-file", file], { PATH: `${dir}:${process.env.PATH ?? ""}` });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).not.toMatch(/gate-liveness|\n\s+at /);
+    expect(r.out.trim().split("\n").at(-1)).toContain("nothing was scored");
+  });
+});
+
+// 522-R1-2: the close path reads the merged GitHub pull requests as the pull request gate does, so an issue whose
+// dispositions are in a merged pull request scores the same on both paths.
+describe("--closed-issue --github-repo reads the venues the pull request gate reads (522-R1-2)", () => {
+  it("scores one issue alike on both paths, passing with both lines and failing with one dropped", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-glab-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "glab"), FAKE_GLAB);
+    chmodSync(join(dir, "glab"), 0o755);
+    const path = { PATH: `${dir}:${process.env.PATH ?? ""}` };
+    const close = ["--forge", "gitlab", "--repo", "acme/widgets", "--closed-issue", "5", "--github-repo", "acme/widgets"];
+    for (const [body, code] of [[`${met(1)}\n${met(2)}\n`, 0], [`${met(1)}\n`, 1]] as const) {
+      world = { body, issues: { 5: { description: CRITERIA } }, merged: true };
+      const pr = await run(ARGS);
+      const closed = await run(close, path);
+      expect(pr.code, pr.out).toBe(code);
+      expect(closed.code, closed.out).toBe(code);
+      expect(closed.out).toContain("1 merged pull request(s) of acme/widgets read from GitHub");
+    }
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, merged: true };
+    const without = await run(close.slice(0, -2), path);
+    expect(without.code, "without the GitHub venues the merged pull request's lines are unseen").toBe(1);
+  });
+
+  it.each([
+    ["--github-repo alone", ["--forge", "gitlab", "--repo", "acme/widgets", "--github-repo", "acme/widgets", "--mr", "7"]],
+    ["--github-repo on --forge github", ["--forge", "github", "--closed-issue", "5", "--github-repo", "acme/widgets"]],
+  ])("refuses %s before any read", async (_name, args) => {
+    const r = await run(args);
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("--github-repo needs");
+    expect(calls).toEqual([]);
   });
 });

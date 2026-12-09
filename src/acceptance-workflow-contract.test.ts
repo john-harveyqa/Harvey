@@ -1,0 +1,246 @@
+// GitLab #2724 (522-S1-2): the hosted workflows are a reviewed list, and the two acceptance workflows are pinned
+// value for value. .github/workflows/acceptance.yml is the only workflow that holds a repository secret (the
+// read-only GitLab token), so its trigger, permissions, checkout, image, the step that receives the secret and the
+// refusal of a pull request from another repository are exact values here: a change to any of them fails until it
+// is reviewed and written below. src/hosted-workflow-contract.test.ts holds ci.yml to the GitLab jobs it mirrors;
+// this file holds which workflows exist at all, which delivers the "refuse an unknown workflow file" half of
+// GitLab #2733, and where a secret may appear in any of them.
+//
+// The rules, read from every file under .github/workflows/ on every run:
+//   1. Every workflow file is on REVIEWED_WORKFLOWS, and every entry there exists.
+//   2. acceptance.yml and acceptance-selftest.yml equal their reviewed documents, key for key (comments aside).
+//   3. Across every workflow and the prepare action, `secrets` appears at exactly one place: the GITLAB_TOKEN env
+//      of acceptance.yml's gate step.
+//   4. No `run:` script of any workflow or of the prepare action interpolates a `${{ }}` expression: event text
+//      (a title, a body, a branch name) reaches a script only through env.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { readNamesSafe } from "./fs-walk.js";
+
+const DIR = ".github/workflows";
+const ACTION = ".github/actions/prepare/action.yml";
+/** Each reviewed workflow and why it exists. A new file fails until it is listed here (GitLab #2733). */
+const REVIEWED_WORKFLOWS: ReadonlyMap<string, string> = new Map([
+  ["acceptance-selftest.yml", "the acceptance gate's negative control, from the pull request's code, no secret (GitLab #2724)"],
+  ["acceptance.yml", "the acceptance gate, from the base branch's code, holding the read-only GitLab token (GitLab #2724)"],
+  ["ci.yml", "the light checks, each mirroring a GitLab job (GitLab #2721, pinned by src/hosted-workflow-contract.test.ts)"],
+]);
+
+const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const IMAGE = "node:24.19.0-bookworm@sha256:4196d66a565c6f195728d9952f161f4adfe2ad753052a08b7ec7f1c5a6bda42b";
+const AS_NODE = "env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh";
+const TYPES = ["opened", "edited", "synchronize", "reopened", "ready_for_review"];
+const REFUSAL = [
+  'if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then',
+  "  printf 'Refused: the head branch of this pull request lives in %s, not %s. This job holds a GitLab credential and runs only for a branch of %s; push the branch there and open the pull request from it.\\n' \"$HEAD_REPO\" \"$GITHUB_REPOSITORY\" \"$GITHUB_REPOSITORY\"",
+  "  exit 1",
+  "fi",
+  "",
+].join("\n");
+/** The one place a secret may be named, as a path into acceptance.yml. */
+const SECRET_AT = "acceptance.yml: jobs.acceptance.steps.3.env.GITLAB_TOKEN";
+const SECRET = "${{ secrets.HARVEY_GITLAB_READ_TOKEN }}";
+
+const REVIEWED: Readonly<Record<string, unknown>> = {
+  "acceptance.yml": {
+    name: "acceptance",
+    on: { pull_request_target: { types: TYPES } },
+    permissions: { contents: "read" },
+    defaults: { run: { shell: "bash" } },
+    env: { AS_NODE },
+    jobs: {
+      acceptance: {
+        name: "every GitLab issue's acceptance criteria are accounted for",
+        "runs-on": "ubuntu-24.04",
+        "timeout-minutes": 20,
+        permissions: { contents: "read", "pull-requests": "read" },
+        container: { image: IMAGE, options: "--init" },
+        steps: [
+          { name: "Refuse a pull request from another repository", env: { HEAD_REPO: "${{ github.event.pull_request.head.repo.full_name }}" }, run: REFUSAL },
+          { uses: CHECKOUT, with: { ref: "${{ github.event.pull_request.base.sha }}", "persist-credentials": false } },
+          { uses: "./.github/actions/prepare" },
+          {
+            name: "Acceptance conservation",
+            env: { GITHUB_TOKEN: "${{ github.token }}", GITLAB_TOKEN: SECRET, PR_NUMBER: "${{ github.event.pull_request.number }}" },
+            run: '$AS_NODE tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --github-repo "$GITHUB_REPOSITORY" --github-pr "$PR_NUMBER" </dev/null',
+          },
+        ],
+      },
+    },
+  },
+  "acceptance-selftest.yml": {
+    name: "acceptance-selftest",
+    on: { pull_request: { types: ["opened", "synchronize", "reopened", "ready_for_review"] } },
+    permissions: { contents: "read" },
+    defaults: { run: { shell: "bash" } },
+    env: { AS_NODE },
+    jobs: {
+      selftest: {
+        name: "the acceptance gate of this pull request passes and can still fail",
+        "runs-on": "ubuntu-24.04",
+        "timeout-minutes": 20,
+        container: { image: IMAGE, options: "--init" },
+        steps: [
+          { uses: CHECKOUT, with: { "persist-credentials": false } },
+          { uses: "./.github/actions/prepare" },
+          { name: "Acceptance self-test", run: "$AS_NODE tools/harvey-tsx src/cli/validate-acceptance.ts --selftest </dev/null" },
+        ],
+      },
+    },
+  },
+};
+
+type Mapping = Record<string, unknown>;
+const isMapping = (v: unknown): v is Mapping => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** The first key path where `actual` and `expected` differ, or undefined when they are equal; an extra key is a difference. */
+function firstDifference(actual: unknown, expected: unknown, path: string): string | undefined {
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual)) return path;
+    if (actual.length !== expected.length) return `${path} (${actual.length} entries, the reviewed shape has ${expected.length})`;
+    for (let i = 0; i < expected.length; i++) {
+      const d = firstDifference(actual[i], expected[i], `${path}.${i}`);
+      if (d) return d;
+    }
+    return undefined;
+  }
+  if (isMapping(expected)) {
+    if (!isMapping(actual)) return path;
+    const extra = Object.keys(actual).filter((k) => !(k in expected));
+    if (extra.length > 0) return `${path}.${extra[0]} (an unreviewed key)`;
+    for (const k of Object.keys(expected)) {
+      const d = firstDifference(actual[k], expected[k], `${path}.${k}`);
+      if (d) return d;
+    }
+    return undefined;
+  }
+  return actual === expected ? undefined : path;
+}
+
+/** Every string key and value of a parsed document with its dotted path. */
+function strings(value: unknown, path: string, out: [string, string][] = []): [string, string][] {
+  if (typeof value === "string") out.push([path, value]);
+  else if (Array.isArray(value)) value.forEach((v, i) => strings(v, `${path}.${i}`, out));
+  else if (isMapping(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      out.push([`${path}.${k} (key)`, k]);
+      strings(v, path ? `${path}.${k}` : k, out);
+    }
+  }
+  return out;
+}
+
+/** Every way the workflow files leave their reviewed shape, one sentence each. Empty when they agree. */
+function workflowProblems(workflows: ReadonlyMap<string, string>, action: string): string[] {
+  const problems: string[] = [];
+  for (const name of workflows.keys()) {
+    if (!REVIEWED_WORKFLOWS.has(name)) problems.push(`${DIR}/${name} is not a reviewed workflow: list it in REVIEWED_WORKFLOWS with why it exists, after review (GitLab #2733)`);
+  }
+  for (const name of REVIEWED_WORKFLOWS.keys()) {
+    if (!workflows.has(name)) problems.push(`${DIR}/${name} is listed in REVIEWED_WORKFLOWS but does not exist`);
+  }
+  const parsed = new Map<string, unknown>();
+  for (const [name, text] of workflows) {
+    try {
+      parsed.set(name, parse(text));
+    } catch (e) {
+      problems.push(`${DIR}/${name} does not parse as YAML: ${(e as Error).message.split("\n")[0]}`);
+    }
+  }
+  for (const [name, expected] of Object.entries(REVIEWED)) {
+    if (!parsed.has(name)) continue;
+    const d = firstDifference(parsed.get(name), expected, "");
+    if (d) problems.push(`${DIR}/${name} differs from its reviewed shape at \`${d.replace(/^\./, "")}\``);
+  }
+  const documents: [string, unknown][] = [...parsed, [ACTION, parse(action)]];
+  const secretAt: string[] = [];
+  for (const [name, doc] of documents) {
+    for (const [path, text] of strings(doc, "")) {
+      if (/secrets/i.test(text)) secretAt.push(`${name}: ${path}`);
+      if (/\.run$/.test(path) && text.includes("${{")) problems.push(`${name}: \`${path}\` interpolates a \${{ }} expression into a script; pass the value through env and validate it in the command`);
+    }
+  }
+  const allowed = secretAt.length === 1 && secretAt[0] === SECRET_AT && isMapping(parsed.get("acceptance.yml")) && strings(parsed.get("acceptance.yml"), "").some(([p, v]) => `acceptance.yml: ${p}` === SECRET_AT && v === SECRET);
+  if (!allowed) problems.push(`a secret may be named at exactly one place, ${SECRET_AT}; found it at ${secretAt.length === 0 ? "none" : secretAt.join(", ")}`);
+  return problems;
+}
+
+const root = process.cwd();
+const readWorkflows = (): Map<string, string> => new Map(readNamesSafe(join(root, DIR)).sort().map((n) => [n, readFileSync(join(root, DIR, n), "utf8")]));
+const WORKFLOWS = readWorkflows();
+const ACTION_TEXT = readFileSync(join(root, ACTION), "utf8");
+
+/** Replace exactly one occurrence, so a mutation that no longer applies fails the test instead of passing it. */
+function mutate(text: string, from: string, to: string): string {
+  expect(text.split(from).length - 1, `mutation target \`${from}\``).toBe(1);
+  return text.replace(from, to);
+}
+const ACCEPTANCE = WORKFLOWS.get("acceptance.yml") ?? "";
+const SELFTEST = WORKFLOWS.get("acceptance-selftest.yml") ?? "";
+const withFile = (name: string, text: string): Map<string, string> => new Map([...WORKFLOWS, [name, text]]);
+const GATE_ENV = "          GITHUB_TOKEN: ${{ github.token }}\n          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n";
+const GATE_ENV_WITHOUT_SECRET = "          GITHUB_TOKEN: ${{ github.token }}\n";
+
+describe("the hosted workflows are a reviewed list, and the acceptance workflows are pinned (GitLab #2724, 522-S1-2)", () => {
+  it("the real files agree", () => {
+    expect(workflowProblems(WORKFLOWS, ACTION_TEXT)).toEqual([]);
+  });
+
+  it("reads a population: every reviewed workflow, and the secret at its one place", () => {
+    expect([...WORKFLOWS.keys()]).toEqual([...REVIEWED_WORKFLOWS.keys()].sort());
+    expect(ACCEPTANCE).toContain(SECRET);
+  });
+
+  const cases: [string, () => [Map<string, string>, string], RegExp][] = [
+    ["an extra workflow file", () => [withFile("deploy.yml", "name: deploy\non: push\njobs: {}\n"), ACTION_TEXT], /\.github\/workflows\/deploy\.yml is not a reviewed workflow/],
+    ["a listed workflow deleted", () => [new Map([...WORKFLOWS].filter(([n]) => n !== "acceptance-selftest.yml")), ACTION_TEXT], /acceptance-selftest\.yml is listed in REVIEWED_WORKFLOWS but does not exist/],
+    ["pull_request_target with the default checkout (the base ref dropped)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "          ref: ${{ github.event.pull_request.base.sha }}\n", "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.1\.with/],
+    ["pull_request_target checking out the head", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "ref: ${{ github.event.pull_request.base.sha }}", "ref: ${{ github.event.pull_request.head.sha }}")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.1\.with\.ref`/],
+    ["checkout credentials persisted", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "          persist-credentials: false\n      - uses: ./.github/actions/prepare\n      - name: Acceptance conservation", "          persist-credentials: true\n      - uses: ./.github/actions/prepare\n      - name: Acceptance conservation")), ACTION_TEXT], /acceptance\.yml differs[^]*steps\.1\.with\.persist-credentials/],
+    ["the token job moved to pull_request (the merge ref, the pull request's code)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "  pull_request_target:\n", "  pull_request:\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `on\.pull_request /],
+    ["the token moved to the job env", () => [withFile("acceptance.yml", mutate(mutate(ACCEPTANCE, GATE_ENV, GATE_ENV_WITHOUT_SECRET), "    runs-on: ubuntu-24.04\n", "    env:\n      GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n    runs-on: ubuntu-24.04\n")), ACTION_TEXT], /found it at acceptance\.yml: jobs\.acceptance\.env\.GITLAB_TOKEN/],
+    ["the token moved to the workflow env", () => [withFile("acceptance.yml", mutate(mutate(ACCEPTANCE, GATE_ENV, GATE_ENV_WITHOUT_SECRET), "env:\n  AS_NODE:", "env:\n  GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n  AS_NODE:")), ACTION_TEXT], /found it at acceptance\.yml: env\.GITLAB_TOKEN/],
+    ["the token on the install step", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      - uses: ./.github/actions/prepare\n", "      - uses: ./.github/actions/prepare\n        env:\n          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n")), ACTION_TEXT], /found it at acceptance\.yml: jobs\.acceptance\.steps\.2\.env\.GITLAB_TOKEN, acceptance\.yml: jobs\.acceptance\.steps\.3\.env\.GITLAB_TOKEN/],
+    ["the token handed to the self-test", () => [withFile("acceptance-selftest.yml", mutate(SELFTEST, "      - name: Acceptance self-test\n", "      - name: Acceptance self-test\n        env:\n          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n")), ACTION_TEXT], /found it at[^]*acceptance-selftest\.yml: jobs\.selftest\.steps\.2\.env\.GITLAB_TOKEN/],
+    ["a second secret", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, GATE_ENV, `${GATE_ENV}          EXTRA: \${{ secrets.OTHER }}\n`)), ACTION_TEXT], /a secret may be named at exactly one place[^]*steps\.3\.env\.EXTRA/],
+    ["a secret in ci.yml", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "          GITHUB_TOKEN: ${{ github.token }}\n", "          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n")), ACTION_TEXT], /found it at[^]*ci\.yml: jobs\.verify/],
+    ["a secret in the prepare action", () => [WORKFLOWS, `${ACTION_TEXT}\nnote: \${{ secrets.X }}\n`], /found it at[^]*action\.yml: note/],
+    ["the workflow permissions widened", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "permissions:\n  contents: read\n\ndefaults:", "permissions:\n  contents: write\n\ndefaults:")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `permissions\.contents`/],
+    ["the job permissions widened", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      pull-requests: read\n", "      pull-requests: write\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.permissions\.pull-requests`/],
+    ["a paths filter", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    types: [opened, edited, synchronize, reopened, ready_for_review]\n", "    types: [opened, edited, synchronize, reopened, ready_for_review]\n    paths: [src/**]\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `on\.pull_request_target\.paths \(an unreviewed key\)`/],
+    ["a job-level if", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    runs-on: ubuntu-24.04\n", "    if: github.event.pull_request.head.repo.full_name == github.repository\n    runs-on: ubuntu-24.04\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.if \(an unreviewed key\)`/],
+    ["the refusal changed to a skip (exit 0)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "            exit 1\n", "            exit 0\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.run`/],
+    ["the refusal step given an if", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      - name: Refuse a pull request from another repository\n", "      - name: Refuse a pull request from another repository\n        if: false\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.0\.if \(an unreviewed key\)`/],
+    ["the refusal removed", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, ACCEPTANCE.slice(ACCEPTANCE.indexOf("      - name: Refuse"), ACCEPTANCE.indexOf("      - uses: actions/checkout")), "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps \(3 entries, the reviewed shape has 4\)`/],
+    ["the image back on a tag", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, `image: ${IMAGE}`, "image: node:24.19.0-bookworm")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.container\.image`/],
+    ["event text interpolated into a script", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, '--github-pr "$PR_NUMBER"', '--github-pr ${{ github.event.pull_request.number }}')), ACTION_TEXT], /acceptance\.yml: `jobs\.acceptance\.steps\.3\.run` interpolates a \$\{\{ \}\} expression/],
+    ["a pull request title in a ci.yml script", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "run: $AS_NODE pnpm verify </dev/null", 'run: echo "${{ github.event.pull_request.title }}"; $AS_NODE pnpm verify </dev/null')), ACTION_TEXT], /ci\.yml: `jobs\.verify\.steps\.\d+\.run` interpolates/],
+    ["the self-test given the secret's trigger", () => [withFile("acceptance-selftest.yml", mutate(SELFTEST, "  pull_request:\n", "  pull_request_target:\n")), ACTION_TEXT], /acceptance-selftest\.yml differs from its reviewed shape at `on\.pull_request_target \(an unreviewed key\)`/],
+  ];
+
+  it.each(cases)("a planted %s is reported", (_name, apply, expected) => {
+    const [workflows, action] = apply();
+    const found = workflowProblems(workflows, action);
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.join("\n")).toMatch(expected);
+  });
+
+  it("reports every file that drifted when several drift in one run, whichever order they are planted in", () => {
+    const planted: [string, string][] = [
+      ["deploy.yml", "name: deploy\non: push\njobs: {}\n"],
+      ["acceptance.yml", mutate(ACCEPTANCE, "      pull-requests: read\n", "      pull-requests: write\n")],
+      ["acceptance-selftest.yml", mutate(SELFTEST, "      - name: Acceptance self-test\n", "      - name: Acceptance self-test\n        env:\n          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n")],
+    ];
+    for (const order of [planted, [...planted].reverse()]) {
+      const files = new Map(WORKFLOWS);
+      for (const [name, text] of order) files.set(name, text);
+      const found = workflowProblems(files, ACTION_TEXT).join("\n");
+      expect(found).toMatch(/deploy\.yml is not a reviewed workflow/);
+      expect(found).toMatch(/acceptance\.yml differs[^\n]*pull-requests/);
+      expect(found).toMatch(/acceptance-selftest\.yml differs[^\n]*steps\.2\.env/);
+      expect(found).toMatch(/found it at[^\n]*acceptance-selftest\.yml/);
+    }
+  });
+});

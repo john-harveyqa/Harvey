@@ -13,8 +13,11 @@ closes GitLab issues explicitly after an independent acceptance check.
 ACCEPTANCE CHECK: the `acceptance` workflow runs on every pull request and reads this description
 from GitHub and each issue, its notes and its state from GitLab. `pnpm validate-acceptance` is an alias
 that needs `--forge`: do NOT run it, and never pass `--forge github`, which reads GitHub issues. The
-pre-flight before the pull request exists reads GitLab through glab:
-`tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --body-file <path> --github-body`.
+pre-flight before the pull request exists reads GitLab through glab, and the merged pull requests
+from GitHub, as the check does:
+`tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --body-file <path> --github-body --github-repo john-harveyqa/Harvey`.
+Before closing a GitLab issue, the close check reads the same venues:
+`tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --closed-issue <issue> --github-repo john-harveyqa/Harvey`.
 After it exists, with GITLAB_TOKEN set to a read_api token:
 `tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --github-repo john-harveyqa/Harvey --github-pr <number>`.
 
