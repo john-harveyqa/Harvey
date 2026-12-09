@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./ci-context-test-support.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = join(ROOT, "src/cli/environment-dependency-census.ts");
@@ -25,13 +26,10 @@ function prepare() {
 }
 
 function runNode(args: string[], extra: Record<string, string> = {}): Promise<{ status: number; output: string }> {
-  // A merge-request pipeline carries CI_MERGE_REQUEST_DIFF_BASE_SHA, and `pnpm verify:changed` a
-  // selection base; neither resolves inside a fixture repository, so the CLI under test sees none.
-  // CI itself is cleared too: without a base the CLI fails closed under CI, which a test sets on purpose.
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete env[key];
-  delete env.CI;
-  Object.assign(env, extra);
+  // A merge-request pipeline carries CI_MERGE_REQUEST_DIFF_BASE_SHA, a GitHub run its event payload, and
+  // `pnpm verify:changed` a selection base; none resolves inside a fixture repository, so the CLI under test
+  // sees none. CI itself is cleared too: without a base the CLI fails closed under CI, which a test sets on purpose.
+  const env = cleanCiEnv(extra);
   return new Promise((done, reject) => {
     const child = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env });
     let output = "";
@@ -536,6 +534,47 @@ export const CORPUS = [{ id: 'BASE', kind: 'positive', location: 'fixture', meta
     expect(merged.status, merged.output).toBe(0);
     expect(merged.output).toContain("HEAD is a merge commit, so they were gated on the merge-request pipeline");
     expect(merged.output).toContain("unregistered-dependency: second.data#");
+  });
+
+  // GitLab #2722: on GitHub the base comes from the run's event payload, which GitHub writes to GITHUB_EVENT_PATH.
+  describe("GitHub runs (GitLab #2722)", () => {
+    const github = (p: ReturnType<typeof prepare>, event: string, ref: string, payload: unknown): Record<string, string> => {
+      const path = join(p.dir, `${event}-event.json`);
+      writeFileSync(path, JSON.stringify(payload));
+      return { CI: "true", GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_EVENT_PATH: path };
+    };
+    const repository = { default_branch: "main" };
+
+    it("a pull request compares with its base from the payload and gates the rows since it", async () => {
+      const p = prepare(); seed(p); p.git(["add", "."]); commit(p, "Pull request change");
+      const result = await run(["--root", p.root, ...CHECK], github(p, "pull_request", "refs/pull/7/merge", { repository, pull_request: { base: { sha: p.head } } }));
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain(`Census of the working tree compared with ${p.head} (the pull request's base)`);
+      expect(result.output).toContain(`  Census-Ack: ${DATA_ROW}`);
+    });
+
+    it("fails closed in CI when the payload names no base, and a branch push compares with its merge base with the default branch", async () => {
+      const p = prepare();
+      const none = await run(["--root", p.root, ...CHECK], github(p, "pull_request", "refs/pull/7/merge", { repository, pull_request: {} }));
+      expect(none.status, none.output).toBe(1);
+      expect(none.output).toContain("Census gate: no comparison base in CI (a GitHub pull_request run with no pull-request base and not on the default branch)");
+      const unreadable = await run(["--root", p.root, ...CHECK], { ...github(p, "pull_request", "refs/pull/7/merge", {}), GITHUB_EVENT_PATH: join(p.dir, "absent.json") });
+      expect(unreadable.status, unreadable.output).toBe(1);
+      expect(unreadable.output).toContain("Census gate: no comparison base in CI");
+      p.git(["update-ref", "refs/remotes/origin/main", p.head]);
+      seed(p); p.git(["add", "."]); commit(p, "Probe branch change");
+      const probe = await run(["--root", p.root, ...CHECK], github(p, "push", "refs/heads/gh-ci/x", { repository }));
+      expect(probe.status, probe.output).toBe(1);
+      expect(probe.output).toContain(`Census of the working tree compared with ${p.head} (the merge base with origin/main (GitHub push run of gh-ci/x, no pull request))`);
+      expect(probe.output).toContain(`  Census-Ack: ${DATA_ROW}`);
+    });
+
+    it("a push of the default branch compares with the parent commit", async () => {
+      const p = prepare(); seed(p); p.git(["add", "."]); commit(p, "Direct push");
+      const pushed = await run(["--root", p.root, ...CHECK], github(p, "push", "refs/heads/main", { repository }));
+      expect(pushed.status, pushed.output).toBe(1);
+      expect(pushed.output).toContain(`compared with ${p.head} (the parent commit (pipeline on the default branch main))`);
+    });
   });
 
   it("gate: a supported-class direction is a gated row, and an unknown class is still rejected", async () => {

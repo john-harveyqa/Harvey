@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./ci-context-test-support.js";
 import { storedObjectsGit } from "../client-git.js";
 import { runningCodeRefusal, runReaderReport, type ReaderReportDeps } from "../reader-report.js";
 import { importClosure } from "../review-scope.js";
@@ -136,7 +137,7 @@ describe("reader-report run (GitLab #2695)", () => {
 });
 
 describe("reader-report CLI usage (GitLab #2695)", () => {
-  const cli = (...args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/reader-report.ts"), ...args], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000 });
+  const cli = (...args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/reader-report.ts"), ...args], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000, env: cleanCiEnv() });
 
   it("exits 2 naming what it needs when a mode or a ref is missing, and refuses a second positional and an unknown flag", () => {
     const bare = cli();
@@ -202,7 +203,7 @@ describe("the code the tool runs must be HEAD's of its checkout (GitLab #2695, 5
     writeFileSync(join(copy, ".gitignore"), "node_modules\n");
     copyGit("add", "-A");
     copyGit("commit", "-q", "-m", "copy");
-    const run = () => spawnSync(process.execPath, ["--import", "tsx", join(copy, "src/cli/reader-report.ts"), "template", "--base", "no-such-ref", "--head", "no-such-ref"], { cwd: copy, encoding: "utf8", timeout: 25_000 });
+    const run = () => spawnSync(process.execPath, ["--import", "tsx", join(copy, "src/cli/reader-report.ts"), "template", "--base", "no-such-ref", "--head", "no-such-ref"], { cwd: copy, encoding: "utf8", env: cleanCiEnv(), timeout: 25_000 });
     const clean = run();
     expect(clean.stderr).toContain("does not resolve to a commit");
     expect({ status: clean.status, refused: clean.stderr.includes("not HEAD's") }).toEqual({ status: 2, refused: false });
@@ -215,7 +216,7 @@ describe("the code the tool runs must be HEAD's of its checkout (GitLab #2695, 5
   });
 
   it("refuses a --repo checkout named by a ref instead of a 40-hex sha", () => {
-    const named = spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/reader-report.ts"), "template", "--base", "a", "--head", "HEAD", "--repo", repo], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000 });
+    const named = spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/reader-report.ts"), "template", "--base", "a", "--head", "HEAD", "--repo", repo], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000, env: cleanCiEnv() });
     expect(named.status).toBe(2);
     expect(named.stderr).toContain("--head must be a 40-hex sha");
   });

@@ -5,10 +5,11 @@ import "./sync-stdio.js";
 //                          population contract, write the inventory to .harvey-verify/, generate at
 //                          the comparison base in a process of its own, and write every differing
 //                          venue and row to .harvey-verify/environment-dependency-census-diff.txt.
-//                          The base is --base, else HARVEY_TEST_SELECTION_BASE or the merge-request
-//                          diff base, else on the default branch the parent commit, else locally the
-//                          merge base with origin/main (then the parent commit); any other CI run
-//                          with no base fails closed. Census gate: an added or changed dependency row
+//                          The base is --base, else HARVEY_TEST_SELECTION_BASE, the merge-request
+//                          diff base or a GitHub pull request's base, else on the default branch the
+//                          parent commit, else on a GitHub run of another branch its merge base with
+//                          the default branch, else locally the merge base with origin/main (then
+//                          the parent commit); any other CI run with no base fails closed. Census gate: an added or changed dependency row
 //                          exits 1 unless a commit in <base>..HEAD carries a `Census-Ack: <row id or
 //                          glob>` trailer for it; venue changes and removals are disclosed, not
 //                          gated; on the default branch a merge commit's rows were gated on the
@@ -28,7 +29,7 @@ import { buildEnvironmentInventory, censusAckPatternProblem, censusGate, compare
 import { readCensusSnapshot } from "../environment-dependency-census-discovery.js";
 import { populationProblems } from "../environment-dependency-census-population.js";
 import { censusJson } from "../environment-dependency-census-schema.js";
-import { CENSUS_BASE_INVENTORY_PATH, CENSUS_DIFF_PATH, CENSUS_INVENTORY_PATH, verifyDiffBase } from "../verify-artifacts.js";
+import { CENSUS_BASE_INVENTORY_PATH, CENSUS_DIFF_PATH, CENSUS_INVENTORY_PATH, defaultBranchRun, githubBranchBase, githubRun, verifyDiffBase } from "../verify-artifacts.js";
 
 function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -57,23 +58,27 @@ function generateInOwnProcess(root: string, ref: string, out: string): void {
   execFileSync(join(HARVEY_ROOT, "tools", "harvey-tsx"), [join(HARVEY_ROOT, "src", "cli", "environment-dependency-census.ts"), "--root", root, "--ref", ref, "--out", out], { cwd: HARVEY_ROOT, stdio: ["ignore", "inherit", "inherit"], env: process.env });
 }
 
-const onDefaultBranch = (env: NodeJS.ProcessEnv): boolean => Boolean(env.CI_COMMIT_BRANCH) && env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH;
-
 /**
  * The commit the working tree's census is compared with, and why. An explicit --base or the verify
- * base wins. A pipeline on the default branch compares with its parent commit (the previous main).
- * Any other CI run without a base has nothing sound to compare with, and the caller fails closed. A
+ * base wins (on GitHub a pull request's base comes from its event payload, GitLab #2722). A pipeline on
+ * the default branch compares with its parent commit (the previous main). A GitHub run of another
+ * branch compares with its merge base with the default branch. Any other CI run without a base has
+ * nothing sound to compare with, and the caller fails closed. A
  * local run compares with the merge base with origin/main (the whole branch, what verify:changed
  * uses), else with its parent commit, and names which; a bare `pnpm verify` stays usable.
  */
 function comparisonBase(root: string, env: NodeJS.ProcessEnv, explicit: string | undefined): { base: string; why: string } | { none: string } {
   if (explicit) return { base: explicit, why: "--base" };
-  const verify = verifyDiffBase(env);
-  if (verify) return { base: verify, why: env.HARVEY_TEST_SELECTION_BASE ? "HARVEY_TEST_SELECTION_BASE" : "the merge-request diff base" };
+  const github = githubRun(env);
+  const verify = verifyDiffBase(env, github);
+  if (verify) return { base: verify, why: env.HARVEY_TEST_SELECTION_BASE ? "HARVEY_TEST_SELECTION_BASE" : github?.pullRequestBase ? "the pull request's base" : "the merge-request diff base" };
   const parent = git(root, ["rev-parse", "--verify", "--quiet", "HEAD^"]);
   if (env.CI) {
-    if (!onDefaultBranch(env)) return { none: "a CI pipeline with no merge-request diff base and not on the default branch" };
-    return parent ? { base: parent, why: `the parent commit (pipeline on the default branch ${env.CI_DEFAULT_BRANCH})` } : { none: "HEAD has no parent commit" };
+    const main = defaultBranchRun(env, github);
+    if (main) return parent ? { base: parent, why: `the parent commit (pipeline on the default branch ${main})` } : { none: "HEAD has no parent commit" };
+    const branch = githubBranchBase(github, (ref) => git(root, ["merge-base", "--end-of-options", ref, "HEAD"]));
+    if (branch) return branch;
+    return { none: github ? `a GitHub ${github.event} run with no pull-request base and not on the default branch` : "a CI pipeline with no merge-request diff base and not on the default branch" };
   }
   const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   const mergeBase = git(root, ["merge-base", "origin/main", "HEAD"]);
@@ -149,7 +154,7 @@ try {
         console.log(gate.acknowledged.length > 0
           ? `Census gate: ${gate.acknowledged.length} added or changed dependency row(s) acknowledged by Census-Ack trailers in ${base}..HEAD; they stay in ${CENSUS_DIFF_PATH}.`
           : "Census gate: no added or changed dependency row since the base.");
-      } else if (process.env.CI && onDefaultBranch(process.env) && parents >= 2) {
+      } else if (process.env.CI && defaultBranchRun(process.env) && parents >= 2) {
         console.log(`Census gate: ${gate.unacknowledged.length} added or changed dependency row(s) since the parent commit; HEAD is a merge commit, so they were gated on the merge-request pipeline and a squash merge, when used, drops the branch's Census-Ack trailers. Disclosed above and in ${CENSUS_DIFF_PATH}, not failed.`);
       } else {
         console.error(`Census gate: ${gate.unacknowledged.length} added or changed dependency row(s) since ${base} (${why}) are not acknowledged by a Census-Ack trailer in ${base}..HEAD. Add to a commit message on this branch, one trailer per row (\`*\` spans any text and \`?\` one character, but a pattern must name a file or directory before its first wildcard, e.g. \`src/cli/*\` or \`knip.json#*\`; a bare \`*\` or \`src*\` is refused):`);

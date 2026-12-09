@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
@@ -890,7 +891,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
 // ran the hooks, the fsmonitor and the filters. Each run below also carries a fake engagement credential.
 describe("Harvey's git call sites in a client checkout run nothing it names (GitLab #2348)", () => {
   const TSX = join(PROJECT_ROOT, "node_modules", ".bin", "tsx");
-  const cliEnv = (home: string, path: string): NodeJS.ProcessEnv => ({ ...process.env, HOME: home, PATH: path, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2348" });
+  const cliEnv = (home: string, path: string): NodeJS.ProcessEnv => cleanCiEnv({ HOME: home, PATH: path, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2348" });
   const withoutVitals = (): string => (process.env.PATH ?? "").split(delimiter).filter((dir) => dir && !existsSync(join(dir, "vitals_cli.py"))).join(delimiter);
 
   it("static-detect", () => {
@@ -1946,8 +1947,8 @@ const REVIEWED_CODE: Review = {
 };
 /** Rule 2: shell, CI YAML and Python files, with the number of lines that start git. */
 const REVIEWED_TEXT: Review = {
-  ".github/workflows/ci.yml": { count: 1, reason: `${CI}: lists the files a pull request changed in the job's own checkout, to decide whether the runtime-feed check runs (GitLab #2721)` },
-  ".github/actions/prepare/action.yml": { count: 3, reason: `${CI}: one url rewrite in the job's own global configuration, and the comparison base read from the job's own checkout (GitLab #2721)` },
+  ".github/workflows/ci.yml": { count: 1, reason: `${CI}: lists the files a pull request changed in the job's own checkout, to decide whether the runtime-feed check runs (GitLab #2721), against the base test-deps diff-base prints, which fails the job when none resolves (GitLab #2722)` },
+  ".github/actions/prepare/action.yml": { count: 1, reason: `${CI}: one url rewrite in the job's own global configuration (GitLab #2721); the comparison base is read from the event payload since GitLab #2722` },
   ".gitlab-ci.yml": { count: 4, reason: `${CI}: url rewrites in the job's own global configuration` },
   "ci/gitlab/bootstrap-runtime.sh": { count: 1, reason: `${CI}: git is named in the list of binaries the runtime must have; nothing is run in a repository` },
   "ci/gitlab/deploy-production.sh": { count: 1, reason: CI },

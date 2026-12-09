@@ -24,7 +24,8 @@
 // on the default branch or a schedule, or there is no base to diff against.
 //
 // The manifest is not committed (GitLab #1688). The full run on main traces the suite and publishes
-// the manifest to the project's package registry; a selecting run fetches main's latest one, checks
+// the manifest (GitLab: the project's package registry; GitHub, GitLab #2722: an artifact of the main
+// run, uploaded by the workflow); a selecting run fetches main's latest one, checks
 // its receipts against the tree it is about to test, and diffs against the commit the manifest was
 // traced at when that commit is an ancestor of HEAD. A committed manifest was a merge input that
 // conflicted between unrelated merge requests on nearly every merge.
@@ -32,7 +33,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { affectsNothingReason, alwaysFullReason, isUntracedNonReader, type PathPolicy } from "./test-selection-policy.js";
-import { TEST_DEPS_MANIFEST_PATH } from "./verify-artifacts.js";
+import { defaultBranchRun, githubBranchBase, githubRun, TEST_DEPS_MANIFEST_PATH, type GithubRun } from "./verify-artifacts.js";
 
 export const MANIFEST_PATH = TEST_DEPS_MANIFEST_PATH;
 /**
@@ -490,14 +491,28 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[]): { file
   return { files, covered };
 }
 
-/** Where the base to diff against comes from, or why the run is full before any diff is read. */
-export function selectionBase(env: NodeJS.ProcessEnv): { base: string } | { full: string } {
+/**
+ * Where the base to diff against comes from, or why the run is full before any diff is read. On GitHub
+ * (GitLab #2722) the run's event payload stands in for GitLab's CI_ variables: a pull request's base, and
+ * for a run of another branch its merge base with the default branch (`mergeBase`, git in the caller).
+ */
+export function selectionBase(env: NodeJS.ProcessEnv, github: GithubRun | null = githubRun(env), mergeBase: (ref: string) => string | null = () => null): { base: string } | { full: string } {
   if (env.HARVEY_TEST_SELECTION === "full") return { full: "HARVEY_TEST_SELECTION=full" };
-  if (env.CI_PIPELINE_SOURCE === "schedule") return { full: "scheduled pipeline" };
-  if (env.CI_COMMIT_BRANCH && env.CI_DEFAULT_BRANCH && env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH) return { full: `pipeline on the default branch ${env.CI_DEFAULT_BRANCH}` };
+  if (env.CI_PIPELINE_SOURCE === "schedule" || github?.event === "schedule") return { full: "scheduled pipeline" };
+  const main = defaultBranchRun(env, github);
+  if (main) return { full: `pipeline on the default branch ${main}` };
   if (env.HARVEY_TEST_SELECTION_BASE) return { base: env.HARVEY_TEST_SELECTION_BASE };
   if (env.CI_PIPELINE_SOURCE === "merge_request_event" && env.CI_MERGE_REQUEST_DIFF_BASE_SHA) return { base: env.CI_MERGE_REQUEST_DIFF_BASE_SHA };
-  return { full: "no selection base (not a merge-request pipeline and HARVEY_TEST_SELECTION_BASE unset)" };
+  if (github?.pullRequestBase) return { base: github.pullRequestBase };
+  const branch = githubBranchBase(github, mergeBase);
+  if (branch) return "base" in branch ? { base: branch.base } : { full: `no selection base (${branch.none})` };
+  if (github) return { full: `no selection base (a GitHub ${github.event} run with no pull-request base in its event payload)` };
+  return { full: "no selection base (not a merge-request or pull-request run and HARVEY_TEST_SELECTION_BASE unset)" };
+}
+
+/** GitLab #2722: on GitHub only a push or manual run of the default branch publishes; ci.yml's upload step runs on exactly those. */
+function githubPublishes(github: GithubRun | null): github is GithubRun & { defaultBranch: string } {
+  return github !== null && github.onDefaultBranch && github.defaultBranch !== null && (github.event === "push" || github.event === "workflow_dispatch");
 }
 
 /** The registry version selecting runs read; only a pipeline on the default branch may publish it. */
@@ -508,8 +523,14 @@ export const PUBLISHED_VERSION = "main";
  * the default branch (a push or a schedule there) may write it; any other version (a probe named by
  * HARVEY_TEST_DEPS_PACKAGE_VERSION) may be written from anywhere a credential allows.
  */
-export function publishVersion(env: NodeJS.ProcessEnv): { version: string } | { reason: string } {
+export function publishVersion(env: NodeJS.ProcessEnv, github: GithubRun | null = githubRun(env)): { version: string } | { reason: string } {
   const version = env.HARVEY_TEST_DEPS_PACKAGE_VERSION ?? PUBLISHED_VERSION;
+  if (github) {
+    // A GitHub artifact has no version to probe under: what a selecting run downloads is whatever the newest trusted main run uploaded.
+    if (version !== PUBLISHED_VERSION) return { reason: `refusing to publish test-deps-manifest/${version} on GitHub: HARVEY_TEST_DEPS_PACKAGE_VERSION names a GitLab registry probe, and GitHub keeps only main's manifest` };
+    if (!githubPublishes(github)) return { reason: `refusing to publish test-deps-manifest/${PUBLISHED_VERSION} from a GitHub ${github.event} run${github.otherBranch ? ` of branch ${github.otherBranch}` : ""}: only a push or manual run of the default branch publishes it` };
+    return { version };
+  }
   if (version === PUBLISHED_VERSION && !(env.CI_COMMIT_BRANCH && env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH)) {
     return { reason: `refusing to publish test-deps-manifest/${PUBLISHED_VERSION} from ${env.CI_COMMIT_BRANCH ? `branch ${env.CI_COMMIT_BRANCH}` : env.CI ? "a pipeline with no branch" : "outside CI"}: only a pipeline on the default branch publishes that version` };
   }
@@ -519,12 +540,15 @@ export function publishVersion(env: NodeJS.ProcessEnv): { version: string } | { 
 /**
  * Why a run whose selection is FULL also traces the suite and writes the manifest: main and the
  * weekly light schedule publish it to the package registry for every selecting run to fetch (#1688),
- * and HARVEY_TEST_DEPS_TRACE=1 asks for the same from any run. Null means a plain full run.
+ * a GitHub push or manual run of the default branch stages it for the workflow to upload as an
+ * artifact (GitLab #2722), and HARVEY_TEST_DEPS_TRACE=1 asks for the same from any run. Null means a
+ * plain full run.
  */
-export function publishReason(env: NodeJS.ProcessEnv): string | null {
+export function publishReason(env: NodeJS.ProcessEnv, github: GithubRun | null = githubRun(env)): string | null {
   if (env.HARVEY_TEST_DEPS_TRACE === "1") return "HARVEY_TEST_DEPS_TRACE=1";
   if (env.CI_PIPELINE_SOURCE === "schedule") return "scheduled pipeline";
   if (env.CI_COMMIT_BRANCH && env.CI_DEFAULT_BRANCH && env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH) return `pipeline on the default branch ${env.CI_DEFAULT_BRANCH}`;
+  if (githubPublishes(github)) return `GitHub ${github.event} run of the default branch ${github.defaultBranch}`;
   return null;
 }
 
@@ -554,6 +578,68 @@ export function trustedPublication(files: readonly PackageFileRecord[], fileName
   }
   const seen = same.flatMap((file) => (file.pipelines ?? []).map((p) => `pipeline ${String(p.id)} on ${String(p.ref)} at ${String(p.sha)}`));
   return { reason: `the file with SHA-256 ${bodySha256} was published by ${seen.length > 0 ? seen.join(", ") : "no recorded pipeline"}, not by a pipeline on ${defaultBranch} at the manifest's commit ${commit}` };
+}
+
+/** The workflow whose default-branch runs publish the manifest on GitHub, and the events that run it there (GitLab #2722). */
+const GITHUB_PUBLISHING_WORKFLOW = ".github/workflows/ci.yml";
+const GITHUB_PUBLISHING_EVENTS: readonly string[] = ["push", "workflow_dispatch"];
+
+/** One entry of GitHub's `GET /repos/{owner}/{repo}/actions/artifacts`, as far as provenance reads it. */
+export interface GithubArtifactRecord {
+  id?: unknown;
+  name?: unknown;
+  expired?: unknown;
+  digest?: unknown;
+  created_at?: unknown;
+  archive_download_url?: unknown;
+  workflow_run?: { id?: unknown; repository_id?: unknown; head_repository_id?: unknown; head_branch?: unknown; head_sha?: unknown } | null;
+}
+
+/** GitHub's `GET /repos/{owner}/{repo}/actions/runs/{run_id}`, as far as provenance reads it. */
+export interface GithubRunRecord {
+  id?: unknown;
+  path?: unknown;
+  event?: unknown;
+  head_branch?: unknown;
+  head_sha?: unknown;
+  repository?: { id?: unknown } | null;
+  head_repository?: { id?: unknown } | null;
+}
+
+/**
+ * GitLab #2722: which artifact a selecting run downloads. Every workflow run can upload an artifact of
+ * any name, a pull request's run included (with the pull request's own copy of the workflow), and a fork's
+ * pull request may come from a branch the fork calls main. So only an unexpired artifact of that name whose
+ * run is this repository's own, on the default branch, is a candidate, newest first; whether it may be
+ * trusted is then trustedGithubPublication's question.
+ */
+export function githubManifestCandidate(artifacts: readonly GithubArtifactRecord[], name: string, repositoryId: number, defaultBranch: string): GithubArtifactRecord | null {
+  const candidates = artifacts.filter((artifact) => artifact.name === name && artifact.expired !== true && typeof artifact.id === "number" && typeof artifact.archive_download_url === "string"
+    && artifact.workflow_run?.repository_id === repositoryId && artifact.workflow_run.head_repository_id === repositoryId
+    && artifact.workflow_run.head_branch === defaultBranch && typeof artifact.workflow_run.id === "number");
+  candidates.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")) || (b.id as number) - (a.id as number));
+  return candidates[0] ?? null;
+}
+
+/**
+ * GitLab #2722, the rule of GitLab #2647 restated for GitHub: the downloaded bytes are trusted only when
+ * GitHub's recorded digest of the artifact is their SHA-256, and the run GitHub says uploaded it is a push
+ * or manual run of GITHUB_PUBLISHING_WORKFLOW in this repository (not a fork) on the default branch, at the
+ * commit the manifest claims to describe. The caller then asks GitHub whether that commit is on the
+ * default branch, which a tag or a deleted branch of the same name would not satisfy.
+ */
+export function trustedGithubPublication(artifact: GithubArtifactRecord, run: GithubRunRecord, bodySha256: string, commit: string, repositoryId: number, defaultBranch: string): { run: number } | { reason: string } {
+  if (artifact.digest !== `sha256:${bodySha256}`) return { reason: `the downloaded bytes have SHA-256 ${bodySha256}, but GitHub records ${typeof artifact.digest === "string" ? `digest ${artifact.digest}` : "no digest"} for artifact ${String(artifact.id)}, so what was downloaded is not shown to be what was uploaded` };
+  const seen = `run ${String(run.id)} (${String(run.event)} of ${String(run.path)} on ${String(run.head_branch)} at ${String(run.head_sha)}, repository ${String(run.repository?.id)}, head repository ${String(run.head_repository?.id)})`;
+  const problems: string[] = [];
+  if (run.id !== artifact.workflow_run?.id) problems.push(`it is not the run the artifact names (${String(artifact.workflow_run?.id)})`);
+  if (run.repository?.id !== repositoryId || run.head_repository?.id !== repositoryId) problems.push(`it is not a run of this repository's own code (${repositoryId})`);
+  if (run.path !== GITHUB_PUBLISHING_WORKFLOW) problems.push(`it is not a run of ${GITHUB_PUBLISHING_WORKFLOW}`);
+  if (typeof run.event !== "string" || !GITHUB_PUBLISHING_EVENTS.includes(run.event)) problems.push(`its event is not ${GITHUB_PUBLISHING_EVENTS.join(" or ")}`);
+  if (run.head_branch !== defaultBranch) problems.push(`it is not on ${defaultBranch}`);
+  if (run.head_sha !== commit) problems.push(`it is not at the manifest's commit ${commit}`);
+  if (problems.length > 0) return { reason: `artifact ${String(artifact.id)} was uploaded by ${seen}: ${problems.join("; ")}` };
+  return { run: run.id as number };
 }
 
 /**

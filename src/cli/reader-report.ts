@@ -25,8 +25,10 @@ import { fetchManifest } from "./test-deps.js";
 // self-check, with its work committed.
 //
 // The readers come from main's manifest, fetched and verified in this run (GitLab #2647, #2676), never from a copy on
-// disk: the checkout under test is the executor's. It needs `GITLAB_TOKEN` (or CI_JOB_TOKEN) and `HARVEY_GITLAB_PROJECT_ID`
-// (or CI_PROJECT_ID), as `pnpm test-deps:fetch` sets them. The refs are resolved to commits and the two shas are diffed.
+// disk: the checkout under test is the executor's. It needs the environment `pnpm test-deps:fetch` sets (GitLab #2722):
+// `HARVEY_GITHUB_REPOSITORY` with `GH_TOKEN` (gh's token) reads GitHub main's artifact first, and `HARVEY_GITLAB_PROJECT_ID`
+// with `GITLAB_TOKEN` (glab's) reads GitLab's registry when GitHub has none; either pair alone is enough. The refs are
+// resolved to commits and the two shas are diffed.
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));

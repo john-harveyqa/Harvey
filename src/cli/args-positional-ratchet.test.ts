@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanCiEnv } from "./ci-context-test-support.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { assertKnownFlags } from "./args.js";
 
@@ -73,8 +74,7 @@ writeFileSync(
   `#!/bin/sh\nfor a in "$@"; do case "$a" in fetch|clone|ls-remote|pull|push) echo "$*" >> "${shimLog}"; echo "network git refused by the args ratchet" >&2; exit 128;; esac; done\nexec "${realGit}" "$@"\n`,
 );
 chmodSync(join(shimDir, "git"), 0o755);
-const childEnv = (): NodeJS.ProcessEnv => ({
-  ...process.env,
+const childEnv = (): NodeJS.ProcessEnv => cleanCiEnv({
   PATH: `${shimDir}:${process.env.PATH ?? ""}`,
   TMPDIR: childTmp,
   GIT_ALLOW_PROTOCOL: "file",
@@ -174,7 +174,7 @@ describe("every src/cli consumer of args.ts refuses a stray positional (#1567)",
     mkdirSync(target);
     writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture" }));
     const { code, stderr } = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
-      execFile(process.execPath, ["--import", "tsx", join(CLI_DIR, "discover-journeys.ts"), target, "--out", outFile], { cwd: REPO_ROOT, timeout: 25_000 }, (error, _stdout, err) => resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stderr: err }));
+      execFile(process.execPath, ["--import", "tsx", join(CLI_DIR, "discover-journeys.ts"), target, "--out", outFile], { cwd: REPO_ROOT, env: cleanCiEnv(), timeout: 25_000 }, (error, _stdout, err) => resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stderr: err }));
     });
     expect({ code, unexpected: stderr.includes("Unexpected positional") }).toEqual({ code: 0, unexpected: false });
     expect(JSON.parse(readFileSync(outFile, "utf8"))).toBeTypeOf("object");

@@ -317,7 +317,13 @@ and GitLab must list that commit on the default branch (GET .../repository/commi
 download that fails any of these, or whose provenance lists the job token may not read, is not
 written to disk and the run prints "FULL: ... UNTRUSTED manifest ... not used: <reason>". A forged
 upload therefore costs merge requests their selection until main republishes; it no longer
-deselects tests. `pnpm test-deps:fetch` applies the same rule locally through glab's token. The
+deselects tests. `pnpm test-deps:fetch` applies the same rule locally through glab's token, after
+first trying GitHub through gh's token. On GitHub (GitLab #2722) the manifest is instead an artifact
+of a push or manual run of main of .github/workflows/ci.yml, uploaded by its step after `pnpm verify`
+(a missing file fails the run), and a selecting run uses it only when GitHub's digest of the artifact
+is the SHA-256 of the downloaded bytes, GitHub records the uploading run as such a run of this
+repository (not a fork) at the commit the manifest names, and GitHub's compare places that commit on
+main; the pull request's base comes from the event payload. The
 registry rather than the job artifact because artifact download by job token is Premium-only
 (MEASURED 2026-10-31: HTTP 401 from a merge-request pipeline) and the project drops to Free on
 2026-11-10. It prints "FULL: <reason>" and runs everything when no manifest can be fetched or

@@ -48,7 +48,7 @@ const OUTSIDE_THE_CLOSURE: Record<string, string> = {
   "src/cli/runtime-feed-staleness.ts": "maintenance gate: reads public runtime release feeds about Harvey's own runtime table, not a target",
   "src/cli/site-smoke.ts": "smoke check of Harvey's own marketing site, not a target",
   "src/site-smoke.ts": "smoke check of Harvey's own marketing site, not a target",
-  "src/cli/test-deps.ts": "downloads Harvey's own published test-dependency manifest from GitLab, not a target",
+  "src/cli/test-deps.ts": "downloads Harvey's own published test-dependency manifest from GitLab's registry or a GitHub artifact, and reads GitHub's records of the run that uploaded it (GitLab #2722), not a target",
   "src/pentest/client.ts": "M2 dynamic-tier HTTP client for the local two-tenant harness, with its own request timeout and response byte cap (GitLab #2190)",
   "src/pentest/realtime-transport.ts": "M2 dynamic-tier Realtime probe: a WebSocket to the stack's Realtime service, each wait for a frame under its own timeout (waitQueue)",
   "src/readiness-process-containment.ts":"talks to the local Docker engine over its Unix socket, not a target",

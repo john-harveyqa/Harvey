@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { isFocusedLocalVerificationPath, localVerificationTier } from "./local-verify.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -82,19 +83,16 @@ function fixture(changes: Record<string, string>, options: { failDiff?: boolean;
 function runFixture(f: ReturnType<typeof fixture>, options: { base?: string; fail?: string } = {}) {
   // When this file itself runs under `pnpm verify:changed`, the parent carries a selection base;
   // the fixture must only see the one the entrypoint under test derives.
-  const inherited = { ...process.env };
-  delete inherited.HARVEY_TEST_SELECTION_BASE;
   return spawnSync(process.execPath, ["--import", "tsx", LOCAL_VERIFY], {
     cwd: f.root,
     encoding: "utf8",
-    env: {
-      ...inherited,
+    env: cleanCiEnv({
       PATH: f.bin + ":" + process.env.PATH,
       HARVEY_VERIFY_BASE: options.base ?? f.base,
       HARVEY_LOCAL_VERIFY_MARKER: f.marker,
       HARVEY_LOCAL_VERIFY_GIT_MARKER: f.gitMarker,
       HARVEY_LOCAL_VERIFY_FAIL: options.fail ?? "",
-    },
+    }),
   });
 }
 

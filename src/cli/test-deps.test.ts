@@ -1,13 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanCiEnv, isCiContextVariable } from "./ci-context-test-support.js";
+import { fetchManifest } from "./test-deps.js";
 import { buildManifest, emptyEdges, manifestJson, parseManifest } from "../test-deps.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -21,15 +23,15 @@ afterEach(() => { for (const dir of created.splice(0)) rmSync(dir, { recursive: 
  * MR !131 pipeline 3013480365).
  */
 function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): { code: number | null; stdout: string; stderr: string } {
-  const clean = { ...process.env };
-  for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
   // GitLab #2676: CI decides whether a manifest already on disk may select tests; a row that means CI sets it itself.
-  delete clean.CI;
-  delete clean.GITLAB_CI;
-  delete clean.HARVEY_TEST_DEPS_TRACE;
-  delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
-  const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args], { cwd, encoding: "utf8", env: { ...clean, ...env } });
+  const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args], { cwd, encoding: "utf8", env: cleanCiEnv(env) });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/** A 200 that declares the whole body, sends ten bytes of it, and drops the connection (GitLab #2722, 521-R1-2). */
+function sendTruncated(res: ServerResponse, body: Buffer): void {
+  res.writeHead(200, { "content-length": String(body.length + 1000) });
+  res.write(body.subarray(0, 10), () => res.socket?.destroy());
 }
 
 /**
@@ -72,7 +74,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
   it("is full before reading any diff on a schedule, on the default branch, and with no base at all", () => {
     expect(cli(["select"], { CI_PIPELINE_SOURCE: "schedule", CI_MERGE_REQUEST_DIFF_BASE_SHA: "abc" })).toMatchObject({ code: 0, stdout: "test selection: FULL: scheduled pipeline\n" });
     expect(cli(["select"], { CI_PIPELINE_SOURCE: "push", CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main", HARVEY_TEST_SELECTION_BASE: "HEAD" })).toMatchObject({ code: 0, stdout: "test selection: FULL: pipeline on the default branch main\n" });
-    expect(cli(["select"])).toMatchObject({ code: 0, stdout: "test selection: FULL: no selection base (not a merge-request pipeline and HARVEY_TEST_SELECTION_BASE unset)\n" });
+    expect(cli(["select"])).toMatchObject({ code: 0, stdout: "test selection: FULL: no selection base (not a merge-request or pull-request run and HARVEY_TEST_SELECTION_BASE unset)\n" });
   });
 
   it("a missing manifest that cannot be fetched is full, naming both reasons", () => {
@@ -129,7 +131,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
   // trusted only on GitLab's record of who published the bytes. A stand-in GitLab answers the four reads
   // the fetch makes; the CLI runs asynchronously so this process can serve them.
   describe("a fetched manifest is used only when a default-branch pipeline published its bytes (GitLab #2647)", () => {
-    type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number };
+    type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number; truncated?: boolean };
     async function fetchThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
       const requests: string[] = [];
       const server = createServer((req, res) => {
@@ -137,7 +139,10 @@ describe("test-deps CLI (GitLab #1603)", () => {
         requests.push(url.pathname);
         if (req.headers["job-token"] !== "job") { res.writeHead(401).end(); return; }
         const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
-        if (url.pathname === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") res.writeHead(200).end(fake.served);
+        if (url.pathname === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") {
+          if (fake.truncated) sendTruncated(res, fake.served);
+          else res.writeHead(200).end(fake.served);
+        }
         else if (url.pathname === "/api/v4/projects/1/packages") json([{ id: 70, name: "test-deps-manifest-other", version: "main" }, { id: 7, name: "test-deps-manifest", version: "main" }]);
         else if (url.pathname === "/api/v4/projects/1/packages/7/package_files") json(fake.files, fake.filesStatus);
         else if (url.pathname.startsWith("/api/v4/projects/1/repository/commits/") && url.pathname.endsWith("/refs")) json(fake.refs);
@@ -146,14 +151,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
       try {
         const { port } = server.address() as AddressInfo;
-        const clean = { ...process.env };
-        for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
-        delete clean.HARVEY_TEST_DEPS_TRACE;
-        delete clean.HARVEY_TEST_DEPS_PACKAGE_VERSION;
-        delete clean.GITLAB_TOKEN;
-        delete clean.CI;
-        delete clean.GITLAB_CI;
-        const env = { ...clean, CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", ...extraEnv };
+        const env = cleanCiEnv({ CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", ...extraEnv });
         const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
         let stdout = "";
         let stderr = "";
@@ -251,6 +249,241 @@ describe("test-deps CLI (GitLab #1603)", () => {
       expect(forbidden.code).toBe(1);
       expect(forbidden.stderr).toMatch(/UNTRUSTED manifest .*package_files\?order_by=created_at&sort=desc&per_page=100&page=1 returned HTTP 403/);
       expect(existsSync(p.manifest)).toBe(false);
+    });
+
+    // 521-R1-2: the body was read outside download()'s try, so a drop after the 200 threw through select().
+    it("is FULL with the reason when the download is cut off after its 200, and writes nothing", async () => {
+      const p = published();
+      appendFileSync(join(p.root, "data.txt"), "two\n");
+      const run = await fetchThrough({ served: p.honest, files: p.files, refs: p.onMain, truncated: true }, p.root, p.manifest, ["select", "--base", "HEAD"], { CI: "true" });
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; GET http:\/\/127\.0\.0\.1:\d+\/api\/v4\/projects\/1\/packages\/generic\/test-deps-manifest\/main\/test-deps-manifest\.json\.gz failed: terminated\n/);
+      expect(existsSync(p.manifest)).toBe(false);
+    });
+  });
+
+  // 521-R1-2: each read inside a source turns its own failure into a reason; this is the backstop for a throw
+  // none of them catches, here a response whose headers throw while GitLab's package list is paged.
+  it("turns a throw from inside a fetch source into a reason, so the run is FULL instead of failing", async () => {
+    const { manifest } = fixtureRepo();
+    const body = gzipSync(readFileSync(manifest));
+    rmSync(manifest);
+    for (const name of Object.keys(process.env)) if (isCiContextVariable(name)) vi.stubEnv(name, undefined);
+    vi.stubEnv("CI_API_V4_URL", "http://gitlab.invalid/api/v4");
+    vi.stubEnv("CI_PROJECT_ID", "1");
+    vi.stubEnv("CI_JOB_TOKEN", "job");
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      requests.push(url);
+      if (requests.length === 1) return { ok: true, status: 200, arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.length) };
+      return { ok: true, status: 200, json: async () => [], headers: { get: () => { throw new Error("headers exploded"); } } };
+    });
+    try {
+      expect(await fetchManifest(manifest)).toEqual({ reason: "the GitLab fetch failed: headers exploded" });
+      expect(requests).toHaveLength(2);
+      expect(existsSync(manifest)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // GitLab #2722: the rule of #2647 on GitHub. A stand-in GitHub API answers the five reads a fetch makes
+  // (the repository, the artifact list, the download, the uploading run, the compare); each row changes
+  // one fact GitHub would report and reads the verdict from the CLI's own output.
+  describe("on GitHub a fetched manifest is used only when a main run of ci.yml uploaded its bytes (GitLab #2722)", () => {
+    const REPO_ID = 100;
+    type Artifact = { id: number; head_branch: string; head_repository_id?: number; digestOf: Buffer; created: string };
+    type Fake = { artifacts: Artifact[]; bytes: Record<number, Buffer>; runs: Record<number, Record<string, unknown>>; compare: { status: string; behind_by: number }; artifactsStatus?: number; truncated?: boolean };
+    const sha = (body: Buffer): string => createHash("sha256").update(body).digest("hex");
+
+    async function githubThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string | undefined> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
+      const requests: string[] = [];
+      let api = "";
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://fake");
+        requests.push(url.pathname);
+        if (req.headers.authorization !== "Bearer run-token") { res.writeHead(401).end(); return; }
+        const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
+        const download = /^\/repos\/o\/r\/actions\/artifacts\/(\d+)\/zip$/.exec(url.pathname);
+        const run = /^\/repos\/o\/r\/actions\/runs\/(\d+)$/.exec(url.pathname);
+        if (url.pathname === "/repos/o/r") json({ id: REPO_ID, default_branch: "main" });
+        else if (url.pathname === "/repos/o/r/actions/artifacts" && url.searchParams.get("name") === "test-deps-manifest.json.gz") {
+          json({ artifacts: fake.artifacts.map((a) => ({ id: a.id, name: "test-deps-manifest.json.gz", expired: false, digest: `sha256:${sha(a.digestOf)}`, created_at: a.created, archive_download_url: `${api}/repos/o/r/actions/artifacts/${a.id}/zip`, workflow_run: { id: a.id * 10, repository_id: REPO_ID, head_repository_id: a.head_repository_id ?? REPO_ID, head_branch: a.head_branch, head_sha: "x" } })) }, fake.artifactsStatus);
+        } else if (download && fake.bytes[Number(download[1])]) {
+          if (fake.truncated) sendTruncated(res, fake.bytes[Number(download[1])]!);
+          else res.writeHead(200).end(fake.bytes[Number(download[1])]);
+        }
+        else if (run && fake.runs[Number(run[1])]) json(fake.runs[Number(run[1])]);
+        else if (url.pathname.startsWith("/repos/o/r/compare/") && url.pathname.endsWith("...main")) json(fake.compare);
+        else res.writeHead(404).end();
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const env = cleanCiEnv({ CI: "true", GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "run-token", GITHUB_API_URL: api, ...extraEnv });
+        const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+        child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+        const code = await new Promise<number | null>((done) => child.on("close", done));
+        return { code, stdout, stderr, requests };
+      } finally {
+        await new Promise((done) => server.close(done));
+      }
+    }
+
+    /** The fixture's honest manifest uploaded by main's run 20 (artifact 2), and a forgery a pull request's run 30 (artifact 3) uploaded later. */
+    function uploaded() {
+      const { root, manifest, commit } = fixtureRepo();
+      const honest = gzipSync(readFileSync(manifest));
+      const edges = { ...emptyEdges(), imports: ["a.test.ts"] };
+      const forged = gzipSync(manifestJson(buildManifest({ "a.test.ts": { ...edges, digest: "" } }, root, new Set([".gitignore", "a.test.ts", "data.txt"]), "fixture", commit)));
+      rmSync(manifest);
+      const mainRun = { id: 20, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: commit, repository: { id: REPO_ID }, head_repository: { id: REPO_ID } };
+      const fake: Fake = {
+        artifacts: [
+          { id: 3, head_branch: "feature/x", digestOf: forged, created: "2026-12-09T02:00:00Z" },
+          { id: 2, head_branch: "main", digestOf: honest, created: "2026-12-09T01:00:00Z" },
+        ],
+        bytes: { 2: honest, 3: forged },
+        runs: { 20: mainRun, 30: { ...mainRun, id: 30, event: "pull_request", head_branch: "feature/x" } },
+        compare: { status: "ahead", behind_by: 0 },
+      };
+      // A pull_request run's payload: the selection base comes from it, not from --base.
+      const event = join(root, "..", `${root.split("/").pop()!}-event.json`);
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: commit } } }));
+      created.push(event);
+      const pr = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge", GITHUB_EVENT_PATH: event };
+      return { root, manifest, commit, honest, forged, fake, mainRun, pr };
+    }
+
+    it("selects from main's artifact beside a pull request's newer upload, in either list order, with the base from the pull request's payload", async () => {
+      const u = uploaded();
+      appendFileSync(join(u.root, "data.txt"), "two\n");
+      for (const artifacts of [u.fake.artifacts, [...u.fake.artifacts].reverse()]) {
+        rmSync(u.manifest, { force: true });
+        const run = await githubThrough({ ...u.fake, artifacts }, u.root, u.manifest, ["select"], u.pr);
+        expect(run.stdout, run.stderr).toContain(`uploaded by run 20 of .github/workflows/ci.yml on main at ${u.commit}`);
+        expect(run.stdout).toContain(`manifest traced at ${u.commit}; an ancestor of HEAD, so selecting against it`);
+        expect(run.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+        expect(run.requests).toEqual(["/repos/o/r", "/repos/o/r/actions/artifacts", "/repos/o/r/actions/artifacts/2/zip", "/repos/o/r/actions/runs/20", `/repos/o/r/compare/${u.commit}...main`]);
+        expect(readFileSync(u.manifest)).toEqual(gunzipSync(u.honest));
+      }
+    });
+
+    it("refuses an artifact whose run GitHub records as a pull request's, though it claims main: FULL, loudly, nothing written", async () => {
+      const u = uploaded();
+      // The forgery is listed as main's (a fork's own main looks the same in the list) but its run is a pull request's.
+      const fake = { ...u.fake, artifacts: [{ id: 3, head_branch: "main", digestOf: u.forged, created: "2026-12-09T02:00:00Z" }, u.fake.artifacts[1]!], runs: { ...u.fake.runs, 30: { ...u.mainRun, id: 30, event: "pull_request" } } };
+      writeFileSync(u.manifest, gunzipSync(u.honest));
+      const run = await githubThrough(fake, u.root, u.manifest, ["select"], u.pr);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; the copy already at .*manifest\.json is not used; UNTRUSTED manifest from GET http:\/\/127\.0\.0\.1:\d+\/repos\/o\/r\/actions\/artifacts\/3\/zip, not used: artifact 3 was uploaded by run 30 \(pull_request of \.github\/workflows\/ci\.yml on main at [0-9a-f]{40}.*\): its event is not push or workflow_dispatch\n$/);
+      rmSync(u.manifest);
+      const fetched = await githubThrough(fake, u.root, u.manifest, ["fetch"], u.pr);
+      expect(fetched.code).toBe(1);
+      expect(fetched.stderr).toContain("test-deps: nothing fetched: UNTRUSTED manifest");
+      expect(existsSync(u.manifest)).toBe(false);
+    });
+
+    it("refuses bytes that differ from GitHub's digest, a commit GitHub does not place on main, and an unreadable list", async () => {
+      const u = uploaded();
+      const swapped = await githubThrough({ ...u.fake, bytes: { ...u.fake.bytes, 2: u.forged } }, u.root, u.manifest, ["fetch"], u.pr);
+      expect(swapped.code).toBe(1);
+      expect(swapped.stderr).toMatch(/UNTRUSTED manifest .*not used: the downloaded bytes have SHA-256 [0-9a-f]{64}, but GitHub records digest sha256:[0-9a-f]{64} for artifact 2/);
+      const offMain = await githubThrough({ ...u.fake, compare: { status: "diverged", behind_by: 3 } }, u.root, u.manifest, ["fetch"], u.pr);
+      expect(offMain.code).toBe(1);
+      expect(offMain.stderr).toContain(`GitHub compares ${u.commit}, uploaded by run 20, with main as diverged (behind by 3), so the commit is not on main`);
+      const forbidden = await githubThrough({ ...u.fake, artifactsStatus: 403 }, u.root, u.manifest, ["fetch"], u.pr);
+      expect(forbidden.code).toBe(1);
+      expect(forbidden.stderr).toMatch(/actions\/artifacts\?name=test-deps-manifest\.json\.gz&per_page=100&page=1 returned HTTP 403/);
+      const noMain = await githubThrough({ ...u.fake, artifacts: [u.fake.artifacts[0]!] }, u.root, u.manifest, ["fetch"], u.pr);
+      expect(noMain.stderr).toContain("GitHub lists no unexpired test-deps-manifest.json.gz artifact uploaded by a run of o/r's main");
+      expect(existsSync(u.manifest)).toBe(false);
+    });
+
+    it("without the run's token is FULL with the reason, before any request", async () => {
+      const u = uploaded();
+      appendFileSync(join(u.root, "data.txt"), "two\n");
+      const run = await githubThrough(u.fake, u.root, u.manifest, ["select"], { ...u.pr, GITHUB_TOKEN: undefined });
+      expect(run.stdout).toMatch(/test selection: FULL: in CI only a manifest fetched and verified in this run is used; no GITHUB_TOKEN: ci\.yml passes the run's read-only token/);
+      expect(run.requests).toEqual([]);
+    });
+
+    // 521-R1-2 on GitHub: the artifact download is cut off after its 200.
+    it("is FULL with the reason when the artifact download is cut off after its 200, and writes nothing", async () => {
+      const u = uploaded();
+      const run = await githubThrough({ ...u.fake, truncated: true }, u.root, u.manifest, ["select"], u.pr);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/^test selection: FULL: in CI only a manifest fetched and verified in this run is used; GET http:\/\/127\.0\.0\.1:\d+\/repos\/o\/r\/actions\/artifacts\/2\/zip failed: terminated\n/);
+      expect(existsSync(u.manifest)).toBe(false);
+    });
+
+    it("a push run of main stages the gzipped manifest for the upload step; a pull request's run is refused before anything is written", async () => {
+      const { root, manifest, commit } = fixtureRepo();
+      const staged = join(root, "test-deps-manifest.json.gz");
+      const event = join(root, "..", `${root.split("/").pop()!}-push.json`);
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" } }));
+      created.push(event);
+      const refused = cli(["publish", "--manifest", manifest], { CI: "true", GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge", GITHUB_EVENT_PATH: event });
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("test-deps: nothing published: refusing to publish test-deps-manifest/main from a GitHub pull_request run: only a push or manual run of the default branch publishes it");
+      expect(existsSync(staged)).toBe(false);
+      const pushed = cli(["publish", "--manifest", manifest], { CI: "true", GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: event, GITHUB_RUN_ID: "42" });
+      expect(pushed.code, pushed.stderr).toBe(0);
+      expect(pushed.stdout).toContain(`test-deps: staged ${staged} traced at ${commit}`);
+      expect(pushed.stdout).toContain("for the workflow to upload as artifact test-deps-manifest.json.gz of run 42");
+      expect(gunzipSync(readFileSync(staged))).toEqual(readFileSync(manifest));
+    });
+
+    // ci.yml's runtime-freshness and push-digest read `diff-base` under `set -e`: no base must stop the job,
+    // never hand it an empty string that reads as "nothing changed".
+    it("diff-base prints the pull request's base, and exits 1 with the reason and nothing on stdout when no base resolves", () => {
+      const { root } = fixtureRepo();
+      const base = "b".repeat(40);
+      const event = join(root, "..", `${root.split("/").pop()!}-diff-base.json`);
+      created.push(event);
+      const github = { CI: "true", GITHUB_ACTIONS: "true", GITHUB_EVENT_PATH: event };
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: base } } }));
+      const pr = cli(["diff-base", "--root", root], { ...github, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge" });
+      expect(pr.code, pr.stderr).toBe(0);
+      expect(pr.stdout).toBe(`${base}\n`);
+      expect(pr.stderr).toContain(`test-deps diff-base: ${base} (the pull request's base)`);
+      // The fixture has no origin/main, so a gh-ci push finds no merge base.
+      const probe = cli(["diff-base", "--root", root], { ...github, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/gh-ci/x" });
+      expect(probe).toMatchObject({ code: 1, stdout: "" });
+      expect(probe.stderr).toContain("test-deps diff-base: no diff base (a GitHub push run of gh-ci/x with no merge base with origin/main); refusing to compare against nothing");
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" } }));
+      const noBase = cli(["diff-base", "--root", root], { ...github, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge" });
+      expect(noBase).toMatchObject({ code: 1, stdout: "" });
+      expect(noBase.stderr).toContain("no diff base (a GitHub pull_request run with no pull-request base)");
+    });
+
+    // The token is in the CLI's environment for the fetch; the test processes it starts do not get it.
+    it("keeps the run's token out of the selected tests' environment", () => {
+      // The real path: vitest filters by the file path it is given, and on macOS the temporary folder is reached through a /var symlink.
+      const fixture = fixtureRepo();
+      const root = realpathSync(fixture.root);
+      const manifest = fixture.manifest;
+      writeFileSync(join(root, "a.test.ts"), 'import { it } from "vitest";\nit("sees no token", () => { if (process.env.GITHUB_TOKEN || process.env.GH_TOKEN) throw new Error("the run token reached the test"); });\n');
+      const run = cli(["run", "--base", "HEAD", "--root", root, "--manifest", manifest], { GITHUB_ACTIONS: "true", GITHUB_TOKEN: "run-token", GH_TOKEN: "run-token" });
+      expect(run.stdout).toContain("a.test.ts <- a.test.ts (the test file itself)");
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+    });
+
+    // The traced run main publishes from: a token in the test's environment would fail it alone too, not reach the controls.
+    it("keeps the run's token out of the traced tests' environment", () => {
+      const fixture = signalFixture();
+      writeFileSync(join(fixture.root, "a.test.ts"), 'import { it } from "vitest";\nit("sees no token", () => { if (process.env.GITHUB_TOKEN || process.env.GH_TOKEN) throw new Error("the run token reached the test"); });\n');
+      mkdirSync(join(fixture.root, "tools"));
+      writeFileSync(join(fixture.root, "tools", "test-deps.vitest.config.ts"), `export default { test: { setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };\n`);
+      const manifest = join(fixture.root, "fresh-manifest.json");
+      const run = cli(["--full", "--root", fixture.root, "--manifest", manifest], { GITHUB_ACTIONS: "true", GITHUB_TOKEN: "run-token", GH_TOKEN: "run-token" });
+      expect(run.code, run.stdout + run.stderr).toBe(1);
+      expect(run.stderr).toContain("fails its controls, so nothing was written");
+      expect(run.stderr).not.toContain("failed alone too");
     });
   });
 
@@ -610,12 +843,8 @@ function failFirstThenHold(name: string, runs: string, pidFile: string): string 
 
 /** The CLI through the guarded launcher in its own process group, so a signal reaches only the launcher, the way a supervisor signals an entry point. */
 function startEntry(fixture: { root: string; pidFile: string }, args: string[]) {
-  const clean = { ...process.env };
-  for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
-  delete clean.CI;
-  delete clean.GITLAB_CI;
-  delete clean.HARVEY_TEST_DEPS_TRACE;
-  const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", fixture.root], { cwd: fixture.root, env: clean, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  // GitLab #2722 (521-R1-1): on a GitHub push of main an inherited run context made this `run` trace and publish.
+  const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", fixture.root], { cwd: fixture.root, env: cleanCiEnv(), stdio: ["ignore", "pipe", "pipe"], detached: true });
   let out = "";
   let done = false;
   entry.stdout!.on("data", (chunk: Buffer) => { out += chunk; });

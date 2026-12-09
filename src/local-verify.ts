@@ -67,10 +67,11 @@ export function main(): void {
     // The test step inside `pnpm verify` selects against the same merge base this gate diffed
     // (GitLab #1603, src/cli/test-deps.ts); without a base it runs the whole suite. The manifest it
     // selects from is not committed (GitLab #1688): with none on disk, fetch main's latest published
-    // one through glab; a failed fetch leaves the test step to its own fail-safe (the full suite).
+    // one through gh (a GitHub artifact) or glab (GitLab's package registry), GitLab #2722; a failed fetch
+    // leaves the test step to its own fail-safe (the full suite).
     if (!existsSync(TEST_DEPS_MANIFEST_PATH)) {
       capture("pnpm", ["test-deps:fetch"]);
-      console.log(existsSync(TEST_DEPS_MANIFEST_PATH) ? `local verify: fetched ${TEST_DEPS_MANIFEST_PATH} from main's latest published manifest (generic package registry)` : `local verify: no ${TEST_DEPS_MANIFEST_PATH} (fetch failed or glab unavailable); the test step runs the full suite`);
+      console.log(existsSync(TEST_DEPS_MANIFEST_PATH) ? `local verify: fetched ${TEST_DEPS_MANIFEST_PATH}, main's latest published manifest (its source is in ${TEST_DEPS_MANIFEST_PATH}.provenance.json)` : `local verify: no ${TEST_DEPS_MANIFEST_PATH} (fetch failed, or neither gh nor glab gave a usable token); the test step runs the full suite`);
     }
     const env = changed ? { ...process.env, HARVEY_TEST_SELECTION_BASE: process.env.HARVEY_TEST_SELECTION_BASE ?? changed.mergeBase } : process.env;
     run("pnpm", ["verify"], env);
