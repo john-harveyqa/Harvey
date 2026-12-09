@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
-import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionsForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
+import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { mechanicalFinding } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
@@ -736,18 +736,16 @@ export async function checkLicenseCompliance(
   let cacheHits = 0;
   const cacheDir = opts.cacheDir;
   const ordered = normalizeMetadataCandidates(scope.candidates).sort((a, b) => Number(b.direct) - Number(a.direct));
-  const baseCoordinate = (candidate: LicenseCandidate): string => candidate.version ? `${candidate.name}@${candidate.version}` : candidate.name;
+  // GitLab #2700, 512-R1-1: a manifest-only candidate's version is a declared specifier, printed as the SBOM prints it
+  // (manifestVersionForReport); two declarations that print alike carry their section, so the printed coordinates
+  // count exactly as the raw ones would.
+  const baseCoordinate = (candidate: LicenseCandidate): string => candidate.version ? `${candidate.name}@${manifestVersionForReport(candidate.version, candidate.section, candidate.printsAlike)}` : candidate.name;
   const coordinateCounts = new Map<string, number>();
   for (const candidate of ordered) coordinateCounts.set(baseCoordinate(candidate), (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) + 1);
-  // GitLab #2700, 512-R1-1: a manifest-only scope's versions are declared specifiers. They are counted raw above and
-  // printed through manifestVersionsForReport, as the SBOM prints them; a candidate built without a section fails closed.
-  const manifestPrinted = manifestVersionsForReport(scope.candidates);
-  const printedVersion = (candidate: LicenseCandidate, version: string): string =>
-    manifestPrinted(candidate) ?? (scope.source === "package.json" ? declaredSpecForReport(version) : version);
   const coordinateOf = (candidate: LicenseCandidate): string => {
+    const base = baseCoordinate(candidate);
     if (candidate.unresolvedAlias) return licenseCandidateIdentity(candidate);
-    const printed = candidate.version ? `${candidate.name}@${printedVersion(candidate, candidate.version)}` : candidate.name;
-    return candidate.localMetadata && (coordinateCounts.get(baseCoordinate(candidate)) ?? 0) > 1 ? `${printed}@local:${candidate.localMetadata.manifest}` : printed;
+    return candidate.localMetadata && (coordinateCounts.get(base) ?? 0) > 1 ? `${base}@local:${candidate.localMetadata.manifest}` : base;
   };
   type Resolved = { candidate: LicenseCandidate; licenseId?: string; source: string; outcome: DependencyMetadataEvidence["outcomes"][number]; installScript?: boolean };
   const resolveCandidate = async (candidate: LicenseCandidate): Promise<Resolved> => {

@@ -1182,9 +1182,11 @@ export interface LicenseCandidate {
   version?: string;
   /**
    * 512-R1-1: the manifest section that declares this copy, for a manifest-only inventory, whose versions are declared
-   * specifiers (manifestVersionsForReport). Absent for a lockfile inventory, whose versions are printed at parse.
+   * specifiers (manifestVersionForReport). Absent for a lockfile inventory, whose versions are printed at parse.
    */
   section?: "dependencies" | "devDependencies";
+  /** 512-R1-1: another declaration of this package prints alike once stripped, so the printed version names its section. */
+  printsAlike?: true;
   // A manifest's npm alias key is not a published-package identity until a matching
   // installation proves the target and selected version. Keep the declaration intact
   // so the license consumer can disclose this gap without querying the alias key.
@@ -1209,15 +1211,14 @@ export interface LicenseCandidate {
 }
 
 /**
- * 512-R1-1: the printed version of each manifest-only candidate (one carrying its `section`), as the license coordinate
- * and the SBOM print it: the declared specifier through declaredSpecForReport, told apart the way !509 tells lockfile
- * copies apart (reportVersions, keyed on the name and the raw spec), so two different declarations of one package that
- * print alike get their manifest section appended. Undefined for a lockfile candidate, whose version is already printed.
+ * 512-R1-1: a candidate's version as the license coordinate and the SBOM print it. A manifest-only candidate (one
+ * carrying its `section`) holds a declared specifier, printed through declaredSpecForReport and followed by its section
+ * when another declaration of the package prints alike (`printsAlike`, which licenseScope sets from reportVersions, keyed
+ * on the name and the raw spec, as !509 tells lockfile copies apart). A lockfile candidate's version is already printed.
  */
-export function manifestVersionsForReport(candidates: readonly LicenseCandidate[]): (candidate: LicenseCandidate) => string | undefined {
-  const declared = candidates.flatMap((c) => c.section !== undefined && c.version !== undefined ? [{ name: c.name, raw: c.version, where: c.section }] : []);
-  const printed = reportVersions(declared, declaredSpecForReport);
-  return (candidate) => candidate.section !== undefined && candidate.version !== undefined ? printed(candidate.name, candidate.version) : undefined;
+export function manifestVersionForReport(version: string, section?: LicenseCandidate["section"], printsAlike?: true): string {
+  if (section === undefined) return version;
+  return printsAlike ? `${declaredSpecForReport(version)} (${section})` : declaredSpecForReport(version);
 }
 
 /** Stable receipt identity for one metadata candidate, including proved local provenance. */
@@ -1418,11 +1419,16 @@ export function licenseScope(dir: string): LicenseScope {
     const key = `ordinary\u0000${name}`;
     if (![...accepted.values()].some((component) => component.name === name) && ![...unresolved.values()].some((candidate) => candidate.name === name)) unresolved.set(key, { name, direct: true });
   }
+  // 512-R1-1: which manifest declarations print alike once stripped, told apart by name and raw spec (reportVersions).
+  const printed = deps.source === "package.json"
+    ? reportVersions([...accepted.values()].map((c) => ({ name: c.name, raw: c.version, where: c.dev ? "devDependencies" : "dependencies" })), declaredSpecForReport)
+    : undefined;
   for (const c of accepted.values()) {
     candidates.push({
       name: c.name,
       ...(c.version ? { version: c.version } : {}),
-      ...(deps.source === "package.json" ? { section: c.dev ? "devDependencies" as const : "dependencies" as const } : {}),
+      ...(printed ? { section: c.dev ? "devDependencies" as const : "dependencies" as const } : {}),
+      ...(printed && c.version && printed(c.name, c.version) !== declaredSpecForReport(c.version) ? { printsAlike: true as const } : {}),
       ...(c.license ? { license: c.license } : {}),
       ...(c.hasInstallScript !== undefined ? { hasInstallScript: c.hasInstallScript } : {}),
       direct: directResolved.has(`${c.name}\u0000${c.version}`),
@@ -1512,12 +1518,9 @@ export function buildSbom(dir: string, opts: { targetName?: string; timestamp?: 
   const completeness: SbomCompleteness = aliasGaps.length > 0 && deps.completeness === "complete" ? "incomplete" : deps.completeness;
   const note = aliasGaps.length > 0 ? `${deps.note} Unresolved alias identity: ${aliasGaps.join("; ")}.` : deps.note;
   // GitLab #2700, 512-R1-1: a manifest-only inventory's versions are the declared specifiers, matched above raw and
-  // printed as their candidate's printedVersion, the same text the license coordinate prints.
-  const printedOf = manifestVersionsForReport(scope.candidates);
-  const printedVersions = new Map(scope.candidates.flatMap((candidate) => {
-    const printed = printedOf(candidate);
-    return printed === undefined ? [] : [[`${candidate.name}\u0000${candidate.version}`, printed] as const];
-  }));
+  // printed through manifestVersionForReport, the same text the license coordinate prints.
+  const printedVersions = new Map(scope.candidates.flatMap((candidate) => candidate.section === undefined || candidate.version === undefined ? []
+    : [[`${candidate.name}\u0000${candidate.version}`, manifestVersionForReport(candidate.version, candidate.section, candidate.printsAlike)] as const]));
   const shown = (c: SbomComponent): SbomComponent => ({ ...c, version: printedVersions.get(`${c.name}\u0000${c.version}`) ?? c.version });
   const ref = (c: SbomComponent): string => `${c.name}@${shown(c).version}`;
   const componentHashes = new Map(components.map((component) => [component, hashes(component)]));
