@@ -18,6 +18,7 @@ const bin = join(scratch, "bin");
 const dump = join(scratch, "child-env.txt");
 const argsFile = join(scratch, "child-args.txt");
 const glabEntries = join(scratch, "child-glab-entries.txt");
+const ghEntries = join(scratch, "child-gh-entries.txt");
 const answer = join(scratch, "answer.jsonl");
 mkdirSync(bin);
 // The verdict quotes a credential-shaped probe value and ends a string with a URL fragment, as real
@@ -35,7 +36,7 @@ const leakyVerdict = (key: string): string => JSON.stringify({ verdict: "block",
 // A kept value with a newline reaches the saved transcript only JSON-escaped (`\n`), the way claude writes a
 // tool result into stream-json; the fake serializes it with JSON.stringify as claude does (GitLab #1937).
 const MULTILINE_HEADERS = "X-Fake-Auth: fake-header-0123456789\nX-Fake-Org: fake-org-9876543210";
-writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "$*" > "${argsFile}"\nls -A "$GLAB_CONFIG_DIR" | wc -l | tr -d " " > "${glabEntries}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\n"${process.execPath}" -e 'console.log(JSON.stringify({ type: "user", tool_result: process.env.ANTHROPIC_CUSTOM_HEADERS }))'\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *0e26ffed9a8f215fbfe196e843fb45e6370d01e7*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
+writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "$*" > "${argsFile}"\nls -A "$GLAB_CONFIG_DIR" | wc -l | tr -d " " > "${glabEntries}"\nls -A "$GH_CONFIG_DIR" | wc -l | tr -d " " > "${ghEntries}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\n"${process.execPath}" -e 'console.log(JSON.stringify({ type: "user", tool_result: process.env.ANTHROPIC_CUSTOM_HEADERS }))'\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *0e26ffed9a8f215fbfe196e843fb45e6370d01e7*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
 chmodSync(join(bin, "claude"), 0o755);
 // A fake glab for --escapes: the first two calls answer HTTP 429 as GitLab's free plan does past 100 requests a minute, then an empty issue list.
 const glabCalls = join(scratch, "glab-calls.txt");
@@ -66,12 +67,14 @@ describe("review-replay --execute (the shipping spawn)", () => {
   let env: Record<string, string>;
   let childArgs: string;
   let glabEntriesAtSpawn: string;
+  let ghEntriesAtSpawn: string;
   beforeAll(async () => {
     mkdirSync(out, { mode: 0o755 });
     r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", out, "--timeout-min", "1"]);
     env = Object.fromEntries(readFileSync(dump, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
     childArgs = readFileSync(argsFile, "utf8");
     glabEntriesAtSpawn = readFileSync(glabEntries, "utf8").trim();
+    ghEntriesAtSpawn = readFileSync(ghEntries, "utf8").trim();
   });
 
   it("runs a case through the fake reviewer and scores it", () => {
@@ -107,6 +110,14 @@ describe("review-replay --execute (the shipping spawn)", () => {
     expect(env.GLAB_CONFIG_DIR).toMatch(/\/glab$/);
     expect(env.GLAB_CONFIG_DIR?.startsWith(join(tmpdir(), "harvey-review-replay-"))).toBe(true);
     expect(glabEntriesAtSpawn).toBe("0");
+  });
+
+  it("closes GitHub to the child too (GitLab #2726): its gh finds an empty config directory, and the brief says to make no GitHub read", () => {
+    expect(childArgs).toContain("Make no GitHub read either");
+    expect(env.GH_CONFIG_DIR).toMatch(/\/gh-config$/);
+    expect(env.GH_CONFIG_DIR?.startsWith(join(tmpdir(), "harvey-review-replay-"))).toBe(true);
+    expect(ghEntriesAtSpawn).toBe("0");
+    expect(Object.keys(env).filter((name) => /^(GH_TOKEN|GITHUB_TOKEN)$/.test(name))).toEqual([]);
   });
 
   it("the child keeps its own model credential but is told to scrub it from its tool subprocesses", () => {
