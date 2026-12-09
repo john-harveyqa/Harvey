@@ -412,6 +412,29 @@ describe("test-deps CLI (GitLab #1603)", () => {
       expect(gunzipSync(readFileSync(staged))).toEqual(readFileSync(manifest));
     });
 
+    // ci.yml's runtime-freshness and push-digest read `diff-base` under `set -e`: no base must stop the job,
+    // never hand it an empty string that reads as "nothing changed".
+    it("diff-base prints the pull request's base, and exits 1 with the reason and nothing on stdout when no base resolves", () => {
+      const { root } = fixtureRepo();
+      const base = "b".repeat(40);
+      const event = join(root, "..", `${root.split("/").pop()!}-diff-base.json`);
+      created.push(event);
+      const github = { CI: "true", GITHUB_ACTIONS: "true", GITHUB_EVENT_PATH: event };
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: base } } }));
+      const pr = cli(["diff-base", "--root", root], { ...github, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge" });
+      expect(pr.code, pr.stderr).toBe(0);
+      expect(pr.stdout).toBe(`${base}\n`);
+      expect(pr.stderr).toContain(`test-deps diff-base: ${base} (the pull request's base)`);
+      // The fixture has no origin/main, so a gh-ci push finds no merge base.
+      const probe = cli(["diff-base", "--root", root], { ...github, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/gh-ci/x" });
+      expect(probe).toMatchObject({ code: 1, stdout: "" });
+      expect(probe.stderr).toContain("test-deps diff-base: no diff base (a GitHub push run of gh-ci/x with no merge base with origin/main); refusing to compare against nothing");
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" } }));
+      const noBase = cli(["diff-base", "--root", root], { ...github, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge" });
+      expect(noBase).toMatchObject({ code: 1, stdout: "" });
+      expect(noBase.stderr).toContain("no diff base (a GitHub pull_request run with no pull-request base)");
+    });
+
     // The token is in the CLI's environment for the fetch; the test processes it starts do not get it.
     it("keeps the run's token out of the selected tests' environment", () => {
       // The real path: vitest filters by the file path it is given, and on macOS the temporary folder is reached through a /var symlink.

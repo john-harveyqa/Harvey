@@ -11,6 +11,8 @@ import "./sync-stdio.js";
 //                               <path> is read against the working directory and must be in the manifest
 //                               or known to git (tracked, or untracked and unignored), else exit 1
 //   test-deps run    [--base R] print the selection, then run exactly those files (or the full suite)
+//   test-deps diff-base         print the commit a CI job diffs against (a pull request's base, or a gh-ci
+//                               push's merge base with origin/main); exit 1 naming why when none resolves
 //
 // The manifest is never committed. A run whose selection is FULL on main or a schedule (or with
 // HARVEY_TEST_DEPS_TRACE=1) traces the suite while running it, writes the manifest (the CI job also
@@ -57,7 +59,7 @@ import {
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
-import { githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
+import { ciDiffBase, githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
@@ -705,6 +707,14 @@ async function main(argv: string[]): Promise<number> {
     if (flags.has("--full") || options["--base"]) throw new Error(`${command} takes no --full or --base`);
     const result = command === "fetch" ? await fetchManifest(manifestPath) : await publishManifest(manifestPath);
     if ("reason" in result) { console.error(`test-deps: nothing ${command === "fetch" ? "fetched" : "published"}: ${result.reason}`); return 1; }
+    return 0;
+  }
+  if (command === "diff-base") {
+    if (flags.size > 0 || options["--base"]) throw new Error("diff-base takes no --check, --full or --base");
+    const found = ciDiffBase(process.env, githubRun(process.env), (ref) => mergeBaseWith(root, ref));
+    if ("none" in found) { console.error(`test-deps diff-base: no diff base (${found.none}); refusing to compare against nothing`); return 1; }
+    console.error(`test-deps diff-base: ${found.base} (${found.why})`);
+    console.log(found.base);
     return 0;
   }
   if (command === "select") {

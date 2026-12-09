@@ -8,7 +8,7 @@ import {
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
-import { githubRun, verifyDiffBase, VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
+import { ciDiffBase, githubRun, verifyDiffBase, VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 import lightConfig from "../vitest.config.js";
 
 /** A fixture affects-nothing rule: the real list is empty, so the branch is exercised through injection. */
@@ -430,6 +430,20 @@ describe("selectTests: fail-safe triggers", () => {
       }
       expect(publishVersion(probe, run(probe))).toEqual({ reason: "refusing to publish test-deps-manifest/main from a GitHub push run of branch gh-ci/sweep-2722: only a push or manual run of the default branch publishes it" });
       expect(publishVersion({ ...mainPush, HARVEY_TEST_DEPS_PACKAGE_VERSION: "probe" }, run(mainPush))).toEqual({ reason: expect.stringContaining("GitHub keeps only main's manifest") });
+    });
+
+    // ci.yml's runtime-freshness and push-digest jobs diff against this; an empty base would skip their checks.
+    it("gives a CI job the pull request's base or a branch run's merge base, and names why when there is none", () => {
+      expect(ciDiffBase(pr, run(pr), mergeBase)).toEqual({ base: BASE, why: "the pull request's base" });
+      expect(ciDiffBase(probe, run(probe), mergeBase)).toEqual({ base: MERGE_BASE, why: "the merge base with origin/main (GitHub push run of gh-ci/sweep-2722, no pull request)" });
+      expect(ciDiffBase({ CI_PIPELINE_SOURCE: "merge_request_event", CI_MERGE_REQUEST_DIFF_BASE_SHA: BASE }, null, mergeBase)).toEqual({ base: BASE, why: "the recorded diff base" });
+      const unreadable = { ...pr, PAYLOAD: undefined };
+      expect(ciDiffBase(unreadable, run(unreadable), mergeBase)).toEqual({ none: "a GitHub pull_request run with no pull-request base" });
+      expect(ciDiffBase(probe, run(probe), () => null)).toEqual({ none: "a GitHub push run of gh-ci/sweep-2722 with no merge base with origin/main" });
+      const noDefault = gh("push", "refs/heads/gh-ci/x", {});
+      expect(ciDiffBase(noDefault, run(noDefault), mergeBase)).toEqual({ none: "a GitHub push run of gh-ci/x whose event payload names no default branch" });
+      expect(ciDiffBase(mainPush, run(mainPush), mergeBase)).toEqual({ none: "a GitHub push run with no pull-request base on the default branch" });
+      expect(ciDiffBase({}, null, mergeBase)).toEqual({ none: "not a merge-request or pull-request run and HARVEY_TEST_SELECTION_BASE unset" });
     });
   });
 

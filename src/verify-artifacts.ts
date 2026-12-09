@@ -92,3 +92,18 @@ export function githubBranchBase(github: GithubRun | null, mergeBase: (ref: stri
   const base = mergeBase(ref);
   return base ? { base, why: `the merge base with ${ref} (GitHub ${github.event} run of ${github.otherBranch}, no pull request)` } : { none: `a GitHub ${github.event} run of ${github.otherBranch} with no merge base with ${ref}` };
 }
+
+/**
+ * GitLab #2722: the commit a CI job that judges "what this change touched" diffs against (ci.yml's
+ * runtime-freshness and push-digest jobs, which read HARVEY_TEST_SELECTION_BASE before the payload
+ * replaced it). `none` carries the reason, and the job fails on it: an empty base would otherwise read
+ * as "nothing changed" and skip the check.
+ */
+export function ciDiffBase(env: NodeJS.ProcessEnv, github: GithubRun | null, mergeBase: (ref: string) => string | null): { base: string; why: string } | { none: string } {
+  const recorded = verifyDiffBase(env, github);
+  if (recorded) return { base: recorded, why: github?.pullRequestBase === recorded ? "the pull request's base" : "the recorded diff base" };
+  const branch = githubBranchBase(github, mergeBase);
+  if (branch) return branch;
+  if (github) return { none: `a GitHub ${github.event} run with no pull-request base${github.onDefaultBranch ? " on the default branch" : ""}` };
+  return { none: "not a merge-request or pull-request run and HARVEY_TEST_SELECTION_BASE unset" };
+}

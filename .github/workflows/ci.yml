@@ -5,7 +5,8 @@
 #    package in GitLab's registry: a push or manual run of main traces the suite and uploads it, and a
 #    pull-request run (or a gh-ci/** push) fetches it with the run's read-only token and selects from it
 #    only when GitHub's records show a main run of this workflow uploaded it (src/cli/test-deps.ts).
-#  - The comparison base is read from the event payload by src/verify-artifacts.ts, not set here.
+#  - The comparison base is read from the event payload by src/verify-artifacts.ts, not set here;
+#    runtime-freshness and push-digest take it from `test-deps diff-base` and fail when none resolves.
 #  - No container-memory readout: ci/gitlab/cgroup-memory-readout.sh is sized for the owned runners.
 #  - No ci:ready step and no path filter on site-build: hosted runners are not this Mac, so every
 #    job starts with the push.
@@ -198,7 +199,9 @@ jobs:
 
   # Pull requests only, and only when the runtime table or its check changes, as on GitLab
   # (light:runtime-freshness): the table's age never blocks an unrelated change. The job always
-  # starts and says which of the two it did.
+  # starts and says which of the two it did. Its base is the pull request's (a gh-ci/** push's merge
+  # base with origin/main), from `test-deps diff-base`, which fails the job when none resolves
+  # (GitLab #2722): an empty base would read as "nothing changed" and skip the check.
   runtime-freshness:
     if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/gh-ci/')
     runs-on: ubuntu-24.04
@@ -215,7 +218,8 @@ jobs:
       - name: Runtime feed freshness
         run: |
           $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-          changed=$(git diff --name-only --no-renames "$HARVEY_TEST_SELECTION_BASE" HEAD -- src/scan/runtime-version.ts src/scan/runtime-feeds.ts src/cli/runtime-feed-staleness.ts)
+          base=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)
+          changed=$(git diff --name-only --no-renames "$base" HEAD -- src/scan/runtime-version.ts src/scan/runtime-feeds.ts src/cli/runtime-feed-staleness.ts)
           if [[ -z "$changed" ]]; then
             echo "runtime freshness: SKIPPED, not checked: this change touches neither the runtime table nor its check"
             exit 0
@@ -237,8 +241,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/prepare
-      # A pull request's base sha; empty on a gh-ci/** push, where the gate builds the digest in full.
+      # The same base as runtime-freshness, from `test-deps diff-base`; no base fails the job here rather
+      # than building the digest against nothing (GitLab #2722).
       - name: Effectiveness digest
-        env:
-          CI_MERGE_REQUEST_DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: $AS_NODE ci/gitlab/effectiveness-digest-gate.sh </dev/null
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          CI_MERGE_REQUEST_DIFF_BASE_SHA=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)
+          export CI_MERGE_REQUEST_DIFF_BASE_SHA
+          ci/gitlab/effectiveness-digest-gate.sh </dev/null
+          HARVEY_CI_SCRIPT
