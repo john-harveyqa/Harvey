@@ -1103,7 +1103,9 @@ function onlyRemovesRows(file: FileDiff): boolean {
 
 type PathTier = { path: string; tier: Tier; reason: string };
 
-const isCiPath = (form: string): boolean => form === ".gitlab-ci.yml" || form.startsWith("ci/gitlab/");
+// GitLab #2725: the hosted GitHub workflows and composite actions are the CI pipeline by rule, not only through the
+// Sensitive-paths list, so a new file under `.github/` is rated like a change to `.gitlab-ci.yml` from its first commit.
+const isCiPath = (form: string): boolean => form === ".gitlab-ci.yml" || form.startsWith("ci/gitlab/") || form.startsWith(".github/");
 
 /**
  * GitLab #2677: a path's own rule is the higher of two readings of the same rules, one with every path compared exactly
@@ -1173,7 +1175,7 @@ const SIGN_OFF_GUARDS: ReadonlySet<string> = new Set([...GUARD_PATHS.keys()].fil
 
 function signOffReason(path: string, inputs: TierInputs): string | undefined {
   const folded = fold(path);
-  if (isCiPath(folded) || globMatches(".github/workflows/**", folded)) return "the CI pipeline";
+  if (isCiPath(folded)) return "the CI pipeline";
   if (globMatches("supabase/migrations/**", folded)) return "a database migration";
   if (folded.startsWith("report-template/") && !path.endsWith(".md")) return "the client report renderer or its data";
   const guard = foldedKey(SIGN_OFF_GUARDS, path);

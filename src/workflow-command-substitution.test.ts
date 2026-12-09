@@ -33,6 +33,9 @@
 //
 // #1480 PORTED THIS TO GITLAB: the population is every script entry in .gitlab-ci.yml and every
 // ci/gitlab/*.sh helper. The GitHub `run:` blocks and composite actions it first read are gone.
+//
+// GITLAB #2725 READS THE HOSTED GITHUB WORKFLOW AGAIN: every `run:` of .github/workflows/*.yml and
+// .github/actions/*/action.yml joins the population (src/github-workflow-scripts.ts).
 
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -40,14 +43,20 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { readNamesSafe } from "./fs-walk.js";
+import { githubRunScripts, githubWorkflowFiles } from "./github-workflow-scripts.js";
 
 /** Comments are not code: the #1402 fix documents the bad shape in a comment above the good one. */
 const uncommented = (text: string): string => text.split("\n").map((l) => (/^\s*#/.test(l) ? "" : l)).join("\n");
 
-/** Every script the GitLab venues execute — .gitlab-ci.yml entries and ci/gitlab helpers. */
+/** Every `run:` of the given hosted workflow or composite action files. */
+function githubBlocks(files: string[], read: (file: string) => string): { file: string; where: string; script: string }[] {
+  return files.flatMap((file) => githubRunScripts(file, read(file)).map((step) => ({ file, where: step.where, script: uncommented(step.run) })));
+}
+
+/** Every script the venues execute — .gitlab-ci.yml entries, ci/gitlab helpers and the hosted GitHub `run:` blocks. */
 function runBlocks(): { file: string; where: string; script: string }[] {
   const root = process.cwd();
-  const out: { file: string; where: string; script: string }[] = [];
+  const out: { file: string; where: string; script: string }[] = githubBlocks(githubWorkflowFiles(root), (file) => readFileSync(join(root, file), "utf8"));
   const doc = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8")) as Record<string, unknown>;
   for (const [job, spec] of Object.entries(doc)) {
     if (spec === null || typeof spec !== "object" || Array.isArray(spec)) continue;
@@ -191,7 +200,7 @@ describe("#1402 a multi-command $( … ) hides its first command's failure from 
 
   // The ratchet. No exemption list on purpose: the population is zero today, and a suppression entry
   // is indistinguishable from the silence this exists to remove.
-  it("no .gitlab-ci.yml entry or ci/gitlab helper captures more than one command in a single $( … )", () => {
+  it("no .gitlab-ci.yml entry, ci/gitlab helper or hosted GitHub run script captures more than one command in a single $( … )", () => {
     const offenders = runBlocks().flatMap(({ file, where, script }) =>
       commandSubstitutions(script)
         .filter(runsMoreThanOneCommand)
@@ -208,5 +217,24 @@ describe("#1402 a multi-command $( … ) hides its first command's failure from 
     expect(blocks.some((b) => b.file === ".gitlab-ci.yml")).toBe(true);
     expect(blocks.some((b) => b.file === "ci/gitlab/run-heavy-shard.sh")).toBe(true);
     expect(blocks.flatMap((b) => commandSubstitutions(b.script)).length).toBeGreaterThan(5);
+  });
+
+  // GitLab #2725: the hosted population is read, and a planted two-command capture turns it red in a
+  // workflow file and in a composite action, and in the real file with one planted.
+  it("reads the hosted workflow and its composite action, and catches a planted multi-command capture in either", () => {
+    const blocks = runBlocks();
+    expect(blocks.some((b) => b.file === ".github/workflows/ci.yml")).toBe(true);
+    expect(blocks.some((b) => b.file === ".github/actions/prepare/action.yml")).toBe(true);
+    const offenders = (blocks: ReturnType<typeof githubBlocks>): string[] =>
+      blocks.flatMap((b) => commandSubstitutions(b.script).filter(runsMoreThanOneCommand).map(() => `${b.file} ${b.where}`));
+    const workflow = "on: push\njobs:\n  j:\n    runs-on: x\n    steps:\n      - run: |\n          x=$(false; echo ok)\n";
+    const action = "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: |\n        x=$( { false; echo ok; } )\n";
+    expect(offenders(githubBlocks(["w.yml"], () => workflow))).toEqual(["w.yml j.steps[0]"]);
+    expect(offenders(githubBlocks(["a/action.yml"], () => action))).toEqual(["a/action.yml runs.steps[0]"]);
+    const real = readFileSync(join(process.cwd(), ".github", "actions", "prepare", "action.yml"), "utf8");
+    const planted = real.replace('test "$(yarn --version)" = 1.22.22', 'test "$(yarn --version; echo ok)" = 1.22.22');
+    expect(planted).not.toBe(real);
+    expect(offenders(githubBlocks([".github/actions/prepare/action.yml"], () => real))).toEqual([]);
+    expect(offenders(githubBlocks([".github/actions/prepare/action.yml"], () => planted))).toEqual([".github/actions/prepare/action.yml runs.steps[0]"]);
   });
 });
