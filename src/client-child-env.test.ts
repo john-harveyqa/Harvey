@@ -133,6 +133,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/epic.ts#openEditor": "the operator's own EDITOR on an operator file",
   "src/cli/escape-rate.ts#glab": FORGE,
   "src/cli/escape-rate.ts#mergeCount": HARVEY_REPO,
+  "src/github-read.ts#githubApi": FORGE,
   "src/cli/fixture-drift.ts#gitleaksDrift.<callback:requireBinary:1>": "a scanner --version probe",
   "src/cli/fixture-drift.ts#gitleaksDrift.rerun": "Harvey's own fixture builder script",
   "src/cli/fixture-drift.ts#jscpdDrift.<callback:requireBinary:1>": "a scanner --version probe",
