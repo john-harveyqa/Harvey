@@ -19,12 +19,34 @@ const glab = join(bin, "glab");
 mkdirSync(bin);
 writeFileSync(glab, `#!/bin/sh\necho "$*" >> "${calls}"\ncase "$*" in *--method*) echo '{}';; *) echo '[]';; esac\n`);
 chmodSync(glab, 0o755);
+// A fake `gh` (GitLab #2723): it logs `gh <operation name>` for each GraphQL document it is sent and
+// answers each the way GitHub does for a pull request with no threads and one changed file.
+const ghAnswers = {
+  reviewThreads: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } },
+  files: { repository: { pullRequest: { id: "PR_x", reviews: { totalCount: 0 }, files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: "a.ts" }] } } } },
+  pullRequests: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } },
+  addPullRequestReview: { addPullRequestReview: { pullRequestReview: { id: "PRR_x" } } },
+};
+const ghFake = join(scratch, "gh-fake.cjs");
+writeFileSync(ghFake, `const fs = require("fs");
+const argv = process.argv.slice(2);
+const input = fs.readFileSync(argv[argv.indexOf("--input") + 1], "utf8");
+fs.appendFileSync(${JSON.stringify(join(scratch, "gh-inputs.log"))}, input + "\\n");
+const q = JSON.parse(input).query;
+const op = ["reviewThreads", "files(", "pullRequests(", "addPullRequestReviewThread(", "addPullRequestReview(", "submitPullRequestReview", "deletePullRequestReview", "addPullRequestReviewThreadReply", "resolveReviewThread"].find((k) => q.includes(k)).replace("(", "");
+fs.appendFileSync(${JSON.stringify(calls)}, "gh " + argv.slice(0, 6).join(" ") + " " + op + "\\n");
+const answers = ${JSON.stringify(ghAnswers)};
+process.stdout.write(JSON.stringify({ data: answers[op] ?? {} }));
+`);
+writeFileSync(join(bin, "gh"), `#!/bin/sh\nexec "${process.execPath}" "${ghFake}" "$@"\n`);
+chmodSync(join(bin, "gh"), 0o755);
 
-function cli(args: string[]): { code: number | null; stdout: string; stderr: string; writes: string[] } {
+function cli(args: string[]): { code: number | null; stdout: string; stderr: string; writes: string[]; gh: string[] } {
   writeFileSync(calls, "");
   const r = spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/review-threads.ts"), ...args], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } });
-  const writes = readFileSync(calls, "utf8").split("\n").filter((l) => l.includes("--method"));
-  return { code: r.status, stdout: r.stdout, stderr: r.stderr, writes };
+  const logged = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+  const writes = logged.filter((l) => !l.startsWith("gh ") && l.includes("--method"));
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, writes, gh: logged.filter((l) => l.startsWith("gh ")).map((l) => l.split(" ").at(-1)!) };
 }
 
 describe("review-threads CLI", () => {
@@ -47,6 +69,80 @@ describe("review-threads CLI", () => {
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("stable id");
     expect(r.writes).toHaveLength(0);
+  });
+
+  it("with --forge github, plan only reads the pull request, and post opens one review, adds the thread and submits it, never calling glab (GitLab #2723)", () => {
+    const plan = cli(["plan", "--forge", "github", "--pr", "77", "--verdict", verdict]);
+    expect({ code: plan.code, gh: plan.gh, writes: plan.writes }).toEqual({ code: 0, gh: ["reviewThreads"], writes: [] });
+    expect(plan.stdout).toContain("would post 1: 77-S1-1");
+    const post = cli(["post", "--forge", "github", "--pr", "77", "--verdict", verdict]);
+    expect({ code: post.code, gh: post.gh }).toEqual({ code: 0, gh: ["reviewThreads", "files", "addPullRequestReview", "addPullRequestReviewThread", "submitPullRequestReview"] });
+    expect(readFileSync(calls, "utf8")).not.toMatch(/^api projects/m);
+    expect(post.stdout).toContain("posted 1: 77-S1-1");
+  });
+
+  it("keeps --mr for GitLab and --pr for GitHub: a crossed or unknown forge flag exits 2 before any call", () => {
+    const cases: [string[], string][] = [
+      [["--forge", "github", "--mr", "77", "--pr", "77"], "--mr names a GitLab merge request"],
+      [["--pr", "77"], "add --forge github"],
+      [["--repo", "a/b", "--mr", "77"], "add --forge github"],
+      [["--forge", "gitea", "--mr", "77"], "--forge must be gitlab or github"],
+      [["--forge", "github", "--repo", "nope", "--pr", "77"], "--repo must be owner/name"],
+    ];
+    for (const [args, message] of cases) {
+      const r = cli(["plan", ...args, "--verdict", verdict]);
+      expect({ args, code: r.code, calls: r.gh.length + r.writes.length, refused: r.stderr.includes(message) }).toEqual({ args, code: 2, calls: 0, refused: true });
+    }
+  });
+
+  it("with --forge github, a verdict or reply carrying a token exits 1, stderr names the rule and a hidden excerpt, and nothing sent or printed holds it (519-S1-1, 519-R2-1)", () => {
+    const inputs = join(scratch, "gh-inputs.log");
+    const leaks = ["glpat-abcdefghij1234567890", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "Bearer abcdef1234567890abcdef", "API_KEY=supersecretvalue123"];
+    const leaky = join(scratch, "leaky.json");
+    writeFileSync(leaky, JSON.stringify({ mr: 77, findings: leaks.map((why, i) => ({ id: `77-R1-${i + 1}`, class: "c", severity: "important", why })) }));
+    for (const args of [["plan", "--forge", "github", "--pr", "77", "--verdict", leaky], ["post", "--forge", "github", "--pr", "77", "--verdict", leaky], ["resolve", "--forge", "github", "--pr", "77", "--id", "77-R1-1", "--reason", "fixed", "--text", leaks[1]!]]) {
+      writeFileSync(inputs, "");
+      const r = cli(args);
+      expect({ args, code: r.code, writes: r.gh.filter((op) => !["reviewThreads", "files", "pullRequests"].includes(op)) }).toEqual({ args, code: 1, writes: [] });
+      expect(r.stderr).toContain("refusing to publish to GitHub");
+      expect(r.stderr).toMatch(/77-R1-\d: [a-z0-9 +,-]+: ".*\[hidden: /);
+      const sent = readFileSync(inputs, "utf8");
+      for (const leak of leaks) {
+        const value = leak.replace(/^(Bearer |API_KEY=)/, "");
+        expect(sent).not.toContain(value);
+        expect(r.stderr + r.stdout).not.toContain(value);
+      }
+    }
+  });
+
+  it("with --forge github, a home or scratch path is sent as a placeholder and counted on a rewritten: line (519-R2-1)", () => {
+    const inputs = join(scratch, "gh-inputs.log");
+    const pathy = join(scratch, "pathy.json");
+    writeFileSync(pathy, JSON.stringify({ mr: 77, findings: [{ id: "77-R1-1", class: "c", severity: "important", why: "probe /Users/someone/proj/x.ts and /private/tmp/claude-501/s/probe.ts" }] }));
+    for (const args of [["post", "--forge", "github", "--pr", "77", "--verdict", pathy], ["resolve", "--forge", "github", "--pr", "77", "--id", "77-R1-1", "--reason", "wrong", "--text", "see /home/runner/work/x"]]) {
+      writeFileSync(inputs, "");
+      const r = cli(args);
+      const sent = readFileSync(inputs, "utf8");
+      expect(sent).not.toMatch(/\/Users\/someone|\/private\/tmp|\/home\/runner/);
+      if (args[0] === "post") {
+        expect({ code: r.code, rewritten: r.stdout.split("\n").filter((l) => l.startsWith("rewritten:")) }).toEqual({ code: 0, rewritten: ["rewritten: 77-R1-1: 2 local paths replaced with [local path]"] });
+        expect(sent).toContain("probe [local path] and [local path]");
+      } else {
+        // No thread of ours exists on the fake, so resolve stops after reading; the reply was already made safe.
+        expect(r.stderr).toContain("no thread of yours for finding 77-R1-1");
+      }
+    }
+  });
+
+  it("count says which forge's threads it counted", () => {
+    const gl = cli(["count", "--days", "30"]);
+    expect(gl.code).toBe(0);
+    expect(gl.stdout).toContain("scope: GitLab merge requests only; GitHub pull-request threads are not included");
+    expect(gl.gh).toEqual([]);
+    const gh = cli(["count", "--forge", "github", "--days", "30", "--json"]);
+    expect(gh.code).toBe(0);
+    expect(JSON.parse(gh.stdout)).toMatchObject({ forge: "github", total: 0, scope: expect.stringContaining("GitLab merge-request threads are not included") });
+    expect(gh.gh).toEqual(["pullRequests"]);
   });
 
   it("names a local failure as such rather than blaming GitLab", () => {
