@@ -12,18 +12,24 @@
 //          exact frame, so a changed frame reads as drift, not as a pass.
 //        - `$AS_NODE` is the hosted spelling of `ci/gitlab/run-unprivileged.sh`.
 //        - light:push-digest's merge-request base arrives from GitHub's own base through an env prefix.
+//        - light:runtime-freshness starts on a `changes:` rule on GitLab; the hosted job always starts and
+//          decides from `git diff` over the same paths inside its heredoc, printing SKIPPED otherwise.
 //        - light:delivery's `before_script` extra (browser libraries) is a step of its own on GitHub.
 //   3. The hosted job passes only by running its command: the step exists once, has no `if`, no
 //      `continue-on-error`, no `|| true`, runs under the same bash flags as GitLab's heredoc, follows the
 //      checkout and the prepare action, and the job has no `if` or `continue-on-error` beyond the rows below.
 //   4. The prepare action carries every line of GitLab's `default: before_script` verbatim, or through the one
 //      written substitution for it, so the runtime a job gets stays in step too.
+//   5. Every GitLab job that starts on its own on a merge request or on main (including one a `changes:` rule
+//      filters) has a hosted mirror or a reasoned entry in AUTOMATIC_EXCLUSIONS, so a job added on GitLab
+//      without a hosted counterpart fails here (the gap that first missed runtime-freshness, 518-R1-1).
 // Rows are checked against both files, so removing a GitLab line or adding one fails here, whichever host moved.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { jobStartProblem } from "./scored-gates.js";
 
 interface Mirror {
   readonly hosted: string;
@@ -34,13 +40,25 @@ interface Mirror {
   readonly env?: string;
   /** The only `if:` the hosted job may carry, and why. */
   readonly jobIf?: string;
+  /** The hosted run decides from `git diff` over GitLab's `rules: changes:` paths, and prints SKIPPED when none changed. */
+  readonly diffGuard?: boolean;
 }
+
+/** Automatic GitLab jobs with no hosted job, each with where it is tracked. None today. */
+const AUTOMATIC_EXCLUSIONS: ReadonlyMap<string, string> = new Map();
 
 const MIRRORS: readonly Mirror[] = [
   { hosted: "verify", gitlab: "light:verify", step: "pnpm verify" },
   { hosted: "migration-contract", gitlab: "ci:migration-contract", step: "Migration contract" },
   { hosted: "policy", gitlab: "policy:disclosure-and-conditional-scans", step: "Disclosure venue and conditional scans" },
   { hosted: "site-build", gitlab: "light:site-build", step: "Site build" },
+  {
+    hosted: "runtime-freshness",
+    gitlab: "light:runtime-freshness",
+    step: "Runtime feed freshness",
+    jobIf: "github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/gh-ci/')",
+    diffGuard: true,
+  },
   { hosted: "delivery", gitlab: "light:delivery", step: "Shipping HTML and PDF acceptance" },
   {
     hosted: "push-gates",
@@ -132,6 +150,18 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
   const asNode = isMapping(hosted.env) ? hosted.env.AS_NODE : undefined;
   if (asNode !== AS_NODE_PREFIX) problems.push(`hosted env.AS_NODE is \`${String(asNode)}\`, not the documented \`${AS_NODE_PREFIX}\``);
 
+  for (const [name, spec] of Object.entries(gitlab)) {
+    if (name.startsWith(".") || !isMapping(spec) || (spec.script === undefined && spec.extends === undefined)) continue;
+    const claim = jobStartProblem({ ".gitlab-ci.yml": gitlabText }, { file: ".gitlab-ci.yml", job: name, when: "on demand" });
+    const automatic = claim !== undefined && /starts automatically|`changes:`\/`exists:` filter/.test(claim);
+    if (automatic && !MIRRORS.some((m) => m.gitlab === name) && !AUTOMATIC_EXCLUSIONS.has(name)) {
+      problems.push(`GitLab job ${name} starts on its own on a merge request or main and has no hosted mirror: add a MIRRORS row and a hosted job, or an AUTOMATIC_EXCLUSIONS entry naming where it is tracked`);
+    }
+  }
+  for (const name of AUTOMATIC_EXCLUSIONS.keys()) {
+    if (!isMapping(gitlab[name])) problems.push(`AUTOMATIC_EXCLUSIONS names GitLab job ${name}, which is gone`);
+  }
+
   for (const name of Object.keys(jobs)) {
     if (!MIRRORS.some((m) => m.hosted === name)) problems.push(`hosted job ${name} mirrors no GitLab job: add a row to MIRRORS or the job can drift unseen`);
   }
@@ -183,8 +213,23 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
       ran = [run.slice(`${prefix}$AS_NODE `.length)];
     }
     if (/\|\|\s*(?:true|:)\b|;\s*true\b|\bset\s+\+e\b/.test(run)) problems.push(`${at}: step "${mirror.step}" swallows a failure (\`|| true\`, \`; true\` or \`set +e\`)`);
-    if (ran.join("\n") !== core.commands.join("\n")) {
-      problems.push(`${at}: runs\n${ran.map((l) => `    ${l}`).join("\n")}\n  but GitLab runs\n${core.commands.map((l) => `    ${l}`).join("\n")}`);
+    let expected = core.commands;
+    if (mirror.diffGuard) {
+      const rules = Array.isArray(spec.rules) ? (spec.rules as Mapping[]) : [];
+      const paths = rules.flatMap((r) => (Array.isArray(r.changes) ? (r.changes as string[]) : []));
+      if (paths.length === 0) problems.push(`${at}: GitLab's job no longer starts on a \`changes:\` rule, so the documented diff guard has nothing to mirror`);
+      expected = [
+        `changed=$(git diff --name-only --no-renames "$HARVEY_TEST_SELECTION_BASE" HEAD -- ${paths.join(" ")})`,
+        `if [[ -z "$changed" ]]; then`,
+        `echo "runtime freshness: SKIPPED, not checked: this change touches neither the runtime table nor its check"`,
+        `exit 0`,
+        `fi`,
+        `echo "runtime freshness: running, changed: \${changed//$'\\n'/, }"`,
+        ...core.commands,
+      ];
+    }
+    if (ran.join("\n") !== expected.join("\n")) {
+      problems.push(`${at}: runs\n${ran.map((l) => `    ${l}`).join("\n")}\n  but GitLab runs\n${expected.map((l) => `    ${l}`).join("\n")}`);
     }
 
     if (mirror.hosted === "delivery") {
@@ -238,7 +283,7 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
   it("covers every hosted job and every row has both jobs, so the check has a population", () => {
     const jobs = Object.keys((parse(HOSTED) as Mapping).jobs as Mapping).sort();
     expect(jobs).toEqual(MIRRORS.map((m) => m.hosted).sort());
-    expect(jobs.length).toBeGreaterThanOrEqual(7);
+    expect(jobs.length).toBeGreaterThanOrEqual(8);
   });
 
   describe("a planted drift is reported, and only for the job it touches", () => {
@@ -256,6 +301,10 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["heredoc bash flags weakened", (g, h, a) => [g, mutate(h, "          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n          cd site", "          $AS_NODE bash -eu <<'HARVEY_CI_SCRIPT'\n          cd site"), a], /hosted job site-build[^]*heredoc runs under bash/],
       ["a job-level if added to a job that has none", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    if: github.event_name == 'push'\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*job-level `if`/],
       ["a different image", (g, h, a) => [g, mutate(h, "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    container:\n      image: node:24.19.0-bookworm", "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    container:\n      image: node:24.20.0-bookworm"), a], /hosted job site-build[^]*image/],
+      ["the diff guard's path list drifting from GitLab's changes rule", (g, h, a) => [mutate(g, "        - src/cli/runtime-feed-staleness.ts\n", "        - src/cli/runtime-feed-staleness.ts\n        - src/scan/runtime-extra.ts\n"), h, a], /hosted job runtime-freshness[^]*but GitLab runs/],
+      ["the SKIPPED branch removed from the freshness job", (g, h, a) => [g, mutate(h, "            exit 0\n", "            true\n"), a], /hosted job runtime-freshness[^]*but GitLab runs/],
+      ["a new automatic GitLab job with no hosted mirror", (g, h, a) => [`${g}\nlight:new-automatic:\n  extends: .automatic\n  stage: test\n  script:\n    - echo hi\n`, h, a], /GitLab job light:new-automatic starts on its own[^]*no hosted mirror/],
+      ["a new path-filtered automatic GitLab job with no hosted mirror", (g, h, a) => [`${g}\nlight:new-filtered:\n  extends: .automatic\n  stage: test\n  script:\n    - echo hi\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      changes:\n        - src/**/*\n`, h, a], /GitLab job light:new-filtered starts on its own/],
       ["a hosted job with no GitLab counterpart", (g, h, a) => [g, `${h}\n  extra:\n    runs-on: ubuntu-24.04\n    steps: []\n`, a], /hosted job extra mirrors no GitLab job/],
       ["the prepare action skipped", (g, h, a) => [g, mutate(h, "      - uses: ./.github/actions/prepare\n      - name: Migration contract", "      - name: Migration contract"), a], /hosted job migration-contract[^]*prepare action/],
       ["a new default before_script line", (g, h, a) => [mutate(g, "  interruptible: true\n  before_script:\n", "  interruptible: true\n  before_script:\n    - corepack prepare yarn@1 --activate\n"), h, a], /prepare action lacks[^]*yarn@1/],
@@ -268,6 +317,11 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       const found = contractProblems(g, h, a);
       expect(found.length).toBeGreaterThan(0);
       expect(found.join("\n")).toMatch(expected);
+    });
+
+    it("a manual GitLab job needs no hosted mirror", () => {
+      const manual = `${GITLAB}\nmanual:new-job:\n  extends: .manual-controlled-compute\n  stage: test\n  script:\n    - echo hi\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "web" && $HARVEY_RUN_JOB == "new-job"'\n`;
+      expect(contractProblems(manual, HOSTED, ACTION)).toEqual([]);
     });
 
     it("names only the job a mutation touched, with the other jobs clean in the same run", () => {
