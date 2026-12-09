@@ -723,17 +723,17 @@ describe("a hosted GitHub workflow job as a cadence venue (GitLab #2725)", () =>
   const HOSTED = ".github/workflows/ci.yml";
   const hostedRow = { kind: "workflow", file: HOSTED, job: "score", when: "every push and pull request" } as const;
   const workflow = (over: { on?: string; jobKeys?: string; run?: string } = {}): string =>
-    `name: ci\non:\n${over.on ?? "  push:\n  pull_request:\n"}jobs:\n  score:\n${over.jobKeys ?? ""}    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v4\n      - run: |\n${(over.run ?? "$AS_NODE bash -euo pipefail <<'S'\ntools/harvey-tsx src/cli/validate-x.ts\nS").split("\n").map((l) => `          ${l}`).join("\n")}\n`;
+    `name: ci\non:\n${over.on ?? "  push:\n  pull_request:\n"}jobs:\n  score:\n${over.jobKeys ?? ""}    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v4\n      - run: |\n${(over.run ?? "$AS_NODE bash -euo pipefail <<'S'\npnpm exec tsx src/cli/validate-x.ts\nS").split("\n").map((l) => `          ${l}`).join("\n")}\n`;
   const check = (text: string, row: ScoredGate["cadence"] = hostedRow): string[] =>
     checkScoredGates(inputs({ workflows: { [HOSTED]: text } }), gate({ cadence: row }), [], []);
 
   it("accepts a hosted job whose run step invokes the gate and that starts on push", () => {
     expect(check(workflow())).toEqual([]);
-    expect(check(workflow({ run: "tools/harvey-tsx src/cli/validate-x.ts" }))).toEqual([]);
+    expect(check(workflow({ run: "pnpm exec tsx src/cli/validate-x.ts" }))).toEqual([]);
   });
 
   it("fails when the hosted job no longer invokes the gate, however the job is written", () => {
-    expect(check(workflow({ run: "echo tools/harvey-tsx src/cli/validate-x.ts" })).join("\n")).toContain("no supported top-level shell command");
+    expect(check(workflow({ run: "echo pnpm exec tsx src/cli/validate-x.ts" })).join("\n")).toContain("no supported top-level shell command");
     expect(check(workflow({ run: "$AS_NODE bash -euo pipefail <<'S'\necho hi\nS" })).join("\n")).toContain("no supported top-level shell command");
   });
 
