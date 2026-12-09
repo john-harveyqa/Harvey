@@ -188,6 +188,7 @@ const REVIEWED_HELPERS: Review = {
 /** Rule 5: shell, CI YAML, package.json and Python files, with the number of lines that name or start Python. */
 const CI_ONLY = "CI runner setup with Harvey's own inputs; no client content is on its path or import path";
 const REVIEWED_TEXT: Review = {
+  ".github/workflows/ci.yml": { count: 3, reason: `the same three lines as .gitlab-ci.yml, in the hosted delivery job (GitLab #2721); ${CI_ONLY}` },
   ".gitlab-ci.yml": { count: 3, reason: `the PDF gate's venv, its pypdf install and the gate run; ${CI_ONLY}` },
   "ci/gitlab/bootstrap-runtime.sh": { count: 4, reason: `the runtime probe: python3 is required, opens sqlite, makes a venv and runs its pip; ${CI_ONLY}` },
   "ci/gitlab/install-mechanical-binaries.sh": { count: 2, reason: `the pinned Semgrep venv and its install; ${CI_ONLY}` },
