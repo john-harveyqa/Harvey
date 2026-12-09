@@ -3016,5 +3016,21 @@
     "approvedAt": "2026-12-08",
     "appliedAt": "2026-12-08",
     "appliedHash": "1ec2101073db95b83c5504ec505c08b5b41d08e4d8bbe3f19982d304d53565bb"
+  },
+  {
+    "id": "DD-0192",
+    "file": "CLAUDE.md",
+    "anchor": "adding, removing or bumping a dependency is an ordinary change, reviewed in its MR like any other.",
+    "recommended": "adding, removing or bumping a dependency is an ordinary change, reviewed in its MR like any other. Some manifest changes are still rated High by `review-scope`; its output names the rule.",
+    "claim": "Sensitive paths says a manifest or lockfile change is an ordinary change; since !511 (GitLab #2673, #2674) review-scope rates some manifest changes High",
+    "provenance": "MEASURED 2026-12-09 — review-scope.ts run from main 2e5d9b40f on a scratch clone with one package.json script changed: tier high, reason names the rule and GitLab #2674",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-09",
+    "status": "applied",
+    "approvedWording": "adding, removing or bumping a dependency is an ordinary change, reviewed in its MR like any other. Some manifest changes are still rated High by `review-scope`; its output names the rule.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-09",
+    "appliedAt": "2026-12-09",
+    "appliedHash": "c7d50e5b368ebbf089848dfe028cd8d88b0ce68a94d8660d031a040e07734f4c"
   }
 ]
