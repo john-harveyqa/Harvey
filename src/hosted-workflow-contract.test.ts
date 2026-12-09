@@ -11,10 +11,14 @@
 //          (ci.yml header: the readout is sized for the owned runners). The GitLab side must still have that
 //          exact frame, so a changed frame reads as drift, not as a pass.
 //        - `$AS_NODE` is the hosted spelling of `ci/gitlab/run-unprivileged.sh`.
-//        - light:push-digest's merge-request base arrives from GitHub's own base through an env prefix.
+//        - The diff base GitLab's pipeline supplies (CI_MERGE_REQUEST_DIFF_BASE_SHA) is resolved inside the
+//          hosted heredoc of light:push-digest and light:runtime-freshness by `test-deps diff-base`, on the
+//          reviewed BASE_LINES ahead of GitLab's commands, which stop the job when no base resolves (GitLab #2722).
 //        - light:runtime-freshness starts on a `changes:` rule on GitLab; the hosted job always starts and
 //          decides from `git diff` over the same paths inside its heredoc, printing SKIPPED otherwise.
 //        - light:delivery's `before_script` extra (browser libraries) is a step of its own on GitHub.
+//        - light:verify reads main's test-dependency manifest artifact on GitHub (`actions: read` and the
+//          step's GITHUB_TOKEN), and uploads it on a push or manual run of main (MANIFEST_UPLOAD, GitLab #2722).
 //   3. The hosted job passes only by running its command: the step exists once, has no `if`, no
 //      `continue-on-error`, no `|| true`, runs under the same bash flags as GitLab's heredoc, follows the
 //      checkout and the prepare action, and the job has no `if` or `continue-on-error` beyond the rows below.
@@ -38,8 +42,14 @@ interface Mirror {
   readonly step: string;
   /** The job's reviewed timeout-minutes. */
   readonly timeout: number;
-  /** The env assignment the hosted run may carry before `$AS_NODE`, which GitLab's job gets from the pipeline. */
-  readonly env?: string;
+  /** Reviewed lines the hosted heredoc runs before GitLab's commands to resolve the base GitLab's pipeline supplies. */
+  readonly baseLines?: readonly string[];
+  /** The job's reviewed `permissions:`, where it needs more than the workflow's. */
+  readonly permissions?: Readonly<Record<string, string>>;
+  /** The reviewed `env:` of the command step. */
+  readonly stepEnv?: Readonly<Record<string, string>>;
+  /** The job ends with the reviewed MANIFEST_UPLOAD step. */
+  readonly manifestUpload?: true;
   /** The only `if:` the hosted job may carry, and why. */
   readonly jobIf?: string;
   /** The hosted run decides from `git diff` over GitLab's `rules: changes:` paths, and prints SKIPPED when none changed. */
@@ -49,8 +59,35 @@ interface Mirror {
 /** Automatic GitLab jobs with no hosted job, each with where it is tracked. None today. */
 const AUTOMATIC_EXCLUSIONS: ReadonlyMap<string, string> = new Map();
 
+/**
+ * `test-deps diff-base` prints the base or exits 1 naming why. Each line is a plain assignment or an `export` of a
+ * name already set, so under the heredoc's `bash -e` a failed lookup stops the job: an `export NAME=$(...)` in one
+ * line, a `local`, or a `|| true` would turn no base into an empty one, and the check would compare against nothing.
+ */
+const DIFF_BASE = "$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)";
+
+/** light:verify's last step: on a push or manual run of the default branch, the traced run's manifest becomes the run's artifact. */
+const MANIFEST_UPLOAD = {
+  name: "Publish the test-dependency manifest",
+  // The same runs src/test-deps.ts publishReason publishes from; any other condition leaves main unpublished, and
+  // every pull request then runs FULL with no failure anywhere.
+  if: "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
+  // `if-no-files-found: error` is what makes a main run that staged nothing fail instead of passing unpublished.
+  with: { path: ".harvey-verify/test-deps-manifest.json.gz", archive: false, "include-hidden-files": true, "if-no-files-found": "error", "retention-days": 90 },
+} as const;
+
 const MIRRORS: readonly Mirror[] = [
-  { hosted: "verify", gitlab: "light:verify", step: "pnpm verify", timeout: 75 },
+  {
+    hosted: "verify",
+    gitlab: "light:verify",
+    step: "pnpm verify",
+    timeout: 75,
+    // GitLab #2722: the test selection lists and downloads main's manifest artifact, which takes `actions: read`.
+    permissions: { contents: "read", actions: "read" },
+    // GitLab #2722: the read-only token for that fetch; src/cli/test-deps.ts removes it from the test processes.
+    stepEnv: { GITHUB_TOKEN: "${{ github.token }}" },
+    manifestUpload: true,
+  },
   { hosted: "migration-contract", gitlab: "ci:migration-contract", step: "Migration contract", timeout: 20 },
   { hosted: "policy", gitlab: "policy:disclosure-and-conditional-scans", step: "Disclosure venue and conditional scans", timeout: 20 },
   { hosted: "site-build", gitlab: "light:site-build", step: "Site build", timeout: 30 },
@@ -61,6 +98,7 @@ const MIRRORS: readonly Mirror[] = [
     timeout: 20,
     jobIf: "github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/gh-ci/')",
     diffGuard: true,
+    baseLines: [`base=${DIFF_BASE}`],
   },
   { hosted: "delivery", gitlab: "light:delivery", step: "Shipping HTML and PDF acceptance", timeout: 45 },
   {
@@ -75,7 +113,7 @@ const MIRRORS: readonly Mirror[] = [
     gitlab: "light:push-digest",
     step: "Effectiveness digest",
     timeout: 30,
-    env: 'CI_MERGE_REQUEST_DIFF_BASE_SHA="$HARVEY_TEST_SELECTION_BASE"',
+    baseLines: [`CI_MERGE_REQUEST_DIFF_BASE_SHA=${DIFF_BASE}`, "export CI_MERGE_REQUEST_DIFF_BASE_SHA"],
     jobIf: "github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/gh-ci/')",
   },
 ];
@@ -110,12 +148,18 @@ const WORKFLOW_SHAPE: Readonly<Record<string, unknown>> = {
 /** The reviewed prepare action, apart from its script text (which the before_script check reads). */
 const ACTION_SHAPE = {
   name: "Prepare the Harvey runtime",
-  description: "Runtime packages, pinned pnpm, the unprivileged user, the frozen install and the comparison base.",
+  description: "Runtime packages, pinned pnpm, the unprivileged user and the frozen install.",
   using: "composite",
-  stepKeys: ["env", "run", "shell"],
+  // GitLab #2722: no `env`, and no comparison base: src/verify-artifacts.ts reads it from the event payload.
+  stepKeys: ["run", "shell"],
   shell: "bash",
-  env: { PR_BASE_SHA: "${{ github.event.pull_request.base.sha }}", PUSH_BEFORE: "${{ github.event.before }}" },
+  env: undefined,
 };
+/**
+ * The only lines the prepare action writes to GITHUB_ENV. HARVEY_TEST_SELECTION_BASE written there would win over the
+ * payload in verifyDiffBase (src/verify-artifacts.ts) for every later step, the stopgap GitLab #2722 removed.
+ */
+const PREPARE_EXPORTS = ["{", 'echo "CI_PROJECT_DIR=${CI_PROJECT_DIR}"', 'echo "COREPACK_HOME=${COREPACK_HOME}"', '} >> "$GITHUB_ENV"'];
 
 /** JSON with sorted keys, so two values compare by content and not by the order a file lists them in. */
 function canon(value: unknown): string {
@@ -219,7 +263,15 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
   if (actionKeys !== "description,name,runs" || action.name !== ACTION_SHAPE.name || action.description !== ACTION_SHAPE.description) problems.push(`the prepare action's top-level keys or name are not the reviewed ones (${actionKeys})`);
   if (Object.keys(actionShape).sort().join(",") !== "steps,using" || actionShape.using !== ACTION_SHAPE.using) problems.push("the prepare action's `runs:` is not the reviewed `using: composite` with `steps:` only");
   if (actionSteps.length !== 1 || Object.keys(actionSteps[0]!).sort().join(",") !== ACTION_SHAPE.stepKeys.join(",") || actionSteps[0]!.shell !== ACTION_SHAPE.shell || canon(actionSteps[0]!.env) !== canon(ACTION_SHAPE.env)) {
-    problems.push("the prepare action's step is not the reviewed one: exactly `shell: bash`, the two `env` values and `run`, with no other key");
+    problems.push("the prepare action's step is not the reviewed one: exactly `shell: bash` and `run`, with no other key (an `env` would carry a comparison base the payload no longer needs)");
+  }
+  const preparedText = actionSteps.flatMap((s) => (typeof s.run === "string" ? lines(s.run) : []));
+  const open = preparedText.indexOf(PREPARE_EXPORTS[0]!);
+  const close = preparedText.indexOf(PREPARE_EXPORTS[PREPARE_EXPORTS.length - 1]!);
+  const exportBlock = open >= 0 && close > open ? preparedText.slice(open, close + 1) : [];
+  const envWrites = preparedText.filter((l) => l.includes("GITHUB_ENV"));
+  if (exportBlock.join("\n") !== PREPARE_EXPORTS.join("\n") || envWrites.length !== 1 || preparedText.some((l) => l.includes("HARVEY_TEST_SELECTION_BASE"))) {
+    problems.push(`the prepare action writes to GITHUB_ENV other than the reviewed CI_PROJECT_DIR and COREPACK_HOME, or names HARVEY_TEST_SELECTION_BASE, which would override the payload's base for every later step`);
   }
 
   for (const name of Object.keys(jobs)) {
@@ -237,7 +289,14 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
     if (container.image !== image) problems.push(`${at}: runs in image ${String(container.image)}, GitLab's default image is ${String(image)}`);
     if (job["continue-on-error"] !== undefined) problems.push(`${at}: sets continue-on-error, so it can pass whatever its command did`);
     if (job.if !== mirror.jobIf) problems.push(`${at}: job-level \`if\` is ${JSON.stringify(job.if)}, the row allows ${JSON.stringify(mirror.jobIf)}`);
-    const jobShape = shapeDifference(job, { if: mirror.jobIf, "runs-on": "ubuntu-24.04", "timeout-minutes": mirror.timeout, container: { image, options: "--init" }, steps: job.steps });
+    const jobShape = shapeDifference(job, {
+      if: mirror.jobIf,
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": mirror.timeout,
+      container: { image, options: "--init" },
+      steps: job.steps,
+      ...(mirror.permissions ? { permissions: mirror.permissions } : {}),
+    });
     if (jobShape) problems.push(`${at}: the job ${jobShape}: a key the contract does not list (needs, env, shell, strategy, services, permissions, concurrency, working-directory, continue-on-error...) can stop the command from running or change what runs it`);
 
     const steps = (Array.isArray(job.steps) ? job.steps : []) as Step[];
@@ -249,20 +308,26 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
       ["the full-history checkout", { uses: CHECKOUT, with: { "fetch-depth": 0, "persist-credentials": false } }],
       ["the prepare action", { uses: "./.github/actions/prepare" }],
       ...(mirror.hosted === "delivery" ? [[`step "${DELIVERY_EXTRA.hostedStep}"`, { name: DELIVERY_EXTRA.hostedStep, run: steps.find((x) => x.name === DELIVERY_EXTRA.hostedStep)?.run }] as [string, Record<string, unknown>]] : []),
-      [`step "${mirror.step}"`, { name: mirror.step, run: steps.find((x) => x.name === mirror.step)?.run }],
+      [`step "${mirror.step}"`, { name: mirror.step, run: steps.find((x) => x.name === mirror.step)?.run, ...(mirror.stepEnv ? { env: mirror.stepEnv } : {}) }],
       ...(mirror.hosted === "delivery"
         ? [["the artifact upload", { uses: UPLOAD, if: "always()", with: { name: "report-pdf-acceptance", path: steps[steps.length - 1]?.with?.path, "retention-days": 7, "if-no-files-found": "ignore" } }] as [string, Record<string, unknown>]]
         : []),
+      ...(mirror.manifestUpload ? [["the manifest upload", { ...MANIFEST_UPLOAD, uses: UPLOAD }] as [string, Record<string, unknown>]] : []),
     ];
+    const reviewedIf = (i: number, step: Step): boolean => {
+      const upload = typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@");
+      if (upload && step.if === "always()") return true;
+      // The manifest upload's `if` holds only on the last step, where the shape check above pins the rest of it.
+      return mirror.manifestUpload === true && i === steps.length - 1 && step.name === MANIFEST_UPLOAD.name && step.if === MANIFEST_UPLOAD.if;
+    };
     if (steps.length !== wanted.length) problems.push(`${at}: has ${steps.length} steps, the reviewed job has ${wanted.length} (${wanted.map((w) => w[0]).join(", ")})`);
     for (const [i, [label, expected]] of wanted.entries()) {
       const difference = steps[i] === undefined ? "is missing" : shapeDifference(steps[i], expected);
       if (difference) problems.push(`${at}: step ${i}, ${label}, ${difference}: a key the contract does not list (env, shell, working-directory, if, continue-on-error...) can stop it from running or change what runs it`);
     }
     for (const [i, step] of steps.entries()) {
-      const upload = typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@");
       if (step["continue-on-error"] !== undefined) problems.push(`${at}: step ${i} sets continue-on-error`);
-      if (step.if !== undefined && !(upload && step.if === "always()")) problems.push(`${at}: step ${i} has an \`if\` (${JSON.stringify(step.if)}), so it can be skipped`);
+      if (step.if !== undefined && !reviewedIf(i, step)) problems.push(`${at}: step ${i} has an \`if\` (${JSON.stringify(step.if)}), so it can be skipped`);
     }
 
     const core = gitlabCore(mirror.gitlab, spec);
@@ -280,21 +345,21 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
       if (heredoc[1] !== core.flags) problems.push(`${at}: its heredoc runs under bash ${heredoc[1]}, GitLab's under bash ${core.flags}`);
       ran = commands(lines(heredoc[3]!));
     } else {
-      const prefix = mirror.env ? `${mirror.env} ` : "";
-      if (!run.startsWith(`${prefix}$AS_NODE `) || run.includes("\n")) {
-        problems.push(`${at}: step "${mirror.step}" is not \`${prefix}$AS_NODE <command>\` on one line (a run that skips the unprivileged wrapper or adds lines is a different job)`);
+      if (!run.startsWith("$AS_NODE ") || run.includes("\n")) {
+        problems.push(`${at}: step "${mirror.step}" is not \`$AS_NODE <command>\` on one line (a run that skips the unprivileged wrapper or adds lines is a different job)`);
         continue;
       }
-      ran = [run.slice(`${prefix}$AS_NODE `.length)];
+      ran = [run.slice("$AS_NODE ".length)];
     }
     if (/\|\|\s*(?:true|:)\b|;\s*true\b|\bset\s+\+e\b/.test(run)) problems.push(`${at}: step "${mirror.step}" swallows a failure (\`|| true\`, \`; true\` or \`set +e\`)`);
+    if (mirror.baseLines && !heredoc) problems.push(`${at}: step "${mirror.step}" resolves its diff base outside a \`bash -e\` heredoc, where a failed lookup need not stop it`);
     let expected = core.commands;
     if (mirror.diffGuard) {
       const rules = Array.isArray(spec.rules) ? (spec.rules as Mapping[]) : [];
       const paths = rules.flatMap((r) => (Array.isArray(r.changes) ? (r.changes as string[]) : []));
       if (paths.length === 0) problems.push(`${at}: GitLab's job no longer starts on a \`changes:\` rule, so the documented diff guard has nothing to mirror`);
       expected = [
-        `changed=$(git diff --name-only --no-renames "$HARVEY_TEST_SELECTION_BASE" HEAD -- ${paths.join(" ")})`,
+        `changed=$(git diff --name-only --no-renames "$base" HEAD -- ${paths.join(" ")})`,
         `if [[ -z "$changed" ]]; then`,
         `echo "runtime freshness: SKIPPED, not checked: this change touches neither the runtime table nor its check"`,
         `exit 0`,
@@ -303,6 +368,7 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
         ...core.commands,
       ];
     }
+    if (mirror.baseLines) expected = [...mirror.baseLines, ...expected];
     if (ran.join("\n") !== expected.join("\n")) {
       problems.push(`${at}: runs\n${ran.map((l) => `    ${l}`).join("\n")}\n  but GitLab runs\n${expected.map((l) => `    ${l}`).join("\n")}`);
     }
@@ -371,7 +437,7 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["continue-on-error on the command step", (g, h, a) => [g, mutate(h, "      - name: pnpm verify\n", "      - name: pnpm verify\n        continue-on-error: true\n"), a], /hosted job verify[^]*continue-on-error/],
       ["an `if` that can skip the command step", (g, h, a) => [g, mutate(h, "      - name: Site build\n", "      - name: Site build\n        if: ${{ false }}\n"), a], /hosted job site-build[^]*can be skipped/],
       ["a failure swallowed with || true", (g, h, a) => [g, mutate(h, "run: $AS_NODE pnpm verify </dev/null", "run: $AS_NODE pnpm verify </dev/null || true"), a], /hosted job verify[^]*swallows a failure/],
-      ["the command step deleted", (g, h, a) => [g, mutate(h, "      - name: Effectiveness digest\n        run: CI_MERGE_REQUEST_DIFF_BASE_SHA=\"$HARVEY_TEST_SELECTION_BASE\" $AS_NODE ci/gitlab/effectiveness-digest-gate.sh </dev/null\n", ""), a], /hosted job push-digest[^]*exactly one `run` step/],
+      ["the command step deleted", (g, h, a) => [g, mutate(h, "      - name: Effectiveness digest\n", "      - name: Effectiveness digest (gone)\n"), a], /hosted job push-digest[^]*exactly one `run` step/],
       ["the unprivileged wrapper dropped", (g, h, a) => [g, mutate(h, "run: $AS_NODE ci/gitlab/run-push-time-gates.sh </dev/null", "run: ci/gitlab/run-push-time-gates.sh </dev/null"), a], /hosted job push-gates[^]*unprivileged wrapper/],
       ["heredoc bash flags weakened", (g, h, a) => [g, mutate(h, "          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n          cd site", "          $AS_NODE bash -eu <<'HARVEY_CI_SCRIPT'\n          cd site"), a], /hosted job site-build[^]*heredoc runs under bash/],
       ["a job-level if added to a job that has none", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    if: github.event_name == 'push'\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*job-level `if`/],
@@ -389,10 +455,26 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["a step shell override of `true {0}`", (g, h, a) => [g, mutate(h, "      - name: Site build\n", '      - name: Site build\n        shell: "true {0}"\n'), a], /hosted job site-build[^]*step 2[^]*unreviewed key\(s\) shell/],
       ["an unknown job key that no earlier check names (services)", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    services: {}\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*unreviewed key\(s\) services/],
       ["an unknown top-level workflow key", (g, h, a) => [g, mutate(h, "defaults:\n  run:\n    shell: bash\n", "defaults:\n  run:\n    shell: bash\n  # reviewed\nrun-name: x\n"), a], /unreviewed top-level key run-name/],
-      ["a changed workflow permission", (g, h, a) => [g, mutate(h, "  contents: read\n", "  contents: write\n"), a], /hosted workflow `permissions:` is not the reviewed one/],
+      ["a changed workflow permission", (g, h, a) => [g, mutate(h, "permissions:\n  contents: read\n", "permissions:\n  contents: write\n"), a], /hosted workflow `permissions:` is not the reviewed one/],
       ["a changed timeout", (g, h, a) => [g, mutate(h, "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30", "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 1"), a], /hosted job site-build[^]*timeout-minutes/],
       ["an extra step in a job", (g, h, a) => [g, mutate(h, "      - name: Site build\n", "      - name: Extra\n        run: true\n      - name: Site build\n"), a], /hosted job site-build[^]*steps, the reviewed job has/],
-      ["a key added to the prepare action's step", (g, h, a) => [g, h, mutate(a, "    - shell: bash\n      env:", '    - shell: bash\n      working-directory: /tmp\n      env:')], /prepare action's step is not the reviewed one/],
+      ["a key added to the prepare action's step", (g, h, a) => [g, h, mutate(a, "    - shell: bash\n      run: |", "    - shell: bash\n      working-directory: /tmp\n      run: |")], /prepare action's step is not the reviewed one/],
+      // GitLab #2722: each pin below admits something main's contract did not, so each has a way to pass it must refuse.
+      ["the prepare action given back an env for a comparison base", (g, h, a) => [g, h, mutate(a, "    - shell: bash\n      run: |", "    - shell: bash\n      env:\n        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}\n      run: |")], /prepare action's step is not the reviewed one/],
+      ["the prepare action writing HARVEY_TEST_SELECTION_BASE into the job environment", (g, h, a) => [g, h, mutate(a, '          echo "COREPACK_HOME=${COREPACK_HOME}"\n', '          echo "COREPACK_HOME=${COREPACK_HOME}"\n          echo "HARVEY_TEST_SELECTION_BASE=HEAD"\n')], /prepare action writes to GITHUB_ENV/],
+      ["the prepare action exporting another variable to every later step", (g, h, a) => [g, h, mutate(a, '          echo "COREPACK_HOME=${COREPACK_HOME}"\n', '          echo "COREPACK_HOME=${COREPACK_HOME}"\n          echo "CI_MERGE_REQUEST_DIFF_BASE_SHA=HEAD"\n')], /prepare action writes to GITHUB_ENV/],
+      ["a second write to GITHUB_ENV from the prepare action", (g, h, a) => [g, h, mutate(a, '        } >> "$GITHUB_ENV"\n', '        } >> "$GITHUB_ENV"\n        echo "X=1" >> "$GITHUB_ENV"\n')], /prepare action writes to GITHUB_ENV/],
+      ["push-digest's diff-base exported in one line, so a failed lookup exports an empty base", (g, h, a) => [g, mutate(h, "          CI_MERGE_REQUEST_DIFF_BASE_SHA=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)\n          export CI_MERGE_REQUEST_DIFF_BASE_SHA\n", "          export CI_MERGE_REQUEST_DIFF_BASE_SHA=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)\n"), a], /hosted job push-digest[^]*but GitLab runs/],
+      ["push-digest's base back on the unset stopgap variable", (g, h, a) => [g, mutate(h, "          CI_MERGE_REQUEST_DIFF_BASE_SHA=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)\n", '          CI_MERGE_REQUEST_DIFF_BASE_SHA="$HARVEY_TEST_SELECTION_BASE"\n'), a], /hosted job push-digest[^]*but GitLab runs/],
+      ["runtime-freshness's failed lookup swallowed", (g, h, a) => [g, mutate(h, "          base=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)\n", "          base=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null || true)\n"), a], /hosted job runtime-freshness[^]*swallows a failure/],
+      ["runtime-freshness diffing against a fallback when no base resolves", (g, h, a) => [g, mutate(h, '--no-renames "$base" HEAD', '--no-renames "${base:-HEAD}" HEAD'), a], /hosted job runtime-freshness[^]*but GitLab runs/],
+      ["the manifest upload's condition changed so main never publishes", (g, h, a) => [g, mutate(h, "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n", "github.ref == 'refs/heads/master'\n"), a], /hosted job verify[^]*manifest upload[^]*differs from the reviewed shape at `if`/],
+      ["the manifest upload allowed to find no file", (g, h, a) => [g, mutate(h, "          if-no-files-found: error\n", "          if-no-files-found: warn\n"), a], /hosted job verify[^]*manifest upload[^]*differs from the reviewed shape at `with`/],
+      ["the manifest upload's condition moved onto the verify command", (g, h, a) => [g, mutate(h, "      - name: pnpm verify\n", "      - name: pnpm verify\n        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n"), a], /hosted job verify[^]*step 2 has an `if`/],
+      ["the manifest upload removed", (g, h, a) => [g, mutate(h, "      - name: Publish the test-dependency manifest\n", "      - name: Something else\n"), a], /hosted job verify[^]*manifest upload[^]*differs from the reviewed shape at `name`/],
+      ["the verify step's env given another variable", (g, h, a) => [g, mutate(h, "          GITHUB_TOKEN: ${{ github.token }}\n", "          GITHUB_TOKEN: ${{ github.token }}\n          HARVEY_TEST_SELECTION_BASE: HEAD\n"), a], /hosted job verify[^]*step 2[^]*differs from the reviewed shape at `env`/],
+      ["verify's job permissions widened", (g, h, a) => [g, mutate(h, "      actions: read\n", "      actions: write\n"), a], /hosted job verify[^]*differs from the reviewed shape at `permissions`/],
+      ["job permissions on a job that has none reviewed", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    permissions:\n      actions: read\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*unreviewed key\(s\) permissions/],
       ["a job shaped like light:site-build (changes on both rules) with no hosted mirror (520-R1-1)", (g, h, a) => [`${g}\nlight:new-filtered-both:\n  extends: .automatic\n  stage: test\n  script:\n    - echo hi\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      changes:\n        - src/**/*\n    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\n      changes:\n        - src/**/*\n`, h, a], /GitLab job light:new-filtered-both starts on its own/],
       ["a GitLab job whose extends cannot be resolved", (g, h, a) => [`${g}\nlight:new-broken:\n  extends: .no-such-template\n  stage: test\n  script:\n    - echo hi\n`, h, a], /GitLab job light:new-broken cannot be classified/],
       ["a hosted job with no GitLab counterpart", (g, h, a) => [g, `${h}\n  extra:\n    runs-on: ubuntu-24.04\n    steps: []\n`, a], /hosted job extra mirrors no GitLab job/],
