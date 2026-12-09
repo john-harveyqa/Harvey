@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { gitLabReferencesOnGitHub } from "./acceptance-github-pr.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import { buildResidualScopeInventory } from "./residual-scope.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
@@ -158,6 +159,30 @@ describe("client-facing issue references resolve (GitLab #1407)", () => {
   ])("a client-facing guard accepts %s when the issue exists", (_form, text) => {
     const index: IssueIndex = { gitlabIssueIidRanges: [[1, 1493]], githubToGitlab: { "2206": 1347 } };
     expect(unresolvable(text, index)).toEqual([]);
+  });
+});
+
+// GitLab #2724: after the move to GitHub, a pull request body is read on GitHub, where a bare `#N` links GitHub's own
+// issue or pull request N, and so does `GitLab #N` with a space (MEASURED 2026-12-09 through GitHub's Markdown API).
+// There a GitLab issue is written `GitLab#N`, with no space: the acceptance gate reads it as the GitLab issue and
+// refuses the other forms in a grammar line, and the client-facing resolver above reads the same spelling as GitLab.
+describe("a GitLab issue in a GitHub pull request body is written GitLab#N (GitLab #2724)", () => {
+  const index: IssueIndex = { gitlabIssueIidRanges: [[1, 1493]], githubToGitlab: {} };
+
+  it("the resolver reads GitLab#N as a GitLab issue, the same as GitLab #N", () => {
+    expect((issueMentions("refs GitLab#1347") as IssueMention[]).map((m) => [m.kind, m.number])).toEqual([["gitlab", 1347]]);
+    expect(unresolvable("refs GitLab#1347", index)).toEqual([]);
+    expect(unresolvable("refs GitLab#9999", index)).toHaveLength(1);
+  });
+
+  it.each([
+    ["GitLab#N", "ACCEPTANCE GitLab#1347.1 met: `src/x.ts` holds", 0],
+    ["a bare #N", "ACCEPTANCE #1347.1 met: `src/x.ts` holds", 1],
+    ["GitLab #N with a space", "ACCEPTANCE GitLab #1347.1 met: `src/x.ts` holds", 1],
+    ["a bare follow-up", "follow-up: #1347", 1],
+    ["a closing keyword", "Closes #1347", 1],
+  ])("the acceptance gate on a pull request body: %s", (_form, line, refused) => {
+    expect(gitLabReferencesOnGitHub(line).problems).toHaveLength(refused);
   });
 });
 

@@ -1,0 +1,278 @@
+// GitLab #2724: the acceptance gate for a GitHub pull request whose issues are on GitLab. After the move to
+// GitHub (GitLab #2721) the change is a pull request on GitHub and every issue it names is a GitLab issue, so
+// neither existing mode reads the whole: `--forge gitlab` reads a GitLab MR, `--forge github` reads GitHub issues.
+// This module is the GitHub half and the host rule; the GitLab half is the unchanged src/acceptance-gitlab.ts
+// tracker, served over HTTP here because a GitHub runner has no `glab`. Read-only on both hosts.
+//
+// THE HOST RULE. On GitHub a bare `#N` links to GitHub's own issue or pull request N, and so does `GitLab #N`
+// with a space; `GitLab#N` with no space is left as text (MEASURED 2026-12-09 through GitHub's Markdown API in
+// the context of john-harveyqa/Harvey: `ACCEPTANCE #1.1`, `ACCEPTANCE GitLab #1.1` and `gitlab:#1` linked
+// pull request 1; `ACCEPTANCE GitLab#1.1`, `follow-up: GitLab#1` and `refs GitLab#1` did not). So in a pull
+// request body every issue number in a grammar line (ACCEPTANCE, `remainder:`, `follow-up:`) is written
+// `GitLab#N`, a number inside a backtick code span excepted, and a closing keyword is refused outright: GitHub
+// acts on `Closes #N` against its own N. The gate rewrites `GitLab#N` to the `#N` the shared parser reads and
+// fails every grammar line that still carries another `#N`.
+import { checkAcceptance, parseBody, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
+import { dispositionedIssues, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
+
+/** The venue label checkAcceptance gives the body under test; a parse error from any other venue quotes GitLab text. */
+const BODY_VENUE = "the PR body";
+
+/** `GitLab#N` and `GitLab #N`, so the second still parses and is then refused rather than dropped unread. */
+const QUALIFIED = /\bGitLab\s*#(?=\d)/gi;
+
+interface HostedBody {
+  /** The body with `GitLab#N` rewritten to `#N`, and each refused grammar line blanked so nothing counts it. */
+  body: string;
+  /** One sentence per refused line. A non-empty list fails the gate. */
+  problems: string[];
+}
+
+/** Every `#N` on a line that is not written `GitLab#N`, outside backtick code spans (GitHub does not link inside code). */
+function unqualified(line: string): string[] {
+  const text = line.replace(/(`+)[\s\S]*?\1/g, (span) => " ".repeat(span.length));
+  const out: string[] = [];
+  for (const m of text.matchAll(/#\d+/g)) {
+    if (!/GitLab$/i.test(text.slice(0, m.index))) out.push(m[0]);
+  }
+  return out;
+}
+
+/**
+ * A GitHub pull request body as the shared parser reads it. Only lines the parser counts (visible, outside
+ * fences and HTML comments) are held to the host rule; a counted line with an unqualified number is refused and
+ * blanked, so its number is never read as a GitLab issue. Line numbers are kept.
+ */
+export function gitLabReferencesOnGitHub(raw: string): HostedBody {
+  const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
+  const lines = rawLines.map((l) => l.replace(QUALIFIED, "#"));
+  const problems: string[] = [];
+  const parsed = parseBody(lines.join("\n"));
+  const counted = new Set([...parsed.dispositions, ...parsed.noCriteria, ...parsed.remainders].map((d) => d.line));
+  for (const line of [...counted].sort((a, b) => a - b)) {
+    const bare = unqualified(rawLines[line - 1]!);
+    if (bare.length === 0) continue;
+    problems.push(`${BODY_VENUE}, line ${line}: ${bare.join(", ")} is not written GitLab#N. On GitHub a bare #N (and GitLab #N with a space) links to GitHub's own issue or pull request N, so the line is ambiguous and NOT counted; write each issue as GitLab#N (GitLab #2724): ${rawLines[line - 1]!.trim()}`);
+    lines[line - 1] = "";
+  }
+  // Read off the raw text: a closing keyword followed by a GitLab#N is not one GitHub acts on.
+  for (const close of parseBody(raw).closes) {
+    problems.push(`${BODY_VENUE}: closing reference ${close.ref} is refused: GitHub would close its own ${close.ref} on merge, not the GitLab issue. Write \`refs GitLab#N\` and an ACCEPTANCE GitLab#N line instead (GitLab #2724)`);
+  }
+  return { body: lines.join("\n"), problems };
+}
+
+/** A GET that answers status and text. The CLI passes `httpGet`; tests serve fixtures. */
+export type HttpGet = (url: string, headers: Record<string, string>) => Promise<{ status: number; text: string }>;
+
+const TIMEOUT_MS = 30_000;
+
+/** The one network read of this module: Harvey's own GitHub pull requests and GitLab issues, never a target. */
+export const httpGet: HttpGet = async (url, headers) => {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  return { status: response.status, text: await response.text() };
+};
+
+/**
+ * `glab api <path>` over HTTP, answering as glab does: exit 0 with the body, or exit 1 with the body and the
+ * stderr line `glab: <message> (HTTP <status>)`, which is what isGitLabNotFound reads (glab 1.122.0, MEASURED
+ * 2026-12-06 in src/acceptance-gitlab.ts). A transport failure throws GitLabReadError: the run stops.
+ */
+export function gitLabHttp(get: HttpGet, base: string, token: string | undefined): (path: string) => Promise<GlabResult> {
+  // Bearer, which GitLab accepts for a personal or project token and for the OAuth token glab's login stores (src/cli/test-deps.ts).
+  const headers: Record<string, string> = { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+  return async (path) => {
+    let r: { status: number; text: string };
+    try {
+      r = await get(`${base.replace(/\/+$/, "")}/${path}`, headers);
+    } catch (e) {
+      throw new GitLabReadError(`GET ${path} on GitLab failed: ${e instanceof Error ? e.name : "error"}`);
+    }
+    if (r.status >= 200 && r.status < 300) return { status: 0, stdout: r.text, stderr: "" };
+    let message = `HTTP ${r.status}`;
+    try {
+      const m = (JSON.parse(r.text) as { message?: unknown }).message;
+      if (typeof m === "string") message = m;
+    } catch { /* a body that is not JSON keeps the status line */ }
+    return { status: 1, stdout: r.text, stderr: `glab: ${message} (HTTP ${r.status})` };
+  };
+}
+
+/** Thrown by a cache-served GlabApi for a path not read yet; `settle` reads it and runs the computation again. */
+class PendingRead extends Error {
+  constructor(readonly path: string) {
+    super(`GitLab path ${path} not read yet`);
+  }
+}
+
+const MAX_READS = 2000;
+
+/**
+ * The synchronous GlabApi the tracker and checkAcceptance call, over an asynchronous reader. The computation is
+ * pure, so it is run again after each missing path is read, until it completes with every read it needs served
+ * from the cache. More than MAX_READS reads stops the run rather than scoring a partial read.
+ */
+export function asyncGitLab(read: (path: string) => Promise<GlabResult>): { api: GlabApi; settle: <T>(compute: () => T) => Promise<T> } {
+  const cache = new Map<string, GlabResult>();
+  const api: GlabApi = (path) => {
+    const hit = cache.get(path);
+    if (hit === undefined) throw new PendingRead(path);
+    return hit;
+  };
+  const settle = async <T>(compute: () => T): Promise<T> => {
+    for (;;) {
+      try {
+        return compute();
+      } catch (e) {
+        if (!(e instanceof PendingRead) || cache.has(e.path)) throw e;
+        if (cache.size >= MAX_READS) throw new GitLabReadError(`more than ${MAX_READS} GitLab reads; refusing a partial read`);
+        cache.set(e.path, await read(e.path));
+      }
+    }
+  };
+  return { api, settle };
+}
+
+export class GitHubReadError extends Error {}
+
+interface PullRequestSnapshot {
+  head: string;
+  body: string;
+  /** The merge time in ms, or undefined while the pull request is not merged. */
+  mergedAt?: number;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** Reads one repository's pull requests through the REST API. */
+export function gitHubPulls(get: HttpGet, api: string, repo: string, token: string | undefined) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new GitHubReadError(`--github-repo must be owner/name, got ${JSON.stringify(repo)}`);
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "harvey-acceptance",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+  const base = `${api.replace(/\/+$/, "")}/repos/${repo}`;
+  const json = async (path: string): Promise<unknown> => {
+    let r: { status: number; text: string };
+    try {
+      r = await get(`${base}${path}`, headers);
+    } catch (e) {
+      throw new GitHubReadError(`GET ${path} on GitHub failed: ${e instanceof Error ? e.name : "error"}`);
+    }
+    if (r.status !== 200) throw new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}`);
+    try {
+      return JSON.parse(r.text);
+    } catch {
+      throw new GitHubReadError(`GET ${path} on GitHub returned output that is not JSON (${r.text.length} bytes)`);
+    }
+  };
+  const snapshot = (raw: unknown, what: string): PullRequestSnapshot & { number: number } => {
+    const head = isRecord(raw) && isRecord(raw.head) ? raw.head.sha : undefined;
+    if (!isRecord(raw) || typeof raw.number !== "number" || typeof head !== "string" || !/^[a-f0-9]{40}$/i.test(head)
+      || !(typeof raw.body === "string" || raw.body === null) || !(typeof raw.merged_at === "string" || raw.merged_at === null || raw.merged_at === undefined)) {
+      throw new GitHubReadError(`${what} returned no number, 40-character head sha, body or merged_at`);
+    }
+    const merged = typeof raw.merged_at === "string" ? Date.parse(raw.merged_at) : Number.NaN;
+    return { number: raw.number, head: head.toLowerCase(), body: raw.body ?? "", ...(Number.isFinite(merged) ? { mergedAt: merged } : {}) };
+  };
+  return {
+    /** Never cached: the CLI reads it before and after scoring to catch an edit in between. */
+    pullRequest: async (n: number): Promise<PullRequestSnapshot> => {
+      const pr = snapshot(await json(`/pulls/${n}`), `pull request #${n}`);
+      if (pr.number !== n) throw new GitHubReadError(`pull request #${n} answered as #${pr.number}`);
+      return pr;
+    },
+    /** Every merged pull request, every page: a short page ends the read, a 51st page stops the run. */
+    mergedPullRequests: async (): Promise<(PullRequestSnapshot & { number: number })[]> => {
+      const out = new Map<number, PullRequestSnapshot & { number: number }>();
+      for (let page = 1; page <= 50; page++) {
+        const rows = await json(`/pulls?state=closed&sort=created&direction=asc&per_page=100&page=${page}`);
+        if (!Array.isArray(rows)) throw new GitHubReadError(`closed pull requests page ${page} is not a list`);
+        for (const row of rows) {
+          const pr = snapshot(row, `a closed pull request on page ${page}`);
+          if (pr.mergedAt !== undefined) out.set(pr.number, pr);
+        }
+        if (rows.length < 100) return [...out.values()];
+      }
+      throw new GitHubReadError("more than 50 pages of closed pull requests; refusing a partial read");
+    },
+  };
+}
+
+/**
+ * The tracker's lookup with the merged GitHub pull requests that disposition the issue added as linked venues,
+ * beside the merged GitLab MRs the tracker reads. GitLab's related_merge_requests never lists a GitHub pull
+ * request, so without this an earlier pull request's line would be invisible and a duplicate would pass. Each
+ * contributes, as a merged MR does, only its dispositions of this issue, ordered by merge time.
+ */
+export function withGitHubVenues(
+  lookup: (issue: number, repo?: string) => IssueRecord | undefined,
+  merged: readonly (PullRequestSnapshot & { number: number })[],
+  repo: string,
+  self: number,
+): (issue: number, repo?: string) => IssueRecord | undefined {
+  const venues = merged.filter((pr) => pr.number !== self).map((pr) => ({ pr, body: gitLabReferencesOnGitHub(pr.body).body }));
+  return (issue, other) => {
+    const record = lookup(issue, other);
+    if (record === undefined) return undefined;
+    const github: LinkedChange[] = venues
+      .filter((v) => dispositionedIssues(v.body).some((d) => d.number === issue))
+      .map((v) => ({ ref: `${repo}#${v.pr.number}`, body: v.body, dispositionsOnly: true, ...(v.pr.mergedAt === undefined ? {} : { order: v.pr.mergedAt }) }));
+    return { ...record, linkedPrs: [...(record.linkedPrs ?? []), ...github] };
+  };
+}
+
+/** The head and action a pull_request event names, bound to this repository and number, or undefined off such an event. */
+export function eventHead(env: NodeJS.ProcessEnv, readFile: (path: string) => string, repo: string, pr: number): { head: string; action: string } | undefined {
+  if (env.GITHUB_EVENT_NAME !== "pull_request") return undefined;
+  let event: unknown;
+  try {
+    event = JSON.parse(readFile(env.GITHUB_EVENT_PATH ?? ""));
+  } catch {
+    throw new GitHubReadError("the pull_request event cannot be read; refusing an acceptance verdict without its source head");
+  }
+  const head = isRecord(event) && isRecord(event.pull_request) && isRecord(event.pull_request.head) ? event.pull_request.head.sha : undefined;
+  const name = isRecord(event) && isRecord(event.repository) ? event.repository.full_name : undefined;
+  if (!isRecord(event) || event.number !== pr || typeof event.action !== "string" || typeof name !== "string" || name.toLowerCase() !== repo.toLowerCase() || typeof head !== "string" || !/^[a-f0-9]{40}$/i.test(head)) {
+    throw new GitHubReadError("the pull_request event does not name this repository, pull request and source head; refusing an unbound acceptance verdict");
+  }
+  return { head: head.toLowerCase(), action: event.action };
+}
+
+type Report = ReturnType<typeof checkAcceptance>;
+
+/**
+ * The report for a public log. A GitHub Actions log of a public repository is public, and the GitLab project is
+ * private: an issue's criterion text, its notes and any text quoted from them stay out. Kept: issue and criterion
+ * numbers, dispositions, condition names and verdicts, and parse errors read from the pull request body, which is
+ * public already. The full report is one local run away, and the last line says which.
+ */
+export function formatPublicAcceptance(report: Report, rerun: string): string {
+  const out: string[] = [];
+  const refs = report.closes.map((c) => `GitLab${c.ref}`);
+  out.push(refs.length > 0 ? `● Gate 1 (acceptance criteria): ${refs.length} GitLab issue(s) — ${refs.join(", ")}.` : "○ Gate 1 (acceptance criteria): NO-OP — this pull request names no GitLab issue in an ACCEPTANCE line.");
+  out.push(report.remainders.length > 0 ? `● Gate 2 (remainder liveness): ${report.remainders.map((r) => `${r.kind} GitLab#${r.remainder}`).join(", ")}.` : "○ Gate 2 (remainder liveness): NO-OP — no remainder, follow-up or split defers work.");
+  out.push("");
+  if (report.noop) return `${out.join("\n")}✓ nothing for either gate to assert on this pull request.`;
+  const fromBody = report.parseErrors.filter((e) => e.startsWith(`${BODY_VENUE}`));
+  for (const e of fromBody) out.push(`✗ ${e}`);
+  const elsewhere = report.parseErrors.length - fromBody.length;
+  if (elsewhere > 0) out.push(`✗ ${elsewhere} malformed or refused line(s) in GitLab venues (issue notes or merged changes); their text is not printed here`);
+  for (const ref of [...report.unresolvedCloses, ...(report.foreignCloses ?? [])]) out.push(`ℹ NOT ASSESSED  closing reference ${ref} names no issue of the pinned GitLab project`);
+  for (const issue of report.issues) {
+    if (!issue.exists) {
+      out.push(`✗ GitLab${issue.ref}: does not exist`);
+      continue;
+    }
+    const mapped = issue.criteria.filter((c) => c.disposition).length;
+    out.push(`${issue.ok ? "✓" : "✗"} GitLab${issue.ref}: ${mapped}/${issue.criteria.length} criteria dispositioned${issue.noStatedCriteria ? " (no-stated-criteria)" : ""}${issue.problems.length > 0 ? `, ${issue.problems.length} issue-level problem(s)` : ""}`);
+    for (const c of issue.criteria) out.push(`    ${c.problems.length === 0 ? "✓" : "✗"} ${issue.issue}.${c.index} [${c.disposition ?? "UNMAPPED"}]${c.problems.length > 0 ? ` ${c.problems.length} problem(s)` : ""}`);
+  }
+  for (const r of report.remainders) {
+    out.push(`${r.ok ? "✓" : "✗"} ${r.kind} GitLab#${r.remainder}${r.original !== undefined ? ` (split out of GitLab#${r.original})` : ""}: ${r.conditions.map((c) => `${c.name} ${c.status}`).join(", ")}`);
+  }
+  out.push("");
+  out.push(report.ok ? "✓ every acceptance criterion of every GitLab issue this pull request names is mapped, and every remainder is live." : "✗ acceptance conservation FAILED.");
+  out.push(`ℹ GitLab issue text is not printed in a public log. For the full report run: ${rerun}`);
+  return out.join("\n");
+}

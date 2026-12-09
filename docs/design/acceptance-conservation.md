@@ -409,6 +409,51 @@ They share one job and one context deliberately. Splitting them would add a seco
 for a 16-second check, and would let a `split` disposition be accepted by a green Gate 1 while Gate 2
 — the only thing that makes `split` mean anything — sat red on the same PR. They are one assertion.
 
+## A GitHub pull request whose issues are on GitLab (GitLab #2724)
+
+After the move of review and merging to GitHub (GitLab #2721) the change under test is a pull request on
+`john-harveyqa/Harvey` and every issue it names is a GitLab issue. `--forge gitlab --mr` reads a GitLab MR and
+`--forge github --pr` reads GitHub issues, so neither reads both sides. The mode for it:
+
+```
+tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey \
+  --github-repo john-harveyqa/Harvey --github-pr <number>
+```
+
+- **What it reads.** The pull request (head, body, merge time) from GitHub's REST API; each issue, every page of its
+  non-system notes and every page of its related merge requests from GitLab's REST API, through the unchanged
+  `src/acceptance-gitlab.ts` tracker served over HTTP (`src/acceptance-github-pr.ts`, because a GitHub runner has
+  no `glab`); and every page of the repository's closed pull requests, of which the merged ones that disposition an
+  issue are linked venues beside its merged MRs, ordered by merge time like them. GitLab's `related_merge_requests`
+  never lists a GitHub pull request, so without that read an earlier pull request's line would go unseen. A list
+  longer than 50 pages of 100, or more than 2,000 GitLab reads in one run, stops the run (exit 2) rather than
+  scoring part of it.
+- **The host rule.** On GitHub a bare `#N` links GitHub's own issue or pull request N, and so does `GitLab #N` with a
+  space; `GitLab#N` is left as text (MEASURED 2026-12-09 with GitHub's Markdown API in the context of the
+  repository). So in a pull request body a GitLab issue is written `GitLab#N`: `ACCEPTANCE GitLab#N.k met: ...`,
+  `follow-up: GitLab#N`, `split: remainder GitLab#N`. The gate rewrites `GitLab#N` to the `#N` the parser reads.
+  A line the parser counts that still carries any other `#N` outside a backtick code span is refused, blanked so its
+  number is never read as a GitLab issue, and fails the gate; so does every closing keyword the body carries,
+  because GitHub would act on it against its own N. GitLab issue notes and MR descriptions keep the bare `#N`.
+  `.github/pull_request_template.md` carries the grammar in this form; `src/acceptance-grammar-drift.test.ts` holds
+  it to the executor profiles, and `src/issue-references.test.ts` states the spelling.
+- **Pre-flight.** Before the pull request exists, `--forge gitlab --repo <project> --body-file <path> --github-body`
+  holds a file to the same rule and reads GitLab through `glab`.
+- **Credentials.** `GITLAB_TOKEN` (a GitLab token with `read_api`, sent as a Bearer token) is required: without it
+  the run exits 2 before any read. `GH_TOKEN` or `GITHUB_TOKEN` is used for GitHub when set.
+- **Event binding.** On a `pull_request` event the pull request's head must equal the event's head, and the head,
+  body and close set are read again after scoring, as on the other modes.
+- **A public log.** The GitLab project is private and the GitHub repository is public, so in GitHub Actions
+  (`GITHUB_ACTIONS=true`) the report prints issue and criterion numbers, dispositions and condition verdicts and
+  parse errors read from the pull request body, never criterion text or notes, and `--json` is refused. The last
+  line names the local command for the full report.
+- **Wiring.** `.github/workflows/acceptance.yml`, job `acceptance`, on `opened`, `edited`, `synchronize`, `reopened`
+  and `ready_for_review`, runs `--selftest` (the negative control) and the gate under `ci/gitlab/independent-gates.sh`.
+  It reads the repository secret `HARVEY_GITLAB_READ_TOKEN` as `GITLAB_TOKEN`. Making the check required is a branch
+  protection setting on GitHub.
+- **`priority-census.ts --github-repo <owner/name> --github-pr <number>`** reads the same body from GitHub and holds
+  its `follow-up: GitLab#N` lines to an open GitLab issue with exactly one priority label, through `glab`.
+
 ## The close path — an issue that closes with no PR body to read (#1341)
 
 Everything above reads a **PR body**, which is #1315's stated scope and covers the audits' cases. It

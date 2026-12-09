@@ -41,6 +41,7 @@ const CLOSURE_EXCEPTIONS: Record<string, string> = {
 // that read is bounded or why it is not a connected-tier probe of the target. A new file with a network read
 // fails until it is placed here or reached by the closure; an entry whose file no longer makes one fails as stale.
 const OUTSIDE_THE_CLOSURE: Record<string, string> = {
+  "src/acceptance-github-pr.ts": "the acceptance gate's reads of Harvey's own GitHub pull requests and GitLab issues (GitLab #2724), each under a 30 s timeout, not a target",
   "src/capacity-observers.ts": "M7 capacity observers (connected/dynamic tier): read the admitted origin's observer JSON under their own timeout and 8 MiB body cap (readObserverJson)",
   "src/capacity-runner.ts": "M7 capacity load transport (connected/dynamic tier): each request carries the scheduler's abort signal and its response body is cancelled unread",
   "src/cli/lighthouse-scan.ts": "M7 Lighthouse: polls the local build Harvey serves itself, each request under a 2 s timeout and its body never read",

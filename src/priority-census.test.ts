@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { checkMrFollowUps, collectPriorityCensus, formatPriorityCensus } from "./priority-census.js";
+import { gitLabReferencesOnGitHub } from "./acceptance-github-pr.js";
+import { checkFollowUps, checkMrFollowUps, collectPriorityCensus, formatPriorityCensus } from "./priority-census.js";
 
 const row = (iid: number, ...labels: string[]) => ({ iid, title: `issue ${iid}`, labels });
 
@@ -117,5 +118,31 @@ describe("checkMrFollowUps", () => {
     const r = checkMrFollowUps(mrApi(body(2404), {}), 7);
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("#2404 does not exist");
+  });
+});
+
+// GitLab #2724: a GitHub pull request's follow-ups are GitLab issues written `follow-up: GitLab#N`. The CLI reads the
+// body from GitHub and hands checkFollowUps what gitLabReferencesOnGitHub made of it; a bare line is refused there.
+describe("checkFollowUps over a GitHub pull request body", () => {
+  const issues = { 10: { state: "opened", labels: ["P2"] }, 11: { state: "opened", labels: ["haiku"] } };
+  const api = mrApi(null, issues);
+
+  it("holds every follow-up: GitLab#N line to its GitLab issue, in either order", () => {
+    for (const order of [[10, 11], [11, 10]]) {
+      const hosted = gitLabReferencesOnGitHub(`Does a thing. refs GitLab#1\n\n${order.map((n) => `follow-up: GitLab#${n}`).join("\n")}\n`);
+      expect(hosted.problems).toEqual([]);
+      const r = checkFollowUps(api, "pull request acme/widgets#3", hosted.body);
+      expect(r.ok).toBe(false);
+      expect(r.lines).toHaveLength(1);
+      expect(r.lines[0]).toMatch(/^follow-up #11: priority: #11 carries no priority label/);
+    }
+    const rated = checkFollowUps(api, "pull request acme/widgets#3", gitLabReferencesOnGitHub("follow-up: GitLab#10\n").body);
+    expect(rated).toEqual({ ok: true, lines: ["pull request acme/widgets#3: 1 follow-ups, all rated"] });
+  });
+
+  it("never reads a bare follow-up: #N as a GitLab issue", () => {
+    const hosted = gitLabReferencesOnGitHub("follow-up: #11\n");
+    expect(hosted.problems).toHaveLength(1);
+    expect(checkFollowUps(api, "pull request acme/widgets#3", hosted.body)).toEqual({ ok: true, lines: ["pull request acme/widgets#3: 0 follow-ups declared, nothing to rate"] });
   });
 });

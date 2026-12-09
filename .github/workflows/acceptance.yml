@@ -1,0 +1,63 @@
+# GitLab #2724: the acceptance gate for a pull request on GitHub whose issues are on GitLab (GitLab #2721 moved
+# review and merging to GitHub and kept the issues on GitLab). A pull request may not leave a GitLab issue it
+# names in an ACCEPTANCE line with a criterion nothing accounts for, and a `follow-up:` or `remainder` may not
+# point at an issue that is closed, missing or unrated. The rules are src/acceptance-conservation.ts's; the
+# pull request is read from GitHub and each issue, its notes and its merged changes from GitLab
+# (src/acceptance-github-pr.ts). In the body a GitLab issue is written GitLab#N: a bare #N links GitHub's own N.
+#
+# Its own workflow, not a job of ci.yml: the gate reads the pull request BODY, so it runs on `edited` too, which
+# ci.yml's reviewed triggers do not include (src/hosted-workflow-contract.test.ts), and it mirrors no GitLab job.
+# No `paths:` filter and no job-level `if:`: a required check must report on every pull request.
+#
+# The GitLab read needs a credential this workflow cannot mint: the repository secret HARVEY_GITLAB_READ_TOKEN, a
+# GitLab token with the read_api scope that can read harvieux-enterprises-group/Harvey. Without it the gate exits
+# 2 (could not run) and names the secret; it never passes. The log of a public repository is public, so in Actions
+# the report prints issue and criterion numbers and verdicts, never GitLab issue text.
+#
+# The self-test is the negative control: it scores hermetic bodies that must pass and planted violations (a
+# dropped disposition among them) that must fail, so a green job means the gate passed AND can still fail.
+name: acceptance
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  acceptance:
+    name: every GitLab issue's acceptance criteria are accounted for
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Acceptance conservation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          source ci/gitlab/independent-gates.sh
+          gate acceptance-selftest tools/harvey-tsx src/cli/validate-acceptance.ts --selftest
+          gate acceptance-pr tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --github-repo "$GITHUB_REPOSITORY" --github-pr "$PR_NUMBER"
+          gates_verdict acceptance-selftest acceptance-pr
+          HARVEY_CI_SCRIPT
