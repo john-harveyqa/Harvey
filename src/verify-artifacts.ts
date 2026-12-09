@@ -22,7 +22,7 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 /**
  * What a GitHub Actions run says about itself (GitLab #2722): GitLab hands a job its default branch and
  * merge-request diff base as CI_ variables, and GitHub hands the same facts over in the event payload it
- * writes to GITHUB_EVENT_PATH. Null off GitHub Actions. A payload that cannot be read names no default
+ * writes to GITHUB_EVENT_PATH. Null off GitHub Actions. An unreadable payload names no default
  * branch and no base, so every consumer falls to its no-base answer (FULL, or a census that fails closed).
  */
 export interface GithubRun {

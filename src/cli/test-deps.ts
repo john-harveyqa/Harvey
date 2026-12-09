@@ -401,8 +401,8 @@ export async function fetchManifest(manifestPath: string): Promise<{ manifest: M
 }
 
 /**
- * GitLab #2722: on GitHub the job's own commands cannot upload an artifact (they run unprivileged, with the
- * runner's command files cleared), so publishing writes the gzipped manifest beside itself and ci.yml's
+ * GitLab #2722: on GitHub the upload is the workflow's own step, because the job's commands run unprivileged
+ * with the runner's command files cleared. Publishing writes the gzipped manifest beside itself and ci.yml's
  * next step uploads that file as the run's artifact, failing the run when it is missing.
  */
 function stageGithubArtifact(manifestPath: string): { published: true } | { reason: string } {
