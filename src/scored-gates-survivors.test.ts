@@ -232,8 +232,10 @@ describe("loadGateInputs — reads the repository the gate is checking (#1237)",
   it("collects the pipeline and only the .sh helpers under ci/gitlab, plus package scripts, validate CLIs and non-heavy test files", () => {
     const root = tree({
       ".gitlab-ci.yml": "x:\n  script: [a]\n",
-      // The dead GitHub tree is not a venue any more (#1480).
+      // A hosted workflow is a venue a row may name (GitLab #2725); a composite action and a non-YAML file are not.
       ".github/workflows/a.yml": "name: a\n",
+      ".github/workflows/notes.md": "x\n",
+      ".github/actions/p/action.yml": "name: p\n",
       "ci/gitlab/a.sh": "echo a\n",
       "ci/gitlab/b.bash": "echo b\n",
       "ci/gitlab/c.sh.bak": "echo c\n",
@@ -247,7 +249,8 @@ describe("loadGateInputs — reads the repository the gate is checking (#1237)",
       "src/cli/run-audit.test.ts": "",
     });
     const loaded = loadGateInputs(root);
-    expect(Object.keys(loaded.workflows).sort()).toEqual([".gitlab-ci.yml", "ci/gitlab/a.sh", "ci/gitlab/d.sh"]);
+    expect(Object.keys(loaded.workflows).sort()).toEqual([".github/workflows/a.yml", ".gitlab-ci.yml", "ci/gitlab/a.sh", "ci/gitlab/d.sh"]);
+    expect(loaded.workflows[".github/workflows/a.yml"]).toBe("name: a\n");
     expect(loaded.workflows[".gitlab-ci.yml"]).toBe("x:\n  script: [a]\n");
     expect(loaded.workflows["ci/gitlab/a.sh"]).toBe("echo a\n");
     expect(loaded.scripts).toEqual({ "validate:z": "tsx src/cli/validate-z.ts" });

@@ -83,10 +83,11 @@ export function githubRunScripts(file: string, text: string): GithubRunScript[] 
 /** Repo-relative paths of every workflow and composite action file under `root`'s .github, sorted. */
 export function githubWorkflowFiles(root: string): string[] {
   const files: string[] = [];
-  for (const name of readNamesSafe(join(root, ".github", "workflows"))) {
+  const present = (dir: string): string[] => (statSafe(dir)?.isDirectory() ? readNamesSafe(dir) : []);
+  for (const name of present(join(root, ".github", "workflows"))) {
     if (/\.ya?ml$/.test(name)) files.push(`.github/workflows/${name}`);
   }
-  for (const dir of readNamesSafe(join(root, ".github", "actions"))) {
+  for (const dir of present(join(root, ".github", "actions"))) {
     for (const leaf of ["action.yml", "action.yaml"]) {
       if (statSafe(join(root, ".github", "actions", dir, leaf))?.isFile()) files.push(`.github/actions/${dir}/${leaf}`);
     }
