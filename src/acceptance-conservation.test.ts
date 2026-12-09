@@ -527,108 +527,92 @@ describe("parseAcceptanceCriteria", () => {
     });
   });
 
-  // !514 round 3 (514-S3-1, 514-R3-1). A definition whose title hides the `Acceptance:` label: honoured, the issue
-  // states no criteria (`[]`); in doubt, main's reading (`["one", "two"]`).
-  describe("characters outside the alphabet, and link definitions outside the strict form, give main's reading (#2671)", () => {
+  // !514 rounds 3 and 4 (514-S3-1, 514-R3-1, 514-S4-1, 514-R4-1). The reader hides no link-reference definition on its
+  // own judgement: `]:` (the end of every definition's label) on any line, or a character outside the reader's alphabet,
+  // gives main's reading for the whole body. `dropped` is a body the reader reads to the end and departs on (main lists
+  // `ghost`, a comment directly under an item), so each row below shows the hazard turning the whole body back into
+  // main's reading. `titled` hides the `Acceptance:` label in a definition's title: the round-3 head took it as hidden
+  // and read no criteria (`[]`); main, and GitLab wherever the definition is not taken, show the label (`["one", "two"]`).
+  describe("characters outside the alphabet, and any link definition, give main's reading (#2671)", () => {
     const texts = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
     const MAIN = ["one", "two"];
-    const titled = (gap: string, def = '[a]: /u "t', after = ""): string => `## Notes\n\nContext.\n\n${gap}\n${def}\nAcceptance:\nend"${after}\n\n- one\n- two\n`;
+    const dropped = "## Acceptance\n- one\n<!--\n- ghost\n-->\n- two\n\n";
+    const DROPPED_MAIN = ["one", "ghost", "two"];
+    const titled = (def = '[a]: /u "t', after = ""): string => `## Notes\n\nContext.\n\n${def}\nAcceptance:\nend"${after}\n\n- one\n- two\n`;
 
-    it("a blank line of spaces and tabs before a strict definition: its title is hidden", () => {
-      expect(texts(titled(""))).toEqual([]);
-      expect(texts(titled(" \t "))).toEqual([]);
+    it("with no hazard the reader departs from main on `dropped`, also over CR LF line ends and `]` without a colon", () => {
+      expect(texts(dropped)).toEqual(["one", "two"]);
+      expect(texts(dropped.replace(/\n/g, "\r\n"))).toEqual(["one", "two"]);
+      expect(texts(`${dropped}see [a] here: plain`)).toEqual(["one", "two"]);
     });
 
     it.each([
       ["U+00A0", "\u00a0"], ["U+3000", "\u3000"], ["form feed", "\f"], ["vertical tab", "\v"], ["U+0001", "\u0001"], ["DEL", "\u007f"],
       ["U+0085", "\u0085"], ["U+1680", "\u1680"], ["U+2003", "\u2003"], ["U+2028", "\u2028"], ["U+2029", "\u2029"], ["U+202F", "\u202f"],
       ["U+205F", "\u205f"], ["U+FEFF", "\ufeff"], ["a lone CR", " \r "],
-    ])("%s on the line before the definition: main's reading", (_name, u) => {
-      expect(texts(titled(u))).toEqual(MAIN);
+    ])("%s inside a line, on a line of its own or before the section: main's reading", (_name, u) => {
+      expect(texts(`${dropped}last${u}line`)).toEqual(DROPPED_MAIN);
+      expect(texts(`${dropped}${u}\n`)).toEqual(DROPPED_MAIN);
+      expect(texts(`x${u}y\n\n${dropped}`)).toEqual(DROPPED_MAIN);
     });
 
-    it("one such character anywhere in the body gives main's reading for all of it", () => {
-      expect(texts(`${titled("")}\nlast\u00a0line`)).toEqual(MAIN);
-      expect(texts(titled("", '[a]: /u "t\u3000'))).toEqual(MAIN);
-      expect(texts(`\u2028${titled("")}`)).toEqual(MAIN);
-    });
-
-    it("CR LF line ends are no hazard; a byte-order mark, even at the very start, is", () => {
-      expect(texts(titled("").replace(/\n/g, "\r\n"))).toEqual([]);
-      expect(texts(`\ufeff${titled("")}`)).toEqual(MAIN);
-      // Main's raw rules do not read a heading after the mark, so main's section starts at the label the comment hides.
+    // Main's raw rules do not read a heading after a byte-order mark, so main's section starts at the label the comment hides.
+    it("a byte-order mark at the very start gives main's reading", () => {
       expect(texts("\ufeff## Acceptance\n\nIntro <!--\nplain words\nAcceptance:\n-->\n\n- [ ] c1\n* c2")).toEqual(["c1", "c2"]);
     });
 
     it.each([
-      ["a label with spaces, digits, `-`, `_` and `.`", '[ref 1-x_y.z]: /u "t'],
-      ["a URL destination", '[a]: https://x.y/z?q=1;r=%20#f "t'],
-      ["a title in single quotes", "[a]: /u 't"],
-    ])("a strict definition with %s: its title is hidden", (_name, def) => {
-      const body = titled("", def).replace('end"', def.endsWith("'t") ? "end'" : 'end"');
-      expect(texts(body)).toEqual([]);
-    });
-
-    it("a title opening on the next line, up to three spaces in: hidden", () => {
-      expect(texts('## Notes\n\n[a]: /u\n"t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual([]);
-      expect(texts('## Notes\n\n[a]: /u\n   "t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual([]);
+      ["at the margin", "[a]: /u"],
+      ["with a title", '[a]: /u "t"'],
+      ["with a title on the next line", "[a]: /u\n't'"],
+      ["in a list item", "- [a]: /u"],
+      ["in a quote", "> [a]: /u"],
+      ["as a footnote", "[^1]: note"],
+      ["with a label over two lines", "[a\nb]: /u"],
+      ["in the middle of a line", "see [a]: here"],
+      ["in indented code", "    [a]: /u"],
+      ["with an angle destination", "[a]: <u>"],
+      ["with parentheses in the destination", "[a]: /u(x)"],
+      ["with an escaped bracket in the label", "[a\\]b]: /u"],
+      ["with a parenthesised title on the next line", "[a]: /u\n(t)"],
+    ])("`]:` %s anywhere in the body gives main's reading for all of it", (_name, tail) => {
+      const want = tail.startsWith("- ") ? [...DROPPED_MAIN, tail.slice(2)] : DROPPED_MAIN;
+      expect(texts(dropped + tail)).toEqual(want);
     });
 
     it.each([
-      ["a label with a backslash", '[a\\]b]: /u "t'],
-      ["a label with a bracket", '[a[b]: /u "t'],
-      ["a label of 101 characters", `[${"a".repeat(101)}]: /u "t`],
-      ["a label that is not ASCII", '[\u00dc]: /u "t'],
-      ["a label indented one space", ' [a]: /u "t'],
+      ["the form round 3 took as strict", '[a]: /u "t'],
+      ["a label with spaces, digits, `-`, `_` and `.`", '[ref 1-x_y.z]: /u "t'],
+      ["a URL destination", '[a]: https://x.y/z?q=1;r=%20#f "t'],
       ["an angle destination", '[a]: <u> "t'],
-      ["parentheses in the destination", '[a]: /u(x) "t'],
       ["33 nested parentheses", `[a]: /${"(".repeat(33)}a${")".repeat(33)} "t`],
-      ["an escape in the destination", '[a]: /u\\) "t'],
-      ["an entity in the destination", '[a]: /u&amp;x "t'],
-      ["a quote in the destination", '[a]: /u"x "t'],
-      ["a parenthesised title", "[a]: /u (t"],
-      ["an escaped quote in the title", '[a]: /u "t\\"x'],
       ["a tag in the title", '[a]: /u "t <b>'],
-    ])("a definition with %s: main's reading", (_name, def) => {
-      expect(texts(titled("", def))).toEqual(MAIN);
+    ])("a definition whose title holds the label, %s: main's reading", (_name, def) => {
+      expect(texts(titled(def))).toEqual(MAIN);
     });
 
-    it("a title in doubt on the next line, and a definition line where a paragraph continues, give main's reading", () => {
-      expect(texts('## Notes\n\n[a]: /u\n(t\nAcceptance:\nend)\n\n- one\n- two\n')).toEqual(MAIN);
-      expect(texts('## Notes\n\n[a]: /u\n"t <b>\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
-      expect(texts('## Notes\n\nContext.\n[a]: /u "t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
-      expect(texts('## Notes\n\n- x\n  [a]: /u "t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
+    it("a title in single quotes, and titles opening on the next line: main's reading", () => {
+      expect(texts(titled("[a]: /u 't").replace('end"', "end'"))).toEqual(MAIN);
+      expect(texts('## Notes\n\n[a]: /u\n"t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
+      expect(texts('## Notes\n\n[a]: /u\n   "t\nAcceptance:\nend"\n\n- one\n- two\n')).toEqual(MAIN);
+    });
+
+    // 514-S4-1 and 514-R4-1: a table delimiter row or a description detail line after the title makes the paragraph a
+    // table header or a `<dt>` term, so GitLab takes no definition and shows the label.
+    it.each([
+      ["a table delimiter", "\n| --- |"],
+      ["a bare table delimiter", "\n|-|"],
+      ["a table delimiter and a row", "\n| :-: |\n| row |"],
+      ["a description detail", "\n: detail"],
+      ["a plain line and a table delimiter", "\nmore text\n|---"],
+      ["a plain line and a description detail", "\nmore text\n: detail"],
+    ])("a definition title followed by %s: main's reading", (_name, after) => {
+      expect(texts(titled('[a]: /u "t', after))).toEqual(MAIN);
     });
 
     it("a one-line definition followed by its paragraph hides nothing", () => {
       expect(texts("## Acceptance\n\n[a]: /u\n\n- one\n- two\n")).toEqual(MAIN);
     });
-
-    // Each hazard is held where it decides the reading: appended to a body whose comment under a list item the reader
-    // drops and main does not (main lists `ghost`), it must turn the whole body back into main's reading.
-    const dropped = "## Acceptance\n- one\n<!--\n- ghost\n-->\n- two\n\n";
-    it.each([
-      ["an angle destination", "[a]: <u>"],
-      ["parentheses in the destination", "[a]: /u(x)"],
-      ["an escaped bracket in the label", "[a\\]b]: /u"],
-      ["a parenthesised title on the next line", "[a]: /u\n(t)"],
-      ["a next-line title holding a tag", '[a]: /u\n"t <b>"'],
-      ["a same-line title holding a tag", '[a]: /u "t <b>"'],
-      ["an escaped quote in the title", '[a]: /u "t\\"x"'],
-      ["a definition line inside a paragraph", "text\n[a]: /u"],
-      ["a definition line indented one space", " [a]: /u"],
-      ["a character outside the alphabet", "last\u00a0line"],
-      ["a byte-order mark", "last\ufeffline"],
-    ])("%s anywhere in the body gives main's reading for all of it", (_name, tail) => {
-      expect(texts(dropped)).toEqual(["one", "two"]);
-      expect(texts(dropped + tail)).toEqual(["one", "ghost", "two"]);
-    });
-    it.each([["a one-line definition", "[a]: /u"], ["a quoted title", '[a]: /u "t"'], ["a title on the next line", "[a]: /u\n't'"]])(
-      "%s in the strict form is no hazard",
-      (_name, tail) => {
-        expect(texts(dropped + tail)).toEqual(["one", "two"]);
-      },
-    );
   });
 
   // GitLab #2669. A body that SHOWS an `## Acceptance` example in a code block ahead of its real

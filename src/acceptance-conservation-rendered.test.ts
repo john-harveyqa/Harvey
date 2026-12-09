@@ -138,12 +138,13 @@ describe("the closing gate grades what the page shows (#2671)", () => {
     expect(reviewRows.length).toBeGreaterThanOrEqual(22);
   });
 
-  // !514 rounds 2 and 3 (514-S2-1, 514-S3-1, 514-R3-1): the reviewed head dropped the `Acceptance:` label (behind
-  // indented code in a container; after a line JavaScript reads as blank and GitLab as text; in the title of a link
-  // definition GitLab does not take), so the issue read as stating no criteria and a `no-stated-criteria` line closed it.
-  const labelRows = fixture.rows.filter((r) => /514-(?:S2|S3|R3)-1 /.test(r.name) && !r.name.includes("control:"));
-  it("holds a no-stated-criteria gate row for each 514-S2-1, 514-S3-1 and 514-R3-1 body", () => {
-    expect(labelRows.length).toBe(15);
+  // !514 rounds 2 to 4 (514-S2-1, 514-S3-1, 514-R3-1, 514-S4-1, 514-R4-1): the reviewed head dropped the `Acceptance:`
+  // label (behind indented code in a container; after a line JavaScript reads as blank and GitLab as text; in the title
+  // of a link definition GitLab does not take, a table delimiter or description detail after the title among them), so
+  // the issue read as stating no criteria and a `no-stated-criteria` line closed it.
+  const labelRows = fixture.rows.filter((r) => /514-(?:S2|S3|R3|S4|R4)-1 /.test(r.name) && !r.name.includes("control:"));
+  it("holds a no-stated-criteria gate row for each 514-S2-1, 514-S3-1, 514-R3-1, 514-S4-1 and 514-R4-1 body", () => {
+    expect(labelRows.length).toBe(24);
   });
   labelRows.forEach((row, k) => {
     it(`#${90 + k} (${row.name}): a no-stated-criteria line does not close it`, () => {
@@ -172,7 +173,8 @@ describe("the closing gate grades what the page shows (#2671)", () => {
 // it reads to the end; at any hazard it gives main's exact answer for the whole body. This differential holds it to
 // that over generated, distinct bodies (markers x indentation x code, quote, list, footnote, comment-opener, closer,
 // script, link-title and raw-HTML forms x positions; and, since round 3, link definitions valid and not x title
-// placement, and characters outside the reader's alphabet x position; deterministic seeds): wherever the reader departs from main,
+// placement, and characters outside the reader's alphabet x position; deterministic seeds; since round 4 every body
+// holding `]:` reads as main): wherever the reader departs from main,
 // GitLab's rendered page (recorded in the fixture) departs from main too, and the reader lists every criterion the
 // page shows (it may still list a bullet the page hides where main's own raw reading does, GitLab #2716). Main's
 // reading of every body is recorded in the fixture (see its `about`). The generator leaves out bold pseudo-headings
@@ -327,7 +329,7 @@ describe("the reader departs from main only where GitLab's page does (!514 round
   }
 
   // The bodies that read worse than main at earlier heads of !514 (both round-2 findings, two the round-2 differential
-  // found, and the round-3 reviewer bodies). Each now reads exactly as main does, and never lists fewer criteria than the page.
+  // found, and the round-3 and round-4 reviewer bodies). Each now reads exactly as main does, and never lists fewer criteria than the page.
   it.each(differential.named.map((n) => [n.name, n] as const))("%s: main's reading, never fewer than the page", (_name, n) => {
     expect(parseAcceptanceCriteria(n.body).criteria.map((c) => c.text)).toEqual(n.main);
     const row = fixture.rows.find((r) => r.body === n.body);

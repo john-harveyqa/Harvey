@@ -305,9 +305,12 @@
     },
     {
       "name": "shape 5: a label in a multi-line link-definition title (the issue's form)",
-      "kind": "exact",
+      "kind": "main",
       "body": "## Acceptance\n- one\n\n[x]: https://e.com \"title\nNotes:\n\"\n\n- two\n\n## Out\n- out",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>\n<h2 id=\"user-content-out\" data-sourcepos=\"10:1-10:6\" dir=\"auto\">Out<a href=\"#out\" aria-label=\"Link to heading 'Out'\" data-heading-content=\"Out\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"11:1-11:5\" dir=\"auto\">\n<li data-sourcepos=\"11:1-11:5\">out</li>\n</ul>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">\n<li data-sourcepos=\"2:1-2:5\">one</li>\n</ul>\n<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>\n<h2 id=\"user-content-out\" data-sourcepos=\"10:1-10:6\" dir=\"auto\">Out<a href=\"#out\" aria-label=\"Link to heading 'Out'\" data-heading-content=\"Out\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"11:1-11:5\" dir=\"auto\">\n<li data-sourcepos=\"11:1-11:5\">out</li>\n</ul>",
+      "main": [
+        "one"
+      ]
     },
     {
       "name": "shape 5: a link title on the next line, an angle destination, an escaped quote",
@@ -320,9 +323,10 @@
     },
     {
       "name": "shape 5: a link definition directly under the heading",
-      "kind": "exact",
+      "kind": "main",
       "body": "## Acceptance\n[x]: https://e.com \"title\nNotes:\n\"\n- one\n- two",
-      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"5:1-6:5\" dir=\"auto\">\n<li data-sourcepos=\"5:1-5:5\">one</li>\n<li data-sourcepos=\"6:1-6:5\">two</li>\n</ul>"
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"5:1-6:5\" dir=\"auto\">\n<li data-sourcepos=\"5:1-5:5\">one</li>\n<li data-sourcepos=\"6:1-6:5\">two</li>\n</ul>",
+      "main": []
     },
     {
       "name": "shape 5 mirror: a numbered line in a link title ends the scan (main's reading)",
@@ -776,6 +780,60 @@
       "kind": "never-fewer",
       "body": "## Notes\n\n[a]: <u\u0001x> \"t\nAcceptance:\nend\"\n\n- one\n- two\n",
       "html": "<h2 id=\"user-content-notes\" data-sourcepos=\"1:1-1:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"7:1-8:5\" dir=\"auto\">\n<li data-sourcepos=\"7:1-7:5\">one</li>\n<li data-sourcepos=\"8:1-8:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-S4-1 def_table",
+      "kind": "exact",
+      "body": "Context.\n\n[a]: /u \"title  \nAcceptance:  \nend\"\n|-|\n\n- crit one\n- crit two\n",
+      "html": "<p data-sourcepos=\"1:1-1:8\" dir=\"auto\">Context.</p>\n<p data-sourcepos=\"3:1-4:13\" dir=\"auto\">[a]: /u \"title<br data-sourcepos=\"3:15-3:17\">\nAcceptance:</p>\n<table data-sourcepos=\"5:1-6:3\" dir=\"auto\">\n<thead>\n<tr data-sourcepos=\"5:1-5:4\">\n<th data-sourcepos=\"5:1-5:4\">end\"</th>\n</tr>\n</thead>\n</table>\n<ul data-sourcepos=\"8:1-9:10\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:10\">crit one</li>\n<li data-sourcepos=\"9:1-9:10\">crit two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-S4-1 def_table_spaced",
+      "kind": "exact",
+      "body": "Context.\n\n[a]: /u \"title  \nAcceptance:  \nend\"\n| --- |\n\n- crit one\n- crit two\n",
+      "html": "<p data-sourcepos=\"1:1-1:8\" dir=\"auto\">Context.</p>\n<p data-sourcepos=\"3:1-4:13\" dir=\"auto\">[a]: /u \"title<br data-sourcepos=\"3:15-3:17\">\nAcceptance:</p>\n<table data-sourcepos=\"5:1-6:7\" dir=\"auto\">\n<thead>\n<tr data-sourcepos=\"5:1-5:4\">\n<th data-sourcepos=\"5:1-5:4\">end\"</th>\n</tr>\n</thead>\n</table>\n<ul data-sourcepos=\"8:1-9:10\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:10\">crit one</li>\n<li data-sourcepos=\"9:1-9:10\">crit two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-S4-1 def_nextline_title_table",
+      "kind": "exact",
+      "body": "Context.\n\n[a]: /u\n\"title  \nAcceptance:  \nend\"\n|-|\n\n- crit one\n- crit two\n",
+      "html": "<p data-sourcepos=\"1:1-1:8\" dir=\"auto\">Context.</p>\n<p data-sourcepos=\"3:1-5:13\" dir=\"auto\">[a]: /u\n\"title<br data-sourcepos=\"4:7-4:9\">\nAcceptance:</p>\n<table data-sourcepos=\"6:1-7:3\" dir=\"auto\">\n<thead>\n<tr data-sourcepos=\"6:1-6:4\">\n<th data-sourcepos=\"6:1-6:4\">end\"</th>\n</tr>\n</thead>\n</table>\n<ul data-sourcepos=\"9:1-10:10\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:10\">crit one</li>\n<li data-sourcepos=\"10:1-10:10\">crit two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-R4-1 tableDelim",
+      "kind": "exact",
+      "body": "## Notes\n\n[a]: /u \"t\nAcceptance:\nend\"\n| --- |\n\n- one\n- two\n",
+      "html": "<h2 id=\"user-content-notes\" data-sourcepos=\"1:1-1:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<p data-sourcepos=\"3:1-4:11\" dir=\"auto\">[a]: /u \"t\nAcceptance:</p>\n<table data-sourcepos=\"5:1-6:7\" dir=\"auto\">\n<thead>\n<tr data-sourcepos=\"5:1-5:4\">\n<th data-sourcepos=\"5:1-5:4\">end\"</th>\n</tr>\n</thead>\n</table>\n<ul data-sourcepos=\"8:1-9:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">one</li>\n<li data-sourcepos=\"9:1-9:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-R4-1 nextTitleTable",
+      "kind": "exact",
+      "body": "## Notes\n\n[a]: /u\n\"t\nAcceptance:\nend\"\n|---\n\n- one\n- two\n",
+      "html": "<h2 id=\"user-content-notes\" data-sourcepos=\"1:1-1:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<p data-sourcepos=\"3:1-5:11\" dir=\"auto\">[a]: /u\n\"t\nAcceptance:</p>\n<table data-sourcepos=\"6:1-7:4\" dir=\"auto\">\n<thead>\n<tr data-sourcepos=\"6:1-6:4\">\n<th data-sourcepos=\"6:1-6:4\">end\"</th>\n</tr>\n</thead>\n</table>\n<ul data-sourcepos=\"9:1-10:5\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:5\">one</li>\n<li data-sourcepos=\"10:1-10:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-R4-1 tableRows",
+      "kind": "exact",
+      "body": "## Notes\n\n[a]: /u \"t\nAcceptance:\nend\"\n| :-: |\n| row |\n\n- one\n- two\n",
+      "html": "<h2 id=\"user-content-notes\" data-sourcepos=\"1:1-1:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<p data-sourcepos=\"3:1-4:11\" dir=\"auto\">[a]: /u \"t\nAcceptance:</p>\n<table data-sourcepos=\"5:1-7:7\" dir=\"auto\">\n<thead>\n<tr data-sourcepos=\"5:1-5:4\">\n<th data-sourcepos=\"5:1-5:4\" align=\"center\">end\"</th>\n</tr>\n</thead>\n<tbody>\n<tr data-sourcepos=\"7:1-7:7\">\n<td data-sourcepos=\"7:2-7:6\" align=\"center\">row</td>\n</tr>\n</tbody>\n</table>\n<ul data-sourcepos=\"9:1-10:5\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:5\">one</li>\n<li data-sourcepos=\"10:1-10:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-R4-1 descList",
+      "kind": "never-fewer",
+      "body": "## Notes\n\n[a]: /u \"t\nAcceptance:\nend\"\n: detail\n\n- one\n- two\n",
+      "html": "<h2 id=\"user-content-notes\" data-sourcepos=\"1:1-1:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<dl data-sourcepos=\"3:1-6:8\">\n<dt id=\"user-content-a-u-t-acceptance-end\" data-sourcepos=\"3:1-5:4\">[a]: /u \"t\nAcceptance:\nend\"</dt>\n<dd data-sourcepos=\"6:1-6:8\">detail</dd>\n</dl>\n<ul data-sourcepos=\"8:1-9:5\" dir=\"auto\">\n<li data-sourcepos=\"8:1-8:5\">one</li>\n<li data-sourcepos=\"9:1-9:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-R4-1 moreThenTable",
+      "kind": "exact",
+      "body": "## Notes\n\n[a]: /u \"t\nAcceptance:\nend\"\nmore text\n|---\n\n- one\n- two\n",
+      "html": "<h2 id=\"user-content-notes\" data-sourcepos=\"1:1-1:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<p data-sourcepos=\"3:1-5:4\" dir=\"auto\">[a]: /u \"t\nAcceptance:\nend\"</p>\n<table data-sourcepos=\"6:1-7:4\" dir=\"auto\">\n<thead>\n<tr data-sourcepos=\"6:1-6:9\">\n<th data-sourcepos=\"6:1-6:9\">more text</th>\n</tr>\n</thead>\n</table>\n<ul data-sourcepos=\"9:1-10:5\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:5\">one</li>\n<li data-sourcepos=\"10:1-10:5\">two</li>\n</ul>"
+    },
+    {
+      "name": "shape 5 mirror: review !514 514-R4-1 moreThenDesc",
+      "kind": "never-fewer",
+      "body": "## Notes\n\n[a]: /u \"t\nAcceptance:\nend\"\nmore text\n: detail\n\n- one\n- two\n",
+      "html": "<h2 id=\"user-content-notes\" data-sourcepos=\"1:1-1:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<dl data-sourcepos=\"3:1-7:8\">\n<dt id=\"user-content-a-u-t-acceptance-end-more-text\" data-sourcepos=\"3:1-6:9\">[a]: /u \"t\nAcceptance:\nend\"\nmore text</dt>\n<dd data-sourcepos=\"7:1-7:8\">detail</dd>\n</dl>\n<ul data-sourcepos=\"9:1-10:5\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:5\">one</li>\n<li data-sourcepos=\"10:1-10:5\">two</li>\n</ul>"
     }
   ]
 }

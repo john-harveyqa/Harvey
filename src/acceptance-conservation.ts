@@ -804,7 +804,7 @@ const CLOSE_TAG = /<\/[A-Za-z][A-Za-z0-9-]*\s*>/y;
 const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
 const LINE_COMMENT = /^ {0,3}<!--/;
 const ATX_LINE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-// !514 round 2: the only text an inline comment or a link title may run over. A plain line is 0-3 spaces in, starts
+// !514 round 2: the only text an inline comment may run over. A plain line is 0-3 spaces in, starts
 // with a letter, a digit, a quote or `(`, is no list item, and holds only characters that open no inline construct,
 // block or container in any Markdown flavour GitLab may run (no `<`, `>`, `[`, backtick, backslash, `$`, `|`, `&`,
 // `*`, `_`, `~`, `!`). So it continues the paragraph and is nothing else. Anything else stops the scan, and the line
@@ -824,14 +824,10 @@ const MARKER_FENCE = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|\[\^[^\]]+
 // encoding line (any first line holding `coding:`) is tried separately in frontMatterEnd: inside the pattern, a
 // first line with many `coding:` made the match quadratic.
 const FRONT_MATTER = /(?<![\s\S])(?:[\t\f\r ]*\n)*(?:---|\+\+\+|;;;)[ \t]*[^\t\n\f\r ]*\n[\s\S]*?^(?:---|\+\+\+|;;;|\.{3})[\t\f ]*$/m;
-// !514 round 3. The only link-reference definitions the reader honours: at the margin, a label of 1-100 ASCII letters,
-// digits, spaces, `-`, `_` and `.` that starts with a letter or digit, a destination of ASCII letters, digits and
-// `-._~:/?#@!$*+,;=%`, and an optional title in one pair of `"` or `'` with only plain text (`PLAIN_TEXT`) inside, on
-// the same line after a space or at the start of the next line. Every rule GitLab applies to a definition (label length,
-// brackets, escapes, entities, controls, nested parentheses, angle destinations, title quoting) holds for these.
-const STRICT_DEFINITION = /^\[[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}\]:[ \t]*[A-Za-z0-9._~:/?#@!$*+,;=%-]+(?:[ \t]+(["'])(.*)|[ \t]*)$/;
-// A line that may start a link-reference definition in some reading: any other one is a hazard.
-const DEFINITION_LIKE = /^ {0,3}\[.*\]:/;
+// !514 round 4: the label of every link-reference definition (and footnote definition) ends in `]:`, at the margin, in a
+// list item or quote, or on the second line of a label that runs over two. The reader hides no definition: a body
+// holding `]:` on any line reads as on main.
+const DEFINITION_LABEL_END = "]:";
 // CommonMark's blank line: spaces and tabs only (JavaScript's `trim` and `\s` also clear U+00A0, U+3000, form feed...).
 const BLANK = /^[ \t]*$/;
 // A character outside the alphabet the reader's rules were measured on: a C0 or C1 control other than tab (a lone CR
@@ -902,24 +898,6 @@ function namesRawTextElement(l: string, tickAbove: boolean): boolean {
 }
 
 /**
- * The line a link title opened with the quote `q` at column `col` of line `line` closes on, with nothing after it but
- * spaces; undefined when it does not, holds text that is not plain (`PLAIN_TEXT`: no backslash, so no escape), or
- * meets a line that is not plain (`plainContinuation`): only plain text certainly continues the paragraph that holds
- * the definition.
- */
-function titleEnd(src: string[], line: number, col: number, q: string): number | undefined {
-  for (let k = line; k < src.length; k++) {
-    const l = src[k]!;
-    if (k > line && !plainContinuation(l)) return undefined;
-    const text = k === line ? l.slice(col) : l;
-    if (!PLAIN_TEXT.test(text)) return undefined;
-    const c = text.indexOf(q);
-    if (c >= 0) return BLANK.test(text.slice(c + 1)) ? k : undefined;
-  }
-  return undefined;
-}
-
-/**
  * Where a browser ends a script element whose text starts at `from`: the index of the closing `</script`, or -1.
  * The HTML tokenizer's script states: `<!--` enters the escaped state, where `<script` enters the double-escaped
  * one; `-->` returns to plain script text; `</script` ends the element except when double-escaped, where it
@@ -946,21 +924,6 @@ function scriptCloseAt(text: string, from: number): number {
     } else if (state === "escaped" && /^<script[\s/>]/.test(ahead)) state = "double";
   }
   return -1;
-}
-
-/**
- * The last line of a strict link-reference definition (`STRICT_DEFINITION`) starting at line `i` (i itself for a
- * one-line one), or undefined when line `i` starts none. A next line that may open a title and is not a strict one
- * leaves the definition in doubt: undefined too.
- */
-function definitionEnd(src: string[], i: number): number | undefined {
-  const d = STRICT_DEFINITION.exec(src[i]!);
-  if (d === null) return undefined;
-  if (d[1] !== undefined) return titleEnd(src, i, src[i]!.length - d[2]!.length, d[1]);
-  const next = src[i + 1] ?? "";
-  if (!/^[ \t]*["'(]/.test(next)) return i;
-  const t = /^ {0,3}(["'])/.exec(next);
-  return t ? titleEnd(src, i + 1, t[0].length, t[1]!) : undefined;
 }
 
 /**
@@ -1044,9 +1007,6 @@ function structure(l: string, item: number | undefined): { item: number | undefi
  *     other HTML block, in a list item whose lines all stay inside it, with a complete start tag. When the block ends with
  *     the script still open, the rest of the body is hidden if no later line holds `</script`; if one does, that is
  *     a hazard (the body reads as on main).
- *   - a strict link-reference definition (`STRICT_DEFINITION`) where one may start, whose title runs over several
- *     lines, every line after the first plain (`plainContinuation`): a definition renders nothing, and plain lines
- *     can only continue its paragraph.
  * HAZARDS: what could make an opener text or code, or anything the reader does not follow, stops it at that line and
  * returns the line; the caller then removes exactly what main's #2654 reader removes (`mainHiddenLines`) for the
  * whole body, so every body with a hazard reads exactly as on main. Whether an opener is real, and whether its
@@ -1054,8 +1014,8 @@ function structure(l: string, item: number | undefined): { item: number | undefi
  *   - FAIL SAFE ON THE ALPHABET (!514 round 3): a body holding a character outside the alphabet these rules were
  *     measured on (`OUTSIDE_ALPHABET`: controls, and whitespace JavaScript and CommonMark read differently) stops
  *     at its first line; a blank line is spaces and tabs only (`BLANK`);
- *   - a line that may start a link-reference definition (`DEFINITION_LIKE`) and is not a strict one where one may
- *     start;
+ *   - LINK DEFINITIONS READ AS MAIN (!514 round 4): a body holding `]:` on any line (`DEFINITION_LABEL_END`, the end of
+ *     every definition's label) stops at its first line, so the reader never hides a definition on its own judgement;
  *   - FAIL SAFE ON STRUCTURE (!514 round 2): every line the reader steps through must pass `structure`, the positive
  *     test of block structure; the first line that does not (a quote, a footnote, a nested or non-simple list item,
  *     indented code, a fence anywhere but the margin, a tab in the indent) is a hazard. An HTML block is followed
@@ -1073,7 +1033,7 @@ function structure(l: string, item: number | undefined): { item: number | undefi
  */
 function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
   const drop = src.map(() => false);
-  if (src.some((l) => OUTSIDE_ALPHABET.test(l))) return { drop, stop: 0 };
+  if (src.some((l) => OUTSIDE_ALPHABET.test(l) || l.includes(DEFINITION_LABEL_END))) return { drop, stop: 0 };
   const fm = frontMatterEnd(src);
   if (fm === "hazard") return { drop, stop: 0 };
   const hide = (a: number, b: number): void => {
@@ -1083,7 +1043,6 @@ function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
   let html: "blank" | "type1" | undefined;
   let item: number | undefined;
   let tickAbove = false;
-  let defAllowed = true;
   // A stretch whose opener sits `w` columns in and that holds a line indented less: the container the opener is in,
   // and with it the HTML block, may have ended inside the stretch, so what follows may be Markdown.
   const leftItem = (a: number, b: number, w: number): boolean => w > 0 && src.slice(a + 1, b + 1).some((x) => !BLANK.test(x) && leadingWidth(x) < w);
@@ -1106,10 +1065,6 @@ function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
     }
     return true;
   };
-  const afterStretch = (): void => {
-    tickAbove = false;
-    defAllowed = html === undefined;
-  };
 
   for (let i = fm + 1; i < src.length; i++) {
     const l = src[i]!;
@@ -1120,13 +1075,11 @@ function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
     if (fence !== undefined) {
       if (fenceOk && f![1]![0] === fence.char && f![1]!.length >= fence.length && BLANK.test(f![2]!)) fence = undefined;
       tickAbove = false;
-      defAllowed = fence === undefined;
       continue;
     }
     if (blank) {
       if (html === "blank") html = undefined;
       tickAbove = false;
-      defAllowed = html === undefined;
       continue;
     }
     if (html === undefined) {
@@ -1167,7 +1120,7 @@ function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
         hide(j + 1, to);
         return { drop, stop: to + 1 };
       }
-      afterStretch();
+      tickAbove = false;
       i = j;
       continue;
     }
@@ -1196,7 +1149,7 @@ function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
       const closeCol = (j === i ? tagEnd : 0) + close - (text.lastIndexOf("\n", close) + 1) + "</script".length;
       if (j !== blockEnd || rawHtmlLine(src[j]!, src[j]!.indexOf(">", closeCol) + 1) !== "ok") return { drop, stop: i };
       hide(i, j);
-      afterStretch();
+      tickAbove = false;
       i = j;
       continue;
     }
@@ -1206,27 +1159,15 @@ function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
       if (w > 0 || UNMODELLED_HTML_BLOCK.test(l)) return { drop, stop: i };
       html = TYPE1_START.test(l) && !TYPE1_END.test(l) ? "type1" : "blank";
       if (rawHtmlLine(l, 0) !== "ok") return { drop, stop: i };
-      defAllowed = false;
       continue;
     }
     if (html !== undefined) {
       if (rawHtmlLine(l, 0) !== "ok") return { drop, stop: i };
       if (html === "type1" && TYPE1_END.test(l)) html = undefined;
-      defAllowed = false;
       continue;
     }
 
     if (namesRawTextElement(l, tickAbove)) return { drop, stop: i };
-    const definition = defAllowed && w === 0 ? definitionEnd(src, i) : undefined;
-    // A line that may start a definition and is not a strict one where one may start: GitLab may read it either way.
-    if (definition === undefined && DEFINITION_LIKE.test(l)) return { drop, stop: i };
-    if (definition !== undefined) {
-      if (definition > i) hide(i, definition);
-      afterStretch();
-      defAllowed = true;
-      i = definition;
-      continue;
-    }
     const heading = ATX_LINE.test(l);
     const at = l.indexOf("<!--");
     // An inline comment only where it certainly is one: on a line at the margin whose paragraph holds only plain text
@@ -1247,13 +1188,11 @@ function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
       if (end >= 0 && k > i && src[k]!.slice(0, end).endsWith("-->") && commentUnderBothRules(text) && endsPlainly(k) && plainSectionLabel(l.slice(0, at) + src[k]!.slice(end)) === undefined) {
         hide(i + 1, k);
         tickAbove = !ticksSelfContained(src[k]!.slice(end)) || !opensNothing(src[k]!.slice(end));
-        defAllowed = false;
         i = k;
         continue;
       }
     }
     tickAbove = heading ? false : tickAbove || !ticksSelfContained(l) || !opensNothing(l);
-    defAllowed = heading;
   }
   return { drop, stop: src.length };
 }
