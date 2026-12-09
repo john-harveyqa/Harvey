@@ -940,6 +940,8 @@ export interface EvidenceWorld {
   topLevelEntries: ReadonlySet<string>;
   /** Whether a repo-relative path resolves in this checkout. */
   pathExists: (path: string) => boolean;
+  /** Where `pathExists` looks, as the failure names it; "in this checkout" when absent (GitLab #2724: a GitHub pull request is checked at its head). */
+  pathsAt?: string;
   /** The names in `package.json`'s `scripts`. */
   scripts: ReadonlySet<string>;
   /** Every `it`/`test`/`describe` title in the suite. */
@@ -1116,7 +1118,7 @@ export function evidenceProblems(detail: string, world?: EvidenceWorld): string[
   const problems: string[] = [];
   if (world) {
     for (const p of citedRepoPaths(text, world)) {
-      if (!world.pathExists(p)) problems.push(`\`met\` cites \`${p}\`, which does not exist in this checkout — evidence that points at nothing is an assertion with a file extension`);
+      if (!world.pathExists(p)) problems.push(`\`met\` cites \`${p}\`, which does not exist ${world.pathsAt ?? "in this checkout"} — evidence that points at nothing is an assertion with a file extension`);
     }
     for (const name of citedScripts(text)) {
       if (!world.scripts.has(name)) {

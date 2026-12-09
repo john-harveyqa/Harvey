@@ -10,7 +10,7 @@ CLOSING: never write a closing keyword (Closes/Fixes/Resolves #N) in this descri
 comment. GitHub acts on it against its own #N, and the acceptance check refuses it. The supervisor
 closes GitLab issues explicitly after an independent acceptance check.
 
-ACCEPTANCE CHECK: the `acceptance` workflow runs on every pull request and reads this description
+ACCEPTANCE CHECK: the `acceptance` workflow runs on every pull request into main and reads this description
 from GitHub and each issue, its notes and its state from GitLab. `pnpm validate-acceptance` is an alias
 that needs `--forge`: do NOT run it, and never pass `--forge github`, which reads GitHub issues. The
 pre-flight before the pull request exists reads GitLab through glab, and the merged pull requests

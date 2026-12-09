@@ -175,7 +175,7 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     world = at("`src/cli/validate-acceptance.ts` holds it");
     const local = await run(ARGS);
     expect(local.code, local.out).toBe(1);
-    expect(local.out).toContain("cites `src/cli/validate-acceptance.ts`, which does not exist");
+    expect(local.out).toContain("cites `src/cli/validate-acceptance.ts`, which does not exist at the pull request's head");
     world = { ...at("`src/only-at-head.ts` holds it"), truncated: true };
     const partial = await run(ARGS);
     expect(partial.code, partial.out).toBe(2);
@@ -220,10 +220,11 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(r.out.trim().split("\n").at(-1)).toContain("nothing was scored");
   });
 
-  it("exits 2 before any read when no GitLab credential is set, naming the Actions secret", async () => {
+  it("exits 2 before any read when no GitLab credential is set, naming the Actions secret and its environment (522-S2-1)", async () => {
     const r = await run(ARGS, { GITLAB_TOKEN: undefined });
     expect(r.code, r.out).toBe(2);
-    expect(r.out).toContain("HARVEY_GITLAB_READ_TOKEN");
+    expect(r.out).toContain("the environment secret HARVEY_GITLAB_READ_TOKEN of the GitHub Environment `acceptance-gate`, whose deployment branches are main only; not a repository secret");
+    expect(r.out).not.toContain("the repository secret");
     expect(calls).toEqual([]);
   });
 });

@@ -239,6 +239,7 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
       return {
         topLevelEntries: new Set([...paths].filter((p) => !p.includes("/") && !p.startsWith("."))),
         pathExists: (p) => paths.has(clean(p)),
+        pathsAt: "at the pull request's head",
         scripts: new Set(isRecord(scripts) ? Object.keys(scripts) : []),
         testNames,
       };

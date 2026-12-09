@@ -223,7 +223,7 @@ if (args.includes("--github-pr")) {
   if (!githubRepo) die("--github-pr needs --github-repo <owner/name>, the repository the pull request is on");
   if (!repoFlag) die("--github-pr needs --repo <group/project>: the GitLab project is read over HTTP, with no glab to resolve it from this checkout");
   if (process.env.GITHUB_ACTIONS === "true" && args.includes("--json")) die("--json would print GitLab issue text into a public GitHub Actions log; run it locally");
-  if (!process.env.GITLAB_TOKEN) die("--github-pr needs GITLAB_TOKEN, a GitLab token with read_api that can read the project. In GitHub Actions it is the repository secret HARVEY_GITLAB_READ_TOKEN (.github/workflows/acceptance.yml); without it nothing was checked, so this is not a pass");
+  if (!process.env.GITLAB_TOKEN) die("--github-pr needs GITLAB_TOKEN, a GitLab token with read_api that can read the project. In GitHub Actions it is the environment secret HARVEY_GITLAB_READ_TOKEN of the GitHub Environment `acceptance-gate`, whose deployment branches are main only; not a repository secret, which any workflow of a same-repository branch can read (.github/workflows/acceptance.yml); without it nothing was checked, so this is not a pass");
 } else if (args.includes("--github-repo")) {
   // 522-R1-2: the close path, and the --body-file pre-flight, read the same venues as the pull request gate, so
   // each takes the GitHub repository whose merged pull requests disposition GitLab issues.
