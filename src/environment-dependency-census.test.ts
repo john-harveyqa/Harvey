@@ -393,6 +393,6 @@ describe("population contract of this repository (#1906, GitLab #1688)", () => {
 
   it("names a .github venue that is not on the reviewed list (#2721)", () => {
     const problems = populationProblems(repository({ ".github/workflows/old.yml": "jobs:\n  evidence:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo proof\n" }).committed());
-    expect(problems).toContain(".github venues differ from the reviewed list: have [.github/workflows/old.yml], expected [.github/actions/prepare/action.yml, .github/workflows/ci.yml]");
+    expect(problems).toContain(".github venues differ from the reviewed list: have [.github/workflows/old.yml], expected [.github/actions/prepare/action.yml, .github/pull_request_template.md, .github/workflows/acceptance-selftest.yml, .github/workflows/acceptance.yml, .github/workflows/ci.yml]");
   });
 });

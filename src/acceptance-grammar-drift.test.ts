@@ -1,8 +1,10 @@
-// GitLab #1730. The ACCEPTANCE disposition grammar is hand-kept in three places: the MR template
-// and the Claude and Codex sweep-executor profiles. The previous GitHub template drifted from the
-// profiles for weeks (it still said `Closes #N`) because nothing compared them. This test reads all
-// three and fails when the verb set or a rule sentence differs. It only READS the profiles; they
-// are instruction files and are edited by the supervisor alone.
+// GitLab #1730. The ACCEPTANCE disposition grammar is hand-kept in four places: the MR template, the
+// GitHub pull-request template (GitLab #2724) and the Claude and Codex sweep-executor profiles. The
+// previous GitHub template drifted from the profiles for weeks (it still said `Closes #N`) because
+// nothing compared them. This test reads all four and fails when the verb set or a rule sentence
+// differs. On GitHub a GitLab issue is written `GitLab#N` (a bare #N links GitHub's own N), so that
+// copy is compared with `GitLab#` read as `#`, and it carries the host rule besides. It only READS
+// the profiles; they are instruction files and are edited by the supervisor alone.
 //
 // Because this test reads the template, the template has a measured light-suite dependency: an edit
 // to it selects THIS test, which is the point. It is therefore deliberately NOT on the
@@ -13,6 +15,7 @@ import { describe, expect, it } from "vitest";
 
 const COPIES = {
   template: ".gitlab/merge_request_templates/Default.md",
+  github: ".github/pull_request_template.md",
   claude: ".claude/agents/sweep-executor.md",
   codex: ".codex/agents/sweep-executor.toml",
 } as const;
@@ -26,10 +29,15 @@ function plain(text: string): string {
   return text.replace(/[*`]/g, "").replace(/\s+/g, " ").toLowerCase();
 }
 
-/** Verbs after `ACCEPTANCE #<issue>[.<n>]`, expanded over `<a|b|c>` alternations, deduplicated. */
+/** The text a rule is read from: on the GitHub copy `GitLab#N` reads as the `#N` the other copies write. */
+function ruleText(copy: Copy, text: string): string {
+  return copy === "github" ? plain(text).replace(/gitlab#/g, "#") : plain(text);
+}
+
+/** Verbs after `ACCEPTANCE [GitLab]#<issue>[.<n>]`, expanded over `<a|b|c>` alternations, deduplicated. */
 function verbsOf(text: string): string[] {
   const verbs = new Set<string>();
-  for (const m of text.matchAll(/ACCEPTANCE #<issue>(?:\.<n>)? (?:<([a-z|-]+)>|([a-z-]+))/g)) {
+  for (const m of text.matchAll(/ACCEPTANCE (?:GitLab)?#<issue>(?:\.<n>)? (?:<([a-z|-]+)>|([a-z-]+))/g)) {
     for (const v of (m[1] ?? m[2] ?? "").split("|")) verbs.add(v);
   }
   return [...verbs].sort();
@@ -64,7 +72,17 @@ const RULES: ReadonlyArray<{ rule: string; pattern: RegExp; copies?: ReadonlyArr
   { rule: "a split names its remainder as `to #N` or `remainder #N`", pattern: /to #n or remainder #n \(gitlab #1772\)/ },
   { rule: "pnpm validate-acceptance is not run", pattern: /do not run (?:it|pnpm validate-acceptance)/ },
   { rule: "GitLab pre-flight before the MR exists (--body-file form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --body-file/, copies: ["claude", "codex"] },
-  { rule: "GitLab pre-flight after the MR exists (--mr form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --mr/ },
+  { rule: "GitLab pre-flight after the MR exists (--mr form, GitLab #2693)", pattern: /validate-acceptance\.ts --forge gitlab --mr/, copies: ["template", "claude", "codex"] },
+  { rule: "pre-flight before the pull request exists (--github-body form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --body-file <path> --github-body --github-repo \S+/, copies: ["github"] },
+  { rule: "close check reading the merged pull requests too (522-R1-2)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --closed-issue <issue> --github-repo \S+/, copies: ["github"] },
+  { rule: "pre-flight after the pull request exists (--github-pr form, GitLab #2724)", pattern: /validate-acceptance\.ts --forge gitlab --repo \S+ --github-repo \S+ --github-pr/, copies: ["github"] },
+];
+
+// GitLab #2724: the rule only the GitHub copy states, read without the `GitLab#` rewrite above.
+const HOST_RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
+  { rule: "a GitLab issue is written GitLab#N, with no space", pattern: /write a gitlab issue as gitlab#n, with no space/ },
+  { rule: "a bare #N, or GitLab #N with a space, links GitHub's own issue or pull request", pattern: /a bare #n links to github's own issue or pull request n, and so does gitlab #n with a space/ },
+  { rule: "the check refuses a grammar line with a bare #N", pattern: /refuses a disposition, remainder: or follow-up: line that carries a bare #n/ },
 ];
 
 const EXPECTED_VERBS = ["met", "no-stated-criteria", "relayed", "split"];
@@ -77,9 +95,15 @@ describe("ACCEPTANCE grammar copies (GitLab #1730)", () => {
   });
 
   it.each(ALL_COPIES)("%s carries every rule sentence", (copy) => {
-    const flat = plain(texts[copy]);
+    const flat = ruleText(copy, texts[copy]);
     const missing = RULES.filter((r) => (r.copies ?? ALL_COPIES).includes(copy) && !r.pattern.test(flat)).map((r) => r.rule);
     expect(missing).toEqual([]);
+  });
+
+  it("the GitHub copy states the host rule and writes no grammar example with a bare #", () => {
+    const flat = plain(texts.github);
+    expect(HOST_RULES.filter((r) => !r.pattern.test(flat)).map((r) => r.rule)).toEqual([]);
+    expect(texts.github.match(/(?:ACCEPTANCE |follow-up: |remainder |to )#/g)).toBeNull();
   });
 
   it.each(ALL_COPIES)("%s forbids closing keywords", (copy) => {

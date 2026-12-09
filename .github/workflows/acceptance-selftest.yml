@@ -1,0 +1,38 @@
+# GitLab #2724 (522-S1-1): the negative control of the acceptance gate, run from the pull request's own code and
+# holding no secret. It scores hermetic bodies that must pass and planted violations (a dropped disposition among
+# them) that must fail, so a green job means the gate this pull request carries passes AND can still fail. It is
+# the half of the acceptance check that exercises a changed gate: .github/workflows/acceptance.yml holds the
+# GitLab credential and so runs the base branch's gate, never this pull request's.
+# Its shape is pinned by src/acceptance-workflow-contract.test.ts; the image digest is refreshed as acceptance.yml
+# says.
+name: acceptance-selftest
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  selftest:
+    name: the acceptance gate of this pull request passes and can still fail
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: node:24.19.0-bookworm@sha256:4196d66a565c6f195728d9952f161f4adfe2ad753052a08b7ec7f1c5a6bda42b
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Acceptance self-test
+        run: $AS_NODE tools/harvey-tsx src/cli/validate-acceptance.ts --selftest </dev/null

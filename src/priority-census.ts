@@ -68,10 +68,18 @@ function readIssueRecord(api: (path: string) => unknown, n: number): IssueRecord
  */
 export function checkMrFollowUps(api: (path: string) => unknown, iid: number): { ok: boolean; lines: string[] } {
   const mr = api(`projects/:id/merge_requests/${iid}`) as { description: string | null };
-  const report = checkAcceptance(mr.description ?? "", (n, repo) => (repo ? undefined : readIssueRecord(api, n)));
+  return checkFollowUps(api, `MR !${iid}`, mr.description ?? "");
+}
+
+/**
+ * The same check over a description read elsewhere: a GitHub pull request's (GitLab #2724), after
+ * gitLabReferencesOnGitHub has rewritten its `follow-up: GitLab#N` lines to the `#N` the parser reads.
+ */
+export function checkFollowUps(api: (path: string) => unknown, label: string, description: string): { ok: boolean; lines: string[] } {
+  const report = checkAcceptance(description, (n, repo) => (repo ? undefined : readIssueRecord(api, n)));
   const followUps = report.remainders.filter((r) => r.kind === "follow-up");
-  if (followUps.length === 0) return { ok: true, lines: [`MR !${iid}: 0 follow-ups declared, nothing to rate`] };
+  if (followUps.length === 0) return { ok: true, lines: [`${label}: 0 follow-ups declared, nothing to rate`] };
   const ok = followUps.every((f) => f.ok);
-  if (ok) return { ok, lines: [`MR !${iid}: ${followUps.length} follow-ups, all rated`] };
+  if (ok) return { ok, lines: [`${label}: ${followUps.length} follow-ups, all rated`] };
   return { ok, lines: followUps.flatMap((f) => f.conditions.filter((c) => c.status === "fail").map((c) => `follow-up #${f.remainder}: ${c.name}: ${c.detail}`)) };
 }

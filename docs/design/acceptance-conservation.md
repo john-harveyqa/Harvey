@@ -409,6 +409,93 @@ They share one job and one context deliberately. Splitting them would add a seco
 for a 16-second check, and would let a `split` disposition be accepted by a green Gate 1 while Gate 2
 — the only thing that makes `split` mean anything — sat red on the same PR. They are one assertion.
 
+## A GitHub pull request whose issues are on GitLab (GitLab #2724)
+
+After the move of review and merging to GitHub (GitLab #2721) the change under test is a pull request on
+`john-harveyqa/Harvey` and every issue it names is a GitLab issue. `--forge gitlab --mr` reads a GitLab MR and
+`--forge github --pr` reads GitHub issues, so neither reads both sides. The mode for it:
+
+```
+tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey \
+  --github-repo john-harveyqa/Harvey --github-pr <number>
+```
+
+- **What it reads.** The pull request (head, body, merge time) from GitHub's REST API; each issue, every page of its
+  non-system notes and every page of its related merge requests from GitLab's REST API, through the unchanged
+  `src/acceptance-gitlab.ts` tracker served over HTTP (`src/acceptance-github-pr.ts`, because a GitHub runner has
+  no `glab`); and every page of the repository's closed pull requests, of which the merged ones that disposition an
+  issue are linked venues beside its merged MRs, ordered by merge time like them. GitLab's `related_merge_requests`
+  never lists a GitHub pull request, so without that read an earlier pull request's line would go unseen. A list
+  longer than 50 pages of 100, or more than 2,000 GitLab reads in one run, stops the run (exit 2) rather than
+  scoring part of it.
+- **The host rule.** On GitHub a bare `#N` links GitHub's own issue or pull request N, and so does `GitLab #N` with a
+  space; `GitLab#N` is left as text (MEASURED 2026-12-09 with GitHub's Markdown API in the context of the
+  repository). So in a pull request body a GitLab issue is written `GitLab#N`: `ACCEPTANCE GitLab#N.k met: ...`,
+  `follow-up: GitLab#N`, `split: remainder GitLab#N`. The gate rewrites `GitLab#N` to the `#N` the parser reads.
+  A line the parser counts that still carries any other `#N` outside a backtick code span is refused, blanked so its
+  number is never read as a GitLab issue, and fails the gate; so does every closing keyword the body carries,
+  because GitHub would act on it against its own N. GitLab issue notes and MR descriptions keep the bare `#N`.
+  `.github/pull_request_template.md` carries the grammar in this form; `src/acceptance-grammar-drift.test.ts` holds
+  it to the executor profiles, and `src/issue-references.test.ts` states the spelling.
+- **Evidence at the head.** `met` evidence (a path, a `pnpm` script, a quoted test title) is checked against the
+  pull request's head, read from GitHub as data: its git tree for paths and top-level entries, its `package.json`
+  for scripts, and its copy of each test file the pull request changes, beside the checkout's copy of every other
+  test file the head still holds, for test titles. In Actions the checkout is the base commit on `main` (below),
+  which lacks whatever the pull request adds. A truncated tree, 3,000 or more changed files, or a changed test file GitHub serves
+  without content stops the run (exit 2).
+- **Pre-flight and the close check.** Before the pull request exists, `--forge gitlab --repo <project> --body-file
+  <path> --github-body --github-repo <owner/name>` holds a file to the same rule, reads GitLab through `glab` and the
+  repository's merged pull requests from GitHub. Before a GitLab issue is closed by hand, `--forge gitlab --repo
+  <project> --closed-issue <issue> --github-repo <owner/name>` reads the same venues as the pull request gate, the
+  merged pull requests among them, so an issue delivered by a GitHub pull request scores alike on both paths
+  (522-R1-2).
+- **Credentials.** `GITLAB_TOKEN` (a GitLab token with `read_api`, sent as a Bearer token) is required: without it
+  the run exits 2 before any read. `GH_TOKEN` or `GITHUB_TOKEN` is used for GitHub when set. PRECONDITION, an
+  operator action: in GitHub Actions it is `HARVEY_GITLAB_READ_TOKEN`, an environment secret (not a repository
+  secret) of the GitHub Environment `acceptance-gate`, whose deployment branches are set to `main` only. It is a
+  token of a dedicated GitLab user with the Reporter role on `harvieux-enterprises-group/Harvey` only and the
+  `read_api` scope, never a personal token of the project's owner (GitLab Free has no project access tokens).
+- **Exit codes.** A read on either host that fails, before or during scoring, and the read cap, end the run with
+  exit 2 (could not run), never a verdict (522-R1-1). A body whose every grammar line is refused or malformed scores
+  nothing: it fails (exit 1) on those lines and ends on that reason, with no liveness record (522-R1-3).
+- **Event binding.** On a `pull_request` or `pull_request_target` event the pull request's head must equal the
+  event's head, and the head, body and close set are read again after scoring, as on the other modes. A pull request
+  whose head branch lives in another repository, or whose base branch is not the repository's default branch, is
+  refused before any read (exit 2).
+- **A public log.** The GitLab project is private and the GitHub repository is public, so in GitHub Actions
+  (`GITHUB_ACTIONS=true`) the report prints issue and criterion numbers, dispositions and condition verdicts and
+  parse errors read from the pull request body, never criterion text or notes, and `--json` is refused. The last
+  line names the local command for the full report.
+- **Wiring: two workflows, because one of them holds a secret (522-S1-1, 522-S2-1).**
+  `.github/workflows/acceptance.yml`, job `acceptance`, runs the gate on `pull_request_target` (`opened`, `edited`,
+  `synchronize`, `reopened`, `ready_for_review`) for a pull request into `main` only, and checks out the pull
+  request's base commit (`github.event.pull_request.base.sha`, credentials not persisted). That commit is reviewed
+  code only when the base branch is `main`: a pull request stacked on another branch would run that branch's
+  unreviewed prepare action, install and gate beside the token. Three layers keep the job to `main`, each enough on
+  its own for a pull request into another branch: the trigger's `branches: [main]`; a first step that fails (not
+  skips, since a skipped job satisfies a required check) a pull request whose base branch is not the default branch
+  or whose head branch lives in another repository, refused again by the gate before any read; and the GitHub
+  Environment `acceptance-gate`, which holds the secret with deployment branches set to `main` only. So every piece
+  of code that runs beside the token (the prepare action, the lockfile install, tsx, the gate) is `main`'s, and the
+  pull request reaches it only as data read over the API. What the environment's branch rule is evaluated against
+  under `pull_request_target` is ASSUMED, not measured: GitHub's changelog of 2025-11-07 says that since 2025-12-08
+  such a run takes its workflow and ref from the default branch and evaluates environment rules against it, so the
+  rule would not stop a stacked pull request (the other two layers do) but would refuse the secret to any run on
+  another ref, such as a `pull_request` or `push` workflow a branch adds. To measure on the first real pull request:
+  the deployment the run creates names its ref, and a `pull_request` run of a scratch workflow that names the
+  environment must be refused the secret. The token is in the env of the one gate step only; the pull request
+  number and branch names arrive through env and the gate validates the number; permissions are `contents: read`
+  and `pull-requests: read`; the image is pinned by digest. The consequence: a pull request that changes the gate is
+  checked by the gate already on `main`. `.github/workflows/acceptance-selftest.yml`, job `selftest`, on
+  `pull_request`, runs the pull request's own gate through `--selftest` (the negative control: hermetic bodies that
+  must pass and planted violations that must fail) and holds no secret. `src/acceptance-workflow-contract.test.ts`
+  pins both files value for value (the branch filter, the environment and the refusal among them), refuses a
+  workflow file that is not on its reviewed list (the "unknown workflow
+  file" half of GitLab #2733), allows a secret at that one step only, and refuses `${{ }}` in any `run:` script.
+  Making both checks required is a branch protection setting on GitHub.
+- **`priority-census.ts --github-repo <owner/name> --github-pr <number>`** reads the same body from GitHub and holds
+  its `follow-up: GitLab#N` lines to an open GitLab issue with exactly one priority label, through `glab`.
+
 ## The close path — an issue that closes with no PR body to read (#1341)
 
 Everything above reads a **PR body**, which is #1315's stated scope and covers the audits' cases. It
