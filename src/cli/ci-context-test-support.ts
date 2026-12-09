@@ -18,14 +18,14 @@ const RUN_CONTEXT_NAMES = [
 ] as const;
 
 /** Whether `name` is part of a CI host's run context or a credential a fetch would use. */
-export function isRunContextVariable(name: string): boolean {
+export function isCiContextVariable(name: string): boolean {
   return RUN_CONTEXT_PREFIXES.some((prefix) => name.startsWith(prefix)) || (RUN_CONTEXT_NAMES as readonly string[]).includes(name);
 }
 
 /** `from` without any run-context variable, then `set` on top; a `set` value of undefined removes that name. */
 export function cleanCiEnv(set: Record<string, string | undefined> = {}, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(from)) if (!isRunContextVariable(name)) env[name] = value;
+  for (const [name, value] of Object.entries(from)) if (!isCiContextVariable(name)) env[name] = value;
   for (const [name, value] of Object.entries(set)) {
     if (value === undefined) delete env[name];
     else env[name] = value;

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanCiEnv, isRunContextVariable } from "./ci-context-test-support.js";
+import { cleanCiEnv, isCiContextVariable } from "./ci-context-test-support.js";
 import { fetchManifest } from "./test-deps.js";
 import { buildManifest, emptyEdges, manifestJson, parseManifest } from "../test-deps.js";
 
@@ -268,7 +268,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     const { manifest } = fixtureRepo();
     const body = gzipSync(readFileSync(manifest));
     rmSync(manifest);
-    for (const name of Object.keys(process.env)) if (isRunContextVariable(name)) vi.stubEnv(name, undefined);
+    for (const name of Object.keys(process.env)) if (isCiContextVariable(name)) vi.stubEnv(name, undefined);
     vi.stubEnv("CI_API_V4_URL", "http://gitlab.invalid/api/v4");
     vi.stubEnv("CI_PROJECT_ID", "1");
     vi.stubEnv("CI_JOB_TOKEN", "job");

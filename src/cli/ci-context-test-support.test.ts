@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { cleanCiEnv, isRunContextVariable } from "./ci-context-test-support.js";
+import { cleanCiEnv, isCiContextVariable } from "./ci-context-test-support.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SELF = "src/cli/ci-context-test-support.test.ts";
@@ -59,7 +59,7 @@ describe("cleanCiEnv (GitLab #2722, review finding 521-R1-1)", () => {
   it("removes both hosts' run context and credentials, keeps the rest, and applies what the test names", () => {
     expect(cleanCiEnv({}, host)).toEqual({ PATH: "/usr/bin", HOME: "/home/node", TMPDIR: "/tmp" });
     expect(cleanCiEnv({ CI: "true", GITHUB_EVENT_NAME: "pull_request", HOME: undefined }, host)).toEqual({ PATH: "/usr/bin", TMPDIR: "/tmp", CI: "true", GITHUB_EVENT_NAME: "pull_request" });
-    for (const name of Object.keys(host)) expect(isRunContextVariable(name), name).toBe(!["PATH", "HOME", "TMPDIR"].includes(name));
+    for (const name of Object.keys(host)) expect(isCiContextVariable(name), name).toBe(!["PATH", "HOME", "TMPDIR"].includes(name));
   });
 
   it("finds every test that starts a run-context CLI, and none of them builds a child environment from process.env", () => {
