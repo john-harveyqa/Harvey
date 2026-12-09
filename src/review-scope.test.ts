@@ -864,11 +864,42 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
   });
 
   const ROUTING = ["vitest.config.ts", "src/suite-scope.ts", "src/heavy-cli-tests.ts", "src/heavy-test-workloads.json", "src/heavy-test-plan.mjs", "vitest.guards.config.ts", "src/guard-shard-vitest.ts", "tools/test-deps.vitest.config.ts", "tools/test-deps-trace-setup.ts", "tools/test-deps-trace.mjs"];
+  // GitLab #2704 (operator ruling 2026-12-08, option a): the light suite's reporter and setup files, which vitest.config.ts
+  // names by string path, and the light:delivery lane configurations.
+  const SUITE_HOOKS: [string, RegExp][] = [
+    ["vitest.infrastructure-errors.ts", /^security pass: the light suite's reporter vitest\.config\.ts names: it runs after the summary of every light-suite run and can change its exit code \(GitLab #2704\)$/],
+    ["src/vitest-event-loop-probe.ts", /^security pass: a setup file vitest\.config\.ts names: it runs in every light-suite worker before each test file \(GitLab #2704\)$/],
+    ["vitest.test-boundary-yield.ts", /^security pass: a setup file vitest\.config\.ts names/],
+    ["vitest.sync-child-bound.ts", /^security pass: a setup file vitest\.config\.ts names/],
+    ["tools/site-forms.vitest.config.ts", /^security pass: the Vitest configuration of the light:delivery `pnpm test:site-forms` gate: which tests it collects \(GitLab #2704\)$/],
+    ["tools/journey-browser.vitest.config.ts", /^security pass: the Vitest configuration of the light:delivery `pnpm test:journey-browser` gate/],
+    ["tools/journey-runners.vitest.config.ts", /^security pass: the Vitest configuration of the light:delivery `pnpm test:journey-runners` gate/],
+    ["tools/pg-controls.vitest.config.ts", /^security pass: the Vitest configuration of the light:delivery `pnpm test:pg-controls` gate/],
+  ];
   it.each(ROUTING)("rates the test-routing file %s High with the security pass, with no help from the spawn policy", (path) => {
     expect(existsSync(join(ROOT, path)), path).toBe(true);
     const diff = diffOf(path, "+// zz");
     expect(tierWith(noPolicy, diff)).toMatchObject({ tier: "high", reviews: SECURITY, operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(/^security pass: /) }] });
     expect(securityScope(parseUnifiedDiff(diff), new Set(), noSource, noPolicy)).toEqual([{ path, reason: expect.any(String) }]);
+  });
+
+  it.each(SUITE_HOOKS)("rates the suite reporter, setup file or delivery-lane configuration %s High with the security pass (GitLab #2704)", (path, reason) => {
+    expect(existsSync(join(ROOT, path)), path).toBe(true);
+    const diff = diffOf(path, "+// zz");
+    expect(tierWith(noPolicy, diff)).toMatchObject({ tier: "high", reviews: SECURITY, operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(reason) }] });
+    const head = withFiles({ [path]: `${read(path)}// zz\n` });
+    expect(answerOf(diff, head)).toMatchObject({ tier: "high", securityPass: true, matches: [{ path }] });
+  });
+
+  // GitLab #2704, read from the tree: every file vitest.config.ts names as a setup file or reporter, and every Vitest
+  // configuration a package.json script hands to `--config`, is in the routing set. A new one fails here until it is named.
+  it("names every setup file and reporter vitest.config.ts lists, and every Vitest --config file a package.json script runs", () => {
+    const config = read("vitest.config.ts");
+    const named = [...config.matchAll(/(?:setupFiles|reporters):[^\n]*/g)].flatMap((line) => [...line[0].matchAll(/"\.\/([^"]+\.[cm]?[jt]s)"/g)].map((m) => m[1]!));
+    expect(named.sort()).toEqual(["src/vitest-event-loop-probe.ts", "vitest.infrastructure-errors.ts", "vitest.sync-child-bound.ts", "vitest.test-boundary-yield.ts"]);
+    const configs = Object.values(PKG.scripts).flatMap((script) => [...script.matchAll(/\bvitest\b[^&|;]*?--config\s+(\S+)/g)].map((m) => m[1]!));
+    expect(configs.length).toBeGreaterThanOrEqual(4);
+    for (const path of [...named, ...configs]) expect(INPUTS.testRouting.has(path), path).toBe(true);
   });
 
   it("reads the modules the routing configurations import from the tree: src/coverage-census.ts, and a module an MR adds", () => {
@@ -1018,6 +1049,86 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(result.matches).toEqual([{ path: "package.json", reason: expect.stringMatching(MANIFEST(detail)) }]);
   });
 
+  // GitLab #2715 (operator ruling 2026-12-08): pnpm 11 runs every script under the Node `engines.runtime` names (MEASURED:
+  // v20.0.0 for `"version": "20.0.0"`). A shape `engines` does not take on a side may hide one, so it fails closed.
+  const RUNTIME = { name: "node", version: "20.0.0", onFail: "download" };
+  it.each([
+    ["engines.runtime added", manifestWith((pkg) => void (pkg.engines = { ...(pkg.engines as object), runtime: RUNTIME })), fsReader, "changes `engines.runtime`"],
+    ["engines.runtime added beside an engines.node bump", manifestWith((pkg) => void (pkg.engines = { node: ">=99", runtime: RUNTIME })), fsReader, "changes `engines.runtime`"],
+    ["engines.runtime changed", manifestWith((pkg) => void (pkg.engines = { ...(pkg.engines as object), runtime: { ...RUNTIME, version: "22.0.0" } })), withFiles({ "package.json": manifestWith((pkg) => void (pkg.engines = { ...(pkg.engines as object), runtime: RUNTIME })) }), "changes `engines.runtime`"],
+    ["engines.runtime removed", read("package.json"), withFiles({ "package.json": manifestWith((pkg) => void (pkg.engines = { ...(pkg.engines as object), runtime: RUNTIME })) }), "changes `engines.runtime`"],
+    ["engines made a string", manifestWith((pkg) => void (pkg.engines = "node >=24")), fsReader, "changes `engines`"],
+    ["devEngines.runtime added", manifestWith((pkg) => void (pkg.devEngines = { runtime: RUNTIME })), fsReader, "changes `devEngines`"],
+  ] as const)("rates a package.json change, %s, High with the security pass (GitLab #2715)", (_label, text, base, detail) => {
+    const result = answerOf(diffOf("package.json", '+    "runtime": {'), withFiles({ "package.json": text }), base);
+    expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, paths: [{ path: "package.json", tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: ${MANIFEST(detail).source.slice(1)}`)) }] });
+    expect(result.matches).toEqual([{ path: "package.json", reason: expect.stringMatching(MANIFEST(detail)) }]);
+  });
+
+  // GitLab #2705 (operator ruling 2026-12-08, option a). MEASURED: `"tsx": "link:./vendor/tsx"` with its lockfile made
+  // `pnpm test:select` run the MR's vendor/tsx and exit 0 after `pnpm install --frozen-lockfile`; `file:` did the same.
+  const SPECIFIER = (entry: string) => new RegExp(`^a package manifest dependency set to a specifier that is not a plain registry version range \\(${entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\): `);
+  const devDep = (name: string, spec: unknown) => manifestWith((pkg) => void ((pkg.devDependencies as Record<string, unknown>)[name] = spec));
+  it.each([
+    ["tsx linked to a tracked directory", devDep("tsx", "link:./vendor/tsx"), "`devDependencies.tsx`: \"link:./vendor/tsx\""],
+    ["tsx copied from a tracked directory", devDep("tsx", "file:./vendor/tsx"), "`devDependencies.tsx`: \"file:./vendor/tsx\""],
+    ["tsx as a bare relative path", devDep("tsx", "./vendor/tsx"), "`devDependencies.tsx`: \"./vendor/tsx\""],
+    ["tsx through yarn's portal protocol", devDep("tsx", "portal:./vendor/tsx"), "`devDependencies.tsx`: \"portal:./vendor/tsx\""],
+    ["tsx as a workspace package", devDep("tsx", "workspace:*"), "`devDependencies.tsx`: \"workspace:*\""],
+    ["tsx from a catalog", devDep("tsx", "catalog:"), "`devDependencies.tsx`: \"catalog:\""],
+    ["tsx from a git URL", devDep("tsx", "git+https://example.invalid/tsx.git#v4.20.0"), "`devDependencies.tsx`: \"git+https://example.invalid/tsx.git#v4.20.0\""],
+    ["tsx from a hosted-git shorthand", devDep("tsx", "zz-owner/tsx#main"), "`devDependencies.tsx`: \"zz-owner/tsx#main\""],
+    ["tsx from a tarball URL", devDep("tsx", "https://example.invalid/tsx-4.20.0.tgz"), "`devDependencies.tsx`: \"https://example.invalid/tsx-4.20.0.tgz\""],
+    ["tsx from a committed tarball", devDep("tsx", "vendor/tsx-4.20.0.tgz"), "`devDependencies.tsx`: \"vendor/tsx-4.20.0.tgz\""],
+    ["tsx at a pre-release whose name ends in a tarball extension", devDep("tsx", "4.20.0-zz.tgz"), "`devDependencies.tsx`: \"4.20.0-zz.tgz\""],
+    ["tsx at a dist-tag", devDep("tsx", "latest"), "`devDependencies.tsx`: \"latest\""],
+    ["tsx from JSR", devDep("tsx", "jsr:@zz/tsx@^4.20.0"), "`devDependencies.tsx`: \"jsr:@zz/tsx@^4.20.0\""],
+    ["tsx aliased to another package", devDep("tsx", "npm:zz-tsx@^4.20.0"), "`devDependencies.tsx`: \"npm:zz-tsx@^4.20.0\""],
+    ["a new alias added", devDep("zz-alias", "npm:zz-other@1.0.0"), "`devDependencies.zz-alias`: \"npm:zz-other@1.0.0\""],
+    ["an alias retargeted", devDep("next-auth-v4", "npm:zz-next-auth@4.24.15"), "`devDependencies.next-auth-v4`: \"npm:zz-next-auth@4.24.15\""],
+    ["an alias given a tag", devDep("next-auth-v4", "npm:next-auth@latest"), "`devDependencies.next-auth-v4`: \"npm:next-auth@latest\""],
+    ["a node runtime added as a dependency", devDep("node", "runtime:20.0.0"), "`devDependencies.node`: \"runtime:20.0.0\""],
+    ["the existing git dependency moved to another ref", devDep("@harvieux/verify-guard", "git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.2"), "`devDependencies.@harvieux/verify-guard`: \"git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.2\""],
+    ["a specifier that is not a string", devDep("tsx", { path: "./vendor/tsx" }), "`devDependencies.tsx`: {\"path\":\"./vendor/tsx\"}"],
+    ["a runtime dependency linked", manifestWith((pkg) => void ((pkg.dependencies as Record<string, string>).postcss = "link:./vendor/postcss")), "`dependencies.postcss`: \"link:./vendor/postcss\""],
+    ["an optional dependency linked", manifestWith((pkg) => void (pkg.optionalDependencies = { zz: "file:./vendor/zz" })), "`optionalDependencies.zz`: \"file:./vendor/zz\""],
+    ["a peer dependency linked", manifestWith((pkg) => void (pkg.peerDependencies = { zz: "link:./vendor/zz" })), "`peerDependencies.zz`: \"link:./vendor/zz\""],
+    ["devDependencies made an array", manifestWith((pkg) => void ((pkg as Record<string, unknown>).devDependencies = ["tsx"])), "`devDependencies` is not one object of names to specifiers at the base or the head"],
+  ] as const)("rates a package.json change, %s, High with the security pass (GitLab #2705)", (_label, text, entry) => {
+    const result = answerOf(diffOf("package.json", '+    "tsx": "link:./vendor/tsx",'), withFiles({ "package.json": text }));
+    expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, operatorSignoff: "not-required", paths: [{ path: "package.json", tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: ${SPECIFIER(entry).source.slice(1)}`)) }] });
+    expect(result.matches).toEqual([{ path: "package.json", reason: expect.stringMatching(SPECIFIER(entry)) }]);
+  });
+
+  it("names both reasons when one manifest change touches scripts and links a dependency", () => {
+    const text = manifestWith((pkg) => {
+      pkg.scripts.postinstall = "node zz.mjs";
+      pkg.devDependencies.tsx = "link:./vendor/tsx";
+    });
+    const [match] = answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": text })).matches;
+    expect(match?.reason).toMatch(MANIFEST("changes `scripts`"));
+    expect(match?.reason).toContain('; and a package manifest dependency set to a specifier that is not a plain registry version range (`devDependencies.tsx`: "link:./vendor/tsx")');
+  });
+
+  it("keeps a change that puts a registry range back in place of a link at Medium, and does not re-rate an untouched git dependency", () => {
+    const linkedBase = withFiles({ "package.json": devDep("tsx", "link:./vendor/tsx") });
+    expect(answerOf(diffOf("package.json", '+    "tsx": "^4.20.0",'), fsReader, linkedBase)).toMatchObject({ tier: "medium", securityPass: false });
+    expect(PKG.devDependencies["@harvieux/verify-guard"]).toMatch(/^git\+https:/);
+    expect(answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": devDep("vitest", "^99.0.0") }))).toMatchObject({ tier: "medium", securityPass: false });
+  });
+
+  it("rates a link specifier High in each of several manifests of one diff, in both orders, and leaves the registry bump beside them Medium", () => {
+    const site = siteWith((pkg) => void (pkg.dependencies.next = "link:../vendor/next"));
+    const siteBump = siteWith((pkg) => void (pkg.dependencies.next = "^99.0.0"));
+    for (const [rootText, siteText, expected] of [[devDep("tsx", "link:./vendor/tsx"), siteBump, { "package.json": "high", "site/package.json": "medium" }], [devDep("tsx", "^99.0.0"), site, { "package.json": "medium", "site/package.json": "high" }]] as const) {
+      for (const order of [(p: string[]) => p, (p: string[]) => [...p].reverse()]) {
+        const diff = order([diffOf("package.json", "+x"), diffOf("site/package.json", "+x")]).join("");
+        const result = answerOf(diff, withFiles({ "package.json": rootText, "site/package.json": siteText }));
+        expect(Object.fromEntries(result.paths.map((p) => [p.path, p.tier]))).toEqual(expected);
+      }
+    }
+  });
+
   it("rates a packageManager change High when the base side is a pre-release, even to a release of its major", () => {
     const preBase = withFiles({ "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.0.0-dev.1001")) });
     expect(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.1.3",'), fsReader, preBase)).toMatchObject({ tier: "high", matches: [{ path: "package.json", reason: expect.stringMatching(MANIFEST("changes `packageManager`")) }] });
@@ -1040,6 +1151,16 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["packageManager bumped within pnpm 11", manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.18.0"))],
     ["packageManager bumped within pnpm 11 with corepack's hash", manifestWith((pkg) => void (pkg.packageManager = `pnpm@11.18.0+sha512.${"ab".repeat(64)}`))],
     ["the keys reordered, scripts untouched", `${JSON.stringify(Object.fromEntries(Object.entries(PKG).reverse()), null, 2)}\n`],
+    // GitLab #2715, criterion 2: only `engines.runtime` swaps the Node (engines.node only warned, engines.pnpm only refused).
+    ["engines.pnpm added", manifestWith((pkg) => void (pkg.engines = { ...(pkg.engines as object), pnpm: ">=11" }))],
+    ["engines.node narrowed and engines.pnpm added", manifestWith((pkg) => void (pkg.engines = { node: ">=24.19", pnpm: "11.x" }))],
+    // GitLab #2705: every plain node-semver range shape stays ordinary, and so does a bump inside an existing alias.
+    ["a devDependency pinned exactly", manifestWith((pkg) => void (pkg.devDependencies.tsx = "4.23.15"))],
+    ["a devDependency given an or-range, a hyphen range and an x-range", manifestWith((pkg) => Object.assign(pkg.devDependencies, { tsx: "^4.20.0 || ^5.0.0", yaml: "2.9.0 - 2.10.0", vitest: "3.x" }))],
+    ["a devDependency given comparators, a tilde and a star", manifestWith((pkg) => Object.assign(pkg.devDependencies, { tsx: ">=4.20.0 <5", yaml: "~2.9.1", knip: "*" }))],
+    ["a devDependency moved to a pre-release", manifestWith((pkg) => void (pkg.devDependencies.typescript = "6.0.0-beta.1"))],
+    ["an alias bumped within its package", manifestWith((pkg) => void (pkg.devDependencies["next-auth-v5"] = "npm:next-auth@5.0.0"))],
+    ["a scoped alias bumped within its package", manifestWith((pkg) => void (pkg.devDependencies["supabase-ssr-0-3"] = "npm:@supabase/ssr@0.3.1"))],
   ])("keeps a package.json change that is dependencies or versions only, %s, at Medium", (_label, text) => {
     expect(text).not.toBe(read("package.json"));
     const result = answerOf(diffOf("package.json", '+    "zz-dep": "^1.0.0",'), withFiles({ "package.json": text }));

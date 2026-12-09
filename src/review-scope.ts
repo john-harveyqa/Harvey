@@ -63,8 +63,33 @@ const TEST_ROUTING_REASONS: ReadonlyMap<string, string> = new Map([
   ["tools/test-deps.vitest.config.ts", "the configuration of main's traced light-suite run, whose record later merge requests' test selection reads"],
   ["tools/test-deps-trace-setup.ts", "the setup file that attaches the dependency tracer to main's traced light-suite run"],
   ["tools/test-deps-trace.mjs", "the dependency tracer: what main's traced run records as each test's inputs, which later merge requests' test selection reads"],
+  // GitLab #2704 (operator ruling 2026-12-08, option a): vitest.config.ts names these by string path, not by import, so
+  // the import closure does not reach them, and the light:delivery gates run under configurations of their own.
+  ["vitest.infrastructure-errors.ts", "the light suite's reporter vitest.config.ts names: it runs after the summary of every light-suite run and can change its exit code (GitLab #2704)"],
+  ["src/vitest-event-loop-probe.ts", "a setup file vitest.config.ts names: it runs in every light-suite worker before each test file (GitLab #2704)"],
+  ["vitest.test-boundary-yield.ts", "a setup file vitest.config.ts names: it runs in every light-suite worker before each test file (GitLab #2704)"],
+  ["vitest.sync-child-bound.ts", "a setup file vitest.config.ts names: it runs in every light-suite worker before each test file (GitLab #2704)"],
+  ["tools/site-forms.vitest.config.ts", "the Vitest configuration of the light:delivery `pnpm test:site-forms` gate: which tests it collects (GitLab #2704)"],
+  ["tools/journey-browser.vitest.config.ts", "the Vitest configuration of the light:delivery `pnpm test:journey-browser` gate: which tests it collects (GitLab #2704)"],
+  ["tools/journey-runners.vitest.config.ts", "the Vitest configuration of the light:delivery `pnpm test:journey-runners` gate: which tests it collects (GitLab #2704)"],
+  ["tools/pg-controls.vitest.config.ts", "the Vitest configuration of the light:delivery `pnpm test:pg-controls` gate: which tests it collects (GitLab #2704)"],
 ]);
-const TEST_ROUTING_CONFIGS = ["vitest.config.ts", "vitest.guards.config.ts", "tools/test-deps.vitest.config.ts", "tools/test-deps-trace-setup.ts"] as const;
+// The files whose imports are followed. The #2704 files are followed too, so a module one of them comes to import is
+// covered the day it lands.
+const TEST_ROUTING_CONFIGS = [
+  "vitest.config.ts",
+  "vitest.guards.config.ts",
+  "tools/test-deps.vitest.config.ts",
+  "tools/test-deps-trace-setup.ts",
+  "vitest.infrastructure-errors.ts",
+  "src/vitest-event-loop-probe.ts",
+  "vitest.test-boundary-yield.ts",
+  "vitest.sync-child-bound.ts",
+  "tools/site-forms.vitest.config.ts",
+  "tools/journey-browser.vitest.config.ts",
+  "tools/journey-runners.vitest.config.ts",
+  "tools/pg-controls.vitest.config.ts",
+] as const;
 
 // 511-R1-3: `git ls-files --exclude-standard`, the listing the test-dependency manifest's receipts are computed over
 // (src/cli/test-deps.ts), reads every .gitignore in the tree, not only the root one. Matched by file name at any depth
@@ -83,7 +108,7 @@ const WORKSPACE_SETTINGS_REASON = "pnpm's workspace settings file: its `ignorePn
 // `verify:steps`, which runs `test:select`; `pnpm install` runs the lifecycle scripts), so a change to them is High with
 // the security pass, while a change to dependencies or versions alone keeps its rating (operator rulings 2026-07-27 and
 // 2026-10-27). Decided from content: the manifest at the MR's base and at its head are parsed, and any top-level key
-// outside DEPENDENCY_KEYS that differs is High. Fail closed: a key no one listed (`pnpm`, `imports`, `type`, a new one) is
+// outside DEPENDENCY_KEYS that differs is High, as are `engines.runtime` and a non-registry specifier (both below). Fail closed: a key no one listed (`pnpm`, `imports`, `type`, a new one) is
 // High; so is a manifest added, deleted, renamed, linked, or one that does not parse as one JSON object with unique keys
 // (Node's own package.json reader and JSON.parse may take different copies of a repeated key).
 //
@@ -102,6 +127,62 @@ const PACKAGE_MANAGER = "packageManager";
 const PNPM_SPEC = /^pnpm@(0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const pnpmMajor = (value: unknown): string | undefined => (typeof value === "string" ? PNPM_SPEC.exec(value)?.[1] : undefined);
 const MANIFEST_UNCOMPARED = "the change was not compared with the manifest at the MR's base";
+
+// GitLab #2715 (operator ruling 2026-12-08): `engines.runtime` is the Node pnpm 11 downloads and runs every script under
+// (MEASURED by the executor with pnpm 11.1.3: `"runtime": {"name": "node", "version": "20.0.0"}` made `pnpm exec node -v`
+// print v20.0.0), so a change to it is High although `engines` is a version key. `engines.node` only warned and
+// `engines.pnpm` only refused the install, so the other entries keep their rating.
+const ENGINES = "engines";
+const RUNTIME = "runtime";
+
+// GitLab #2705 (operator ruling 2026-12-08, option a): a dependency set to a specifier that is not a plain registry
+// version range is High. MEASURED by the executor: with `"tsx": "link:./vendor/tsx"` (and `file:` the same way) and its
+// regenerated lockfile, `CI=true pnpm install --frozen-lockfile` linked the MR's vendor/tsx, and tools/harvey-tsx and
+// `pnpm test:select` ran its file and exited 0. A specifier is plain when it is a node-semver range, or an `npm:` alias
+// of one that names the same package at the base, so a bump inside an alias keeps its rating while a new or retargeted
+// alias, which hands a name the code imports to another package, does not. Everything else fails closed: `link:`,
+// `file:`, `portal:`, `workspace:`, `catalog:`, `runtime:`, `jsr:`, git and hosted-git shorthands, URLs, paths, tarball
+// names and dist-tags such as `latest`. Read from the sections pnpm installs from; only added or changed entries count.
+const SPECIFIER_KEYS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
+const SEMVER_XR = "(?:[xX*]|0|[1-9]\\d*)";
+const SEMVER_IDS = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
+const SEMVER_PARTIAL = `v?${SEMVER_XR}(?:\\.${SEMVER_XR}(?:\\.${SEMVER_XR}(?:-${SEMVER_IDS})?(?:\\+${SEMVER_IDS})?)?)?`;
+const SEMVER_SIMPLE = `(?:(?:<=|>=|<|>|=|~>?|\\^)\\s*)?${SEMVER_PARTIAL}`;
+const SEMVER_RANGE = `(?:${SEMVER_PARTIAL}\\s+-\\s+${SEMVER_PARTIAL}|${SEMVER_SIMPLE}(?:\\s+${SEMVER_SIMPLE})*)?`;
+const PLAIN_RANGE = new RegExp(`^\\s*${SEMVER_RANGE}(?:\\s*\\|\\|\\s*${SEMVER_RANGE})*\\s*$`);
+// npm-package-arg reads a specifier ending in a tarball extension as a file, before it tries a range (`1.0.0-a.tgz`).
+const TARBALL_NAME = /\.(?:tgz|tar|tar\.gz)$/i;
+const NPM_ALIAS = /^npm:((?:@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*)@(.*)$/;
+const isPlainRange = (spec: string): boolean => spec.length <= 256 && !TARBALL_NAME.test(spec) && PLAIN_RANGE.test(spec);
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** A registry specifier's alias target (`""` for the dependency's own name), or undefined when the specifier is not a plain registry range. */
+function registryTarget(spec: unknown): string | undefined {
+  if (typeof spec !== "string") return undefined;
+  if (isPlainRange(spec)) return "";
+  const alias = NPM_ALIAS.exec(spec);
+  return alias && isPlainRange(alias[2]!) ? alias[1]! : undefined;
+}
+
+/** GitLab #2705: each added or changed dependency entry of `now` whose specifier is not plain (see registryTarget), as `section.name: "spec"`. */
+function nonRegistrySpecifiers(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
+  const found: string[] = [];
+  for (const section of SPECIFIER_KEYS) {
+    const [before, after] = [was[section], now[section]];
+    if (sortedJson(before) === sortedJson(after) || after === undefined) continue;
+    if (!isObject(after) || (before !== undefined && !isObject(before))) {
+      found.push(`\`${section}\` is not one object of names to specifiers at the base or the head`);
+      continue;
+    }
+    for (const [name, spec] of Object.entries(after)) {
+      const old = isObject(before) ? before[name] : undefined;
+      if (sortedJson(old) === sortedJson(spec)) continue;
+      const target = registryTarget(spec);
+      if (target === undefined || (target !== "" && registryTarget(old) !== target)) found.push(`\`${section}.${name}\`: ${JSON.stringify(spec)}`);
+    }
+  }
+  return found;
+}
 
 // GitLab #2678, #2676: directories git ignores whose files the guarded launch or the test step runs or reads. A file
 // force-added under one is a tree file that `pnpm install` and the CI checkout keep. tools/harvey-tsx runs
@@ -195,7 +276,7 @@ export function securityDecidingPaths(): ReadonlyMap<string, string> {
 export function securityNamedFiles(): ReadonlyMap<string, string> {
   return new Map([
     [WORKSPACE_SETTINGS, WORKSPACE_SETTINGS_REASON],
-    [MANIFEST, `a package manifest, when the change is to anything but ${[...DEPENDENCY_KEYS].map((key) => `\`${key}\``).join(", ")} or a \`${PACKAGE_MANAGER}\` pnpm version within one major (GitLab #2674)`],
+    [MANIFEST, `a package manifest, when the change is to anything but ${[...DEPENDENCY_KEYS].map((key) => `\`${key}\``).join(", ")} or a \`${PACKAGE_MANAGER}\` pnpm version within one major, when it changes \`${ENGINES}.${RUNTIME}\`, or when it sets a dependency to a specifier that is not a plain registry version range (GitLab #2674, #2705, #2715)`],
     [GITIGNORE, GITIGNORE_REASON],
   ]);
 }
@@ -272,25 +353,35 @@ function manifestFields(path: string, text: string): Record<string, unknown> | u
   return repeated ? undefined : (parsed as Record<string, unknown>);
 }
 
+const manifestReason = (detail: string): string => `a package manifest change that is not to dependencies or versions alone (${detail}): its \`scripts\`, settings and \`engines.runtime\` decide what \`pnpm install\` and CI's \`pnpm verify\` run, and under which Node (GitLab #2674, #2715)`;
+const specifierReason = (entries: readonly string[]): string => `a package manifest dependency set to a specifier that is not a plain registry version range (${entries.join("; ")}): a \`link:\`, \`file:\`, \`workspace:\`, git, URL or tarball specifier, a dist-tag, or a new or retargeted \`npm:\` alias is not a version range of the package the code imports: it can hand the guarded launch and CI's test step code from the MR itself or from another source (GitLab #2705)`;
+
 /**
- * GitLab #2674: why a changed package manifest is High, or undefined when only dependencies or versions changed. The
- * manifest is read from the MR's base and its head trees, not from the diff, which shows no key a changed line sits under.
+ * GitLab #2674, #2705, #2715: why a changed package manifest is High, or undefined when only dependencies or versions
+ * changed. The manifest is read from the MR's base and its head trees, not from the diff, which shows no key a changed
+ * line sits under.
  */
 function manifestChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked">, head: Pick<TreeReader, "read" | "linked">): string | undefined {
-  if (file.oldPath !== undefined) return `renamed from \`${file.oldPath}\``;
-  if (base.linked(file.path) || head.linked(file.path)) return "a symbolic link, or under one, at the base or the head";
+  if (file.oldPath !== undefined) return manifestReason(`renamed from \`${file.oldPath}\``);
+  if (base.linked(file.path) || head.linked(file.path)) return manifestReason("a symbolic link, or under one, at the base or the head");
   const before = base.read(file.path);
   const after = head.read(file.path);
-  if (before === undefined) return "added";
-  if (after === undefined) return "deleted";
+  if (before === undefined) return manifestReason("added");
+  if (after === undefined) return manifestReason("deleted");
   const [was, now] = [manifestFields(file.path, before), manifestFields(file.path, after)];
-  if (!was || !now) return "does not parse as one JSON object with unique keys at the base or the head, so what changed is not known";
+  if (!was || !now) return manifestReason("does not parse as one JSON object with unique keys at the base or the head, so what changed is not known");
   const sameMajor = (key: string): boolean => key === PACKAGE_MANAGER && pnpmMajor(was[key]) !== undefined && pnpmMajor(was[key]) === pnpmMajor(now[key]);
   const changed = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !DEPENDENCY_KEYS.has(key) && !sameMajor(key) && sortedJson(was[key]) !== sortedJson(now[key])).sort();
-  return changed.length > 0 ? `changes ${changed.map((key) => `\`${key}\``).join(", ")}` : undefined;
+  // GitLab #2715: `engines` that is not one object on a side may hide a runtime, so a change to it is High as a whole.
+  const [enginesWas, enginesNow] = [was[ENGINES], now[ENGINES]];
+  if (sortedJson(enginesWas) !== sortedJson(enginesNow)) {
+    if ([enginesWas, enginesNow].some((value) => value !== undefined && !isObject(value))) changed.push(ENGINES);
+    else if (sortedJson((enginesWas as Record<string, unknown> | undefined)?.[RUNTIME]) !== sortedJson((enginesNow as Record<string, unknown> | undefined)?.[RUNTIME])) changed.push(`${ENGINES}.${RUNTIME}`);
+  }
+  const specifiers = nonRegistrySpecifiers(was, now);
+  const reasons = [...(changed.length > 0 ? [manifestReason(`changes ${changed.map((key) => `\`${key}\``).join(", ")}`)] : []), ...(specifiers.length > 0 ? [specifierReason(specifiers)] : [])];
+  return reasons.length > 0 ? reasons.join("; and ") : undefined;
 }
-
-const manifestReason = (detail: string): string => `a package manifest change that is not to dependencies or versions alone (${detail}): its \`scripts\` and settings decide what \`pnpm install\` and CI's \`pnpm verify\` run (GitLab #2674)`;
 
 /**
  * GitLab #2613: tsconfig.json and every file its `extends` chain names, each mapped to the file that names it
@@ -544,8 +635,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   // Without verdicts read from the base and the head (reviewAnswer computes them), a manifest change is not known to be
   // dependencies only, so it is High.
   const manifest = paths.find((p) => namedFile(MANIFEST, p));
-  const manifestWhy = manifest === undefined ? undefined : manifests === undefined ? MANIFEST_UNCOMPARED : manifests.get(file.path) ?? (manifests.has(file.path) ? undefined : MANIFEST_UNCOMPARED);
-  if (manifest && manifestWhy !== undefined) reasons.push({ kind: "guard", path: manifest, reason: `${manifestReason(manifestWhy)}${variantOf(posix.basename(manifest), MANIFEST)}` });
+  const manifestWhy = manifest === undefined ? undefined : manifests === undefined || !manifests.has(file.path) ? manifestReason(MANIFEST_UNCOMPARED) : manifests.get(file.path);
+  if (manifest && manifestWhy !== undefined) reasons.push({ kind: "guard", path: manifest, reason: `${manifestWhy}${variantOf(posix.basename(manifest), MANIFEST)}` });
   // Every segment, the last one too: a link named node_modules is the directory the launch resolves through (502-S1-2).
   const ignored = paths.flatMap((p) => p.split("/").map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
