@@ -398,7 +398,10 @@ const nextOf = (root: CuratedRoot): string | undefined => root.dependencies.next
 // GitLab #2771: a nested manifest whose next no lockfile records a copy of (a lockfile-less manifest, or a lockfile root
 // whose lockfile holds none, GitLab #2777) goes through the member check, so a specifier naming no version is disclosed by
 // name there instead of drawing no row; no lockfile copy applies to it, which `unlocked` records.
-const unlockedNext = (roots: readonly CuratedRoot[]) => roots.filter((root) => lockedNext(root) === undefined && nextOf(root) !== undefined).map((root) => ({ manifest: root.manifest, specifier: nextOf(root)!, unlocked: true as const }));
+const unlockedNext = (roots: readonly CuratedRoot[]) => roots.filter((root) => lockedNext(root) === undefined).flatMap((root) => {
+  const specifier = root.dependencies.next ?? root.declaredNext;
+  return specifier === undefined ? [] : [{ manifest: root.manifest, specifier, unlocked: true as const }];
+});
 
 // GitLab #2689: a workspace member that is also a nested lockfile root is judged once, by the curated-root path,
 // which reads the member's own lockfile (the install that applies); the member path judges the rest.
