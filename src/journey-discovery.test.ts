@@ -186,6 +186,48 @@ describe("candidate journey discovery", () => {
     expect(withoutDependencies.suites).toEqual([]);
   });
 
+  // GitLab #1741: with no config on either side, `e2e/checkout.browser.test.ts` sits under Playwright's
+  // directory convention and carries Vitest Browser's suffix. Counted for both, one test became two in
+  // the run's conservation denominator.
+  it("gives a test file two configless adapters match to the one whose file-name suffix it carries", () => {
+    manifest(".", {
+      name: "two-configless-adapters", packageManager: "pnpm@11.1.3",
+      devDependencies: { "@playwright/test": "1.55.0", "@vitest/browser": "3.2.0", vitest: "3.2.7" },
+      scripts: { "test:e2e": "opaque", "test:browser": "opaque" },
+    });
+    write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    write("e2e/checkout.browser.test.ts", "it('totals the cart', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(inventory.tests.map((test) => test.title)).toEqual(["totals the cart"]);
+    expect(inventory.suites.map((suite) => suite.configFamilyId)).toEqual(["vitest-browser:script-only"]);
+    expect(inventory.observations).toContainEqual(expect.objectContaining({
+      status: "examined", subject: "tests", adapterId: "playwright", configFamilyId: "playwright:script-only", unitsExamined: 1,
+      scope: expect.stringContaining("the Vitest Browser script-only suite"),
+    }));
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
+  it("counts a test file for no suite when two configless adapters match it by directory alone, and says so", () => {
+    manifest(".", {
+      name: "two-configless-adapters-tied", packageManager: "pnpm@11.1.3",
+      devDependencies: { "@playwright/test": "1.55.0", "@vitest/browser": "3.2.0", vitest: "3.2.7" },
+      scripts: { "test:e2e": "opaque", "test:browser": "opaque" },
+    });
+    write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    write("e2e/checkout.spec.ts", "it('totals the cart', () => {});\n");
+    write("e2e/home.pw.ts", "test('home loads', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(inventory.tests.map((test) => test.title)).toEqual(["home loads"]);
+    expect(inventory.suites.map((suite) => suite.configFamilyId)).toEqual(["playwright:script-only"]);
+    expect(inventory.observations).toContainEqual(expect.objectContaining({
+      status: "not-assessed", subject: "tests", reason: "ambiguous-test-owner", populationCount: 1, unitsExamined: 0,
+      scope: "e2e/checkout.spec.ts (matched by Playwright, Vitest Browser)",
+    }));
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
   // GitLab #1729: a Vitest Browser project declares its browser provider package (playwright). The
   // script-only Playwright fallback used to read that dependency as a second suite over the same files.
   it("discovers a Vitest Browser fixture that declares the playwright provider as one suite with each test once", () => {
