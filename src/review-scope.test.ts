@@ -2362,7 +2362,6 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
     // GitLab #2697: the same change made at another place in its file, which the text check alone read alike.
     "the same edit went into the second of two identical blocks (507-S1-3)": { base: { "app.py": blocks() }, reviewed: [{ "app.py": blocks(1) }], rebased: [{ "app.py": blocks(2) }] },
     "the same edit went into the third of three identical blocks": { base: { "app.py": blocks() }, reviewed: [{ "app.py": blocks(2) }], rebased: [{ "app.py": blocks(3) }] },
-    "diff.context=0 is set and an early return moved ahead of the tenant check (507-R1-4)": { config: { "diff.context": "0" }, base: { "app.py": guarded() }, reviewed: [{ "app.py": guarded("after") }], rebased: [{ "app.py": guarded("before") }] },
     "the same line went into the second of two functions with one name": { base: { "app.py": twins(1).replace("    auth = False\n", "") }, reviewed: [{ "app.py": twins(1) }], rebased: [{ "app.py": twins(2) }] },
     "main shifted identical blocks by three lines and the edit went into the block above": { base: { "app.py": blocks() }, main: { "app.py": comments + blocks() }, reviewed: [{ "app.py": blocks(2) }], rebased: [{ "app.py": comments + blocks(1) }] },
     "a NUL file's edit went into the other identical block": { base: { "blob.bin": nul(blocks()) }, reviewed: [{ "blob.bin": nul(blocks(1)) }], rebased: [{ "blob.bin": nul(blocks(2)) }] },
@@ -2398,6 +2397,13 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       expect(reviewBinding(reviewed, head, "main", git)).toMatchObject({ binding: "stale", detail: expect.stringContaining("git diff --text of") });
     });
   }
+
+  // 507-R1-4: with the repository's diff.context=0 both changes were one added line under the same function name. The
+  // gate pins diff.context=3, so range-diff's own log sees the moved context and pairs the commits as changed.
+  it("unbinds a rebase that moved an early return ahead of the tenant check where diff.context=0 is set (507-R1-4)", () => {
+    const { git, reviewed, head } = build({ config: { "diff.context": "0" }, base: { "app.py": guarded() }, reviewed: [{ "app.py": guarded("after") }], rebased: [{ "app.py": guarded("before") }] });
+    expect(reviewBinding(reviewed, head, "main", git)).toMatchObject({ binding: "stale", detail: expect.stringContaining("the rebase changed, added or dropped a commit") });
+  });
 
   it("unbinds a rebased head whose merge commit changes the work, which range-diff skips", () => {
     const { git, reviewed, head } = build({ reviewed: [ok], rebased: [ok], mergeInto: changed });
