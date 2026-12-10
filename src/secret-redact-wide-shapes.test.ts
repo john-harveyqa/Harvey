@@ -216,6 +216,8 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
     // Round 2: a quoted string after `<<` is a quoted tag's shape.
     ["a C++ stream of a quoted string", 'void warn() {\n  std::cerr << "secret" << std::endl;\n  flush(out);\n  return;\n}'],
     ["a Ruby append of a quoted string", 'fields = []\nfields << "password"\nputs fields.size\nreturn fields'],
+    // Round 3: after a blank a quoted tag must be upper case, so a quoted word with an `end` line after it is not one.
+    ["a Ruby append of a quoted lower-case word", "def collect(tokens)\n  tokens << 'end'\n  validate(tokens)\n  tokens\nend"],
   ];
   it.each(shifts)("prints the lines after %s as main prints them", (_name, file) => {
     expect(mainRedact(file)).toBe(file);
@@ -228,6 +230,7 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
   it.each([
     ["a quoted tag", `cat > secret.txt <<'EOF'\n${V}\nline two ${V}\nEOF\nafter\n`],
     ["a quoted tag in a subshell", `PASSWORD=$(cat <<"EOF"\n${V}\nEOF\n)\nafter`],
+    ["a quoted tag after a blank", `cat << 'EOF' > token.txt\n${V}\nEOF\nafter\n`],
   ])("hides the body of a heredoc with %s and its terminator", (_name, file) => {
     for (const out of [redactSecrets(file), redactedLines(file)!.join("\n")]) {
       expect(out).not.toContain(V);
