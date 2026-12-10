@@ -1261,7 +1261,7 @@ function redactSecretsWith(text: string, configuredSecrets: readonly string[], r
   // 283-R3-1: main's rules, as main applied them: every userinfo region hidden whole (URL_USERINFO reads main's regions)
   // and main's token patterns only. Main's credential pass reads this text too, for the values main hid.
   const asMain = rewriteBeforeCredentialWords(configured, (scheme) => `${scheme}[REDACTED]@`, MAIN_SECRET_PATTERNS);
-  return hideAssignedCredentials(redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain, readInside, report, failClosedAll));
+  return redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain, readInside, report, failClosedAll);
 }
 
 // GitLab #2744: the credential words above read `word`, a separator of quotes, spaces, `:` and `=`, then a value. One rule
@@ -1291,24 +1291,38 @@ const LONG_FLAG_VALUE = /(?<![\w-])(--(?:password|passwd|passphrase|token|secret
 // `-p` is a password only where the command's own syntax says so: mysql's takes it attached (`-pVALUE`; `-p db` is a
 // database name), sshpass's attached or after a space.
 const SHORT_FLAG_VALUE = /(?<![\w-])(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]*?[ \t]-p)(?!-)(?:(["'])[^\n]*?\2|[^\s"']+)|(?<![\w-])(\bsshpass\b[^\n|;&]*?[ \t]-p[ \t]?)(?!-)(?:(["'])[^\n]*?\4|[^\s"']+)/g;
-const HIDDEN = "[REDACTED]";
-function hideAssignedCredentials(text: string): string {
-  if (!/[=:＝：(]|-p|--/.test(text)) return text;
-  return text
-    .replace(ASSIGNED_VALUE, (whole, key: string, closers: string, op: string, gap: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
-      const strength = credentialNameStrength(key);
-      const value = quoted ?? bare ?? "";
-      if (strength === undefined || value.includes(HIDDEN) || value.startsWith("[REDACTED")) return whole;
-      if (quoted === undefined && strength === "weak" && !/[^A-Za-z-]/.test(value)) return whole;
-      return `${key}${closers}${op}${gap}${quote === undefined ? HIDDEN : `${quote}${HIDDEN}${quote}`}`;
-    })
-    .replace(CALL_VALUE, (whole, fn: string, open: string, quote: string, value: string) => {
-      const words = nameWords(fn);
-      const named = credentialNameStrength(fn) !== undefined && (words.length === 1 || CALL_VERBS.has(words[0]!));
-      return named && !value.includes(HIDDEN) ? `${fn}${open}${quote}${HIDDEN}${quote}` : whole;
-    })
-    .replace(LONG_FLAG_VALUE, (whole, flag: string) => (whole.includes(HIDDEN) ? whole : `${flag}${HIDDEN}`))
-    .replace(SHORT_FLAG_VALUE, (whole, mysql: string | undefined, _q1, ssh: string | undefined) => (whole.includes(HIDDEN) ? whole : `${mysql ?? ssh}${HIDDEN}`));
+const UNREAD_OPERATOR = new Set(["=>", "?=", "+=", ":=", "＝", "："]);
+const CREDENTIAL_WORD_ANYWHERE = /bearer|token|api[_-]?key|password|passwd|pwd|secret/i;
+// The value ranges of every such shape in `text`. They join quotedValueRanges' ranges, so they are hidden on top of main's
+// redaction wherever the quoted pass is (the decisions made on main's redaction stay main's).
+function assignedValueRanges(text: string): [number, number][] {
+  if (!/[=:＝：(]|-p|--/.test(text)) return [];
+  const ranges: [number, number][] = [];
+  const add = (start: number, value: string): void => {
+    if (value.length > 0 && !value.includes("[REDACTED")) ranges.push([start, start + value.length]);
+  };
+  for (const m of text.matchAll(ASSIGNED_VALUE)) {
+    const [, key, closers, op, gap, quote, quoted, bare] = m as unknown as [string, string, string, string, string, string | undefined, string | undefined, string | undefined];
+    const strength = credentialNameStrength(key);
+    if (strength === undefined) continue;
+    // Where the words above already decide (`:` or `=` after a name that holds one of them), they stay the rule: they leave
+    // `"newPassword": "New Password"`, `open /etc/passwd: permission denied` and `PWD=/home/app` readable on purpose.
+    if (!UNREAD_OPERATOR.has(op) && !/[\]}]/.test(closers) && CREDENTIAL_WORD_ANYWHERE.test(key)) continue;
+    const value = quoted ?? bare ?? "";
+    if (quoted === undefined && strength === "weak" && !/[^A-Za-z-]/.test(value)) continue;
+    add(m.index + key.length + closers.length + op.length + gap.length + (quote?.length ?? 0), value);
+  }
+  for (const m of text.matchAll(CALL_VALUE)) {
+    const [, fn, open, quote, value] = m as unknown as [string, string, string, string, string];
+    const words = nameWords(fn);
+    if (credentialNameStrength(fn) !== undefined && (words.length === 1 || CALL_VERBS.has(words[0]!))) add(m.index + fn.length + open.length + quote.length, value);
+  }
+  for (const m of text.matchAll(LONG_FLAG_VALUE)) add(m.index + m[1]!.length, m[0].slice(m[1]!.length));
+  for (const m of text.matchAll(SHORT_FLAG_VALUE)) {
+    const head = m[1] ?? m[3] ?? "";
+    add(m.index + head.length, m[0].slice(head.length));
+  }
+  return ranges;
 }
 
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
@@ -1452,7 +1466,7 @@ function quotedValueRanges(text: string): [number, number][] {
 }
 // The pass itself, whatever the switch says: the line redactor runs main's rules and adds these ranges to what it prints.
 function readQuotedValues(text: string): [number, number][] {
-  if (!/["']/.test(text)) return [];
+  if (!/["']/.test(text)) return assignedValueRanges(text);
   const ranges: [number, number][] = [];
   // The first closing point at or after a start, per quote kind, escaped or not, and the next line end: starts only
   // grow, so each is searched forward from where the last search ended and the pass stays linear.
@@ -1488,7 +1502,7 @@ function readQuotedValues(text: string): [number, number][] {
     const named = keyQuote === undefined ? !/[A-Za-z0-9-]/.test(before) : before === keyQuote;
     if (extendsHidden || (assignment && named && CREDENTIAL_NAME.test(key) && decided())) ranges.push([start, end]);
   }
-  return ranges;
+  return [...ranges, ...assignedValueRanges(text)];
 }
 
 // Three passes, and the union of what they hide: main's own pass, so nothing main hid prints; the words main read giving
