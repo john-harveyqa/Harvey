@@ -51,10 +51,10 @@ function cli(args: string[]): { code: number | null; stdout: string; stderr: str
 
 describe("review-threads CLI", () => {
   it("plan reads the MR but sends no write, and post sends the POST", () => {
-    const plan = cli(["plan", "--mr", "77", "--verdict", verdict]);
+    const plan = cli(["plan", "--forge", "gitlab", "--mr", "77", "--verdict", verdict]);
     expect({ code: plan.code, writes: plan.writes.length }).toEqual({ code: 0, writes: 0 });
     expect(plan.stdout).toContain("would post 1: 77-S1-1");
-    const post = cli(["post", "--mr", "77", "--verdict", verdict]);
+    const post = cli(["post", "--forge", "gitlab", "--mr", "77", "--verdict", verdict]);
     expect(post.code).toBe(0);
     expect(post.writes).toHaveLength(1);
     expect(post.writes[0]).toContain("POST");
@@ -65,7 +65,7 @@ describe("review-threads CLI", () => {
   it("accepts the security reviewer's real id form and refuses an unkeyed finding with exit 2", () => {
     const bad = join(scratch, "bad.json");
     writeFileSync(bad, JSON.stringify({ mr: 77, findings: [{ id: "77-X", class: "c", severity: "important", why: "w" }] }));
-    const r = cli(["post", "--mr", "77", "--verdict", bad]);
+    const r = cli(["post", "--forge", "gitlab", "--mr", "77", "--verdict", bad]);
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("stable id");
     expect(r.writes).toHaveLength(0);
@@ -84,8 +84,9 @@ describe("review-threads CLI", () => {
   it("keeps --mr for GitLab and --pr for GitHub: a crossed or unknown forge flag exits 2 before any call", () => {
     const cases: [string[], string][] = [
       [["--forge", "github", "--mr", "77", "--pr", "77"], "--mr names a GitLab merge request"],
-      [["--pr", "77"], "add --forge github"],
-      [["--repo", "a/b", "--mr", "77"], "add --forge github"],
+      [["--mr", "77"], "add --forge gitlab"],
+      [["--forge", "gitlab", "--pr", "77"], "drop --forge gitlab"],
+      [["--forge", "gitlab", "--repo", "a/b", "--mr", "77"], "drop --forge gitlab"],
       [["--forge", "gitea", "--mr", "77"], "--forge must be gitlab or github"],
       [["--forge", "github", "--repo", "nope", "--pr", "77"], "--repo must be owner/name"],
     ];
@@ -134,19 +135,34 @@ describe("review-threads CLI", () => {
     }
   });
 
-  it("count says which forge's threads it counted", () => {
-    const gl = cli(["count", "--days", "30"]);
+  it("with no --forge, plan, post, resolve and count go to GitHub pull requests and never call glab (GitLab #2730)", () => {
+    const plan = cli(["plan", "--pr", "77", "--verdict", verdict]);
+    expect({ code: plan.code, gh: plan.gh, writes: plan.writes }).toEqual({ code: 0, gh: ["reviewThreads"], writes: [] });
+    const post = cli(["post", "--pr", "77", "--verdict", verdict]);
+    expect({ code: post.code, gh: post.gh }).toEqual({ code: 0, gh: ["reviewThreads", "files", "addPullRequestReview", "addPullRequestReviewThread", "submitPullRequestReview"] });
+    expect(readFileSync(calls, "utf8")).not.toMatch(/^api projects/m);
+    const resolve = cli(["resolve", "--pr", "77", "--id", "77-S1-1", "--reason", "fixed"]);
+    expect({ code: resolve.code, gh: resolve.gh, glab: resolve.writes.length }).toEqual({ code: 1, gh: ["reviewThreads"], glab: 0 });
+    const count = cli(["count", "--days", "30", "--json"]);
+    expect({ code: count.code, gh: count.gh }).toEqual({ code: 0, gh: ["pullRequests"] });
+    expect(JSON.parse(count.stdout)).toMatchObject({ forge: "github" });
+  });
+
+  it("count says which forge's threads it counted and names the command for the other", () => {
+    const gl = cli(["count", "--forge", "gitlab", "--days", "30"]);
     expect(gl.code).toBe(0);
-    expect(gl.stdout).toContain("scope: GitLab merge requests only; GitHub pull-request threads are not included");
+    expect(gl.stdout).toContain("scope: GitLab merge requests only; GitHub pull-request threads are not included (run count, the default, for those)");
     expect(gl.gh).toEqual([]);
-    const gh = cli(["count", "--forge", "github", "--days", "30", "--json"]);
+    const gh = cli(["count", "--days", "30"]);
     expect(gh.code).toBe(0);
-    expect(JSON.parse(gh.stdout)).toMatchObject({ forge: "github", total: 0, scope: expect.stringContaining("GitLab merge-request threads are not included") });
-    expect(gh.gh).toEqual(["pullRequests"]);
+    expect(gh.stdout).toContain("GitLab merge-request threads are not included (run count --forge gitlab for those)");
+    const json = cli(["count", "--forge", "github", "--days", "30", "--json"]);
+    expect(JSON.parse(json.stdout)).toMatchObject({ forge: "github", total: 0, scope: expect.stringContaining("run count --forge gitlab for those") });
+    expect(json.gh).toEqual(["pullRequests"]);
   });
 
   it("names a local failure as such rather than blaming GitLab", () => {
-    const r = cli(["resolve", "--mr", "77", "--id", "77-S1-9", "--reason", "fixed"]);
+    const r = cli(["resolve", "--forge", "gitlab", "--mr", "77", "--id", "77-S1-9", "--reason", "fixed"]);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("no thread for finding 77-S1-9");
     expect(r.stderr).not.toContain("GitLab call failed");

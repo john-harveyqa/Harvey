@@ -2,14 +2,14 @@ import "./sync-stdio.js";
 // Reviewer findings as merge-request threads (GitLab #1924), and as GitHub pull-request review threads
 // (GitLab #2723). The supervisor runs this; reviewer agents stay read-only.
 //
-//   tools/harvey-tsx src/cli/review-threads.ts plan|post --mr N --verdict <file.json>   (plan posts nothing)
-//   tools/harvey-tsx src/cli/review-threads.ts resolve --mr N --id <finding id> --reason fixed|wrong|intentional|not-material [--text "why"]
+//   tools/harvey-tsx src/cli/review-threads.ts plan|post --pr N --verdict <file.json>   (plan posts nothing)
+//   tools/harvey-tsx src/cli/review-threads.ts resolve --pr N --id <finding id> --reason fixed|wrong|intentional|not-material [--text "why"]
 //   tools/harvey-tsx src/cli/review-threads.ts count   [--days N | --since ISO] [--until ISO] [--json]
 //
-// GitHub: add `--forge github` and name the pull request with `--pr N` instead of `--mr N`
-// (`--repo owner/name`, default john-harveyqa/Harvey). `--mr` always means a GitLab merge request.
-// `count --forge github` counts GitHub pull requests only, and `count` without it GitLab merge requests
-// only; each prints which. The GitHub repository is public: a home, scratch or temp path in a body is
+// GitHub is the default forge since the cutover (GitLab #2730): name the pull request with `--pr N`
+// (`--repo owner/name`, default john-harveyqa/Harvey). A GitLab merge request needs `--forge gitlab --mr N`;
+// `--mr` alone is refused. `count` counts one forge only (GitHub unless `--forge gitlab`) and prints
+// which, naming the command for the other. The GitHub repository is public: a home, scratch or temp path in a body is
 // replaced by a placeholder and counted on a `rewritten:` line; a credential shape refuses the run (exit
 // 1, nothing sent) and stderr names each finding, the rule and the text around the match with the match
 // hidden; a security-pass finding is published as id, severity and files only, and marker threads or Resolution replies from other authors are
@@ -28,11 +28,11 @@ const FLAGS = ["--mr", "--pr", "--forge", "--repo", "--verdict", "--id", "--reas
 assertKnownFlags(FLAGS, process.argv.slice(2), { positionals: 1 });
 const bad = (msg: string): never => { console.error(`review-threads: ${msg}`); process.exit(2); };
 const [cmd] = positionalArgs(FLAGS);
-const forge = arg("--forge") ?? "gitlab";
+const forge = arg("--forge") ?? "github";
 if (forge !== "gitlab" && forge !== "github") bad("--forge must be gitlab or github");
 const github = forge === "github";
-if (github && arg("--mr") !== undefined) bad("--mr names a GitLab merge request; with --forge github name the pull request with --pr");
-if (!github && (arg("--pr") !== undefined || arg("--repo") !== undefined)) bad("--pr and --repo name a GitHub pull request; add --forge github");
+if (github && arg("--mr") !== undefined) bad("--mr names a GitLab merge request; add --forge gitlab, or name the GitHub pull request with --pr");
+if (!github && (arg("--pr") !== undefined || arg("--repo") !== undefined)) bad("--pr and --repo name a GitHub pull request; drop --forge gitlab");
 const positive = (flag: string, what: string): number => { const n = Number(arg(flag)); return Number.isInteger(n) && n > 0 ? n : bad(`${flag} must be a ${what}`); };
 const mrNumber = (): number => positive("--mr", "merge request iid");
 const prNumber = (): number => positive("--pr", "pull request number");
@@ -64,8 +64,8 @@ try {
     const { rows, foreign } = github ? collectRowsGithub(createGhApi(), repo, prsUpdatedSince(createGhApi(), repo, since)) : { rows: collectRows(createGlabApi(), mrsUpdatedSince(createGlabApi(), since)), foreign: [] };
     const c = countAnswers(rows, since, until);
     const scope = github
-      ? `scope: GitHub pull requests of ${repo.owner}/${repo.name} only; GitLab merge-request threads are not included (run count without --forge github for those)`
-      : "scope: GitLab merge requests only; GitHub pull-request threads are not included (run count --forge github for those)";
+      ? `scope: GitHub pull requests of ${repo.owner}/${repo.name} only; GitLab merge-request threads are not included (run count --forge gitlab for those)`
+      : "scope: GitLab merge requests only; GitHub pull-request threads are not included (run count, the default, for those)";
     if (process.argv.includes("--json")) console.log(JSON.stringify(github ? { forge, scope, foreign, ...c } : { forge, scope, ...c }, null, 2));
     else for (const line of [...formatCounts(c, since, until), scope, ...foreign.map((f) => `foreign: ${f}`)]) console.log(line);
   } else bad("expected a command: plan | post | resolve | count");
