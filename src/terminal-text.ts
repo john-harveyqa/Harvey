@@ -61,32 +61,43 @@ export function pathSpellings(path: string): string[] {
   return [...new Set(forms.filter((form) => isAbsolute(form)).map(withoutTrailingSlash))];
 }
 const HARVEY_PATH = rootPattern(HARVEY_ROOT);
-const CHECKOUT_ROOT_ARGUMENT = /(--checkout-root[ =])(?!<(?:checkout|target)>)[^\n]*/g;
+// An actual argument: the flag at the start of a line or after whitespace, then `=` or whitespace and a value that begins like an
+// absolute path. The value runs to the next sentence boundary (`; `, `. `, ` [`, a line end), the nearest end that can be proved:
+// a path holds any character, so a value is never taken to end at its first space.
+const CHECKOUT_ROOT_ARGUMENT = /(^|\s)(--checkout-root(?:=|\s+))(?:\/|~|<tmp>\/|[A-Za-z]:[\\/])[^\n]*?(?=[;.]\s|\s\[|$)/gm;
+
+/** What a call knows about the checkout folder. Nothing withholds unless it is set. */
+export interface RunPathOptions {
+  /**
+   * Set only by an assembly of a bundle that carries no record of the checkout (one retained before the record). Its texts
+   * hold the command as it ran, so the value of a `--checkout-root` argument is replaced by a placeholder. A run, and a
+   * bundle with the record, write the checkout by exact string and never withhold.
+   */
+  checkoutNotRecorded?: boolean;
+}
 
 /**
  * Absolute target, checkout, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155).
  * The checkout root (run-audit's `--checkout-root`) is the client's repository folder above the target, written
  * `<checkout>`, so the folders above the target are not the operator's layout in front of the client (GitLab #2538).
  */
-export function relativizeRunPaths(text: string, targetRoot?: PathRoots, checkoutRoot?: PathRoots): string {
+export function relativizeRunPaths(text: string, targetRoot?: PathRoots, checkoutRoot?: PathRoots, options: RunPathOptions = {}): string {
   let out = text;
   const target = targetRoot === undefined ? undefined : rootPattern(targetRoot);
   if (target) out = out.replace(target, "<target>");
   const checkout = checkoutRoot === undefined ? undefined : rootPattern(checkoutRoot);
   if (checkout) out = out.replace(checkout, "<checkout>");
-  // A bundle retained before the checkout was recorded holds the command as it ran, and a checkout path may hold any
-  // character, so where it ends is not known: the rest of the text is withheld and says so, never part of a path.
-  out = out.replace(CHECKOUT_ROOT_ARGUMENT, "$1<checkout> [the rest of this text is withheld: the retained evidence does not record the checkout folder]");
+  if (options.checkoutNotRecorded === true) out = out.replace(CHECKOUT_ROOT_ARGUMENT, "$1$2<checkout, path withheld: the bundle predates the checkout record>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
   return out.replace(SCRATCH_PATH, (_match, name: string) => `<tmp>/${name.replace(/-[A-Za-z0-9]{6}$/, "-*")}`);
 }
 
 /** `value` with every string in it (not its keys) written by relativizeRunPaths, so a document holds no operator path. */
-export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, checkoutRoot?: PathRoots): T {
-  if (typeof value === "string") return relativizeRunPaths(value, targetRoot, checkoutRoot) as T;
-  if (Array.isArray(value)) return value.map((item) => relativizeRunPathsDeep(item, targetRoot, checkoutRoot)) as T;
+export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, checkoutRoot?: PathRoots, options: RunPathOptions = {}): T {
+  if (typeof value === "string") return relativizeRunPaths(value, targetRoot, checkoutRoot, options) as T;
+  if (Array.isArray(value)) return value.map((item) => relativizeRunPathsDeep(item, targetRoot, checkoutRoot, options)) as T;
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, relativizeRunPathsDeep(item, targetRoot, checkoutRoot)])) as T;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, relativizeRunPathsDeep(item, targetRoot, checkoutRoot, options)])) as T;
   }
   return value;
 }

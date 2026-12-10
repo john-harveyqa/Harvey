@@ -582,7 +582,7 @@ describe("client paths in an assembled document (GitLab #2538)", () => {
       expect(text, name).not.toContain("Client Work");
     }
     const coverage = JSON.stringify((JSON.parse(document) as FindingsDocument).coverage);
-    expect(coverage).toContain(record ? "--checkout-root <checkout> [examined 4 source files]" : "--checkout-root <checkout> [the rest of this text is withheld");
+    expect(coverage).toContain(record ? "--checkout-root <checkout> [examined 4 source files]" : "--checkout-root <checkout, path withheld: the bundle predates the checkout record> [examined 4 source files]");
     // The record is read from the bundle, not delivered with the document.
     expect(document).not.toContain("clientPaths");
     // The fallback engagement id names the bundle by a digest, never by its path.

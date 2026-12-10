@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { readRecursiveSafe } from "./fs-walk.js";
 import { childOutputExcerpt, pathSpellings, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
@@ -120,9 +121,11 @@ describe("relativizeRunPaths: the checkout root above the target (GitLab #2538)"
   });
 
   it.each([`pnpm mutation-scan ${TARGET} --checkout-root ${CHECKOUT} [examined 1 source files]`, `pnpm mutation-scan ${TARGET} --checkout-root=${CHECKOUT}`])("writes the argument of --checkout-root by placeholder with no checkout given (%#)", (command) => {
-    const written = relativizeRunPaths(command, TARGET);
-    expect(written).toMatch(/--checkout-root[ =]<checkout>/);
+    const written = relativizeRunPaths(command, TARGET, undefined, { checkoutNotRecorded: true });
+    expect(written).toMatch(/--checkout-root[ =]<checkout, path withheld/);
     expect(written).not.toContain("ZQCANARY");
+    // Without that option (a run, a bundle with the record) nothing is withheld: the text is the caller's own.
+    expect(relativizeRunPaths(command, TARGET)).toBe(command.replace(TARGET, "<target>"));
   });
 
   it("rewrites every string of a document, keys and numbers untouched", () => {
@@ -153,12 +156,58 @@ describe("relativizeRunPaths: every spelling, and checkout names that hold any c
     ["a comma", `/work/acme,inc/${CANARY}/repo`],
     ["a quote", `/work/o'brien/${CANARY}/repo`],
   ])("never prints part of a checkout that holds %s when the evidence does not record it", (_label, checkout) => {
-    const written = relativizeRunPaths(`pnpm mutation-scan /work/t --checkout-root ${checkout} [examined 1 source files]`, "/work/t");
-    expect(written).toContain("--checkout-root <checkout> [the rest of this text is withheld");
+    const old = { checkoutNotRecorded: true };
+    const written = relativizeRunPaths(`pnpm mutation-scan /work/t --checkout-root ${checkout} [examined 1 source files]; falsifier: rerun with the flag. Provenance: MEASURED`, "/work/t", undefined, old);
+    // Only the value goes; the rest of the sentence, its fix step and its provenance stay.
+    expect(written).toBe("pnpm mutation-scan <target> --checkout-root <checkout, path withheld: the bundle predates the checkout record> [examined 1 source files]; falsifier: rerun with the flag. Provenance: MEASURED");
     expect(written).not.toContain(CANARY);
-    expect(written).not.toMatch(/Work|acme|brien|repo/);
+    expect(written).not.toMatch(/Work|acme|brien|repo\b/);
     // Written twice, it stays as it is.
-    expect(relativizeRunPaths(written, "/work/t")).toBe(written);
+    expect(relativizeRunPaths(written, "/work/t", undefined, old)).toBe(written);
+  });
+
+  // Review 20-R2-1: the flag is also a word in Harvey's own sentences and may sit in a client's file name.
+  describe("--checkout-root as a word is never cut", () => {
+    const SENTENCES = [
+      "the root-scoped run was not attempted, so mutation testing was not assessed: the root lies above the folder named with --checkout-root, and Harvey runs a folder above the named target only when the target is inside that folder's own checkout. Provenance: MEASURED, falsifier: rerun with --checkout-root naming the client checkout that holds it, or with the target moved into a checkout of its own",
+      "the folder is in no checkout Harvey found above the target (no .git at or above it, and no --checkout-root naming one). Falsifier: rerun with --checkout-root naming the client checkout",
+      "the workspace root that lists the target is ../.. from the folder named as the audit target, above the folder named with --checkout-root, so nothing was copied; rerun with --checkout-root naming it (../.. from the target) to install against its lockfile, or HARVEY_CLIENT_SANDBOX=unavailable to run the step in place",
+      "the pnpm install resolves its packages from ../.. from the folder named as the audit target, above that folder, so the install was not run; rerun with --checkout-root naming it. Provenance: MEASURED",
+    ];
+    it.each(SENTENCES.map((sentence, index) => [index + 1, sentence] as const))("Harvey sentence %i arrives byte-identical in a run, a recorded assembly and an old one", (_n, sentence) => {
+      for (const checkout of [undefined, "/work/Client Work/repo"]) {
+        expect(relativizeRunPaths(sentence, "/work/t", checkout)).toBe(sentence);
+        expect(relativizeRunPaths(sentence, ["/work/t"], checkout ? [checkout] : [], {})).toBe(sentence);
+        expect(relativizeRunPaths(sentence, "/work/t", checkout, { checkoutNotRecorded: true })).toBe(sentence);
+      }
+    });
+
+    // Discovery: every string literal in the production tree that holds the flag, so a new sentence is never missed.
+    it("rewrites no string literal of src/ that holds the flag, in a run", () => {
+      const root = fileURLToPath(new URL(".", import.meta.url));
+      const literal = /(["'`])((?:\\.|(?!\1)[^\\\n])*--checkout-root(?:\\.|(?!\1)[^\\\n])*)\1/g;
+      const found: string[] = [];
+      for (const file of readRecursiveSafe(root).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
+        const text = readFileSync(join(root, file), "utf8");
+        for (const match of text.matchAll(literal)) found.push(match[2]!);
+      }
+      expect(found.length).toBeGreaterThan(5);
+      for (const text of found) {
+        for (const checkout of [undefined, "/work/Client Work/repo"]) {
+          expect(relativizeRunPaths(text, "/work/t", checkout), text).toBe(text);
+        }
+      }
+    });
+
+    it("leaves a client file name that holds the flag, and a quoted client string, whole", () => {
+      const body = "M5 read src/--checkout-root=x.ts and src/--checkout-root /y.ts, then \"--checkout-root=/q\" and a note --checkout-root=notes.md under /work/t; Falsifier: rerun";
+      const expected = body.replace("/work/t;", "<target>;");
+      expect(relativizeRunPaths(body, "/work/t")).toBe(expected);
+      // Even in an old bundle: a value that is no absolute path, or a flag inside a path segment or a quote, is not an argument.
+      expect(relativizeRunPaths(body, "/work/t", undefined, { checkoutNotRecorded: true })).toBe(expected);
+      const quoted = "see src/--checkout-root=/x.ts and \"--checkout-root=/q\"";
+      expect(relativizeRunPaths(quoted, "/work/t", undefined, { checkoutNotRecorded: true })).toBe(quoted);
+    });
   });
 
   describe("pathSpellings of a folder reached through links", () => {

@@ -48,7 +48,7 @@ export async function deliverAuditReplay(options: {
   const recordedPaths = (evidence.binding.effectiveConfig as { clientPaths?: { target?: string[]; checkout?: string[] } }).clientPaths;
   const targetPaths = [...new Set([...(recordedPaths?.target ?? []), ...pathSpellings(evidence.binding.target.path), ...pathSpellings(options.target)])];
   const checkoutPaths = recordedPaths?.checkout ?? [];
-  const forClient = <T>(value: T): T => relativizeRunPathsDeep(value, targetPaths, checkoutPaths);
+  const forClient = <T>(value: T): T => relativizeRunPathsDeep(value, targetPaths, checkoutPaths, { checkoutNotRecorded: recordedPaths === undefined });
   if (result.failures.length) throw new Error(`Replay failed: ${result.failures.map((failure) => `${failure.module}: ${failure.error}`).join("; ")}`);
   const env = { connected: false, dynamic: false, llm: false };
   assertAuditComplete(result.recorded, env);
