@@ -97,7 +97,34 @@ const childEnv = (): NodeJS.ProcessEnv => cleanCiEnv({
 const leakedClones = (): string[] => readNamesSafe(childTmp).filter((name) => /^harvey-(pathscope|real-source-recall)-/.test(name));
 const networkAttempts = (): string[] => (existsSync(shimLog) ? readFileSync(shimLog, "utf8").split("\n").filter(Boolean) : []);
 
-function run(file: string, args: string[]): Promise<{ code: number | null; stderr: string }> {
+// GitLab #2749: vitest runs up to 5 `it.concurrent` rows of a file at once (its default maxConcurrency),
+// each starting a cold tsx child, and on the 4-core hosted runner that crowded out the CLI-heavy files
+// running beside this one. The pool bounds this file's children; the child's 25 s kill timer starts at
+// spawn, not at the queue. vi.setConfig keeps vitest from starting rows that would only wait in the queue.
+const CHILD_POOL = 2;
+vi.setConfig({ maxConcurrency: CHILD_POOL });
+let running = 0;
+let active = 0;
+let peakChildren = 0;
+const waiting: Array<() => void> = [];
+const acquireSlot = async (): Promise<void> => {
+  if (running < CHILD_POOL) { running++; return; }
+  await new Promise<void>((resolve) => waiting.push(resolve));
+};
+const releaseSlot = (): void => {
+  const next = waiting.shift();
+  if (next) next();
+  else running--;
+};
+
+async function run(file: string, args: string[]): Promise<{ code: number | null; stderr: string }> {
+  await acquireSlot();
+  active++;
+  peakChildren = Math.max(peakChildren, active);
+  try { return await runChild(file, args); } finally { active--; releaseSlot(); }
+}
+
+function runChild(file: string, args: string[]): Promise<{ code: number | null; stderr: string }> {
   const out = !args.includes("--out") && sourceOf(file).includes('"--out"') ? ["--out", join(scratch, `out-${counter++}`)] : [];
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--import", "tsx", join(CLI_DIR, file), ...args, ...out], { cwd: REPO_ROOT, detached: true, env: childEnv(), stdio: ["ignore", "ignore", "pipe"] });
@@ -124,6 +151,7 @@ afterAll(async () => {
   // A CLI that stopped refusing and ran its default action shows up here as a changed tree, a network
   // fetch the shim had to refuse, or a temp clone left behind (#1645).
   expect(await porcelain()).toBe(before);
+  expect(peakChildren).toBeLessThanOrEqual(CHILD_POOL);
   expect({ attempts, leaked }).toEqual({ attempts: [], leaked: [] });
 });
 
