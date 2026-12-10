@@ -239,7 +239,7 @@ const tierOf = (diff: string) => tierWith(INPUTS, diff);
 const renameOf = (from: string, to: string): string => [`diff --git a/${from} b/${to}`, "similarity index 100%", `rename from ${from}`, `rename to ${to}`, ""].join("\n");
 
 describe("riskTier (GitLab #1921)", () => {
-  it.each(["zz-planted/thing.xyz", "briefs/planted-brief.md", ".claude/agents/planted.md", "MEMORY.md", "Makefile", "src/planted-module.ts", "tools/planted-tool", "pnpm-lock.yaml"])(
+  it.each(["zz-planted/thing.xyz", "briefs/planted-brief.md", ".claude/agents/planted.md", "MEMORY.md", "Makefile", "src/planted-module.ts", "tools/planted-tool"])(
     "puts a path no rule names, %s, at Medium and never Low",
     (path) => {
       expect(tierOf(diffOf(path, "+an ordinary line")).tier).toBe("medium");
@@ -535,10 +535,11 @@ describe("files that decide what a guarded launch loads or which tests an MR run
     expect(result).toMatchObject({ tier: "high", securityPass: true, operatorSignoff: "not-required", matches: [{ path: "tsconfig.json", reason: TSCONFIG_REASON }] });
   });
 
-  // The operator's ruling on GitLab #2613 (2026-12-07): the lockfile stays an ordinary change; a manifest's dependency
-  // change too, through reviewAnswer, which compares it with the base (GitLab #2674, rows below).
-  it("leaves pnpm-lock.yaml at Medium", () => {
-    expect(tierOf(diffOf("pnpm-lock.yaml", "+  zz: 1.0.0"))).toMatchObject({ tier: "medium", reviews: ["acceptance"] });
+  // The operator's ruling on GitLab #2613 (2026-12-07), narrowed on GitLab #2717 (2026-12-09): a lockfile change is
+  // ordinary when reviewAnswer compares it with its base and finds only registry resolutions (rows under GitLab #2717);
+  // with no base compared, as here, it is High, as a manifest is.
+  it("rates pnpm-lock.yaml High when no base was compared", () => {
+    expect(tierOf(diffOf("pnpm-lock.yaml", "+  zz: 1.0.0"))).toMatchObject({ tier: "high", paths: [{ path: "pnpm-lock.yaml", reason: expect.stringMatching(/^security pass: a pnpm lockfile change not shown to resolve every dependency it adds or changes from the registry by name and exact version \(the change was not compared with the lockfile at the MR's base\)/) }] });
   });
 
   // 498-R1-1: the names the rules still type out exist, and the test-selection set is read from the tree.
@@ -1491,6 +1492,276 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     // The workspace member's scripts are read the same way.
     const siteScripts = withFiles({ "site/package.json": siteWith((pkg) => void (pkg.scripts.postinstall = "node zz.mjs")) });
     expect(answerOf(order([diffOf("site/package.json", "+x"), diffOf("package.json", "+x")]).join(""), siteScripts)).toMatchObject({ tier: "high", matches: [{ path: "site/package.json", reason: expect.stringMatching(MANIFEST("changes `scripts`")) }] });
+  });
+});
+
+// GitLab #2717 (operator ruling 2026-12-09): a pnpm-lock.yaml line that points a dependency at a local or other
+// non-registry source is High; a registry version change stays ordinary. MEASURED on the issue: package.json untouched,
+// one importer line changed to `version: link:vendor/tsx`, and `CI=true pnpm install --frozen-lockfile` linked the MR's
+// vendor/tsx, which tools/harvey-tsx ran. Each row edits a small lockfile of the shapes pnpm 11 writes, and every row's
+// body is its own: a High row is a form the rule must not read as a registry resolution, a Medium row one it must.
+describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)", () => {
+  const SECURITY = ["defect", "security", "acceptance"];
+  const withFiles = (files: Readonly<Record<string, string | undefined>>, links: readonly string[] = []): TreeReader => ({
+    read: (path) => (path in files ? files[path] : fsReader.read(path)),
+    list: fsReader.list,
+    linked: (path) => linkedIn(new Set(links))(path) || fsReader.linked(path),
+  });
+  const answerOf = (diff: string, head: TreeReader, base: TreeReader = fsReader) => reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: base }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+  const LOCKFILE_REASON = /^a pnpm lockfile change not shown to resolve every dependency it adds or changes from the registry by name and exact version \(/;
+  const GIT = "5".repeat(40);
+  const LOCK = [
+    "lockfileVersion: '9.0'",
+    "",
+    "settings:",
+    "  autoInstallPeers: true",
+    "  excludeLinksFromLockfile: false",
+    "",
+    "importers:",
+    "",
+    "  .:",
+    "    devDependencies:",
+    "      '@harvieux/verify-guard':",
+    "        specifier: git+https://example.invalid/verify-guard.git#v1.0.1",
+    `        version: git+https://example.invalid/verify-guard.git#${GIT}`,
+    "      next-auth-v4:",
+    "        specifier: npm:next-auth@4.24.15",
+    "        version: next-auth@4.24.15(react@19.3.1)",
+    "      tsx:",
+    "        specifier: ^4.20.0",
+    "        version: 4.23.15",
+    "",
+    "  site:",
+    "    dependencies:",
+    "      zz-local:",
+    "        specifier: link:../vendor/zz-local",
+    "        version: link:../vendor/zz-local",
+    "",
+    "packages:",
+    "",
+    `  '@harvieux/verify-guard@git+https://example.invalid/verify-guard.git#${GIT}':`,
+    `    resolution: {commit: ${GIT}, repo: https://example.invalid/verify-guard.git, type: git}`,
+    "    version: 1.0.1",
+    "",
+    "  '@isaacs/cliui@8.0.2':",
+    "    resolution: {integrity: sha512-CCCC}",
+    "    engines: {node: '>=12'}",
+    "",
+    "  esbuild@0.25.0:",
+    "    resolution: {integrity: sha512-EEEE}",
+    "    engines: {node: '>=18'}",
+    "    hasBin: true",
+    "",
+    "  next-auth@4.24.15:",
+    "    resolution: {integrity: sha512-NNNN}",
+    "    peerDependencies:",
+    "      react: ^17 || ^18 || ^19",
+    "",
+    "  react@19.3.1:",
+    "    resolution: {integrity: sha512-RRRR}",
+    "",
+    "  string-width@4.2.3:",
+    "    resolution: {integrity: sha512-SSSS}",
+    "",
+    "  tsx@4.23.15:",
+    "    resolution: {integrity: sha512-TTTT}",
+    "    engines: {node: '>=18.0.0'}",
+    "    hasBin: true",
+    "",
+    "snapshots:",
+    "",
+    `  '@harvieux/verify-guard@git+https://example.invalid/verify-guard.git#${GIT}': {}`,
+    "",
+    "  '@isaacs/cliui@8.0.2':",
+    "    dependencies:",
+    "      string-width-cjs: string-width@4.2.3",
+    "",
+    "  esbuild@0.25.0:",
+    "    optional: true",
+    "",
+    "  next-auth@4.24.15(react@19.3.1):",
+    "    dependencies:",
+    "      react: 19.3.1",
+    "",
+    "  react@19.3.1: {}",
+    "",
+    "  string-width@4.2.3: {}",
+    "",
+    "  tsx@4.23.15:",
+    "    dependencies:",
+    "      esbuild: 0.25.0",
+    "    transitivePeerDependencies:",
+    "      - supports-color",
+    "",
+  ].join("\n");
+  type Edit = readonly [string, string];
+  /** LOCK with each edit applied; an edit whose text LOCK does not hold throws, so no row is vacuous. */
+  const lockWith = (...edits: readonly Edit[]): string => edits.reduce((text, [from, to]) => {
+    if (!text.includes(from)) throw new Error(`the lockfile fixture holds no ${JSON.stringify(from)}`);
+    return text.split(from).join(to);
+  }, LOCK);
+  const IMPORTER_TSX = "        version: 4.23.15";
+  const PACKAGE_TSX = "  tsx@4.23.15:\n    resolution: {integrity: sha512-TTTT}";
+  const SNAPSHOT_TSX = "  tsx@4.23.15:\n    dependencies:";
+  // What Renovate's bump of tsx writes: the importer's version, a new package key with its integrity, a new snapshot key.
+  const BUMP: readonly Edit[] = [[IMPORTER_TSX, "        version: 4.23.16"], [PACKAGE_TSX, "  tsx@4.23.16:\n    resolution: {integrity: sha512-UUUU}"], [SNAPSHOT_TSX, "  tsx@4.23.16:\n    dependencies:"]];
+  const rated = (head: string, base: string = LOCK, path = "pnpm-lock.yaml") => answerOf(diffOf(path, "+x"), withFiles({ [path]: head }), withFiles({ [path]: base }));
+
+  it("holds a fixture the rule reads as plain: the lockfile against itself changes nothing, and Renovate's bump of it is Medium", () => {
+    expect(rated(LOCK)).toMatchObject({ tier: "medium", securityPass: false });
+    expect(rated(lockWith(...BUMP))).toMatchObject({ tier: "medium", reviews: ["acceptance"], securityPass: false, paths: [{ path: "pnpm-lock.yaml", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
+  });
+
+  const HIGH = [
+    // The importer section: the version pnpm installs for a dependency of the project.
+    ["the issue's measured line: an importer version linked to a tracked directory", [[IMPORTER_TSX, "        version: link:vendor/tsx"]], '`importers["."].devDependencies.tsx`: {"specifier":"^4.20.0","version":"link:vendor/tsx"}'],
+    ["an importer version copied from a directory, with its package entry", [[IMPORTER_TSX, "        version: file:vendor/tsx"], [PACKAGE_TSX, "  tsx@file:vendor/tsx:\n    resolution: {directory: vendor/tsx, type: directory}"]], '`importers["."].devDependencies.tsx`: {"specifier":"^4.20.0","version":"file:vendor/tsx"}'],
+    ["an importer version from a git URL", [[IMPORTER_TSX, `        version: git+https://example.invalid/tsx.git#${"a".repeat(40)}`]], '`importers["."].devDependencies.tsx`'],
+    ["an importer version from a tarball URL", [[IMPORTER_TSX, "        version: https://example.invalid/tsx/-/tsx-4.23.15.tgz"]], '"version":"https://example.invalid/tsx/-/tsx-4.23.15.tgz"'],
+    ["an importer version that is a range, not one version", [[IMPORTER_TSX, "        version: ^4.23.15"]], '"version":"^4.23.15"'],
+    ["an importer version whose peer suffix names a directory", [[IMPORTER_TSX, "        version: 4.23.15(zz@file:vendor/zz)"]], '"version":"4.23.15(zz@file:vendor/zz)"'],
+    ["an importer version that installs another package under a plain specifier", [[IMPORTER_TSX, "        version: zz-tsx@4.23.15"]], '"version":"zz-tsx@4.23.15"'],
+    ["an importer alias retargeted to another package", [["        version: next-auth@4.24.15(react@19.3.1)", "        version: zz-next-auth@4.24.15(react@19.3.1)"]], '`importers["."].devDependencies.next-auth-v4`'],
+    ["an importer specifier and version both linked", [["        specifier: ^4.20.0\n        version: 4.23.15", "        specifier: link:vendor/tsx\n        version: link:vendor/tsx"]], '{"specifier":"link:vendor/tsx","version":"link:vendor/tsx"}'],
+    ["an importer entry given a field beside its specifier and version", [[IMPORTER_TSX, `${IMPORTER_TSX}\n        injected: true`]], '"injected":true'],
+    ["a new importer whose dependency is linked", [["  site:\n", "  tools/zz:\n    dependencies:\n      tsx:\n        specifier: link:../../vendor/tsx\n        version: link:../../vendor/tsx\n\n  site:\n"]], '`importers["tools/zz"].dependencies.tsx`'],
+    ["an importer given another setting", [["  site:\n    dependencies:", "  site:\n    publishDirectory: dist\n    dependencies:"]], 'changes `importers["site"].publishDirectory`'],
+    ["an importer section that is not one map", [["    dependencies:\n      zz-local:\n        specifier: link:../vendor/zz-local\n        version: link:../vendor/zz-local", "    dependencies: [zz-local]"]], '`importers["site"].dependencies` is not one map'],
+    // The packages section: where each package is fetched from.
+    ["a package resolution given a tarball beside its integrity", [["{integrity: sha512-TTTT}", "{integrity: sha512-TTTT, tarball: https://example.invalid/tsx-4.23.15.tgz}"]], "`packages.tsx@4.23.15`"],
+    ["a package resolution made a tracked directory", [["{integrity: sha512-TTTT}", "{directory: vendor/tsx, type: directory}"]], '`packages.tsx@4.23.15`: {"resolution":{"directory":"vendor/tsx","type":"directory"},"baseResolution":{"integrity":"sha512-TTTT"}}'],
+    ["a package resolution made a git repository", [["{integrity: sha512-TTTT}", `{commit: ${"b".repeat(40)}, repo: https://example.invalid/tsx.git, type: git}`]], "`packages.tsx@4.23.15`"],
+    ["a package's integrity changed for a version the base already resolved", [["sha512-TTTT", "sha512-ZZZZ"]], '"resolution":{"integrity":"sha512-ZZZZ"},"baseResolution":{"integrity":"sha512-TTTT"}'],
+    ["a package entry given a field that is not its own manifest's", [[PACKAGE_TSX, `${PACKAGE_TSX}\n    version: 4.23.15`]], "`packages.tsx@4.23.15`"],
+    ["a new package keyed by a directory", [["  react@19.3.1:\n", "  zz@file:vendor/zz:\n    resolution: {directory: vendor/zz, type: directory}\n\n  react@19.3.1:\n"]], "`packages.zz@file:vendor/zz`"],
+    // The snapshots section: what each installed package's own dependencies resolve to.
+    ["a snapshot dependency linked to a tracked directory", [["      esbuild: 0.25.0", "      esbuild: link:../vendor/esbuild"]], '`snapshots.tsx@4.23.15`: {"dependencies":{"esbuild":"link:../vendor/esbuild"}'],
+    ["a snapshot dependency copied from a directory", [["      esbuild: 0.25.0", "      esbuild: file:vendor/esbuild"]], '"esbuild":"file:vendor/esbuild"'],
+    ["a snapshot dependency given a new alias", [["      esbuild: 0.25.0", "      esbuild: zz-esbuild@0.25.0"]], '"esbuild":"zz-esbuild@0.25.0"'],
+    ["a snapshot alias retargeted", [["      string-width-cjs: string-width@4.2.3", "      string-width-cjs: zz-width@4.2.3"]], "`snapshots.@isaacs/cliui@8.0.2`"],
+    ["a snapshot keyed with a patch hash", [[SNAPSHOT_TSX, "  tsx@4.23.15(patch_hash=abc123):\n    dependencies:"]], "`snapshots.tsx@4.23.15(patch_hash=abc123)`"],
+    ["a snapshot given a field the rule does not read", [["    optional: true", "    optional: true\n    patched: true"]], "`snapshots.esbuild@0.25.0`"],
+    // Outside the three sections: settings pnpm applies to every install.
+    ["an override added", [["settings:", "overrides:\n  tsx: link:vendor/tsx\n\nsettings:"]], "changes `overrides`"],
+    ["a setting changed", [["excludeLinksFromLockfile: false", "excludeLinksFromLockfile: true"]], "changes `settings`"],
+    ["a patched dependency added", [["settings:", "patchedDependencies:\n  tsx:\n    hash: abc123\n    path: patches/tsx.patch\n\nsettings:"]], "changes `patchedDependencies`"],
+    ["the lockfile version changed", [["lockfileVersion: '9.0'", "lockfileVersion: '6.0'"]], 'lockfile version "9.0" at the base and "6.0" at the head, where the rule reads only "9.0"'],
+    // YAML that pnpm's own reader (js-yaml) may read otherwise, refused whatever it holds.
+    ["an anchor and an alias", [["    resolution: {integrity: sha512-EEEE}", "    resolution: &r {integrity: sha512-EEEE}"], ["  react@19.3.1:\n    resolution: {integrity: sha512-RRRR}", "  react@19.3.1:\n    resolution: *r"]], "at the head it uses an anchor, which pnpm's YAML reader may read otherwise"],
+    ["a merge key", [[PACKAGE_TSX, `  tsx@4.23.15:\n    <<: {resolution: {tarball: https://example.invalid/tsx.tgz}}\n    resolution: {integrity: sha512-TTTT}`]], "at the head it uses a merge key"],
+    ["an explicit tag", [[IMPORTER_TSX, "        version: !!str 4.23.16"]], "at the head it uses an explicit tag"],
+    ["a repeated key whose last copy is a link", [[IMPORTER_TSX, `${IMPORTER_TSX}\n        version: link:vendor/tsx`]], "at the head it does not parse as plain YAML (DUPLICATE_KEY)"],
+    ["a second YAML document", [["      - supports-color\n", "      - supports-color\n---\nimporters: {}\n"]], "at the head it is not one YAML document"],
+    ["a YAML version directive", [["lockfileVersion: '9.0'", "%YAML 1.1\n---\nlockfileVersion: '9.0'"]], "at the head it names a YAML version"],
+    ["a `__proto__` key", [["      esbuild: 0.25.0", "      esbuild: 0.25.0\n      __proto__: link:../vendor/zz"]], "at the head it uses a `__proto__` key"],
+    ["a key that is not a string", [["  react@19.3.1: {}", "  react@19.3.1: {}\n\n  ? [zz]\n  : {}"]], "at the head it uses a key that is not a string"],
+    // Quoting and flow style change the text, not the value pnpm reads.
+    ["a link written with a double-quoted escape", [[IMPORTER_TSX, '        version: "l\\x69nk:vendor/tsx"']], '"version":"link:vendor/tsx"'],
+    ["a link in single quotes", [[IMPORTER_TSX, "        version: 'link:vendor/tsx'"]], '"version":"link:vendor/tsx"'],
+    ["a link in a flow-style importer entry", [["      tsx:\n        specifier: ^4.20.0\n        version: 4.23.15", "      tsx: {specifier: ^4.20.0, version: 'link:vendor/tsx'}"]], '"version":"link:vendor/tsx"'],
+  ] as const;
+
+  const MEDIUM = [
+    ["Renovate's bump in flow style, quoted", [["      tsx:\n        specifier: ^4.20.0\n        version: 4.23.15", "      tsx: {specifier: '^4.20.0', version: '4.23.16'}"], ...BUMP.slice(1)]],
+    ["a bump inside an existing alias", [["        specifier: npm:next-auth@4.24.15\n        version: next-auth@4.24.15(react@19.3.1)", "        specifier: npm:next-auth@4.24.16\n        version: next-auth@4.24.16(react@19.3.1)"], ["  next-auth@4.24.15:\n    resolution: {integrity: sha512-NNNN}", "  next-auth@4.24.16:\n    resolution: {integrity: sha512-MMMM}"], ["  next-auth@4.24.15(react@19.3.1):", "  next-auth@4.24.16(react@19.3.1):"]]],
+    ["a bump inside a transitive alias the base already resolves", [["      string-width-cjs: string-width@4.2.3", "      string-width-cjs: string-width@4.2.4"], ["  string-width@4.2.3:\n    resolution: {integrity: sha512-SSSS}", "  string-width@4.2.4:\n    resolution: {integrity: sha512-WWWW}"], ["  string-width@4.2.3: {}", "  string-width@4.2.4: {}"]]],
+    ["a registry dependency added", [["      tsx:\n", "      yaml:\n        specifier: ^2.9.0\n        version: 2.9.1\n      tsx:\n"], ["  react@19.3.1:\n", "  yaml@2.9.1:\n    resolution: {integrity: sha512-YYYY}\n    engines: {node: '>= 14.6'}\n    hasBin: true\n\n  react@19.3.1:\n"], ["  react@19.3.1: {}", "  react@19.3.1: {}\n\n  yaml@2.9.1: {}"]]],
+    ["a dependency removed", [["      tsx:\n        specifier: ^4.20.0\n        version: 4.23.15\n", ""], [`${PACKAGE_TSX}\n    engines: {node: '>=18.0.0'}\n    hasBin: true\n\n`, ""]]],
+    ["a package's own metadata changed", [["  esbuild@0.25.0:\n    resolution: {integrity: sha512-EEEE}", "  esbuild@0.25.0:\n    resolution: {integrity: sha512-EEEE}\n    deprecated: use a newer esbuild"]]],
+    ["a snapshot given a peer-suffixed registry variant", [["  next-auth@4.24.15(react@19.3.1):", "  next-auth@4.24.15(react@19.3.1)(zz-peer@1.0.0(react@19.3.1)):"]]],
+  ] as const;
+
+  // Every row of both tables is one lockfile of ONE diff (zz-<n>/pnpm-lock.yaml, each with LOCK as its base), so the rows
+  // share a run, as an MR's several lockfiles do, and the tables cost one answer, not one per row.
+  const TABLE = [...HIGH, ...MEDIUM].map(([label, edits], i) => ({ label, path: `zz-${i}/pnpm-lock.yaml`, head: lockWith(...edits) }));
+  let shared: ReturnType<typeof answerOf> | undefined;
+  const sharedRun = (): ReturnType<typeof answerOf> => (shared ??= answerOf(TABLE.map(({ path }) => diffOf(path, "+x")).join(""), withFiles(Object.fromEntries(TABLE.map(({ path, head }) => [path, head]))), withFiles(Object.fromEntries(TABLE.map(({ path }) => [path, LOCK])))));
+  const rowOf = (label: string) => {
+    const { path } = TABLE.find((row) => row.label === label)!;
+    const result = sharedRun();
+    return { path, row: result.paths.find((p) => p.path === path), match: result.matches.find((m) => m.path === path) };
+  };
+
+  it("answers the tables' one run High with the security pass, once per lockfile", () => {
+    expect(sharedRun()).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, operatorSignoff: "not-required" });
+    expect(sharedRun().paths.map((p) => p.path)).toEqual(TABLE.map((row) => row.path));
+  });
+
+  it.each(HIGH)("rates a pnpm-lock.yaml change, %s, High with the security pass", (label, _edits, detail) => {
+    const { path, row, match } = rowOf(label);
+    expect(row).toEqual({ path, tier: "high", reason: expect.stringMatching(/^security pass: a pnpm lockfile change/) });
+    expect(match).toEqual({ path, reason: expect.stringMatching(LOCKFILE_REASON) });
+    expect(match!.reason).toContain(detail);
+  });
+
+  it.each(MEDIUM)("keeps a pnpm-lock.yaml change that resolves only from the registry, %s, at Medium", (label) => {
+    const { path, row, match } = rowOf(label);
+    expect(row).toEqual({ path, tier: "medium", reason: "no Low or High rule matched (the default)" });
+    expect(match).toBeUndefined();
+  });
+
+  // The tree's own lockfile, which holds a git dependency and workspace importers: the issue's one-line edit is High, and
+  // an importer version moved to the exact version the tree resolves is Medium.
+  it("reads the tree's own pnpm-lock.yaml: the issue's link line High, an exact registry version Medium", () => {
+    const tree = read("pnpm-lock.yaml");
+    const tsx = /(\n {6}tsx:\n {8}specifier: [^\n]+\n {8}version: )([^\n]+)\n/;
+    expect(tree).toMatch(tsx);
+    const linked = tree.replace(tsx, "$1link:vendor/tsx\n");
+    expect(answerOf(diffOf("pnpm-lock.yaml", "+        version: link:vendor/tsx"), withFiles({ "pnpm-lock.yaml": linked }))).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: "pnpm-lock.yaml", reason: expect.stringContaining('`importers["."].devDependencies.tsx`') }] });
+    const older = tree.replace(tsx, "$14.0.0\n");
+    expect(answerOf(diffOf("pnpm-lock.yaml", "+x"), fsReader, withFiles({ "pnpm-lock.yaml": older }))).toMatchObject({ tier: "medium", securityPass: false });
+  });
+
+  // Several lockfiles in one run, in both orders, two of them with the same head text and different bases: each is
+  // compared with its own base, so no verdict or parsed lockfile carries from one file to another.
+  it.each([
+    ["the root first", (parts: string[]) => parts],
+    ["the root last", (parts: string[]) => [...parts].reverse()],
+  ])("keeps each lockfile's own answer when several share one diff, %s", (_label, order) => {
+    const bumped = lockWith(...BUMP);
+    const head = withFiles({ "pnpm-lock.yaml": bumped, "epic-builder-web/pnpm-lock.yaml": bumped, "site/pnpm-lock.yaml": lockWith([IMPORTER_TSX, "        version: link:vendor/tsx"]) });
+    const base = withFiles({ "pnpm-lock.yaml": LOCK, "epic-builder-web/pnpm-lock.yaml": bumped.replace("sha512-UUUU", "sha512-VVVV"), "site/pnpm-lock.yaml": LOCK });
+    const diff = order([diffOf("pnpm-lock.yaml", "+x"), diffOf("epic-builder-web/pnpm-lock.yaml", "+x"), diffOf("site/pnpm-lock.yaml", "+x")]).join("");
+    const result = answerOf(diff, head, base);
+    expect(Object.fromEntries(result.paths.map((p) => [p.path, p.tier]))).toEqual({ "pnpm-lock.yaml": "medium", "epic-builder-web/pnpm-lock.yaml": "high", "site/pnpm-lock.yaml": "high" });
+    expect(result.matches.map((m) => m.path).sort()).toEqual(["epic-builder-web/pnpm-lock.yaml", "site/pnpm-lock.yaml"]);
+  });
+
+  // Fail closed: a lockfile whose base and head do not compare entry by entry.
+  it.each([
+    ["deleted", [`diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml`, "deleted file mode 100644", "--- a/pnpm-lock.yaml", "+++ /dev/null", "@@ -1 +0,0 @@", "-x", ""].join("\n"), withFiles({ "pnpm-lock.yaml": undefined }), withFiles({ "pnpm-lock.yaml": LOCK }), "deleted"],
+    ["added", diffOf("tools/zz/pnpm-lock.yaml", "+x"), withFiles({ "tools/zz/pnpm-lock.yaml": LOCK }), fsReader, "added"],
+    ["renamed", renameOf("pnpm-lock.yaml", "tools/pnpm-lock.yaml"), withFiles({ "pnpm-lock.yaml": undefined, "tools/pnpm-lock.yaml": LOCK }), withFiles({ "pnpm-lock.yaml": LOCK }), "renamed from `pnpm-lock.yaml`"],
+    ["a symbolic link at the head", diffOf("pnpm-lock.yaml", "+x"), withFiles({ "pnpm-lock.yaml": LOCK }, ["pnpm-lock.yaml"]), withFiles({ "pnpm-lock.yaml": LOCK }), "a symbolic link, or under one, at the base or the head"],
+    ["unparseable at the base", diffOf("pnpm-lock.yaml", "+x"), withFiles({ "pnpm-lock.yaml": LOCK }), withFiles({ "pnpm-lock.yaml": "importers: [\n" }), "at the base it does not parse as plain YAML"],
+    ["of lockfile version 6.0 on both sides", diffOf("pnpm-lock.yaml", "+x"), withFiles({ "pnpm-lock.yaml": "lockfileVersion: '6.0'\n\npackages:\n\n  /tsx@4.23.16:\n    resolution: {integrity: sha512-UUUU}\n" }), withFiles({ "pnpm-lock.yaml": "lockfileVersion: '6.0'\n\npackages:\n\n  /tsx@4.23.15:\n    resolution: {integrity: sha512-TTTT}\n" }), 'lockfile version "6.0" at the base and "6.0" at the head'],
+  ] as const)("rates a pnpm-lock.yaml that is %s High with the security pass", (_label, diff, head, base, detail) => {
+    const result = answerOf(diff, head, base);
+    expect(result).toMatchObject({ tier: "high", securityPass: true });
+    expect(result.matches[0]).toEqual({ path: expect.stringMatching(/pnpm-lock\.yaml$/), reason: expect.stringMatching(LOCKFILE_REASON) });
+    expect(result.matches[0]!.reason).toContain(detail);
+  });
+
+  it.each([
+    ["site/pnpm-lock.yaml", "site/pnpm-lock.yaml"],
+    ["PNPM-Lock.yaml, a letter-case variant", "PNPM-Lock.yaml"],
+  ])("reads %s as a lockfile", (_label, path) => {
+    expect(rated(lockWith([IMPORTER_TSX, "        version: link:vendor/tsx"]), LOCK, path)).toMatchObject({ tier: "high", matches: [{ path, reason: expect.stringMatching(LOCKFILE_REASON) }] });
+  });
+
+  it.each(["targets/calibration/fixtures/zz/pnpm-lock.yaml", "src/__fixtures__/zz/pnpm-lock.yaml", "src/zz-pnpm-lock.yaml"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
+    expect(rated(lockWith([IMPORTER_TSX, "        version: link:vendor/tsx"]), LOCK, path).tier).toBe("medium");
+  });
+
+  // GitLab #2717's design note: an .npmrc `registry=` line sends every integrity-only resolution to another registry.
+  it.each([".npmrc", "site/.npmrc", ".NPMRC"])("rates any change to %s High with the security pass", (path) => {
+    const diff = diffOf(path, "+registry=https://example.invalid/");
+    expect(tierOf(diff)).toMatchObject({ tier: "high", reviews: SECURITY, paths: [{ path, tier: "high", reason: expect.stringMatching(/^security pass: an \.npmrc: its `registry` and scoped registry settings decide where `pnpm install` fetches/) }] });
+    expect(scope(diff)).toEqual([{ path, reason: expect.stringMatching(/^an \.npmrc: /) }]);
+  });
+
+  it.each(["targets/calibration/.npmrc", "src/__fixtures__/zz/.npmrc", "docs-zz/.npmrc.txt"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
+    expect(tierOf(diffOf(path, "+registry=https://example.invalid/")).tier).toBe("medium");
   });
 });
 
