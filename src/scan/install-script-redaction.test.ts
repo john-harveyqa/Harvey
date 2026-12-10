@@ -24,6 +24,11 @@ const ORDINARY = [
   "ngcc --properties es2015 browser module main --first-only --create-ivy-entry-points",
   "node install.js --target=$npm_config_target", "git submodule update --init --recursive",
   "patch-package && node scripts/fix-auth-types.js", "node-pre-gyp install --fallback-to-build",
+  "set -e\nif [ -z \"$CI\" ]; then\n  husky install\nfi\nnode scripts/postinstall.js",
+  "curl -fsSL https://get.example.test/i.sh?v=2 | sh\nnode done.js\necho 'it said \"ok\"'",
+  "cat > .npmrc <<EOF\nregistry=https://registry.example.test/\nalways-auth=true\nEOF\nnpm run build",
+  "export FOO='a b'\nexport BAR=\"c d\"\nnode x.js --opt='x y'\ncurl 'https://e.test/a?x=1&y=2' -o a",
+  "node -e \"\nconsole.log('hi');\nrequire('./setup')\n\"\nnpm rebuild",
 ];
 
 // Shapes that printed hidden text that is no credential (the review of this change): each must stay readable.
@@ -66,6 +71,22 @@ const CREDENTIALS: Body[] = [
   { name: "a long value", script: "export NPM_TOKEN=fakeLongValue0123456789abcdefghij", printed: "export NPM_TOKEN=[REDACTED]", canaries: ["fakeLongValue0123456789abcdefghij"] },
 ];
 
+
+// A private key written over several lines: the shared redactor hides it as one block, so it prints as one placeholder
+// and what precedes and follows it stays readable. The key words are joined here and the filler is not key material.
+const KEY_BEGIN = "-----BEGIN " + "RSA PRIVATE KEY-----";
+const KEY_END = "-----END " + "RSA PRIVATE KEY-----";
+const FILL_A = "FAKEFILLERFAKEFILLERFAKEFILLER";
+const FILL_B = "FAKEFILLERFAKEFILLERFAKEFILLER2";
+const KEYS: Body[] = [
+  { name: "key in a heredoc", script: `cat > k.pem <<EOF\n${KEY_BEGIN}\n${FILL_A}\n${FILL_B}\n${KEY_END}\nEOF`, printed: "cat > k.pem <<EOF\n[REDACTED]\nEOF", canaries: ["FAKEFILLER"] },
+  { name: "key in printf with line breaks", script: `printf -- "${KEY_BEGIN}\n${FILL_A}\n${FILL_B}\n${KEY_END}\n" > ~/.ssh/id`, printed: "printf -- \"[REDACTED]\n\" > ~/.ssh/id", canaries: ["FAKEFILLER"] },
+  { name: "key in printf with \\n escapes", script: `printf "${KEY_BEGIN}\\n${FILL_A}\\n${FILL_B}\\n${KEY_END}\\n" > ~/.ssh/id`, printed: "printf \"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]\\n\" > ~/.ssh/id", canaries: ["FAKEFILLER"] },
+  { name: "key in echo -e", script: `echo -e "${KEY_BEGIN}\\n${FILL_A}\\n${KEY_END}" > key.pem && chmod 600 key.pem`, printed: "echo -e \"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]\" > key.pem && chmod 600 key.pem", canaries: ["FAKEFILLER"] },
+  { name: "key in a quoted multi-line string", script: `echo '${KEY_BEGIN}\n${FILL_A}\n${FILL_B}\n${KEY_END}' > k`, printed: "echo '[REDACTED]' > k", canaries: ["FAKEFILLER"] },
+  { name: "key then an ordinary command", script: `cat > k.pem <<EOF\n${KEY_BEGIN}\n${FILL_A}\n${KEY_END}\nEOF\nnode-gyp rebuild`, printed: "cat > k.pem <<EOF\n[REDACTED]\nEOF\nnode-gyp rebuild", canaries: ["FAKEFILLER"] },
+  { name: "ordinary commands around a key", script: `husky install\ncat > k <<EOF\n${KEY_BEGIN}\n${FILL_A}\n${KEY_END}\nEOF\nnpm run build`, printed: "husky install\ncat > k <<EOF\n[REDACTED]\nEOF\nnpm run build", canaries: ["FAKEFILLER"] },
+];
 
 // The 19 readability bodies the round 1 review measured: each must print byte for byte.
 const ROUND_ONE_READABLE = [
@@ -183,7 +204,7 @@ const META: ReportMeta = {
 const evidenceOf = (scripts: Record<string, string>[]): string =>
   checkInstallScripts(scripts.map((s, i) => ({ label: i === 0 ? "package.json" : `packages/p${i}/package.json`, scripts: s })))[0]!.evidence;
 const printedFor = (script: string): string => evidenceOf([{ postinstall: script }]).replace(/^postinstall: /, "");
-const SECRET_BODIES = [...CREDENTIALS, ...REVIEWED];
+const SECRET_BODIES = [...CREDENTIALS, ...KEYS, ...REVIEWED];
 const FILLER = "y".repeat(5000);
 
 describe("SUP-INSTALL-SCRIPT hides only the credential value (GitLab #2703)", () => {
@@ -202,7 +223,7 @@ describe("SUP-INSTALL-SCRIPT hides only the credential value (GitLab #2703)", ()
     for (const canary of canaries) expect(evidence).not.toContain(canary);
   });
 
-  // Invariant 1: nothing the shared redactor hides in a script is printed.
+  // Invariant 1: nothing the shared redactor hides in a script is printed, read over the whole script (a key written over several lines) as well as per statement.
   it("never prints a value the shared redactor hides", () => {
     for (const { script, canaries } of SECRET_BODIES) {
       const evidence = printedFor(script);

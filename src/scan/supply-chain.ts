@@ -565,7 +565,7 @@ function shellSegments(text: string): ScriptSegment[] {
 // The spans of `t` the shared redactor hides. It rewrites a text only by putting a marker in place of a stretch of it
 // (an http query's `#` is written `?`, the same length), so the pieces between markers locate the stretches; when a
 // piece is not found exactly once, the one span from the first marker to the last is returned.
-function hiddenSpans(t: string): [number, number][] {
+function hiddenSpans(t: string, whole = false): [number, number][] {
   const redacted = redactSecrets(t);
   if (redacted === t) return [];
   const same = (s: string): string => s.replaceAll("#", "?");
@@ -573,7 +573,7 @@ function hiddenSpans(t: string): [number, number][] {
   const plain = same(t);
   const first = pieces[0]!;
   const last = pieces[pieces.length - 1]!;
-  if (pieces.length < 2 || !plain.startsWith(first) || !plain.endsWith(last) || first.length + last.length > t.length) return [[0, t.length]];
+  if (pieces.length < 2 || !plain.startsWith(first) || !plain.endsWith(last) || first.length + last.length > t.length) return whole && pieces.length < 2 ? [] : [[0, t.length]];
   const coarse: [number, number][] = [[first.length, t.length - last.length]];
   if (pieces.length > SCRIPT_PIECE_MAX) return coarse;
   const spans: [number, number][] = [];
@@ -762,7 +762,26 @@ function maskWord(raw: string, mode: ScriptMode, depth: number): [string, Script
   return [/["']/.test(inner) ? maskPieces(inner, depth) : inner.replace(URL_SPAN, maskUrl), undefined];
 }
 
-function maskScript(text: string, depth: number): string {
+// A span the shared redactor hides over the whole script that runs across a line break (a private key written over
+// several lines) is one stretch whatever the statements in it are: it is replaced by one placeholder, and what
+// precedes and follows it stays for the rules below. A span inside one line is left to the statement windows.
+function maskBlocks(text: string): string {
+  const blocks = hiddenSpans(text, true).filter(([a, b]) => /[\n\r]/.test(text.slice(a, b).replace(/\\\r?\n|\\\r/g, "")));
+  let out = "";
+  let at = 0;
+  for (const [a, b] of blocks) {
+    if (a < at) continue;
+    const hidden = text.slice(a, b);
+    // A quote mark the span held an odd number of times is put back, so the text after it is read as it was written.
+    const odd = (quote: string): string => (hidden.split(quote).length % 2 === 0 ? quote : "");
+    out += text.slice(at, a) + SCRIPT_MASK + odd("'") + odd('"');
+    at = b;
+  }
+  return at === 0 ? text : out + text.slice(at);
+}
+
+function maskScript(source: string, depth: number): string {
+  const text = maskBlocks(source);
   const segments = shellSegments(text);
   const spans = floorSpans(text, segments);
   let first = 0;
