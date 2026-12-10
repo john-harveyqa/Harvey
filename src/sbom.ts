@@ -818,7 +818,7 @@ function pnpmLockfileVersion(text: string): number | undefined {
  * that starts with a digit made the pattern this replaces read `<path>?token=…` as the version. So a key is taken as a
  * registry release only when its name is a package name (validPackageName: one segment or `@scope/name`, no `:`, `?`,
  * `=` or `%`), its version a release, and it starts with `/` unless it is the `name@version` form in a lockfile that
- * states version 9 or later. A lockfile whose version cannot be read is taken as one below 9. Any other key is a
+ * states version 9 or later. A lockfile whose version line holds no number, or that has none, is taken as one below 9. Any other key is a
  * source entry, whose name and version come from the lines under it and are printed only through the strips
  * (lockfileVersionForReport, reportVersions, lockfileSourceForReport).
  */
