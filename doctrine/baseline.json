@@ -1,18 +1,18 @@
 {
   "CLAUDE.md": {
-    "sha": "c7d50e5b368ebbf089848dfe028cd8d88b0ce68a94d8660d031a040e07734f4c",
-    "entryId": "DD-0192",
-    "at": "2026-12-09"
+    "sha": "3ecad4b7f8a1d70d2655fc746d81f59e143373c8587329c9d91552e2a19f1584",
+    "entryId": "DD-0244",
+    "at": "2026-12-10"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
-    "sha": "d883d65505a75aaaad0efe2c4b731a436b56bede4126e94076ef6dbf56ecf762",
-    "entryId": "DD-0027",
-    "at": "2026-10-18"
+    "sha": "ca93bcb06aa82a436394127e5a3a176340960ca65adcd018cb9c6c79135d4d4f",
+    "entryId": "DD-0226",
+    "at": "2026-12-09"
   },
   "docs/runbooks/agent-doctrine.md": {
-    "sha": "6baa737cb765be9e135fb80ab6302974fe4b37d485e4a1f875ed3526e7d8e58c",
-    "entryId": "DD-0112",
-    "at": "2026-11-10"
+    "sha": "0060bc041fa59c3dc3937850ca51ae70c208bf5842e2450bfdbf09ff730a1f89",
+    "entryId": "DD-0227",
+    "at": "2026-12-09"
   },
   "docs/runbooks/azure-devops-smoke.md": {
     "sha": "0a34778b93355c74caebb2a28e44868f39f2b74f1865cffb53b0726f521c515d",
@@ -60,9 +60,9 @@
     "at": "2026-12-04"
   },
   "docs/runbooks/github-migration-handoff.md": {
-    "sha": "66b4459baed6ec710e5631763a9b799a6a7cace251fc83156c88d6f881a69a65",
-    "entryId": "DD-0049",
-    "at": "2026-10-27"
+    "sha": "9507df87326dbe719ef1739129c53db21a7452e08a77a08dbd93f7f4e7eee86d",
+    "entryId": "DD-0241",
+    "at": "2026-12-10"
   },
   "docs/runbooks/jira-smoke.md": {
     "sha": "de0435358720b2970aa9fb75fb943bab7facd77219e414116d3e71b6c6f0a6c1",
@@ -75,14 +75,14 @@
     "at": "2026-11-26"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "5240072c17359b4c392558b27358ebecb12c763ab3c0747ec34c2101b031694e",
-    "entryId": "DD-0177",
-    "at": "2026-11-29"
+    "sha": "d520f9854875169519803755ae1016bb856e7c1b0071522ebd46297ade9fec1e",
+    "entryId": "DD-0239",
+    "at": "2026-12-10"
   },
   "docs/runbooks/README.md": {
-    "sha": "f7c638f4e64e00d809aeee6fa1ff0dd78e748c27183cc28f1abcfbd040743e69",
-    "entryId": "DD-0158",
-    "at": "2026-11-23"
+    "sha": "1972fcc4967360817c1dbeb048d588930f1a72aeb655aab369b0303494268651",
+    "entryId": "DD-0223",
+    "at": "2026-12-09"
   },
   "docs/runbooks/slop-detection.md": {
     "sha": "b3e69a264050871afcec855e47c40c12bb812eb9e9df792657722a52fc4a7627",
@@ -90,9 +90,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "1ec2101073db95b83c5504ec505c08b5b41d08e4d8bbe3f19982d304d53565bb",
-    "entryId": "DD-0191",
-    "at": "2026-12-08"
+    "sha": "c11a3feac4a9088ea0f0a4cbb33a37ef66dcfa9fd30123cb87100fe2d083782e",
+    "entryId": "DD-0246",
+    "at": "2026-12-10"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
     "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",

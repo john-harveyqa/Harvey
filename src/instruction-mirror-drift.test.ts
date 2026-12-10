@@ -23,7 +23,7 @@ const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
     "self-reference and cross-pointer to the other file",
   ],
   [
-    "| Sweep open issues | `.claude/agents/` (`sweep-executor`, `acceptance-verifier`, `defect-reviewer`, `security-reviewer`) and the user-level issue-sweep skill; its GitHub commands need a GitLab adapter |",
+    "| Sweep open issues | `.claude/agents/` (`sweep-executor`, `acceptance-verifier`, `defect-reviewer`, `security-reviewer`) and the user-level issue-sweep skill; run its merge-request steps as GitHub PRs (`gh`) and its issue steps on GitLab (`glab`) |",
     "Claude uses .claude/agents; Codex uses .codex/agents",
   ],
   [
@@ -69,7 +69,7 @@ const AGENTS_ONLY: ReadonlyArray<readonly [string, string]> = [
     "Codex-wired memory tool; Codex-only by design, 17a93ee03",
   ],
   [
-    "| Sweep open issues | `source-command-issue-sweep` skill and `.codex/agents/`; treat any `gh` command in them as its `glab` equivalent |",
+    "| Sweep open issues | `source-command-issue-sweep` skill and `.codex/agents/`; run their merge-request steps as GitHub PRs (`gh`) and their issue steps on GitLab (`glab`) |",
     "Claude uses .claude/agents; Codex uses .codex/agents",
   ],
   [
