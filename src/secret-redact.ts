@@ -1271,103 +1271,121 @@ function redactSecretsWith(text: string, configuredSecrets: readonly string[], r
 }
 
 // GitLab #2744: the credential words above read `word`, a separator of quotes, spaces, `:` and `=`, then a value. One rule
-// for the other places a value sits: the value side of any key, assignment or argument whose NAME is a credential name
-// (words split at camelCase, `_`, `-` and `.`). The operator is read as a class, not a list: any run of up to three
-// operator characters ending in `=` or the full-width `＝` (`??=`, `||=`, `.=`, `<<=`, `=>`), `<-`, or a colon (comparisons
-// `==`, `!=`, `<=`, `>=` are not one), with any Unicode blank around it. A key is read however it is written
-// (`config['password']`, `X-Api-Key`, an escaped JSON `\"password\"`), a value is a quoted literal (a `b`/`r`/`u`/`f`
-// prefix, an escaped quote, an unterminated quote to the line's end) or a bare token. A right side that is plainly code
-// (a call, a property path, a type after a colon) is left readable; the rest is hidden, which is the fail-safe side: a name
-// the rule reads whose right side is neither is an accepted over-redaction (the differential table in
-// `src/secret-redact.test.ts` lists each). Every expression carries its own bound and every start is skipped past the
-// value it read, so the pass is linear (GitLab #2744 round 1). Only a marker is put in a value's place, so the redaction
-// passes that line text up with its output still do.
-const CREDENTIAL_NAME_LAST = new Set(["password", "passwd", "passphrase", "token", "secret", "apikey"]);
+// for the other places a value sits: the value side of a key, assignment or call argument whose NAME ends in a credential
+// name (the name read in any case, with or without `_`, `-` or `.` inside a word: `passPhrase`, `pass_phrase`, `API-KEY`).
+//
+// The decision rule: a literal, or a right side that is not provably code, is HIDDEN; a right side that is provably code
+// (a call, a property path, a keyword such as `await`, a variable, a lambda's body) is left readable; and a limit never
+// turns a hide into a print: a quoted value with no closing quote, or longer than the window read, is hidden to the end of
+// its line, a gap, name, operator run, value or chain is read to its end, and a command whose context is not in view is
+// read as the credential's. The pass is still linear: every name expression starts only at the start of a run of name
+// characters (`(?<![\w.-])`), the key is read atomically, every head resumes past the value it read, and a search for a
+// closing quote or a line end is shared by the heads that follow it. The operator is a class, not a list: any run of
+// operator characters ending in `=` or the full-width `＝` (`??=`, `||=`, `.=`, `<<=`, `=>`), `<-`, or a colon (a
+// comparison is not one), with any Unicode blank around it. Only a marker is put in a value's place, so the redaction
+// passes that line text up with its output still do. Each ambiguous shape that is hidden on purpose is a row of the
+// differential table in `src/secret-redact.test.ts`.
+const CREDENTIAL_NAME_ENDINGS = ["password", "passwd", "passphrase", "token", "secret", "apikey"];
 // A name that is a credential only with one of these in front of `key` (`cacheKey` and `sortKey` are not).
-const CREDENTIAL_KEY_QUALIFIER = new Set(["api", "signing", "access", "encryption", "decryption", "master", "private", "secret", "auth", "session", "service", "license", "hmac", "jwt", "crypto", "shared", "client"]);
+const CREDENTIAL_KEY_QUALIFIERS = ["signing", "access", "encryption", "decryption", "master", "private", "secret", "auth", "session", "service", "license", "hmac", "jwt", "crypto", "shared", "client"];
 const CALL_VERBS = new Set(["set", "with", "add", "use", "update", "init", "from", "configure"]);
 const nameWords = (name: string): string[] =>
   name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 // "strong": any literal is hidden. "weak": a name that is also an ordinary word or a plain key (`pass`, `masterKey`), hidden
 // when the value is quoted or holds a digit or symbol.
 function credentialNameStrength(name: string): "strong" | "weak" | undefined {
-  const words = nameWords(name);
-  const last = words.at(-1);
-  if (last === undefined) return undefined;
-  if (CREDENTIAL_NAME_LAST.has(last) || (last === "key" && words.at(-2) === "api")) return "strong";
-  if ((last === "key" && CREDENTIAL_KEY_QUALIFIER.has(words.at(-2) ?? "")) || last === "pass" || last === "pwd") return "weak";
-  return undefined;
+  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (CREDENTIAL_NAME_ENDINGS.some((ending) => flat.endsWith(ending))) return "strong";
+  if (CREDENTIAL_KEY_QUALIFIERS.some((qualifier) => flat.endsWith(`${qualifier}key`))) return "weak";
+  const last = nameWords(name).at(-1);
+  return last === "pass" || last === "pwd" ? "weak" : undefined;
 }
-const OPERATOR = String.raw`(?:(?:[?|&*/%^+.:-]|<<|>>){0,3}[=＝](?:>|(?!=))|<-(?!-)|[:：](?![:/]))`;
-const ASSIGN_HEAD = new RegExp(String.raw`(?<![\w.-])([A-Za-z_][\w.-]{0,127})((?:\\?["'\]}]){0,4})[^\S\n]{0,16}(${OPERATOR})[^\S\n]{0,16}`, "g");
-const CALL_HEAD = /(?<!\w)([A-Za-z_]\w{0,63})[^\S\n]{0,8}\([^\S\n]{0,8}/g;
+const OPERATOR = String.raw`(?:(?:[?|&*/%^+.:-]|<<|>>)*[=＝](?:>|(?!=))|<-(?!-)|[:：](?![:/]))`;
+const ASSIGN_HEAD = new RegExp(String.raw`(?<![\w.-])[.-]*(?=([A-Za-z_][\w.-]*))\1((?:\\?["'\]}])*)[^\S\n]*(${OPERATOR})[^\S\n]*`, "g");
+const CALL_HEAD = /(?<!\w)([A-Za-z_]\w*)[^\S\n]*\([^\S\n]*/g;
 // `config.set("passphrase", "value")`: a credential-named string literal as the first argument, the value second.
-const KEYED_CALL_HEAD = /\([^\S\n]{0,8}(["'])([A-Za-z_][\w.-]{0,63})\1[^\S\n]{0,8},[^\S\n]{0,8}/g;
-const LONG_FLAG_HEAD = /(?<![\w-])--(?:password|passwd|passphrase|token|secret|api-?key|auth-token|access-token|client-secret)[^\S\n]{1,8}/gi;
+const KEYED_CALL_HEAD = /\([^\S\n]*(["'])([A-Za-z_][\w.-]*)\1[^\S\n]*,[^\S\n]*/g;
+const LONG_FLAG_HEAD = /(?<![\w-])--(?:password|passwd|passphrase|token|secret|api-?key|auth-token|access-token|client-secret)[^\S\n]+/gi;
 // `-p` is a password only where the command's own syntax says so: mysql's takes it attached (`-pVALUE`; `-p db` is a
 // database name), sshpass's attached or after a space.
-const SHORT_FLAG_HEAD = /(?<![\w-])-p([^\S\n]{0,4})(?=[^\s-])/g;
+const SHORT_FLAG_HEAD = /(?<![\w-])-p([^\S\n]*)(?=[^\s-])/g;
 const CREDENTIAL_WORD_ANYWHERE = /bearer|token|api[_-]?key|password|passwd|pwd|secret/i;
 const PROPERTY_PATH = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
-const BARE_VALUE = /[^\s"'`,;)\]}]{1,4096}/y;
-const CONNECTOR = /[^\S\n]{0,8}(?:\?\?|\|\||\bor\b|\+|\.)[^\S\n]{0,8}/y;
-const VALUE_WINDOW = 2048;
+const CODE_KEYWORD = /^(?:await|try|yield|new|not|typeof|async|void|delete|function|lambda|true|false|null|nil|none|undefined|this|self)$/i;
+const OPERATOR_WORD_AHEAD = /^[^\S\n]+(?:or|and|if|else|\|\||&&|\?\?|\?|\+|\*|\/|<|>|==|!=)(?![\w])/;
+const BARE_VALUE = /[^\s"'`,;)\]}]+/y;
+const CONNECTOR = /[^\S\n]*(?:\?\?|\|\||\bor\b|\+|\.)[^\S\n]*/y;
 const STRING_PREFIX = /[bBrRuUfF]/;
-
-// The value that starts at `at`: a quoted literal (its inside) or, when `bare`, a bare token. `end` is where the scan resumes.
-function valueAt(text: string, at: number, bare: boolean, ticks = false): { start: number; end: number; quoted: boolean } | undefined {
-  let p = at;
-  for (let i = 0; i < 2; i++) {
-    if (STRING_PREFIX.test(text[p] ?? "") && /^(?:\\?["'`]|[bBrRuUfF]\\?["'`])/.test(text.slice(p + 1, p + 4))) p++;
-    else break;
-  }
-  const escaped = text[p] === "\\" && /["'`]/.test(text[p + 1] ?? "");
-  const quote = escaped ? text[p + 1]! : text[p];
-  // A backtick quotes a value only after an assignment: in prose it marks code (`passphrase:` and `password (` in a comment).
-  if (quote === '"' || quote === "'" || (quote === "`" && ticks)) {
-    const from = p + (escaped ? 2 : 1);
-    const closer = escaped ? `\\${quote}` : quote;
-    const chunk = text.slice(from, from + VALUE_WINDOW);
-    const newline = chunk.indexOf("\n");
-    const limit = newline < 0 ? chunk.length : newline;
-    let close = chunk.indexOf(closer);
-    while (!escaped && close > 0 && close < limit && chunk.charAt(close - 1) === "\\") close = chunk.indexOf(closer, close + 1);
-    if (close >= 0 && close <= limit) return close === 0 ? undefined : { start: from, end: from + close, quoted: true };
-    // No closing quote: the value runs to the line's end.
-    const end = newline >= 0 ? from + newline : chunk.length < VALUE_WINDOW ? from + chunk.length : (text.indexOf("\n", from + VALUE_WINDOW) < 0 ? text.length : text.indexOf("\n", from + VALUE_WINDOW));
-    return end > from ? { start: from, end, quoted: true } : undefined;
-  }
-  if (!bare) return undefined;
-  BARE_VALUE.lastIndex = p;
-  const match = BARE_VALUE.exec(text);
-  return match ? { start: p, end: p + match[0].length, quoted: false } : undefined;
-}
-
-// Whether a bare right side is plainly code: a call, a property path with no digit, a keyword.
-const codeLike = (value: string): boolean => value.includes("(") || (PROPERTY_PATH.test(value) && !/\d/.test(value)) || /^(?:true|false|null|nil|none|undefined|this|self|new)$/i.test(value);
+// A template literal is read as a value when it closes on its line and what follows is code's punctuation.
+const TEMPLATE_END = /[^\S\n]*(?:[,})\];\n]|$)/y;
+const TEMPLATE_LIMIT = 2048;
 
 // The value ranges of every such shape in `text`. They join quotedValueRanges' ranges, so they are hidden on top of main's
 // redaction wherever the quoted pass is (the decisions made on main's redaction stay main's).
 function assignedValueRanges(text: string): [number, number][] {
   if (!/[=:＝：(]|<-|-p|--/.test(text)) return [];
   const ranges: [number, number][] = [];
+  // Where the next `needle` lies at or after `from`, or text.length; a search that ended at or past a later start is shared.
+  const searched = new Map<string, { from: number; at: number }>();
+  const next = (needle: string, from: number): number => {
+    const last = searched.get(needle);
+    if (last !== undefined && from >= last.from && from <= last.at) return last.at;
+    const found = text.indexOf(needle, from);
+    const at = found < 0 ? text.length : found;
+    searched.set(needle, { from, at });
+    return at;
+  };
+  // The value that starts at `at`: a quoted literal (its inside) or, when `bare`, a bare token. `end` is where the scan resumes.
+  const valueAt = (at: number, bare: boolean): { start: number; end: number; quoted: boolean } | undefined => {
+    let p = at;
+    for (let i = 0; i < 2; i++) {
+      if (STRING_PREFIX.test(text[p] ?? "") && /^(?:\\?["'`]|[bBrRuUfF]\\?["'`])/.test(text.slice(p + 1, p + 4))) p++;
+      else break;
+    }
+    const escaped = text[p] === "\\" && /["'`]/.test(text[p + 1] ?? "");
+    const quote = escaped ? text[p + 1]! : text[p];
+    if (quote === '"' || quote === "'" || quote === "`") {
+      const from = p + (escaped ? 2 : 1);
+      const closer = escaped ? `\\${quote}` : quote;
+      const eol = next("\n", from);
+      let close = next(closer, from);
+      while (!escaped && close < eol && text.charAt(close - 1) === "\\") close = next(closer, close + 1);
+      if (quote === "`") {
+        // A backtick in prose marks code (`passphrase:` in a comment): only a template literal that closes on its line and is
+        // followed by code's punctuation is a value, and one that holds nothing but placeholders is code.
+        TEMPLATE_END.lastIndex = close + 1;
+        if (close >= eol || !TEMPLATE_END.test(text) || close === from) return undefined;
+        const content = text.slice(from, close);
+        if (content.length <= TEMPLATE_LIMIT && !/[A-Za-z0-9]/.test(content.replace(/\$\{[^}]*\}/g, ""))) return undefined;
+        return { start: from, end: close, quoted: true };
+      }
+      if (close < eol) return close === from ? undefined : { start: from, end: close, quoted: true };
+      // No closing quote: the value runs to the line's end.
+      return eol > from ? { start: from, end: eol, quoted: true } : undefined;
+    }
+    if (!bare) return undefined;
+    BARE_VALUE.lastIndex = p;
+    const match = BARE_VALUE.exec(text);
+    return match ? { start: p, end: p + match[0].length, quoted: false } : undefined;
+  };
   const add = (value: { start: number; end: number } | undefined): number => {
     if (value === undefined) return 0;
     if (!text.slice(value.start, value.end).includes("[REDACTED")) ranges.push([value.start, value.end]);
     return value.end;
   };
-  // `?? "fallback"`, `|| "fallback"`, `+ "tail"`: a literal that joins the value is part of it.
+  // `?? "fallback"`, `|| "fallback"`, `+ "tail"`: every literal that joins the value is part of it.
   const chained = (from: number): number => {
     let at = from;
     // The closing quote of the value just read.
     if (text[at] === "\\" && /["'`]/.test(text[at + 1] ?? "")) at += 2;
     else if (/["'`]/.test(text[at] ?? "")) at++;
-    for (let i = 0; i < 4; i++) {
+    for (;;) {
       CONNECTOR.lastIndex = at;
       const connector = CONNECTOR.exec(text);
-      const joined = connector ? valueAt(text, at + connector[0].length, false) : undefined;
+      const joined = connector ? valueAt(at + connector[0].length, false) : undefined;
       if (joined === undefined) break;
       at = add(joined);
+      if (/["'`]/.test(text[at] ?? "")) at++;
     }
     return at;
   };
@@ -1379,6 +1397,12 @@ function assignedValueRanges(text: string): [number, number][] {
       head.lastIndex = Math.max(end, visit(match, end));
     }
   };
+  // A bare right side that is provably code, not a value: a call, a property path, a keyword (`await call(x)`, `new X`), a
+  // variable (`$suffix`), a negation, a token that an operator word continues (`passphrase or default`), or, after `=>` with
+  // an unquoted name, a lambda's body (`secret => secret`).
+  const provablyCode = (token: string, end: number, op: string, closers: string): boolean =>
+    token.includes("(") || PROPERTY_PATH.test(token) && !/\d/.test(token) || CODE_KEYWORD.test(token) || /^[$@!]/.test(token)
+    || (op === "=>" && closers === "") || OPERATOR_WORD_AHEAD.test(text.slice(end, end + 16));
   each(ASSIGN_HEAD, (match, end) => {
     const [, key, closers, op] = match as unknown as [string, string, string, string];
     const strength = credentialNameStrength(key);
@@ -1387,15 +1411,13 @@ function assignedValueRanges(text: string): [number, number][] {
     // Where the words above already decide (`:` or `=` after a name that holds one of them), they stay the rule: they leave
     // `"newPassword": "New Password"`, `open /etc/passwd: permission denied` and `PWD=/home/app` readable on purpose.
     if (/^[:=]{1,2}$/.test(op) && !/[\]}]/.test(closers) && CREDENTIAL_WORD_ANYWHERE.test(key)) return 0;
-    // `{ pass: "semantic" }` and `{ pwd: 1 }` label a field; a name that is also a plain word is read after `=` only.
-    if (colon && (nameWords(key).at(-1) === "pass" || nameWords(key).at(-1) === "pwd")) return 0;
-    const value = valueAt(text, end, true, !colon);
+    const value = valueAt(end, true);
     if (value === undefined) return 0;
     if (!value.quoted) {
       const token = text.slice(value.start, value.end);
       // `{`, `[`, `<` and `(` open an object, a list, a type or an expression: code, not a value.
       if (token.startsWith("[REDACTED") || /^[{[<(]/.test(token)) return value.end;
-      if (codeLike(token)) return colon ? value.end : chained(value.end);
+      if (provablyCode(token, value.end, op, closers)) return colon ? value.end : chained(value.end);
       // After a colon a bare token is as likely a type (`passphrase: Uint8Array`) as a value: only a long mixed run is read.
       if (colon && !(token.length >= 12 && /\d/.test(token) && /[A-Za-z]/.test(token))) return value.end;
       if (strength === "weak" && !/[^A-Za-z-]/.test(token)) return value.end;
@@ -1408,19 +1430,24 @@ function assignedValueRanges(text: string): [number, number][] {
     const last = words.at(-1);
     // `withRejectedPass(...)` and `t.pass(...)` name a pass or a test, not a password: a call is read for a strong name or a key.
     const named = credentialNameStrength(fn) !== undefined && last !== "pass" && last !== "pwd" && ((words.length === 1 && last !== "token") || CALL_VERBS.has(words[0]!));
-    return named ? add(valueAt(text, end, false)) : 0;
+    return named ? add(valueAt(end, false)) : 0;
   });
-  each(KEYED_CALL_HEAD, (match, end) => (credentialNameStrength(match[2]!) !== undefined ? add(valueAt(text, end, false)) : 0));
+  each(KEYED_CALL_HEAD, (match, end) => (credentialNameStrength(match[2]!) !== undefined ? add(valueAt(end, false)) : 0));
   each(LONG_FLAG_HEAD, (_match, end) => {
-    const value = valueAt(text, end, true);
+    const value = valueAt(end, true);
     if (value === undefined || text[end] === "-") return 0;
     return value.quoted || value.end - value.start >= 8 ? add(value) : value.end;
   });
   each(SHORT_FLAG_HEAD, (match, end) => {
-    const context = (text.slice(Math.max(0, match.index - 200), match.index).split(/[\n|;&]/).pop() ?? "");
-    const mysql = match[1] === "" && /\b(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)\b/.test(context);
-    if (!mysql && !(match[1] !== "" && /\bsshpass\b/.test(context))) return 0;
-    const value = valueAt(text, end, true);
+    // The command is looked for in the 200 characters before the flag, up to the last pipe, semicolon, ampersand or newline;
+    // a context that is not in view (no separator in those 200 characters) is read as the credential's, attached form only.
+    const before = text.slice(Math.max(0, match.index - 200), match.index);
+    const cut = Math.max(before.lastIndexOf("\n"), before.lastIndexOf("|"), before.lastIndexOf(";"), before.lastIndexOf("&"));
+    const context = before.slice(cut + 1);
+    const attached = match[1] === "";
+    const known = attached ? /\b(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)\b/.test(context) : /\bsshpass\b/.test(context);
+    if (!known && !(attached && cut < 0 && before.length === 200)) return 0;
+    const value = valueAt(end, true);
     if (value === undefined || /^\d{1,5}:\d{1,5}$/.test(text.slice(value.start, value.end))) return 0;
     return add(value);
   });

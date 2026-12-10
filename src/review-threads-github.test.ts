@@ -239,6 +239,31 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     expect(r.sent).toContain(why);
   });
 
+  // No limit turns a refusal into a send (GitLab #2744, round 2): a credential name of any length, bare or behind a dotted path,
+  // at the lengths a bound once sat at (126 to 129) and far beyond, is refused with no trace of the value; so are the spellings
+  // of a name that main's rule reads in any case and the aligned and compound forms.
+  it.each([126, 127, 128, 129, 5_000].flatMap((n) => [[`a ${n}-character name`, `${"Q".repeat(n)}_SIGNING_KEY=${FAKE}`], [`a dotted path and a ${n}-character name`, `cfg.${"q".repeat(n)}_SIGNING_KEY=${FAKE}`]]))(
+    "refuses %s ending in _SIGNING_KEY",
+    (_name, shape) => {
+      const r = send(`the log held ${shape} and went on`);
+      expect(r.writes).toEqual([]);
+      expect(r.error).not.toContain(FAKE);
+      expect(r.error).toBeDefined();
+    },
+  );
+  it.each([
+    ["passPhrase", `passPhrase = '${FAKE}'`],
+    ["pass_phrase", `pass_phrase => '${FAKE}'`],
+    ["keyPassPhrase", `keyPassPhrase => '${FAKE}'`],
+    ["17 blanks before an arrow", `'password'${" ".repeat(17)}=> '${FAKE}'`],
+    ["a nodemailer pass", `auth: { user: 'svc', pass: '${FAKE}' }`],
+  ])("refuses %s", (_name, shape) => {
+    const r = send(`the log held ${shape} and went on`);
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect(r.error).toBeDefined();
+  });
+
   // Pure hex is sent only at 7 to 31 characters or as exactly 40 lower-case (a git sha); every other length
   // of 32 or more, and an upper-case run of 32 or more, is a key length.
   const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";
