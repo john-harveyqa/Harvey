@@ -89,7 +89,7 @@ const KEYS: Body[] = [
 ];
 
 // Credential settings repeated on several lines with ordinary commands between them: every line prints, in order, with
-// only the values masked. Where a key block sits among lines the whole-script comparison cannot place, the lines that
+// only the values masked. Where a key block sits among lines the whole-script comparison does not place, the lines that
 // could hold it print as a visible count, never a silent drop.
 const SETTING = "echo \"//npm.pkg.github.com/:_authToken=fakeThree0zzzzzz\" >> .npmrc\nnpm ci\n";
 const MASKED_SETTING = "echo \"//npm.pkg.github.com/:_authToken=[REDACTED]\" >> .npmrc\nnpm ci\n";

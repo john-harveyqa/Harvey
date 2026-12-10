@@ -802,7 +802,7 @@ function placedSpans(t: string): { located: [number, number][]; tail?: [number, 
 // A span the shared redactor hides over the whole script that runs across a line break (a private key written over
 // several lines) is one stretch whatever the statements in it are: it is replaced by one placeholder, and what
 // precedes and follows it stays for the rules below. A span inside one line is left to the statement windows. Where
-// the whole script hides more than its statements do and a span cannot be placed, the whole lines that could hold it
+// the whole script hides more than its statements do and a span is not placed, the whole lines that could hold it
 // are withheld behind a visible count, so no line is dropped silently.
 function maskBlocks(text: string): string {
   const { located, tail, hidden } = placedSpans(text);
