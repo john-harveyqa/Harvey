@@ -357,6 +357,18 @@ function gridCases(): GridCase[] {
         add(`${name}/${shape}/body`, lang.body(name, expr), value);
         add(`${name}/${shape}/field`, lang.field(name, expr), value);
       }
+      // GitLab #2431: a Python decorator that names a credential owns the function or class below it, as a Java annotation does.
+      if (lang.format === "python") {
+        for (const [shape, make] of Object.entries(lang.shapes)) {
+          const value = `Zq${(serial++).toString(36)}x7Lm2Pv9`;
+          const expr = make(value);
+          const suite = `    stage = load()\n    return ${expr}`;
+          add(`${name}/${shape}/decorated-function`, `@${name}\ndef load():\n${suite}`, value);
+          add(`${name}/${shape}/decorated-stacked`, `@route("/load")\n@${name}\n@cache\ndef load():\n${suite}`, value);
+          add(`${name}/${shape}/decorated-class`, `@${name}\nclass Loader:\n    stage = load()\n    value = ${expr}`, value);
+          add(`${name}/${shape}/decorated-lines`, `@with_${name}(\n    scope="s",\n)\nasync def load():\n${suite}`, value);
+        }
+      }
       const spoken = `Zq${(serial++).toString(36)}c4Tn8Rw1`;
       // A comment that names a credential leads the neighbour statement, which is hidden with it.
       for (const [index, comment] of lang.comments(name, spoken).entries()) add(`${name}/comment-${index}`, comment, spoken, false);
@@ -869,7 +881,9 @@ describe("the generated grid: names x value shapes x layouts x languages (383-S3
 
   it("covers ten formats of six families and several thousand cases", () => {
     expect(formats).toEqual(["typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "clojure", "cpp"]);
-    expect(cases.filter((row) => !row.inside).length).toBe(3360);
+    expect(cases.filter((row) => !row.inside).length).toBe(3576);
+    // GitLab #2431: 6 names x 9 Python value shapes x 4 decorator layouts.
+    expect(cases.filter((row) => row.id.includes("/decorated-")).length).toBe(216);
     // Five formats interpolate strings that run over lines: 6 names x 5 ways into the interpolation each.
     expect(cases.filter((row) => row.inside).length).toBe(150);
     expect(new Set(cases.map((row) => row.id)).size).toBe(cases.length);
@@ -2250,5 +2264,83 @@ describe("(s) two copies are matched on the tokens jscpd compared (GitLab #2457,
       expect([one.calls, fifty.calls]).toEqual([2, 2]);
       expect(fifty.steps).toBeLessThan(one.steps + 50 * 8 * copy.length);
     });
+  });
+});
+
+// GitLab #2431 (operator ruling 2026-12-10): a Python decorator that names a credential owns the function or class
+// below it, as a Java annotation and a TypeScript decorator do. The copy and the decorator are placed three ways:
+// the decorator above a copy that starts inside the body, the decorator inside the copy, and a copy judged alone.
+describe("(r) a Python decorator that names a credential owns what it decorates (GitLab #2431)", () => {
+  const tail = `\n\nk = "KEPT"`;
+  const body = `log(stage)\n    return "${V}"${tail}`;
+  const inFiles = (copy: string, first: string, second = first): string => evidenceIn(cloneIn("python", "py", copy, [first], [second]));
+  const hidden = (evidence: string): void => {
+    expect(evidence).not.toMatch(WITHHELD);
+    expect(evidence).not.toContain(V);
+    expect(evidence).toContain("KEPT");
+  };
+
+  it("hides the value when the decorator is above a copy that starts inside the body, from either file", () => {
+    const named = `@signing_key\ndef load():\n    `, plain = `@route\ndef load():\n    `;
+    for (const [first, second] of [[named, named], [named, plain], [plain, named]] as const) hidden(inFiles(body, first, second));
+    // The issue's first row: the copy starts at the `)` that closes a call in the body.
+    for (const [first, second] of [[named, named], [named, plain], [plain, named]] as const) {
+      hidden(inFiles(`)\n    return "${V}"${tail}`, `${first}log(stage`, `${second}log(stage`));
+    }
+  });
+
+  it("hides the value when the decorator is inside the copy, with the files read and judged alone", () => {
+    const copy = `@signing_key\ndef load():\n    log(stage)\n    return "${V}"${tail}`;
+    hidden(inFiles(copy, ""));
+    const alone = evidenceAlone(cloneIn("python", "py", copy, [""]));
+    hidden(alone);
+    expect(alone).toBe(`@signing_key / def load(): /     log(stage) /     return [REDACTED] /  / k = "KEPT" ${NOTE_NAMED}`);
+  });
+
+  it("keeps what main did for a copy that starts inside the body when its files are not readable", () => {
+    // The decorator is above the copy and nothing reads it: the value prints, as it did before this change.
+    const evidence = evidenceAlone(cloneIn("python", "py", `)\n    return "${V}"${tail}`, [`@signing_key\ndef load():\n    log(stage`]));
+    expect(evidence).toContain(V);
+  });
+
+  const SHAPES: Array<[string, string]> = [
+    ["a decorator with arguments over several lines", `@with_api_key(\n    scope="s",\n    retries=3,\n)\ndef load():\n    log(stage)\n    return "${V}"${tail}`],
+    ["stacked decorators, the name in the middle", `@route("/load")\n@signing_key\n@cache\ndef load():\n    log(stage)\n    return "${V}"${tail}`],
+    ["stacked decorators, the name first", `@signing_key\n@route("/load")\nasync def load():\n    log(stage)\n    return "${V}"${tail}`],
+    ["a class decorator", `@signing_key\nclass Loader:\n    stage = load()\n    value = "${V}"${tail}`],
+    ["a decorated method of a class", `class Loader:\n    @signing_key\n    def load(self):\n        log(stage)\n        return "${V}"${tail}`],
+    ["a decorator with a trailing comment", `@signing_key  # protects the loader\ndef load():\n    log(stage)\n    return "${V}"${tail}`],
+    ["a decorator over a nested function", `def outer():\n    @signing_key\n    def inner():\n        return "${V}"\n    return inner${tail}`],
+  ];
+  it.each(SHAPES)("%s: hidden in the files and judged alone", (_label, copy) => {
+    hidden(inFiles(copy, ""));
+    hidden(evidenceAlone(cloneIn("python", "py", copy, [""])));
+  });
+
+  it("changes nothing when no decorator names a credential", () => {
+    for (const copy of [
+      `@route("/load")\ndef load():\n    log(stage)\n    return "${V}"${tail}`,
+      `@login_required\n@cache(ttl=3)\nclass Loader:\n    stage = load()\n    value = "${V}"${tail}`,
+      `@property\ndef load(self):\n    return "${V}"${tail}`,
+    ]) {
+      expect(inFiles(copy, "")).toBe(asWritten(copy));
+      expect(evidenceAlone(cloneIn("python", "py", copy, [""]))).toBe(asWritten(copy));
+    }
+  });
+
+  // Units that share one run: the alias a decorator leaves is the next statement's alone. Before and after a decorated
+  // function, other functions keep their values; two decorated declarations each hide their own.
+  it("hides only the declaration below the decorator, in either order, with several units in one run", () => {
+    const named = `@signing_key\ndef a():\n    return "${V}1"\n`, plain = `def b():\n    return "KEPT1"\n`, other = `@route\ndef c():\n    return "KEPT2"\n`;
+    const second = `@api_token\nclass D:\n    value = "${V}2"\n`;
+    for (const units of [[named, plain, other], [plain, named, other], [other, plain, named], [named, second, plain, other], [plain, second, other, named]]) {
+      const copy = units.join("\n").trimEnd();
+      const evidence = inFiles(copy, "");
+      expect(evidence).not.toMatch(WITHHELD);
+      expect(evidence).not.toContain(V);
+      expect(evidence).toContain("KEPT1");
+      expect(evidence).toContain("KEPT2");
+      expect(evidenceAlone(cloneIn("python", "py", copy, [""]))).toBe(evidence.replace(NOTE_IN_FILES, NOTE_NAMED));
+    }
   });
 });

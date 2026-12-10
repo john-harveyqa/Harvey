@@ -616,6 +616,8 @@ interface Context {
   /** This block is an object: its opener follows `=`, `(`, `,`, `[`, `:` or `?`, or a `new` expression. */
   object: boolean;
   lineStart: boolean;
+  /** Python, GitLab #2431: the decorator statement the next statement of this block belongs to, or -1. */
+  decor: number;
 }
 
 interface Frame { t: number; close: string; ctx?: Context; closing?: boolean; rejected?: boolean; start?: number }
@@ -702,7 +704,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   };
   const text = (t: number): string => src.slice(s[t]!, e[t]!);
   const newContext = (parentSeg: number): Context =>
-    ({ parent: parentSeg, cur: -1, prev: -1, depth: 0, sig: 0, first: -1, keyed: false, comma: false, last: 0, sameLine: false, indent: 0, suite: -1, arm: -1, up: -1, sep: "", creates: false, object: false, lineStart: false });
+    ({ parent: parentSeg, cur: -1, prev: -1, depth: 0, sig: 0, first: -1, keyed: false, comma: false, last: 0, sameLine: false, indent: 0, suite: -1, arm: -1, up: -1, sep: "", creates: false, object: false, lineStart: false, decor: -1 });
   const newSeg = (parentSeg: number): number => { parent.push(parentSeg); named.push(0); coded.push(0); headless.push(false); alias.push(-1); return parent.length - 1; };
   const frames: Frame[] = [{ t: ROOT, close: "", ctx: newContext(-1) }];
   const contexts: Context[] = [frames[0]!.ctx!];
@@ -744,6 +746,9 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
     const label = model !== "lisp" && model !== "offside" && lead >= 0 && k[lead] === WORD && (text(lead) === "case" || text(lead) === "default");
     ctx.cur = newSeg(label || ctx.arm < 0 ? ctx.parent : ctx.arm);
     if (label) ctx.arm = ctx.cur;
+    // GitLab #2431: a Python decorator is part of the function or class it sits on, as a Java annotation is. Stacked
+    // decorators chain, so the whole run shares one set of names with the declaration and its suite below.
+    if (ctx.decor >= 0) { alias[ctx.cur] = ctx.decor; ctx.decor = -1; }
     ctx.sig = 0; ctx.first = -1; ctx.keyed = false; ctx.last = 0; ctx.creates = false;
     return ctx.cur;
   };
@@ -918,8 +923,10 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
         }
         if (split) {
           const suite = ctx.suite;
+          const decorator = model === "offside" && k[ctx.first] === PUNCT && p[ctx.first] === "@" ? ctx.cur : -1;
           endSeg(false);
           ctx.suite = suite;
+          ctx.decor = decorator;
           if (model === "offside") ctx.lineStart = true;
         }
       }
