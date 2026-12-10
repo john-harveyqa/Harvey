@@ -279,8 +279,7 @@ describe("runAudit derives the ledger from execution (#229/#284)", () => {
       }
       for (const output of outputs) {
         for (const secret of ["Pr0dPassw0rdX", cookie, "Zq9SignaturePart2500", "Zq9PlainPass2500"]) expect(output).not.toContain(secret);
-        // `target.id` names the root and is a separate matter; nothing else does.
-        expect(output.replaceAll(context.target.id, "")).not.toContain(dir);
+        expect(output).not.toContain(dir);
       }
     } finally {
       vi.unstubAllEnvs();

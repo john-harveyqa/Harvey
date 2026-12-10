@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { childOutputExcerpt, relativizeRunPaths } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -98,5 +98,34 @@ describe("childOutputExcerpt: target, Harvey and temp scratch paths (GitLab #215
     for (const text of [`see ${TARGET}-static/src/a.ts`, `see /mirror${TARGET}/src/a.ts`, `see ${join(tmpdir(), "other-tool-abc123")}/x`, "see /repo/src/harvey-audit-readiness.ts"]) {
       expect(relativizeRunPaths(text, TARGET)).toBe(text);
     }
+  });
+});
+
+// GitLab #2538: the client's checkout above the target is the operator's layout too, and a retained run's command line
+// carries it as a `--checkout-root` argument that a later assembly, told no checkout, must still write `<checkout>`.
+describe("relativizeRunPaths: the checkout root above the target (GitLab #2538)", () => {
+  const CHECKOUT = "/work/opco-private-ZQCANARY/client";
+  const TARGET = `${CHECKOUT}/apps/acme`;
+
+  it("writes the target and the checkout by placeholder, whichever is quoted first", () => {
+    expect(relativizeRunPaths(`${TARGET}/src/a.ts under ${CHECKOUT}/packages`, TARGET, CHECKOUT)).toBe("<target>/src/a.ts under <checkout>/packages");
+    expect(relativizeRunPaths(`${CHECKOUT} holds ${TARGET}`, TARGET, CHECKOUT)).toBe("<checkout> holds <target>");
+  });
+
+  it("leaves a sibling folder that only shares the checkout's name as a prefix, and text with no checkout given, alone", () => {
+    const text = `see ${CHECKOUT}-other/x`;
+    expect(relativizeRunPaths(text, TARGET, CHECKOUT)).toBe(text);
+    expect(relativizeRunPaths(`${CHECKOUT}/x`, TARGET)).toBe(`${CHECKOUT}/x`);
+  });
+
+  it.each([`pnpm mutation-scan ${TARGET} --checkout-root ${CHECKOUT} [examined 1 source files]`, `pnpm mutation-scan ${TARGET} --checkout-root=${CHECKOUT}`])("writes the argument of --checkout-root by placeholder with no checkout given (%#)", (command) => {
+    const written = relativizeRunPaths(command, TARGET);
+    expect(written).toMatch(/--checkout-root[ =]<checkout>/);
+    expect(written).not.toContain("ZQCANARY");
+  });
+
+  it("rewrites every string of a document, keys and numbers untouched", () => {
+    const document = { [TARGET]: 3, rows: [{ detail: `pnpm quality-scan ${TARGET}`, n: 1, ok: true, none: null }], text: `${CHECKOUT}/x` };
+    expect(relativizeRunPathsDeep(document, TARGET, CHECKOUT)).toEqual({ [TARGET]: 3, rows: [{ detail: "pnpm quality-scan <target>", n: 1, ok: true, none: null }], text: "<checkout>/x" });
   });
 });

@@ -4,6 +4,8 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:pa
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import type { ProbeReport } from "./audit-runner.js";
+import { auditTargetId } from "./audit-diff.js";
+import { relativizeRunPaths } from "./terminal-text.js";
 import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
@@ -82,6 +84,8 @@ type Observation = NonNullable<AuditContext["provenance"]>["moduleObservations"]
 export function beginFreshAuditContext(options: {
   target: string; configuration: Record<string, unknown>; inputs?: Input[]; engineRoot?: string;
   retainedBinding?: unknown;
+  /** The client checkout that holds the target (run-audit `--checkout-root`), written `<checkout>` wherever the context quotes it. */
+  checkoutRoot?: string;
 }) {
   const target = realpathSync(options.target);
   const engine = options.engineRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -109,8 +113,12 @@ export function beginFreshAuditContext(options: {
   // shorter than a held credential) is not covered by that rule, so a text that holds one takes the plain redactor.
   // The runner applies the same function to the excerpts it quotes (GitLab #2502), so a reason it wrote reads the same
   // here. A text whose root did not come out whole is not trusted: the plain redactor reads the original, as before.
+  // GitLab #2538, #2303: every text the context quotes (a probe's reason or scope, a limitation) is client text, as the
+  // coverage rows are (clientText in audit-runner.ts): the target and the checkout are written `<target>` and `<checkout>`.
+  const clientPaths = (value: string): string => relativizeRunPaths(value, target, options.checkoutRoot);
   const keepingNames = (value: string): string => redactHeldKeepingNamesMarked(value, target) ?? safe(value);
-  const safeKeepingNames = (value: string): string => {
+  const safeKeepingNames = (value: string): string => clientPaths(redactedKeepingNames(value));
+  const redactedKeepingNames = (value: string): string => {
     const held = new Set(heldCredentials());
     const extra = secretValues.filter((secret) => !held.has(secret));
     // GitLab #2495: asked of main's redaction (the quoted-value pass off), so a value that pass hides inside a quoted
@@ -181,7 +189,7 @@ export function beginFreshAuditContext(options: {
       const revision = beforeRevision;
       const scopeComplete = limitations.length === 0 && producerIdentityComplete && before.complete && after.complete && targetStable && engineBefore.complete && engineAfter.complete && engineStable && inputBindings.every((input) => input.complete);
       return {
-        engagementId, kind: "client-audit", target: { id: target, revision: `content:${before.contentSha256}` }, producerVersions,
+        engagementId, kind: "client-audit", target: { id: auditTargetId(target), revision: `content:${before.contentSha256}` }, producerVersions,
         schemaVersion: "finding-dispositions/1", assessedScope: observations.map(scopeKey).sort(), scopeComplete, producerAssignments,
         limitations: [...new Set(limitations.map(safeKeepingNames))],
         provenance: {

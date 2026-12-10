@@ -47,16 +47,35 @@ const rootPattern = (root: string): RegExp | undefined => {
   return new RegExp(`${PATH_BEFORE}(?:${privateForms(path).sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
 };
 const HARVEY_PATH = rootPattern(HARVEY_ROOT);
+const CHECKOUT_ROOT_ARGUMENT = /(--checkout-root[ =])(?!<checkout>)[^\s'"`;,)\]}>]+/g;
 
-/** Absolute target, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155). */
-export function relativizeRunPaths(text: string, targetRoot?: string): string {
+/**
+ * Absolute target, checkout, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155).
+ * The checkout root (run-audit's `--checkout-root`) is the client's repository folder above the target, written
+ * `<checkout>`, so the folders above the target are not the operator's layout in front of the client (GitLab #2538).
+ */
+export function relativizeRunPaths(text: string, targetRoot?: string, checkoutRoot?: string): string {
   let out = text;
   const target = targetRoot === undefined ? undefined : rootPattern(targetRoot);
   if (target) out = out.replace(target, "<target>");
+  const checkout = checkoutRoot === undefined ? undefined : rootPattern(checkoutRoot);
+  if (checkout) out = out.replace(checkout, "<checkout>");
+  // A retained run's text is rewritten by a later assembly that is not told the checkout (the receipts keep the command
+  // as it ran), so the folder a `--checkout-root` argument names is the checkout whoever knows it.
+  out = out.replace(CHECKOUT_ROOT_ARGUMENT, "$1<checkout>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
   return out.replace(SCRATCH_PATH, (_match, name: string) => `<tmp>/${name.replace(/-[A-Za-z0-9]{6}$/, "-*")}`);
 }
 
+/** `value` with every string in it (not its keys) written by relativizeRunPaths, so a document holds no operator path. */
+export function relativizeRunPathsDeep<T>(value: T, targetRoot?: string, checkoutRoot?: string): T {
+  if (typeof value === "string") return relativizeRunPaths(value, targetRoot, checkoutRoot) as T;
+  if (Array.isArray(value)) return value.map((item) => relativizeRunPathsDeep(item, targetRoot, checkoutRoot)) as T;
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, relativizeRunPathsDeep(item, targetRoot, checkoutRoot)])) as T;
+  }
+  return value;
+}
 
 /**
  * A child's output, made fit to quote in a client-facing reason: escapes and decoration lines

@@ -211,6 +211,16 @@ export function validateReadinessDiffV1(value: unknown, currentInput: ReadinessD
   return expected;
 }
 
+/**
+ * The identity an audit context holds for the audited folder: a digest of its path, never the path (GitLab #2303: the
+ * path names the operator's folders above the target, and the document, the report and the SARIF file carry it). The
+ * same folder gives the same identity, a different one a different identity, which is all the comparison reads.
+ */
+export const auditTargetId = (path: string): string => `target:${createHash("sha256").update(path).digest("hex").slice(0, 16)}`;
+
+// A context written before the identity was a digest holds the absolute path; it names the same target as the digest of that path.
+const withTargetIdentity = (context: AuditContext): AuditContext => (isAbsolute(context.target?.id ?? "") ? { ...context, target: { ...context.target, id: auditTargetId(context.target.id) } } : context);
+
 export interface FindingIdentityOptions {
   /** Authoritative root that file locations are relative to. */
   root?: string;
@@ -460,7 +470,8 @@ export function semanticFindingIdentity(f: Finding, options: FindingIdentityOpti
   return createHash("sha256").update(JSON.stringify([findingIdentity(f, options), f.category, f.module, f.dependency, f.cwe, normalized(f.title), normalized(f.evidence), normalized(f.impact), normalized(f.fix)])).digest("hex");
 }
 
-export function diffAgainstBaseline(baseline: Finding[], current: Finding[], options: FindingIdentityOptions = {}): BaselineDiff {
+export function diffAgainstBaseline(baseline: Finding[], current: Finding[], givenOptions: FindingIdentityOptions = {}): BaselineDiff {
+  const options = { ...givenOptions, ...(givenOptions.priorContext ? { priorContext: withTargetIdentity(givenOptions.priorContext) } : {}), ...(givenOptions.currentContext ? { currentContext: withTargetIdentity(givenOptions.currentContext) } : {}) };
   const compatibility = comparisonContext(options);
   // This is a conservative surface classification, not a candidate identity join. Legacy rows
   // without a companion also cannot prove that a later source-only audit examined their output.

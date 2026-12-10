@@ -152,11 +152,12 @@ import { checkoutRootProblem } from "../client-install.js";
 
 // A valid-but-empty meta for the --findings-out scaffold when no engagement --meta was supplied.
 // Deliberately blank (not invented): the coverage ledger and findings are derived; client, health,
-// and headline are human judgements the operator fills before the report ships.
+// and headline are human judgements the operator fills before the report ships. The scope names the audited folder alone:
+// the folders above it are the operator's own layout, not the client's (GitLab #2538).
 const placeholderMeta = (target: string): ReportMeta => ({
   client: "", subtitle: "", date: new Date().toISOString().slice(0, 10), commit: "", auditor: "",
   confidential: true, overallHealth: 0, tenantIsolation: "", authModel: "", headline: "",
-  scope: target, methodology: "", outOfScope: "",
+  scope: basename(target), methodology: "", outOfScope: "",
 });
 
 // #1470: the banner every refusal-to-export path ends on. A run that assembled N findings and wrote
@@ -390,6 +391,7 @@ const freshCapture = captureDir ? beginFreshAuditContext({
   configuration: { ...env, ...(checkoutRoot ? { checkoutRoot: auditContextDigest(checkoutRoot) } : {}), schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
   inputs: [...(schemaHint ? [{ role: "schema", path: schemaHint }] : []), ...Object.entries(schemaHints).map(([name, path]) => ({ role: `schema:${name}`, path })), ...(artifactsDir ? [{ role: "historical pass artifacts", path: artifactsDir, historical: true }] : [])],
   retainedBinding: replayBinding,
+  ...(checkoutRoot ? { checkoutRoot } : {}),
 }) : undefined;
 const retainedPasses: AuditEvidenceInput[] = [];
 let commandReceipts: CommandExecutionReceipt[] = [];

@@ -493,7 +493,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   // and detail are written with the target root as `<target>` (and Harvey's checkout and temp scratch paths as
   // relativizeRunPaths writes them), here where every row is recorded, so no probe's own wording can put the operator's
   // absolute path in front of the client. The operator's console names the target once, at the start of the run.
-  const clientText = (text: string): string => relativizeRunPaths(text, ctx.targetDir);
+  const clientText = (text: string): string => relativizeRunPaths(text, ctx.targetDir, ctx.checkoutRoot);
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
   // so a registry can never shorten the audit by reordering or under-listing itself.

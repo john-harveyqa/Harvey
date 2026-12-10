@@ -7,7 +7,8 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
 import { assertAuditComplete } from "./audit-coverage.js";
 import { baselineLedger, conservationLedger, formatLedger } from "./conservation-ledger.js";
-import { applyBaseline } from "./audit-diff.js";
+import { applyBaseline, auditTargetId } from "./audit-diff.js";
+import { relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
 import { validateFindings, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
@@ -61,7 +62,7 @@ export async function deliverAuditReplay(options: {
   const auditContext: AuditContext = freshContext ?? {
     engagementId: !unverifiedFresh && retainedContext?.engagementId || `retained:${realpathSync(options.bundle)}`,
     kind: !unverifiedFresh && retainedContext?.kind || "same-run-checkpoint",
-    target: { id: evidence.binding.target.path, revision: `${evidence.binding.target.revision}:${evidence.binding.target.sha256}` },
+    target: { id: auditTargetId(evidence.binding.target.path), revision: `${evidence.binding.target.revision}:${evidence.binding.target.sha256}` },
     schemaVersion: "finding-dispositions/1",
     // Scope belongs in assessedScope. Repeating a producer in another workspace
     // must not masquerade as a tool change; distinct versions still remain bound.
@@ -74,7 +75,9 @@ export async function deliverAuditReplay(options: {
   const validationContext = { expectedBuiltBundle: replay.builtBundle };
   let doc: FindingsDocument & { auditEvidence: AuditEvidenceReconciliation & { retentionIntegrity: typeof replay.retentionIntegrity; builtBundleRetention?: typeof replay.builtBundleRetention }; conservation: ReturnType<typeof conservationLedger> } = {
     ...assembleEngagementDocument(result.recorded, env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality, undefined, replay.readiness, replay.builtBundle, result.journeyCoverage),
-    auditEvidence: { ...evidence, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) },
+    // GitLab #2538: the receipts keep the target's absolute path (the binding, each probe's re-run command); the
+    // document the client reads writes it `<target>`.
+    auditEvidence: relativizeRunPathsDeep({ ...evidence, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }, evidence.binding.target.path),
     conservation: conservationLedger([], []),
     auditContext,
   };
