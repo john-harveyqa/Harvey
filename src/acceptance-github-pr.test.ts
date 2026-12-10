@@ -134,6 +134,10 @@ describe("the gate reads the pull request from GitHub and its issues from GitLab
     expect(one.report.ok, "main's one criterion is not enough: the page shows two").toBe(false);
     const both = await gate(issues, [{ number: 3, body: `${met(5, 1)}\n${met(5, 2)}\n` }], 3);
     expect(both.report.ok, formatAcceptance(both.report)).toBe(true);
+    // The public log says criterion 2 is the page's own, by number and never by its text (19-R1-3).
+    const shown = formatPublicAcceptance(both.report, "rerun");
+    expect(shown).toContain("ℹ 1 criterion/criteria (5.2 to 5.2) shown only on GitLab's rendered page, numbered after the body's own");
+    expect(shown).not.toContain("two");
     const pages = both.calls.filter((c) => c.includes("graphql?query="));
     expect(pages).toHaveLength(1);
     expect(new URL(pages[0]!.split(" ")[0]!).pathname).toBe("/api/graphql");
