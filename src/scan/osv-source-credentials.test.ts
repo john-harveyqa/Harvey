@@ -714,7 +714,11 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
   for (const lock of ["5.4-inlineSpecifiers", "none", "banana"]) {
     DIFFERENTIAL.push({ body: `a lockfile 5 registry key, lockfile ${lock}`, lock, entry: ["  /lodash/4.17.21:", "    resolution: {integrity: sha512-AAAA}"], main: ["lodash@4.17.21"], now: ["lodash@4.17.21"] });
     DIFFERENTIAL.push({ body: `a lockfile 6 registry key, lockfile ${lock}`, lock, entry: ["  /ms@2.1.3:", "    resolution: {integrity: sha512-AAAA}"], main: ["ms@2.1.3"], now: ["ms@2.1.3"] });
-    DIFFERENTIAL.push({ body: `a lockfile 9 key, lockfile ${lock}`, lock, entry: ["  semver@7.6.0:", "    resolution: {integrity: sha512-AAAA}"], main: ["semver@7.6.0"], now: [], differsFromMain: "a lockfile not read as 9 or later takes a key without / as a source; with no name: or version: line it is a missing entry" });
+    // 17-R2-1: a lockfile that states no version is read key by key, so a lockfile 9 key keeps its entry; one that states
+    // a version below 9 (5.4-inlineSpecifiers) takes a key without / as a source, missing here with no name: line.
+    DIFFERENTIAL.push(lock === "5.4-inlineSpecifiers"
+      ? { body: `a lockfile 9 key, lockfile ${lock}`, lock, entry: ["  semver@7.6.0:", "    resolution: {integrity: sha512-AAAA}"], main: ["semver@7.6.0"], now: [], differsFromMain: "a lockfile that states a version below 9 takes a key without / as a source; with no name: or version: line it is a missing entry" }
+      : { body: `a lockfile 9 key, lockfile ${lock}`, lock, entry: ["  semver@7.6.0:", "    resolution: {integrity: sha512-AAAA}"], main: ["semver@7.6.0"], now: ["semver@7.6.0"] });
   }
   const listedIn = (): { listed: string[]; printed: string } => {
     const sbom = buildSbom(dir, { timestamp: "2026-12-09T00:00:00.000Z" });
@@ -747,6 +751,54 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
           if (Array.isArray(row.main) && row.differsFromMain === undefined) for (const identity of row.main) expect(listed, `${row.body} as on main`).toContain(identity);
         }
       });
+    }
+  }
+
+  // 17-R2-1: the version is read from the YAML document, so a lockfile pnpm reads lists the same components however its
+  // version line is spelled or placed, and with none at all each key is judged by its own shape. Each base lockfile holds
+  // ordinary registry keys of its version, the tarball keys pnpm writes for it and the hand-edited bodies of 17-R1-1; each
+  // variant must list exactly what the base lists, and print none of their canaries.
+  const variantEntries = (form: "9" | "6" | "5.4", canary: string): string[][] => {
+    const tarballs = TARBALLS.map((t) => ({ ...t, url: t.url.replace(t.canary, `${canary}${t.name}`) }));
+    const ordinary = form === "9" ? [["  ms@2.1.3:"], ["  '@scope/pkg@1.0.0':"], ["  react@18.2.0:"]]
+      : form === "6" ? [["  /ms@2.1.3:"], ["  /@scope/pkg@1.0.0(react@18.2.0):"], ["  /react@18.2.0:"]]
+        : [["  /ms/2.1.3:"], ["  /@babel/core/7.29.0:"], ["  /react-dom/17.0.2_react@17.0.2:"]];
+    return [
+      ...ordinary.map(([key]) => [key!, "    resolution: {integrity: sha512-AAAA}"]),
+      ...tarballs.map((t) => form === "9" ? [`  ${t.name}@${t.url}:`, `    resolution: {tarball: ${t.url}}`, "    version: 1.0.0"] : tarballBody(`'${pnpmTarballKey(t.url)}'`, t.name, t.url)),
+      ...HAND_EDITED(canary).map((hand) => tarballBody(hand.key, hand.name, `https://h.example.com/${hand.name}.tgz`)),
+    ];
+  };
+  const ORDINARY_LISTED: Record<"9" | "6" | "5.4", string[]> = { "9": ["ms@2.1.3", "@scope/pkg@1.0.0", "react@18.2.0"], "6": ["ms@2.1.3", "@scope/pkg@1.0.0", "react@18.2.0"], "5.4": ["ms@2.1.3", "@babel/core@7.29.0", "react-dom@17.0.2_react@17.0.2"] };
+  const STATED: Record<"9" | "6" | "5.4", string> = { "9": "'9.0'", "6": "'6.0'", "5.4": "5.4" };
+  const variantLock = (header: string[], entries: string[][], trailer: string[] = []): string => [...header, "packages:", "", ...entries.flatMap((entry) => [...entry, ""]), ...trailer].join("\n");
+  const VERSION_VARIANTS: { label: string; forms: ("9" | "6" | "5.4")[]; write: (form: "9" | "6" | "5.4", entries: string[][]) => string }[] = [
+    { label: "a byte-order mark", forms: ["9", "6", "5.4"], write: (form, entries) => `\uFEFF${variantLock([`lockfileVersion: ${STATED[form]}`, ""], entries)}` },
+    { label: "a double-quoted version", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock([`lockfileVersion: "${STATED[form].replace(/'/g, "")}"`, ""], entries) },
+    { label: "a version written as a YAML number", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock([`lockfileVersion: ${STATED[form].replace(/'/g, "")}`, ""], entries) },
+    { label: "a quoted key", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock([`'lockfileVersion': ${STATED[form]}`, ""], entries) },
+    { label: "the version line after the packages", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock([], entries, [`lockfileVersion: ${STATED[form]}`, ""]) },
+    { label: "a comment after the version", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock([`lockfileVersion: ${STATED[form]} # written by hand`, ""], entries) },
+    { label: "CRLF line ends", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock([`lockfileVersion: ${STATED[form]}`, ""], entries).replace(/\n/g, "\r\n") },
+    { label: "no version line", forms: ["9", "6", "5.4"], write: (_form, entries) => variantLock([], entries) },
+    { label: "a later major version (10.0)", forms: ["9"], write: (_form, entries) => variantLock(["lockfileVersion: '10.0'", ""], entries) },
+  ];
+  for (const variant of VERSION_VARIANTS) {
+    for (const form of variant.forms) {
+      for (const order of ["forward", "reverse"] as const) {
+        it(`17-R2-1, lockfile ${form} with ${variant.label}, ${order}: lists what the plain lockfile lists, and no canary is printed`, () => {
+          const canary = `vr${form.replace(".", "")}2712`;
+          const entries = order === "forward" ? variantEntries(form, canary) : [...variantEntries(form, canary)].reverse();
+          writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t" }));
+          writeFileSync(join(dir, "pnpm-lock.yaml"), variantLock([`lockfileVersion: ${STATED[form]}`, ""], entries));
+          const plain = listedIn().listed.sort();
+          for (const identity of ORDINARY_LISTED[form]) expect(plain, "the plain lockfile").toContain(identity);
+          writeFileSync(join(dir, "pnpm-lock.yaml"), variant.write(form, entries));
+          const { listed, printed } = listedIn();
+          expect(listed.sort()).toEqual(plain);
+          expect(printed.includes(canary), "canary in the SBOM or the OSV inventory").toBe(false);
+        });
+      }
     }
   }
 
@@ -786,7 +838,12 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     ["  '/@scope/pkg@1.0.0(react@18.2.0)':", 6, { name: "@scope/pkg", version: "1.0.0" }],
     ["  '@scope/pkg@1.0.0':", 9, { name: "@scope/pkg", version: "1.0.0" }],
     ["  ms@2.1.3:", 9, { name: "ms", version: "2.1.3" }],
-    ["  ms@2.1.3:", undefined, undefined],
+    ["  ms@2.1.3:", undefined, { name: "ms", version: "2.1.3" }],
+    ["  ms@2.1.3:", 6, undefined],
+    ["  ms@2.1.3:", 10, { name: "ms", version: "2.1.3" }],
+    ["  /ms@2.1.3:", undefined, { name: "ms", version: "2.1.3" }],
+    ["  'ms/2.1.3':", undefined, undefined],
+    ["  'npm_tok+en@1.0.0':", undefined, undefined],
     ["  '@h.example.com/x/a-pkg@1.0.0':", undefined, undefined],
     ["  '@h.example.com/x/a-pkg@1.0.0':", 9, undefined],
     ["  '@h.example.com/x/a-pkg@1.0.0(@types/ms@2.1.0)':", 9, undefined],

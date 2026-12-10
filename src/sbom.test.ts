@@ -302,8 +302,7 @@ describe("a parser that skips entries reports them (#1079)", () => {
   });
 
   it("counts a pnpm package key the version regex cannot resolve", () => {
-    // A lockfile 9 key; a lockfile that states no version is read as one below 9, where a key without `/` is a source (GitLab #2712).
-    const text = ["lockfileVersion: '9.0'", "", "packages:", "", "  '@babel/core@7.29.7':", "  'weird-entry-without-a-version':"].join("\n");
+    const text = ["packages:", "", "  '@babel/core@7.29.7':", "  'weird-entry-without-a-version':"].join("\n");
     expect(parsePnpmLock(text).unmatched).toBe(1);
   });
 

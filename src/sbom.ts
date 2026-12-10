@@ -802,10 +802,16 @@ const PNPM_KEY = /^\s{2}'?(\/?)((?:@[^'@\s/]+\/)?[^'@\s/]+)([@/])(\d+\.\d+\.\d+(
 
 /**
  * The leading number of the `lockfileVersion` a pnpm lockfile states (`5.4-inlineSpecifiers`, which pnpm 7 writes with
- * `use-inline-specifiers-lockfile-format=true`, reads as 5.4), or undefined when no number can be read from it.
+ * `use-inline-specifiers-lockfile-format=true`, reads as 5.4), or undefined when it states none with a number in it.
+ * `parsed` is the lockfile's YAML document, which reads a byte-order mark, a quoted key or value, a comment and CRLF
+ * line ends as pnpm does; a line scan is the fallback only when the YAML does not parse.
  */
-function pnpmLockfileVersion(text: string): number | undefined {
-  const stated = /^lockfileVersion:\s*['"]?(\d+(?:\.\d+)?)/m.exec(text)?.[1];
+function pnpmLockfileVersion(parsed: unknown, text: string): number | undefined {
+  const stated = parsed === undefined
+    ? /^\uFEFF?['"]?lockfileVersion['"]?:\s*['"]?(\d+(?:\.\d+)?)/m.exec(text)?.[1]
+    : isRecord(parsed) && (typeof parsed.lockfileVersion === "string" || typeof parsed.lockfileVersion === "number")
+      ? /^\s*(\d+(?:\.\d+)?)/.exec(String(parsed.lockfileVersion))?.[1]
+      : undefined;
   return stated === undefined ? undefined : Number(stated);
 }
 
@@ -815,11 +821,13 @@ function pnpmLockfileVersion(text: string): number | undefined {
  * `braces@2.3.2` (9). Lockfiles 5 and 6 key a tarball source as `@<host>[+<port>]/<path>[?<query>]` with no leading
  * slash, the user name and password kept before the host (`@user+password@host:port/…`); MEASURED 2026-12-09 with
  * pnpm 7.33.7 (lockfile 5.4) and 8.15.9 (6.0), and pnpm 6.35.1's tarball resolver builds the same id. A path segment
- * that starts with a digit made the pattern this replaces read `<path>?token=…` as the version. So a key is taken as a
- * registry release only when its name is a package name (validPackageName: one segment or `@scope/name`, no `:`, `?`,
- * `=` or `%`), its version a release, and it starts with `/` unless it is the `name@version` form in a lockfile that
- * states version 9 or later. A lockfile whose version line holds no number, or that has none, is taken as one below 9. Any other key is a
- * source entry, whose name and version come from the lines under it and are printed only through the strips
+ * that starts with a digit made the pattern this replaces read `<path>?token=…` as the version. So every key, whatever
+ * the lockfile's version, is taken as a registry release only when its name is a package name (validPackageName: one
+ * segment or `@scope/name`, no `:`, `?`, `=`, `%` or `+`) and its version a release. On top of that, a key without a
+ * leading `/` must be the `name@version` form, and is refused in a lockfile that states a version below 9, where pnpm
+ * writes every registry key with a `/`. A lockfile that states no version is read key by key from those shapes (17-R2-1:
+ * a lockfile 9 with a byte-order mark, a quoted key or no version line keeps its entries). Any other key is a source
+ * entry, whose name and version come from the lines under it and are printed only through the strips
  * (lockfileVersionForReport, reportVersions, lockfileSourceForReport).
  */
 export function pnpmRegistryKey(line: string, lockfileVersion: number | undefined): { name: string; version: string } | undefined {
@@ -828,7 +836,7 @@ export function pnpmRegistryKey(line: string, lockfileVersion: number | undefine
   const [, slash, name, separator, version] = key;
   if (!validPackageName(name!)) return undefined;
   // Lockfile 5's `/name/version` always starts with `/`; without it the `/` before the digits is a URL path's.
-  if (slash !== "/" && (separator === "/" || lockfileVersion === undefined || lockfileVersion < 9)) return undefined;
+  if (slash !== "/" && (separator === "/" || (lockfileVersion !== undefined && lockfileVersion < 9))) return undefined;
   return { name: name!, version: version! };
 }
 
@@ -844,8 +852,11 @@ export function parsePnpmLock(text: string): ParsedLock {
   // An importer selection with no string version names no package, so it is counted rather than skipped (#1363).
   let unresolvedSelections = 0;
   const uncomparable: UncomparableCopy[] = [];
+  // The parsed document, or undefined when the YAML does not parse (pnpmLockfileVersion then scans the lines).
+  let document: unknown;
   try {
     const lock: unknown = parseYaml(text);
+    document = lock;
     if (isRecord(lock)) {
       const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
       for (const [importerPath, rawImporter] of Object.entries(importers)) {
@@ -919,7 +930,7 @@ export function parsePnpmLock(text: string): ParsedLock {
     unmatched++;
     if (entry.name) uncomparable.push({ name: entry.name, ...((entry.source ?? entry.spec) === undefined ? {} : { source: (entry.source ?? entry.spec)! }), why: WHY_PNPM_KEY });
   };
-  const lockfileVersion = pnpmLockfileVersion(text);
+  const lockfileVersion = pnpmLockfileVersion(document, text);
   for (const [index, line] of text.split("\n").entries()) {
     if (/^packages:\s*$/.test(line)) {
       inPackages = true;
