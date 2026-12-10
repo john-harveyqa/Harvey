@@ -433,7 +433,7 @@ export function aliasForReport(declared: string): string {
 export function declaredSpecForReport(spec: string): string {
   // A value that equals one of this function's own wordings exactly (a fixed set) is returned as it is, so printing twice
   // changes nothing; a value that merely starts like one is not. A Yarn patch of an unscoped package prints that name as it
-  // always did, and its scoped form is the fixed wording "a Yarn patch".
+  // always did; the wording it prints for a scoped package is not a fixed point (fed back, it is main's "a URL source").
   if (STRIP_PHRASES.has(spec)) return lockfileSourceForReport(spec);
   if (spec.startsWith("npm:")) return aliasForReport(spec);
   const scheme = /^([a-z][a-z+.-]{1,15}):/i.exec(spec)?.[1]?.toLowerCase();
@@ -449,7 +449,7 @@ export function declaredSpecForReport(spec: string): string {
     let descriptor = rest.split("#")[0]!;
     try { descriptor = decodeURIComponent(descriptor); } catch { /* an undecodable descriptor names no package */ }
     const patched = /^((?:@[\w.-]+\/)?[\w.-]+)@/.exec(descriptor)?.[1];
-    return patched && validPackageName(patched) && !patched.startsWith("@") ? `a Yarn patch of ${patched}` : "a Yarn patch";
+    return patched && validPackageName(patched) ? `a Yarn patch of ${patched}` : "a Yarn patch";
   }
   return KNOWN_PROTOCOLS.has(scheme) ? `a specifier with the ${scheme}: protocol` : "a specifier with another protocol";
 }

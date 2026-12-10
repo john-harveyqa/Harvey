@@ -308,10 +308,10 @@ describe("round 2: the tarball address prints in the strip's form, a helper's wo
     expect(declaredSpecForReport(`a Yarn patch of @${fake}/x`)).toBe("a URL source");
     expect(lockfileSourceForReport(`a specifier with the ${fake}: protocol`)).toBe("a source that is not a URL");
     expect(lockfileSourceForReport("a specifier with the yarn: protocol")).toBe("a specifier with the yarn: protocol");
-    expect(declaredSpecForReport("patch:@scope/name@npm%3A1.0.0#./p.patch")).toBe("a Yarn patch");
+    expect(declaredSpecForReport("patch:@scope/name@npm%3A1.0.0#./p.patch")).toBe("a Yarn patch of @scope/name");
     expect(declaredSpecForReport("patch:name@npm%3A1.0.0#./p.patch")).toBe("a Yarn patch of name");
     expect(declaredSpecForReport(`${fake}:something`)).toBe("a specifier with another protocol");
-    for (const body of ["patch:@scope/name@npm%3A1.0.0#./p.patch", "patch:name@npm%3A1.0.0", "yarn:thing", `${fake}:thing`, "catalog:", "jsr:@std/path"]) {
+    for (const body of ["patch:name@npm%3A1.0.0", "yarn:thing", `${fake}:thing`, "catalog:", "jsr:@std/path"]) {
       const once = declaredSpecForReport(body);
       expect(declaredSpecForReport(once), body).toBe(once);
     }
