@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -297,12 +297,13 @@ describe("test-deps CLI (GitLab #1603)", () => {
     type Fake = { artifacts: Artifact[]; bytes: Record<number, Buffer>; runs: Record<number, Record<string, unknown>>; compare: { status: string; behind_by: number }; artifactsStatus?: number; truncated?: boolean };
     const sha = (body: Buffer): string => createHash("sha256").update(body).digest("hex");
 
-    async function githubThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string | undefined> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
+    async function githubThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string | undefined> = {}, gitlabRoute?: (url: URL, req: IncomingMessage, res: ServerResponse) => void): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
       const requests: string[] = [];
       let api = "";
       const server = createServer((req, res) => {
         const url = new URL(req.url ?? "/", "http://fake");
         requests.push(url.pathname);
+        if (gitlabRoute && url.pathname.startsWith("/api/v4/")) { gitlabRoute(url, req, res); return; }
         if (req.headers.authorization !== "Bearer run-token") { res.writeHead(401).end(); return; }
         const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
         const download = /^\/repos\/o\/r\/actions\/artifacts\/(\d+)\/zip$/.exec(url.pathname);
@@ -321,7 +322,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
       try {
         api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-        const env = cleanCiEnv({ CI: "true", GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "run-token", GITHUB_API_URL: api, ...extraEnv });
+        const env = cleanCiEnv({ CI: "true", GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "run-token", GITHUB_API_URL: api, ...(gitlabRoute ? { CI_API_V4_URL: `${api}/api/v4` } : {}), ...extraEnv });
         const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
         let stdout = "";
         let stderr = "";
@@ -410,6 +411,40 @@ describe("test-deps CLI (GitLab #1603)", () => {
       const run = await githubThrough(u.fake, u.root, u.manifest, ["select"], { ...u.pr, GITHUB_TOKEN: undefined });
       expect(run.stdout).toMatch(/test selection: FULL: in CI only a manifest fetched and verified in this run is used; no GITHUB_TOKEN: ci\.yml passes the run's read-only token/);
       expect(run.requests).toEqual([]);
+    });
+
+    // GitLab #2731 (from #2722.4): a developer machine (HARVEY_GITHUB_REPOSITORY, GH_TOKEN, no GITHUB_ACTIONS) tries GitHub
+    // first and falls back to GitLab. One stand-in server answers both hosts; the GitLab side counts what it was asked.
+    it("on a developer machine uses GitHub's manifest when it verifies, and GitLab's with a `not used: GitHub` line when it does not", async () => {
+      const u = uploaded();
+      const dev = { CI: undefined, GITHUB_ACTIONS: undefined, GITHUB_REPOSITORY: undefined, GITHUB_TOKEN: undefined, GH_TOKEN: "run-token", HARVEY_GITHUB_REPOSITORY: "o/r", HARVEY_GITLAB_PROJECT_ID: "1", GITLAB_TOKEN: "glab-token", CI_DEFAULT_BRANCH: "main" };
+      const gitlabAsked: string[] = [];
+      const sha256 = (body: Buffer): string => createHash("sha256").update(body).digest("hex");
+      const files = [{ file_name: "test-deps-manifest.json.gz", file_sha256: sha256(u.honest), pipelines: [{ id: 11, ref: "main", sha: u.commit }] }];
+      const gitlab = (url: URL, req: IncomingMessage, res: ServerResponse): void => {
+        gitlabAsked.push(url.pathname);
+        const json = (body: unknown): void => { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body)); };
+        if (req.headers.authorization !== "Bearer glab-token") res.writeHead(401).end();
+        else if (url.pathname === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") res.writeHead(200).end(u.honest);
+        else if (url.pathname === "/api/v4/projects/1/packages") json([{ id: 7, name: "test-deps-manifest", version: "main" }]);
+        else if (url.pathname === "/api/v4/projects/1/packages/7/package_files") json(files);
+        else if (url.pathname.startsWith("/api/v4/projects/1/repository/commits/") && url.pathname.endsWith("/refs")) json([{ type: "branch", name: "main" }]);
+        else res.writeHead(404).end();
+      };
+      const viaGithub = await githubThrough(u.fake, u.root, u.manifest, ["fetch"], dev, gitlab);
+      expect(viaGithub.code, viaGithub.stderr).toBe(0);
+      expect(viaGithub.stdout).toContain(`from GET http://127.0.0.1:`);
+      expect(viaGithub.stdout).toContain(`/repos/o/r/actions/artifacts/2/zip, uploaded by run 20 of .github/workflows/ci.yml on main at ${u.commit}`);
+      expect(viaGithub.stdout).not.toContain("not used");
+      expect(gitlabAsked).toEqual([]);
+      expect(readFileSync(u.manifest)).toEqual(gunzipSync(u.honest));
+      rmSync(u.manifest);
+      const viaGitlab = await githubThrough({ ...u.fake, artifactsStatus: 403 }, u.root, u.manifest, ["fetch"], dev, gitlab);
+      expect(viaGitlab.code, viaGitlab.stderr).toBe(0);
+      expect(viaGitlab.stdout).toMatch(/test-deps: not used: GitHub: .*actions\/artifacts\?name=test-deps-manifest\.json\.gz&per_page=100&page=1 returned HTTP 403/);
+      expect(viaGitlab.stdout).toContain(`/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz, published by pipeline 11 on main at ${u.commit}`);
+      expect(gitlabAsked.length).toBeGreaterThan(0);
+      expect(readFileSync(u.manifest)).toEqual(gunzipSync(u.honest));
     });
 
     // 521-R1-2 on GitHub: the artifact download is cut off after its 200.
