@@ -564,7 +564,7 @@ function shellSegments(text: string): ScriptSegment[] {
 
 // The spans of `t` the shared redactor hides. It rewrites a text only by putting a marker in place of a stretch of it
 // (an http query's `#` is written `?`, the same length), so the pieces between markers locate the stretches; when a
-// piece cannot be placed exactly once the one span from the first marker to the last is returned.
+// piece is not found exactly once, the one span from the first marker to the last is returned.
 function hiddenSpans(t: string): [number, number][] {
   const redacted = redactSecrets(t);
   if (redacted === t) return [];
