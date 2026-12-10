@@ -318,6 +318,10 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
     ["arrows", (n: number) => fill("passphrase => ", n)],
     ["sigils", (n: number) => fill("passphrase = $", n)],
     ["a long name", (n: number) => fill("a", n) + "_password2 = 'x'"],
+    // Each name is the start of the value before it: one run of value characters, read from every start in it.
+    ["names that are each other's values", (n: number) => fill("pwd=", n)],
+    ["names and colons that are each other's values", (n: number) => fill("token:", n)],
+    ["suffixed names that are each other's values", (n: number) => fill("password2=", n)],
   ])("does work in proportion to the text: %s", (_name, make) => {
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
   });

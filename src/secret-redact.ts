@@ -1510,6 +1510,7 @@ const MAIN_WORD_AT_END = /(?:bearer|token|api[_-]?key|password|passwd|pwd|secret
 // Calls that hand their argument through as the value (a conversion, a decoder, a wrapper type), by their last name.
 const WRAPPING_CALLS = new Set(["string", "str", "bytes", "bytearray", "from", "decode", "encode", "b64decode", "b64encode", "urlsafe_b64decode", "atob", "btoa", "unhexlify", "fromhex", "frombase64string", "secret", "secretstr", "secretstring", "sensitive", "password", "some", "text", "utf8", "trim", "strip", "tostring", "tochararray", "getbytes", "frozen", "freeze", "dup"]);
 const WRAPPER = /[^\S\n]*(?:(?:await|new|yield)[^\S\n]+|(?:\([^\S\n]*(?:const[^\S\n]+)?[A-Za-z_][\w:.]*(?:[^\S\n]*\*)?[^\S\n]*\)|<(?:[A-Z][\w.]*|string|any|unknown|object)>)[^\S\n]*(?=\\*["'`])|([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*)[^\S\n]*\([^\S\n]*|(["'])\2[^\S\n]*\+[^\S\n]*)/y;
+const LONG_BARE_RUN = 256;
 const SIGIL_VARIABLE = /^[$@!][A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 const PROSE_VALUE = /^[A-Za-z][A-Za-z.,?!'’ -]*$/;
 const TYPE_RUN = /[\w$.<>[\]|? \t&]*/y;
@@ -1630,6 +1631,8 @@ function wideValueRanges(text: string): [number, number][] {
     return at - start;
   };
 
+  let bareRunStart = 0;
+  let bareRunEnd = 0;
   WIDE_HEAD.lastIndex = 0;
   for (let match = WIDE_HEAD.exec(text); match; match = WIDE_HEAD.exec(text)) {
     const [, key, closers, operator] = match as unknown as [string, string, string, string];
@@ -1691,11 +1694,20 @@ function wideValueRanges(text: string): [number, number][] {
       WIDE_HEAD.lastIndex = Math.max(headEnd, line);
       continue;
     }
-    BARE_VALUE.lastIndex = valueStart;
-    const bare = BARE_VALUE.exec(text);
-    if (bare === null) continue;
-    const token = bare[0];
-    const end = valueStart + token.length;
+    // A run of value characters ends where any start inside it ends, so it is read once (`pwd=pwd=pwd=...`); a run longer
+    // than any name or path a check below reads is hidden whole, and the heads inside it are passed.
+    if (valueStart < bareRunStart || valueStart >= bareRunEnd) {
+      BARE_VALUE.lastIndex = valueStart;
+      if (BARE_VALUE.exec(text) === null) continue;
+      bareRunStart = valueStart;
+      bareRunEnd = BARE_VALUE.lastIndex;
+    }
+    const end = bareRunEnd;
+    if (end - valueStart > LONG_BARE_RUN) {
+      WIDE_HEAD.lastIndex = Math.max(headEnd, add(valueStart, end));
+      continue;
+    }
+    const token = text.slice(valueStart, end);
     // A key on the next line (`nested:`) or a list marker is not the value.
     if (token.startsWith("[REDACTED") || /:$/.test(token) || /^[-*#]$/.test(token) || bareIsCode(token, end, arrow)) continue;
     const sigil = /^[$@!]/.test(token);
