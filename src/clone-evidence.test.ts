@@ -32,7 +32,7 @@ function findingOf(format: string, fragment: string): string {
 // shows without its files. Every other format goes through the finding.
 const KEPT_FOR_2400 = new Set(["javascript", "jsx", "tsx", "typescript"]);
 function evidenceOf(format: string, fragment: string): string {
-  if (!KEPT_FOR_2400.has(format)) return findingOf(format, fragment);
+  if (!KEPT_FOR_2400.has(format) && format !== "dart") return findingOf(format, fragment);
   const dup = { format, lines: 12, tokens: 90, firstFile: { name: "a.x" }, secondFile: { name: "b.x" } };
   return cloneEvidence(dup, readCodeClone(fragment, format), 240);
 }
@@ -714,7 +714,7 @@ describe("(e) a credential-named word with no literal in its statement is quoted
     const code = AUTH_FLOW_CORPUS.filter(([format]) => !KEPT_FOR_2400.has(format));
     expect([family.length, code.length]).toEqual([34, 30]);
     for (const [format, fragment] of family) expect(findingOf(format, fragment)).toBe(format === "typescript" ? SLASH_FORMAT : MARKUP_FORMAT.replace("tsx", format));
-    const quoted = code.map(([format, fragment]) => findingOf(format, fragment));
+    const quoted = code.map(([format, fragment]) => evidenceOf(format, fragment));
     expect(quoted.filter((evidence) => WITHHELD.test(evidence))).toEqual([]);
     expect(quoted.filter((evidence) => !evidence.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(4);
     // The rule kept for GitLab #2400 still gives every JavaScript-family fragment a preview.
@@ -2502,5 +2502,72 @@ describe("(t) the lexical rules of dart, objectivec, solidity and apex (GitLab #
 
   it("leaves flow and n4js unquoted, with the sentence for source code this report does not read", () => {
     for (const format of ["flow", "n4js"]) expect(evidenceOf(format, `const password = "${V}";`)).toMatch(/^The cloned text is not quoted \(format: (flow|n4js)\): this is source code in a language/);
+  });
+});
+
+// GitLab #2401, round 1 (37-R1-2, 37-S1-1): Apex keywords are case-insensitive, so every keyword the walk compares a word
+// with is read in lower case for Apex: TAIL_WORD (an opening statement), CONTINUES (after a block's `}`), `new`, and the
+// `case` and `default` labels. One row per set, each in an upper-case and a mixed-case spelling, alone and in the files.
+describe("(u) Apex keywords are read in any case (GitLab #2401)", () => {
+  const spell = (copy: string, word: string, style: "lower" | "upper" | "mixed"): string =>
+    copy.replace(new RegExp(`\\b${word}\\b`, "g"), style === "lower" ? word : style === "upper" ? word.toUpperCase() : word[0]!.toUpperCase() + word.slice(1));
+  const SETS: Array<[string, string, string]> = [
+    ["TAIL_WORD: an opening statement that starts with a keyword", "return", `return '${V}';\n}\nInteger k = 1;`],
+    ["`new`: an object initialiser", "new", `Map<String,String> m = new Map<String,String>{'name' => 'api_key', 'value' => '${V}'};\nInteger k = 1;`],
+    ["CONTINUES: an `else` after a block's `}` and a line end", "else", `if (apiKey == null) {\n  a = 1;\n}\nelse {\n  b = '${V}';\n}\nInteger k = 1;`],
+    ["CONTINUES: a `catch` after a block's `}` and a line end", "catch", `try (apiKey = open()) {\n  a = 1;\n}\ncatch (Exception e) {\n  b = '${V}';\n}\nInteger k = 1;`],
+    ["CONTINUES: a `finally` after a block's `}` and a line end", "finally", `try (apiKey = open()) {\n  a = 1;\n}\nfinally {\n  b = '${V}';\n}\nInteger k = 1;`],
+    ["`case` label: the statements of an arm", "case", `case 'api_key': foo(); x = '${V}';\nInteger k = 1;`],
+    ["`default` label: the statements of an arm", "default", `default: apiKey = 1; x = '${V}';\nInteger k = 1;`],
+  ];
+  it.each(SETS)("%s", (_label, word, copy) => {
+    for (const style of ["lower", "upper", "mixed"] as const) {
+      const text = spell(copy, word, style);
+      if (style !== "lower") expect(text).not.toBe(copy);
+      const alone = evidenceOf("apex", text);
+      expect(alone).not.toMatch(WITHHELD);
+      expect(alone).not.toContain(V);
+      // The copy of the first row starts inside a method, so its file opens one.
+      const inFile = evidenceIn(cloneIn("apex", "cls", text, [word === "return" ? "Integer getApiKey() {\n  " : ""]));
+      expect(inFile).not.toMatch(WITHHELD);
+      expect(inFile).not.toContain(V);
+    }
+  });
+});
+
+// GitLab #2401, round 1 (37-R1-1, 37-S1-2). MEASURED 2026-12-10 with @jscpd/tokenizer 4.2.6: it splits a one-line Dart
+// string that holds a same-quote string in a `${}` hole at every quote, honours a backslash inside a raw `r'...'`
+// string, and ends a nested block comment at its first `*/`. A copy can therefore start inside what Dart reads as one
+// string or comment, and the copied text alone cannot say so: Dart is quoted from the files only, where such a start is
+// a partial literal. objectivec, solidity and apex were measured against the same tokenizer on 40 strings, comments
+// and escapes and agree with their lexers, apart from the C++ raw string `FOOR"(...)"`, which jscpd does not read for
+// objectivec or solidity and which these two no longer read either.
+describe("(v) Dart is quoted from its files, never from the copied text alone (GitLab #2401)", () => {
+  const TEXT_ONLY = "this is Dart source code, in which the duplication engine can start a copy inside a string or comment that Dart reads as one piece (a string inside an interpolation, a raw string with a backslash, a nested comment), and without the files this report has no sure way to tell whether this copy starts inside one";
+  // [what the start is, the lines above the copy, the copy]
+  const STARTS: Array<[string, string, string]> = [
+    ["a string inside the hole of a one-line string", `final a = 'Bearer \${prod ? '`, `${V}' : 'dev'}';\nfinal other = 1;`],
+    ["a raw string that jscpd ends at an escaped quote", `final p = r'\\' + '`, `${V}'; var b = 'x`],
+    ["a nested block comment that jscpd ends at its first closer", `/* outer /* inner */ `, `password = '${V}'; /* tail`],
+  ];
+  it.each(STARTS)("%s", (_label, above, copy) => {
+    expect(quoteCodeClone(copy, "dart")).toEqual({ withheld: "text-only-format", named: -1, headless: -1 });
+    expect(evidenceAlone(cloneIn("dart", "dart", copy, [above]))).toBe(notQuoted("dart", TEXT_ONLY));
+    // Read from its file, the copy starts partway through a literal and is withheld, not quoted.
+    const inFile = evidenceIn(cloneIn("dart", "dart", copy, [above]));
+    expect(inFile).not.toContain(V);
+    expect(inFile).toMatch(WITHHELD);
+  });
+
+  it("still quotes a Dart copy from its files when the copy starts in code", () => {
+    const evidence = evidenceIn(cloneIn("dart", "dart", `final apiKey = '${V}';\nfinal k = "KEPT";`, [""]));
+    expect(evidence).toBe(`final apiKey = [REDACTED] / final k = "KEPT"; ${NOTE_IN_FILES}`);
+  });
+
+  it("does not read a C++ raw string in objectivec or solidity", () => {
+    for (const format of ["objectivec", "solidity"]) {
+      // jscpd reads `"(a "` and `" c)"` as two strings with a word between them; a raw reading is one string.
+      expect(readCodeClone(`x = FOOR"(a "password" c)";`, format)!.text).toBe(`x = FOOR[REDACTED]password[REDACTED];`);
+    }
   });
 });
