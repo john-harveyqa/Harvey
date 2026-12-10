@@ -773,7 +773,7 @@ export function notAssessedCweLine(x) {
 // read (M1-UNREAD-00: no module read these paths, so their silence is not clean), and this section printed
 // only the reason, so that sentence reached findings.json and never the HTML or PDF. It renders on every
 // row of the section, the applicability-gated ones included, because a gated row writes its own "only
-// applies when ... is enabled" reason in its impact (gateOnAuthMethod, src/scan/supabase-config.ts). It
+// applies when ... is enabled" reason in its impact (gateOnAuthMethod, the auth-config gate). It
 // sits before the CWE line, which stays last in the row.
 function notAssessedImpactLine(x) {
   if (typeof x.impact !== "string" || !x.impact.trim()) return "";
