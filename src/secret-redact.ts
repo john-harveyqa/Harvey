@@ -1327,14 +1327,14 @@ function valueAt(text: string, at: number, bare: boolean, ticks = false): { star
   if (quote === '"' || quote === "'" || (quote === "`" && ticks)) {
     const from = p + (escaped ? 2 : 1);
     const closer = escaped ? `\\${quote}` : quote;
-    const window = text.slice(from, from + VALUE_WINDOW);
-    const newline = window.indexOf("\n");
-    const limit = newline < 0 ? window.length : newline;
-    let close = window.indexOf(closer);
-    while (!escaped && close > 0 && close < limit && window[close - 1] === "\\") close = window.indexOf(closer, close + 1);
+    const chunk = text.slice(from, from + VALUE_WINDOW);
+    const newline = chunk.indexOf("\n");
+    const limit = newline < 0 ? chunk.length : newline;
+    let close = chunk.indexOf(closer);
+    while (!escaped && close > 0 && close < limit && chunk.charAt(close - 1) === "\\") close = chunk.indexOf(closer, close + 1);
     if (close >= 0 && close <= limit) return close === 0 ? undefined : { start: from, end: from + close, quoted: true };
     // No closing quote: the value runs to the line's end.
-    const end = newline >= 0 ? from + newline : window.length < VALUE_WINDOW ? from + window.length : (text.indexOf("\n", from + VALUE_WINDOW) < 0 ? text.length : text.indexOf("\n", from + VALUE_WINDOW));
+    const end = newline >= 0 ? from + newline : chunk.length < VALUE_WINDOW ? from + chunk.length : (text.indexOf("\n", from + VALUE_WINDOW) < 0 ? text.length : text.indexOf("\n", from + VALUE_WINDOW));
     return end > from ? { start: from, end, quoted: true } : undefined;
   }
   if (!bare) return undefined;
