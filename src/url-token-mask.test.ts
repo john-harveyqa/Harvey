@@ -335,6 +335,28 @@ describe("round 2: the tarball address prints in the strip's form, a helper's wo
     expect(lockfileSourceForReport(`https://reg.example/lib/1.2.3/${SHA64}.tgz`)).toBe(`https://reg.example/…/${SHA64}.tgz`);
   });
 
+  it("keeps a commit readable after each documented commit or archive route word, and a vendored file: archive named by its commit (22-R3-1)", () => {
+    const rows: [string, string][] = [
+      [`https://github.com/acme/lib/archive/${SHA}.tar.gz`, `https://github.com/…/${SHA}.tar.gz`],
+      [`https://codeload.github.com/acme/lib/tar.gz/${SHA}`, `https://codeload.github.com/…/${SHA}`],
+      [`https://codeload.github.com/acme/lib/zip/${SHA}`, `https://codeload.github.com/…/${SHA}`],
+      [`https://bitbucket.org/acme/lib/get/${SHA}.tar.gz`, `https://bitbucket.org/…/${SHA}.tar.gz`],
+      [`https://bitbucket.org/acme/lib/get/${SHA}.zip`, `https://bitbucket.org/…/${SHA}.zip`],
+      [`https://gitea.example.com/acme/lib/archive/${SHA}.tar.gz`, `https://gitea.example.com/…/${SHA}.tar.gz`],
+      [`https://git.sr.ht/~acme/lib/archive/${SHA}.tar.gz`, `https://git.sr.ht/…/${SHA}.tar.gz`],
+      [`file:./vendor/${SHA}.tgz`, `file:./vendor/${SHA}.tgz`],
+      [`link:../shared/${SHA}.tar.gz`, `link:../shared/${SHA}.tar.gz`],
+    ];
+    for (const [body, printed] of rows) {
+      expect(lockfileSourceForReport(body), body).toBe(printed);
+      expect(declaredSpecForReport(body), body).toBe(printed);
+    }
+    // The round-2 hides hold: the same archive outside any route, in a repository path or as a bare file: hash, stays hidden.
+    expect(lockfileSourceForReport(`https://reg.example/dl/${SHA}.tar.gz`)).toBe("https://reg.example/…/redacted.tar.gz");
+    expect(lockfileSourceForReport(`https://reg.example/files/${SHA}.zip`)).toBe("https://reg.example/…/redacted.zip");
+    expect(lockfileSourceForReport(`file:./vendor/${SHA}`)).toBe("file:./vendor/redacted");
+  });
+
   it("prints as main does what GitLab#2773 leaves to the operator: 40 or 64 hex after a commit route or a version folder, and a run of 20 to 40 lower-case letters", () => {
     expect(lockfileSourceForReport(`https://codeload.github.com/acme/lib/tar.gz/${SHA}`)).toBe(`https://codeload.github.com/…/${SHA}`);
     expect(lockfileSourceForReport(`https://npm.pkg.github.com/download/@acme/lib/1.0.0/${SHA64}`)).toBe(`https://npm.pkg.github.com/…/${SHA64}`);

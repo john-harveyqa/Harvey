@@ -150,7 +150,7 @@ const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
 const TOKEN_MASK = "redacted";
 const ARCHIVE_EXTENSION = /(?:\.tar\.gz|\.tar\.bz2|\.tar\.xz|\.tgz|\.tar|\.zip|\.whl|\.jar|\.gem|\.nupkg|\.crate|\.git)$/i;
 const MAX_NAME_CHARS = 128;
-const COMMIT_ROUTES: ReadonlySet<string> = new Set(["tar.gz", "tarball", "zipball", "archive", "commit", "commits", "…", "%e2%80%a6"]);
+const COMMIT_ROUTES: ReadonlySet<string> = new Set(["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits", "…", "%e2%80%a6"]);
 // A word of a name: lower case letters up to 24 characters, or letters and at most four digits up to 16, or up to 8 letters and digits; Capitalised and ALL CAPS likewise shorter; a version number.
 const NAME_WORDS: readonly RegExp[] = [/^[a-z]{1,24}$/, /^[a-z][a-z0-9]{0,15}$/, /^[a-z0-9]{1,8}$/, /^[A-Z][a-z]{1,23}$/, /^[A-Z][a-z0-9]{1,8}$/, /^[A-Z0-9]{2,12}$/, /^v?\d{1,12}$/];
 const isNameWord = (token: string): boolean => NAME_WORDS.some((word) => word.test(token)) && (token.match(/\d/g)?.length ?? 0) <= (/^v?\d+$/.test(token) ? 12 : /^[a-z0-9]{1,8}$/.test(token) ? 8 : 4);
@@ -183,7 +183,8 @@ function camelName(word: string): boolean {
   return word.length <= 31 && (letters.match(/[a-z](?=[A-Z])/g)?.length ?? 0) <= 4 && (letters.match(/[A-Z]/g)?.length ?? 0) * 100 <= letters.length * 35;
 }
 
-function segmentTokenLike(part: string, previous: string): boolean {
+// `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
+function segmentTokenLike(part: string, previous: string, local = false): boolean {
   const text = percentDecoded(part);
   if (text.length < 20) return false;
   const route = percentDecoded(previous).toLowerCase();
@@ -192,7 +193,7 @@ function segmentTokenLike(part: string, previous: string): boolean {
   const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
   const stem = text.slice(0, text.length - extension.length);
   // A stem of 32 or more hex digits, or of 20 or more digits, is a commit or content hash only after a commit route or a version folder, and only in an archive name.
-  if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !(hashContext && extension !== "" && extension.toLowerCase() !== ".git");
+  if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !((hashContext || local) && extension !== "" && extension.toLowerCase() !== ".git");
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
   return !(text.length <= MAX_NAME_CHARS && nameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git"));
 }
@@ -202,14 +203,14 @@ function hostLabelTokenLike(label: string): boolean {
   return label.length >= 20 && !(label.length <= 63 && label.split("-").every((word) => word === "" || /^(?:[a-z]{1,24}\d{0,12}|\d{1,12})$/.test(word)));
 }
 
-function maskLastSegment(path: string): string {
+function maskLastSegment(path: string, local = false): string {
   const segments = path.split("/");
   let last = segments.length - 1;
   while (last >= 0 && segments[last] === "") last--;
   if (last < 0) return path;
   let before = last - 1;
   while (before >= 0 && segments[before] === "") before--;
-  if (segmentTokenLike(segments[last]!, before >= 0 ? segments[before]! : "")) {
+  if (segmentTokenLike(segments[last]!, before >= 0 ? segments[before]! : "", local)) {
     segments[last] = `${TOKEN_MASK}${ARCHIVE_EXTENSION.exec(percentDecoded(segments[last]!))?.[0] ?? ""}`;
   }
   return segments.join("/");
@@ -247,7 +248,7 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
   const local = /^((?:file|link|portal|workspace|github|gitlab|bitbucket|gist):)([\s\S]*)$/i.exec(body);
   if (local) {
     const [path = "", ...query] = local[2]!.split("?");
-    return `${local[1]}${maskLastSegment(path)}${query.length === 0 ? "" : `?${query.join("?")}`}${fragment}`;
+    return `${local[1]}${maskLastSegment(path, /^(?:file|link|portal|workspace):$/i.test(local[1]!))}${query.length === 0 ? "" : `?${query.join("?")}`}${fragment}`;
   }
   return /^[\w.-]+\/[\w.-]+$/.test(body) ? `${maskLastSegment(body)}${fragment}` : text;
 }
