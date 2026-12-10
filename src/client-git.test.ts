@@ -191,6 +191,28 @@ const PREFIX_KEYS_HONOURED = ((): boolean => {
   }
 })();
 
+/**
+ * Whether this git lets a diff driver's `algorithm` choose the alignment, measured. MEASURED 2026-12-10 (35-S1-1): git
+ * 2.54.0 does; git added the key in 2.42, so the hosted image's git 2.39.5 ignores it and a row planting it passes there.
+ */
+const DRIVER_ALGORITHM_HONOURED = ((): boolean => {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-driver-algorithm-"));
+  try {
+    const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, env: SETUP_ENV(), encoding: "utf8" });
+    git("init", "-q", ".");
+    writeFileSync(join(dir, "f"), "a\nb\nc\nX\na\nb\nc\nY\n");
+    git("add", "f");
+    git("commit", "-qm", "a");
+    writeFileSync(join(dir, "f"), "X\na\nb\nc\nY\na\nb\nc\n");
+    mkdirSync(join(dir, ".git", "info"), { recursive: true });
+    writeFileSync(join(dir, ".git", "info", "attributes"), "* diff=zz\n");
+    const plain = git("diff", "-U0").stdout;
+    return plain !== "" && git("-c", "diff.zz.algorithm=patience", "diff", "-U0").stdout !== plain;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 /** An operator identity in the variables git reads before its configuration (GitLab #2442). */
 const OPERATOR_IDENTITY = { GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" };
 const PATCH = "diff --git a/data/x.pr b/data/x.pr\n--- a/data/x.pr\n+++ b/data/x.pr\n@@ -1 +1 @@\n-process-filtered\n+process-filtered!\n";
@@ -802,12 +824,15 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       writeFileSync(join(repo, "src", "s.ts"), lines(20, "s"));
       writeFileSync(join(repo, "src", "big.ts"), lines(60, "big"));
       writeFileSync(join(repo, "naïve.md"), "prose\n");
+      // 35-S1-1: a change Myers and patience align differently (MEASURED on git 2.54.0).
+      writeFileSync(join(repo, "order.txt"), "a\nb\nc\nX\na\nb\nc\nY\n");
       writeFileSync(join(repo, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n');
       setup(repo, "add", "-A");
       setup(repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
       setup(repo, "commit", "-qm", "base");
       const base = setup(repo, "rev-parse", "HEAD").trim();
-      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a").replace("export const a10 = 10;", 'export const a10 = 10;\nexecFileSync("curl", ["-d", String(process.env.X)]);'));
+      // GitLab #2697: a second change eight lines below the first, two hunks that `diff.interHunkContext` would fuse.
+      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a").replace("export const a10 = 10;", 'export const a10 = 10;\nexecFileSync("curl", ["-d", String(process.env.X)]);').replace("export const a19 = 19;", "export const a19 = 20;"));
       mkdirSync(join(repo, "moved"));
       renameSync(join(repo, "src", "r.ts"), join(repo, "moved", "r.ts"));
       renameSync(join(repo, "src", "s.ts"), join(repo, "moved", "s.ts"));
@@ -817,6 +842,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       mkdirSync(join(repo, "supabase", "migrations"), { recursive: true });
       writeFileSync(join(repo, "supabase", "migrations", "1_x.sql"), "drop table users;\n");
       writeFileSync(join(repo, "naïve.md"), "prose\nmore\n");
+      writeFileSync(join(repo, "order.txt"), "X\na\nb\nc\nY\na\nb\nc\n");
       setup(repo, "add", "-A");
       setup(repo, "update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},sub`);
       setup(repo, "commit", "-qm", "head");
@@ -827,6 +853,8 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       const gate = (git: (args: readonly string[]) => string | undefined) => ({
         diff: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${base}...${head}`]),
         pair: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", base, head]),
+        // GitLab #2697: the review binding's own read of a commit's change, which names no context size.
+        patch: git(["diff", "--text", `${head}^`, head]),
         log: git(["log", "--first-parent", "-n5", "--format=%H%x09%s", head]),
         tree: git(["ls-tree", "-r", "--full-tree", "-z", head]),
         status: git(["status", "--porcelain", "--untracked-files=all", "--", "src", "untracked.txt"]),
@@ -838,7 +866,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       ["diff.srcPrefix", "a/docs/"], ["diff.dstPrefix", "b/docs/"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
       ["diff.relative", "true"], ["diff.renames", "false"], ["diff.renames", "copies"], ["diff.renameLimit", "1"],
       ["diff.orderFile", "ORDER"], ["diff.algorithm", "patience"], ["diff.algorithm", "histogram"], ["diff.indentHeuristic", "false"],
-      ["diff.ignoreSubmodules", "all"], ["submodule.sub.ignore", "all"], ["diff.submodule", "log"], ["diff.context", "10"],
+      ["diff.ignoreSubmodules", "all"], ["submodule.sub.ignore", "all"], ["diff.submodule", "log"], ["diff.context", "10"], ["diff.context", "0"],
       ["diff.interHunkContext", "10"], ["diff.wsErrorHighlight", "all"], ["diff.suppressBlankEmpty", "true"], ["diff.colorMoved", "zebra"],
       ["color.ui", "always"], ["color.diff", "always"], ["color.status", "always"], ["core.quotePath", "true"], ["core.abbrev", "4"],
       ["core.bigFileThreshold", "1"], ["core.precomposeUnicode", "true"], ["core.ignoreCase", "true"], ["i18n.logOutputEncoding", "ISO-8859-1"],
@@ -896,6 +924,39 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       const unplanted = gate(storedObjectsGit(repo));
       writeFileSync(join(repo, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n');
       expect(gate(storedObjectsGit(repo))).toEqual(unplanted);
+    });
+
+    // 35-S1-1: a diff driver's `algorithm`, selected by an attribute, outranks `diff.algorithm` on git 2.42 and later.
+    // Where git ignores it (the hosted image's git 2.39.5) the row passes whatever the gate does, so it is skipped there
+    // and the row below, which reads what the gate hands git, is the guard on every version.
+    it.skipIf(!DRIVER_ALGORITHM_HONOURED).each(["patience", "histogram"])("diff.zz.algorithm=%s, selected in .git/info/attributes", (algorithm) => {
+      const { repo, gate } = build();
+      const unplanted = gate(storedObjectsGit(repo));
+      setup(repo, "config", "diff.zz.algorithm", algorithm);
+      mkdirSync(join(repo, ".git", "info"), { recursive: true });
+      writeFileSync(join(repo, ".git", "info", "attributes"), "* diff=zz\n");
+      expect(gate(storedObjectsGit(repo))).toEqual(unplanted);
+    });
+
+    it("hands the gate's diff --diff-algorithm=myers and empties a driver's algorithm, in the gate's runner only (35-S1-1)", () => {
+      const root = scratch();
+      const log = join(root, "calls.jsonl");
+      writeFileSync(join(root, "git"), fakeGit(log, "2.54.0", true));
+      chmodSync(join(root, "git"), 0o755);
+      const { repo } = build();
+      withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => {
+        storedObjectsGit(repo)(["diff", "--text", `${"1".repeat(40)}...${"2".repeat(40)}`]);
+        runClientGit(repo, ["status", "--porcelain"]);
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[] });
+      const diff = calls.find((call) => call.argv[3] === "diff")!;
+      expect(diff.argv).toContain("--diff-algorithm=myers");
+      const keyReads = calls.filter((call) => call.argv.includes("--name-only") && call.argv.at(-1)!.startsWith("^((filter|diff|merge)")).map((call) => new RegExp(call.argv.at(-1)!));
+      expect(keyReads).toHaveLength(2);
+      const [gateKeys, clientKeys] = keyReads as [RegExp, RegExp];
+      expect(gateKeys.test("diff.zz.algorithm"), "the gate's runner reads a driver's algorithm, to empty it").toBe(true);
+      expect(clientKeys.test("diff.zz.algorithm"), "a client checkout keeps its drivers' algorithms").toBe(false);
+      expect(clientKeys.test("diff.zz.textconv") && gateKeys.test("diff.zz.textconv")).toBe(true);
     });
   });
 

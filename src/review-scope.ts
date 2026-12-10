@@ -1798,7 +1798,8 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
 // without changing the work: Harvey merges semi-linearly, so every branch is rebased whenever main moves,
 // and unbinding on that would re-run every review per merge. So a rebased head stays bound when
 // `git range-diff <old base>..<reviewed> <new base>..<head>` pairs every commit as `=` (identical patch
-// and message) and lists no other, and each pair's own diff reads the same as text (GitLab #2665). Main's
+// and message) and lists no other, each pair's own diff reads the same as text (GitLab #2665), and each of the
+// pair's hunks sits where main's changes between the two parents move the reviewed one (GitLab #2697). Main's
 // new commits are then not reviewed work: the required pipeline, which runs on the rebased head, is what
 // checks the two together. A conflict resolution, a dropped or added commit, or a hunk whose context moved
 // shows as `!`, `<` or `>`, and the review runs again.
@@ -1871,16 +1872,116 @@ function rangeDiffPairs(output: string): (readonly [string, string])[] | undefin
 // `git patch-id`, which ignores whitespace and reads stdin, which the runner does not pass. 507-R1-1: read byte for
 // byte, since a UTF-8 decode turns every invalid byte into U+FFFD, so 0x80 and 0xFF in a binary file read the same.
 /**
- * The commit's change as text, without what a rebase moves and range-diff also drops: blob ids, a rename's similarity
- * score (507-R1-3) and the hunks' line numbers. The function context after them stays (507-R1-2), as range-diff keeps it.
+ * A commit's diff as text, without what a rebase moves and range-diff also drops: blob ids, a rename's similarity
+ * score (507-R1-3) and the hunks' line numbers, which samePlace checks instead. The function context after them stays
+ * (507-R1-2), as range-diff keeps it.
  */
-function textPatch(commit: string, git: Git): string | undefined {
-  return git(["diff", "--text", `${commit}^`, commit], { encoding: "latin1" })
-    ?.split("\n")
+function textPatch(patch: string): string {
+  return patch
+    .split("\n")
     .filter((line) => !/^(index|similarity index|dissimilarity index) /.test(line))
     .map((line) => line.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/, "@@"))
     .join("\n");
 }
+
+type Hunk = readonly [oldStart: number, oldCount: number, newStart: number, newCount: number];
+type FileHunks = { from: string; hunks: Hunk[]; preimages: string[][] };
+
+/**
+ * Each file section of a diff git printed, keyed by its `--- ` line (the pre-image path as git quotes it, or
+ * `--- /dev/null`), with its hunks' line ranges and each hunk's pre-image lines (its context and removed lines, without
+ * their one-character prefix). A hunk's body is consumed by its own counts, so a content line never reads as a header.
+ * Undefined when a hunk runs past the text.
+ */
+function diffHunks(patch: string): FileHunks[] | undefined {
+  const files: FileHunks[] = [];
+  const lines = patch.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const file = files.at(-1);
+    if (line.startsWith("diff --git ")) files.push({ from: "", hunks: [], preimages: [] });
+    else if (file && file.from === "" && file.hunks.length === 0 && line.startsWith("--- ")) file.from = line;
+    else {
+      const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (!header) continue;
+      if (!file) return undefined;
+      const hunk: Hunk = [Number(header[1]), Number(header[2] ?? 1), Number(header[3]), Number(header[4] ?? 1)];
+      const preimage: string[] = [];
+      file.hunks.push(hunk);
+      file.preimages.push(preimage);
+      let [old, added] = [hunk[1], hunk[3]];
+      while (old > 0 || added > 0) {
+        const body = lines[++i];
+        if (body === undefined) return undefined;
+        if (body.startsWith("\\")) continue;
+        if (!body.startsWith("+")) {
+          old--;
+          preimage.push(body.slice(1));
+        }
+        if (!body.startsWith("-")) added--;
+        if (old < 0 || added < 0) return undefined;
+      }
+    }
+  }
+  return files;
+}
+
+/** How often `window` occurs as consecutive lines of `lines`, counted up to two. */
+function occurrences(lines: readonly string[], window: readonly string[]): number {
+  let found = 0;
+  for (let i = 0; i + window.length <= lines.length && found < 2; i++) if (window.every((line, j) => lines[i + j] === line)) found++;
+  return found;
+}
+
+/**
+ * GitLab #2697: whether each hunk of the rebased commit sits where main's changes between the two commits' parents move
+ * the reviewed one. The text check sets line numbers aside, so the same change made to another of two identical blocks
+ * read alike. Main's changes come from `git diff --unified=0 --no-renames` of the parents: a hunk of main's that touches
+ * a reviewed hunk's lines (or inserts inside them) leaves no place to compare, so it reads as moved; one wholly above
+ * shifts the expected line by what it added less what it removed. A hunk with no pre-image lines (a file created, or an
+ * empty one filled) keeps its numbers only where main did not touch that file.
+ * 35-R1-1: where main touched the file, one alignment of the parents does not say which copy of repeated lines is the
+ * one reviewed (main swapping two methods with one body moved the edit under the other name, and git's own merge aligned
+ * them differently). So there a hunk is placed only when its pre-image occurs exactly once in each parent's whole file,
+ * read through `parents` (each commit's diff with the whole file as context); otherwise the pair reads as moved.
+ */
+function samePlace(was: string, now: string, moves: string, parents: () => (string | undefined)[]): boolean {
+  const [before, after, main] = [diffHunks(was), diffHunks(now), diffHunks(moves)];
+  if (!before || !after || !main || before.length !== after.length) return false;
+  let whole: (FileHunks[] | undefined)[] | undefined;
+  // File `f` of each parent, whole: the pre-image of its one hunk, when the diff carries the whole file as that hunk.
+  const wholeFile = (f: number, from: string): string[][] | undefined => {
+    whole ??= parents().map((patch) => (patch === undefined ? undefined : diffHunks(patch)));
+    const files = whole.map((all) => all?.[f]);
+    return files.length === 2 && files.every((file) => file?.from === from && file.hunks.length === 1) ? files.map((file) => file!.preimages[0]!) : undefined;
+  };
+  return before.every(({ from, hunks, preimages }, f) => {
+    const rebased = after[f]!;
+    if (rebased.from !== from || rebased.hunks.length !== hunks.length) return false;
+    const mainHunks = from === "--- /dev/null" ? [] : main.filter((file) => file.from === from).flatMap((file) => file.hunks);
+    if (mainHunks.length > 0 && hunks.length > 0) {
+      const files = wholeFile(f, from);
+      if (!files || preimages.some((preimage) => files.some((lines) => occurrences(lines, preimage) !== 1))) return false;
+    }
+    return hunks.every(([oldStart, oldCount, newStart, newCount], h) => {
+      if (oldCount === 0 && mainHunks.length > 0) return false;
+      const last = oldStart + oldCount - 1;
+      let shift = 0;
+      for (const [mainStart, mainRemoved, , mainAdded] of mainHunks) {
+        // A hunk of main's with no removed lines inserts after its start line.
+        const above = mainRemoved > 0 ? mainStart + mainRemoved - 1 < oldStart : mainStart < oldStart;
+        const below = mainRemoved > 0 ? mainStart > last : mainStart >= last;
+        if (above) shift += mainAdded - mainRemoved;
+        else if (!below) return false;
+      }
+      const [start, count, end, added] = rebased.hunks[h]!;
+      return start === oldStart + shift && count === oldCount && end === newStart + shift && added === newCount;
+    });
+  });
+}
+
+// Wide enough that git prints each changed file as one hunk holding the whole file (35-R1-1).
+const WHOLE_FILE = "--unified=1000000000";
 
 /** Whether a verdict on `reviewed` still binds to `head`; `main` is the branch a rebase moved the base along. */
 export function reviewBinding(reviewed: string, head: string, main: string, git: Git): Binding {
@@ -1906,8 +2007,11 @@ export function reviewBinding(reviewed: string, head: string, main: string, git:
   for (const [shortLeft, shortRight] of pairs) {
     const [left, right] = [only(before, shortLeft), only(after, shortRight)];
     if (!left || !right) return { binding: "stale", detail: `git range-diff ${range.join(" ")}: ${shortLeft} or ${shortRight} is not exactly one commit of its range` };
-    const was = textPatch(left, git);
-    if (was === undefined || was !== textPatch(right, git)) return { binding: "stale", detail: `git diff --text of ${left} and of ${right}: the two changes differ as text, or a diff did not run, where range-diff printed them alike` };
+    const [was, now] = [left, right].map((commit) => git(["diff", "--text", `${commit}^`, commit], { encoding: "latin1" }));
+    if (was === undefined || now === undefined || textPatch(was) !== textPatch(now)) return { binding: "stale", detail: `git diff --text of ${left} and of ${right}: the two changes differ as text, or a diff did not run, where range-diff printed them alike` };
+    const moves = git(["diff", "--text", "--no-renames", "--unified=0", `${left}^`, `${right}^`], { encoding: "latin1" });
+    const parents = () => [left, right].map((commit) => git(["diff", "--text", WHOLE_FILE, `${commit}^`, commit], { encoding: "latin1" }));
+    if (moves === undefined || !samePlace(was, now, moves, parents)) return { binding: "stale", detail: `git diff --text of ${left} and of ${right}: the same change sits at another place in its file than main's changes between their parents move it to, its lines occur more than once in a file main changed, or a diff did not run (GitLab #2697)` };
   }
-  return { binding: "rebase-identical", detail: `git range-diff ${range.join(" ")}: every commit identical, and each pair's git diff --text too` };
+  return { binding: "rebase-identical", detail: `git range-diff ${range.join(" ")}: every commit identical, and each pair's git diff --text too, at the place main moved it to` };
 }
