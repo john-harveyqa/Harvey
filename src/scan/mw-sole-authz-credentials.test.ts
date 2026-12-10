@@ -286,6 +286,43 @@ describe("the lockfile fallback and a list of unattributed versions strip what t
     expect(listed(["15.1.0", TOKENS[0]!])).toBe("15.1.0, a source that is not a URL");
   });
 
+  // 18-S3-1 and GitLab#2759: each pre-release or build identifier is held under 20 characters, so a whole token written
+  // there is stripped; the placeholders are fake and carry no real token prefix.
+  const placeholder = (stem: string, length: number): string => stem + "Z".repeat(length - stem.length);
+  const LONG_PARTS = [
+    { shape: "36-character pre-release", value: `15.0.0-${placeholder("hiddenpre36", 36)}`, canary: "hiddenpre36" },
+    { shape: "40-character pre-release", value: `15.0.0-${placeholder("hiddenpre40", 40)}`, canary: "hiddenpre40" },
+    { shape: "40-character pre-release with an underscore", value: `15.0.0-${placeholder("hidden_pre40u", 40)}`, canary: "hidden_pre40u" },
+    { shape: "36-character build part", value: `15.0.0+${placeholder("hiddenbuild36", 36)}`, canary: "hiddenbuild36" },
+    { shape: "40-character build part", value: `15.0.0+${placeholder("hiddenbuild40", 40)}`, canary: "hiddenbuild40" },
+    { shape: "four-part version with a 40-character pre-release", value: `1.2.3.4-${placeholder("hiddenfour40", 40)}`, canary: "hiddenfour40" },
+    { shape: "token as the second pre-release identifier", value: `15.0.0-rc.${placeholder("hiddensecond36", 36)}`, canary: "hiddensecond36" },
+  ];
+  const READABLE_PARTS = ["15.0.0-canary.123", "15.0.0-rc.1", "15.0.0-beta_1", "15.0.0+build.5", "1.2.3.4-rc.1", "15.0.0-canary.123+build.5"];
+
+  for (const part of LONG_PARTS) {
+    it(`a ${part.shape} is hidden on the fallback lockfile (v1 and v3), the tree's list and every surface`, () => {
+      for (const lock of [v1Lock, v3Lock]) {
+        const findings = run(app("", { next: "^16.2.10" }, lock(part.value)));
+        for (const [surface, text] of Object.entries(surfacesOf(findings))) expect(text.includes(part.canary), `${part.shape} in ${surface}`).toBe(false);
+      }
+      const once = listed([part.value]);
+      expect(once.includes(part.canary), once).toBe(false);
+      expect(listed([once])).toBe(once);
+      const findings = run(app("", { next: "^16.2.10" }), new Map([["", new Map([["next", part.value]])]]));
+      for (const [surface, text] of Object.entries(surfacesOf(findings))) expect(text.includes(part.canary), `${part.shape} from the tree in ${surface}`).toBe(false);
+    });
+  }
+
+  it("an ordinary pre-release, canary and build part print as written, alone and beside a hidden one in both orders", () => {
+    for (const value of READABLE_PARTS) expect(listed([value]), value).toBe(value);
+    for (const order of [[...READABLE_PARTS, LONG_PARTS[0]!.value], [LONG_PARTS[0]!.value, ...READABLE_PARTS]]) {
+      const text = listed(order);
+      expect(text.includes(LONG_PARTS[0]!.canary)).toBe(false);
+      for (const value of READABLE_PARTS) expect(text.includes(value), `${value} in ${text}`).toBe(true);
+    }
+  });
+
   it("a decision is made on the raw lockfile value: a version padded with spaces is judged as it was before the strip", () => {
     const padded = run(app("", { next: "^16.0.0" }, v3Lock(" 16.2.10 ")));
     const plain = run(app("", { next: "^16.0.0" }, v3Lock("16.2.10")));

@@ -1138,7 +1138,7 @@ const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.s
 const sharedVersionStrip = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
 // The wordings the strip emits in place of a source's text, found by running it, not listed by hand.
 const STRIP_WORDINGS: ReadonlySet<string> = new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip));
-const PLAIN_NEXT_VERSION = /^v?\d{1,9}(?:\.\d{1,9}){0,3}(?:-[\w.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+const PLAIN_NEXT_VERSION = /^v?\d{1,9}(?:\.\d{1,9}){0,3}(?:-[\w-]{1,19}(?:\.[\w-]{1,19})*)?(?:\+[0-9A-Za-z-]{1,19}(?:\.[0-9A-Za-z-]{1,19})*)?$/;
 const CUT_NEXT_VERSION = /^v?\d{1,9}(?:\.\d{1,9})*(?:-[0-9A-Za-z.-]{1,40})?…$/;
 const NEXT_DIST_TAGS: ReadonlySet<string> = new Set(["latest", "next", "canary", "beta", "alpha", "rc", "stable", "experimental", "nightly", "dev"]);
 function printedNextVersion(version: string): string {
