@@ -91,7 +91,7 @@ import { mechanicalFinding } from "./common.js";
 import { redactedSourceText } from "./evidence-label.js";
 import type { ResolvedTree } from "./dependencies.js";
 import { parseJsonObject } from "../workspaces.js";
-import { declaredSpecForReport } from "../sbom.js";
+import { declaredSpecForReport, lockfileSourceForReport, reportVersions } from "../sbom.js";
 import { leftOutOfQueryScan } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
@@ -1130,6 +1130,35 @@ const registrySpec = (spec: unknown) => typeof spec === "string" && spec.trim() 
 // source can carry a credential. A value that is not a string is not a specifier and is printed as its kind.
 const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.stringify(declaredSpecForReport(spec)) : typeof spec === "object" && spec !== null ? "a value that is not a string" : JSON.stringify(spec);
 
+// GitLab #2701: every installed next version this pass prints, from the scan context's tree, its unattributed list or a
+// lockfile it reads itself, passes through printedNextVersion at the print boundary; decisions keep the raw value. The
+// shared strip is not idempotent on its own kind phrases (`a URL source` becomes `a source that is not a URL`), so a
+// value that is already one of the shared strip's wordings, or a plain release, dist-tag or partial version, is returned
+// as it is, and anything else is stripped. The result is a fixed point of the function.
+const sharedVersionStrip = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
+// The wordings the strip emits in place of a source's text, found by running it, not listed by hand.
+const STRIP_WORDINGS: ReadonlySet<string> = new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip));
+// The one identifier rule: each pre-release and build identifier is under 20 characters, so a whole token written there
+// is never kept. Every form this function keeps (a plain release, a cut form, a value the strip helpers return) passes it.
+const PRE_RELEASE = String.raw`(?:-[\w-]{1,19}(?:\.[\w-]{1,19})*)`;
+const BUILD = String.raw`(?:\+[0-9A-Za-z-]{1,19}(?:\.[0-9A-Za-z-]{1,19})*)`;
+const RELEASE_NUMBERS = String.raw`v?\d{1,9}`;
+const PLAIN_NEXT_VERSION = new RegExp(`^${RELEASE_NUMBERS}(?:\\.\\d{1,9}){0,3}${PRE_RELEASE}?${BUILD}?$`);
+const CUT_NEXT_VERSION = new RegExp(`^${RELEASE_NUMBERS}(?:\\.\\d{1,9})*${PRE_RELEASE}?…$`);
+// A value that reads as a release or a cut release, whatever its identifiers hold.
+const RELEASE_SHAPED = /^v?\d[\d.]*(?:[-+]\S*)?…?$/;
+const NEXT_DIST_TAGS: ReadonlySet<string> = new Set(["latest", "next", "canary", "beta", "alpha", "rc", "stable", "experimental", "nightly", "dev"]);
+const GENERIC_WORDING = lockfileSourceForReport("words with spaces");
+const keptForm = (value: string): boolean => PLAIN_NEXT_VERSION.test(value) || CUT_NEXT_VERSION.test(value);
+// What a strip helper returned is printed only when it is not release-shaped, or is a kept form.
+const afterStrip = (value: string): string => (RELEASE_SHAPED.test(value) && !keptForm(value) ? GENERIC_WORDING : value);
+function printedNextVersion(version: string): string {
+  if (keptForm(version) || NEXT_DIST_TAGS.has(version) || STRIP_WORDINGS.has(version)) return version;
+  const stripped = sharedVersionStrip(version);
+  // A value the shared step keeps whole but that is not provably plain (a short word, a token after `+`) is not printed.
+  return afterStrip(stripped === version ? lockfileSourceForReport(version) : stripped);
+}
+
 // CVE-2025-29927: a request carrying `x-middleware-subrequest` skipped middleware entirely, so a
 // middleware.* is a gate only on a Next provably at or above the fix for its release line
 // (GHSA-f82v-jwr5-mffw: 12.3.5, 13.5.9, 14.2.25, 15.2.3; 16.x was never affected). Confirmed on a
@@ -1284,7 +1313,8 @@ function lockedNext(dir: string, files: ReadonlyMap<string, SourceInput>, locked
   if (!lock) return undefined;
   try {
     const json = JSON.parse(lock.text) as { packages?: Record<string, { version?: string }>; dependencies?: Record<string, { version?: string }> };
-    return json.packages?.["node_modules/next"]?.version ?? json.dependencies?.next?.version ?? [];
+    const version = json.packages?.["node_modules/next"]?.version ?? json.dependencies?.next?.version;
+    return typeof version === "string" ? version : [];
   } catch {
     return [];
   }
@@ -1345,15 +1375,15 @@ function packageProblem(projectRoot: string, imported: readonly string[], files:
   const pre = (v: string) => (/\d-/.test(v) ? " (a prerelease before 16 is not proven to carry the fix)" : "");
   // Several next versions in the root lockfile, none attributed to the app's own importer (probes LK5, LK6).
   const lockAt = dir === "" ? "the lockfile at the repository root" : `the lockfile in ${dir}`;
-  if (typeof installed === "object") return `${advisory}, and ${lockAt} records ${installed.length ? `next at ${installed.join(", ")}` : "no next"} without an entry this pass proves is the app's own install`;
+  if (typeof installed === "object") return `${advisory}, and ${lockAt} records ${installed.length ? `next at ${installed.map(printedNextVersion).join(", ")}` : "no next"} without an entry this pass proves is the app's own install`;
   // Round 12 (verifier probe X5): a lockfile whose next falls outside what package.json declares is
   // stale, and an install resolves the declaration, not the lockfile.
   if (installed !== undefined) {
     const sat = typeof spec === "string" ? satisfiesSpec(installed, spec) : undefined;
-    if (sat === undefined) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, a form this pass does not check against the next ${installed} that ${lockAt} records`;
-    if (!sat) return `${advisory}, and the lockfile's next does not match what package.json declares: ${dir}package.json declares next ${printedSpec(spec)} and ${lockAt} records ${installed}`;
+    if (sat === undefined) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, a form this pass does not check against the next ${printedNextVersion(installed)} that ${lockAt} records`;
+    if (!sat) return `${advisory}, and the lockfile's next does not match what package.json declares: ${dir}package.json declares next ${printedSpec(spec)} and ${lockAt} records ${printedNextVersion(installed)}`;
   }
-  if (installed !== undefined && !patchedRange29927(installed)) return `${advisory}, and ${lockAt} installs next ${installed}${pre(installed)}`;
+  if (installed !== undefined && !patchedRange29927(installed)) return `${advisory}, and ${lockAt} installs next ${printedNextVersion(installed)}${pre(installed)}`;
   if (installed === undefined && !(typeof spec === "string" && patchedRange29927(spec))) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, whose lowest admitted version is not provably patched${typeof spec === "string" ? pre(spec) : ""}`;
   // Operator ruling 2026-11-03: a gate library the middleware imports must be LISTED in a
   // package.json at or above the app; an unlisted one may resolve to anything on the module path
