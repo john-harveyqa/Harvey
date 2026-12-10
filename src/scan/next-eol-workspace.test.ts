@@ -116,7 +116,7 @@ describe("next declared only by a workspace member (GitLab #2689)", () => {
     expect(rows.map((row) => row.id)).toEqual(["DEP-NEXT-EOL-01"]);
     expect(record.status).toBe("ran");
     const evidence = all.findings.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence;
-    for (const needle of ["apps/web/package.json declares next in dependencies as a dist-tag", "apps/api/package.json declares next in peerDependencies as a range that spans majors", "records 2 copies of next"]) expect(evidence).toContain(needle);
+    for (const needle of ["apps/web/package.json declares next in dependencies as \"latest\"", "apps/api/package.json declares next in peerDependencies as \">=12\"", "records 2 copies of next"]) expect(evidence).toContain(needle);
     expect(all.findings.find((f) => f.id === "DEP-NEXT-EOL-01")!.taxonomy).toBe("Known-vulnerable dependency — coverage not assessed");
   });
 
@@ -127,6 +127,16 @@ describe("next declared only by a workspace member (GitLab #2689)", () => {
     const evidence = all.findings.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence;
     expect(evidence).toContain("apps/web/package.json declares next in dependencies as ");
     expect(JSON.stringify(all.findings)).not.toContain("hunter2pw");
+  });
+
+  it("a pnpm catalog reference is printed as the catalog, never as a URL source", async () => {
+    put("package.json", { name: "root", private: true });
+    put("pnpm-workspace.yaml", "packages:\n  - apps/*\ncatalog:\n  next: 12.3.4\n");
+    put("apps/web/package.json", section("dependencies", "catalog:"));
+    const { all } = await earlyRun();
+    const evidence = all.findings.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence;
+    expect(evidence).toContain('apps/web/package.json declares next in dependencies as "catalog:"');
+    expect(evidence).not.toContain("a URL source");
   });
 
   it("a tag specifier is attributed to the one copy a lockfile records, and with no lockfile it is disclosed", async () => {

@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, isComparableVersion, lockfileSourceForReport, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
+import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -824,14 +824,6 @@ function memberCopies(specifier: string, copies: readonly string[]): string[] {
   return copies.filter((copy) => parseVersion(copy)[0] === parseVersion(floor)[0]);
 }
 
-// A specifier that names no version is described by its kind, never quoted: a manifest can put a credentialed URL there.
-function specifierKind(specifier: string): string {
-  const text = specifier.trim();
-  if (/^[a-z][\w.-]*$/i.test(text)) return "a dist-tag";
-  if (/^[\^~<>=*\dx|. -]+$/i.test(text)) return "a range that spans majors";
-  return lockfileSourceForReport(text);
-}
-
 /**
  * GitLab #2689: the end-of-life check for next declared by a workspace member rather than the scanned root.
  * A row is located at the member's manifest; a member whose version no row can be drawn for (its specifier
@@ -850,7 +842,7 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     } else if (declaredFloor(member.specifier) !== undefined) {
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest));
     } else {
-      unassessed.push(`${member.manifest} declares next in ${member.section} as ${specifierKind(member.specifier)}, which names no version${copies.length > 0 ? `, and the lockfile records ${copies.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
+      unassessed.push(`${member.manifest} declares next in ${member.section} as "${declaredSpecForReport(member.specifier)}", which names no version${copies.length > 0 ? `, and the lockfile records ${copies.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
     }
   }
   if (unassessed.length === 0) return findings;
