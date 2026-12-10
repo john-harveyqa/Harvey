@@ -2325,6 +2325,9 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
   const crlf = (text: string): string => text.replaceAll("\n", "\r\n");
   const above = "inserted 1\ninserted 2\ninserted 3\n";
   const comments = "# one\n# two\n# three\n";
+  // 35-R1-1: methods of one class with the same body, `d = 5` in the one named; the funcname is `class X:` for each.
+  const methods = (names: readonly string[], edited?: string): string =>
+    `class X:\n${names.map((name) => `    def ${name}(self):\n${["a = 1", "b = 2", "c = 3", name === edited ? "d = 5" : "d = 4", "e = 5", "f = 6", "return a"].map((line) => `        ${line}\n`).join("")}`).join("\n")}`;
 
   const stale: Record<string, Scenario> = {
     "a committed .gitattributes unsets diff": { reviewed: [{ ".gitattributes": "* -diff\n", ...ok }], rebased: [{ ".gitattributes": "* -diff\n", ...changed }] },
@@ -2390,6 +2393,17 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       reviewed: [{ "notes.md": `${blocks(1)}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` }],
       rebased: [{ "notes.md": `${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks(1)}` }],
     },
+    // 35-R1-1: main reorders or renames methods with one body. The work's lines occur more than once in a file main
+    // changed, so no alignment says which copy was reviewed: the edit under another method is stale, and so is the edit
+    // under its own method, the false stale this rule accepts (a review round, never a wrong verdict).
+    "main swapped two methods with one body and the edit went under the other": { base: { "m.py": methods(["admin", "public"]) }, main: { "m.py": methods(["public", "admin"]) }, reviewed: [{ "m.py": methods(["admin", "public"], "admin") }], rebased: [{ "m.py": methods(["public", "admin"], "public") }] },
+    "main swapped two methods with one body and the edit stayed under its own (accepted false stale)": { base: { "m.py": methods(["admin", "public"]) }, main: { "m.py": methods(["public", "admin"]) }, reviewed: [{ "m.py": methods(["admin", "public"], "admin") }], rebased: [{ "m.py": methods(["public", "admin"], "admin") }] },
+    "main rotated three methods with one body and the edit went under another": { base: { "m.py": methods(["admin", "user", "public"]) }, main: { "m.py": methods(["user", "public", "admin"]) }, reviewed: [{ "m.py": methods(["admin", "user", "public"], "admin") }], rebased: [{ "m.py": methods(["user", "public", "admin"], "user") }] },
+    "main rotated three methods with one body and the edit stayed under its own (accepted false stale)": { base: { "m.py": methods(["admin", "user", "public"]) }, main: { "m.py": methods(["user", "public", "admin"]) }, reviewed: [{ "m.py": methods(["admin", "user", "public"], "admin") }], rebased: [{ "m.py": methods(["user", "public", "admin"], "admin") }] },
+    "main renamed admin to owner and public to admin and the edit stayed at its line, under owner": { base: { "m.py": methods(["admin", "public"]) }, main: { "m.py": methods(["owner", "admin"]) }, reviewed: [{ "m.py": methods(["admin", "public"], "admin") }], rebased: [{ "m.py": methods(["owner", "admin"], "owner") }] },
+    "main renamed admin to owner and public to admin and the edit went under the new admin (accepted false stale)": { base: { "m.py": methods(["admin", "public"]) }, main: { "m.py": methods(["owner", "admin"]) }, reviewed: [{ "m.py": methods(["admin", "public"], "admin") }], rebased: [{ "m.py": methods(["owner", "admin"], "admin") }] },
+    // Main shifting identical blocks leaves the edit's lines in more than one place: stale wherever the edit sits.
+    "main shifted identical blocks by three lines and the edit stayed in its block (accepted false stale)": { base: { "app.py": blocks() }, main: { "app.py": comments + blocks() }, reviewed: [{ "app.py": blocks(2) }], rebased: [{ "app.py": comments + blocks(2) }] },
   };
   for (const [name, scenario] of Object.entries(stale)) {
     it(`unbinds a rebase that changed the work when ${name}`, () => {
@@ -2448,7 +2462,6 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       reviewed: [{ "a.txt": numbered({ 10: "x", 20: "y" }) }],
       rebased: [{ "a.txt": above + numbered({ 1: "main 1", 10: "x", 20: "y", 30: "main 30" }) }],
     },
-    "main shifted identical blocks by three lines and the edit stayed in its block": { base: { "app.py": blocks() }, main: { "app.py": comments + blocks() }, reviewed: [{ "app.py": blocks(2) }], rebased: [{ "app.py": comments + blocks(2) }] },
     "diff.context=0 is set and main changed another file": { config: { "diff.context": "0" }, base: { "app.py": guarded() }, reviewed: [{ "app.py": guarded("after") }], rebased: [{ "app.py": guarded("after") }] },
     "a NUL file and a CRLF file, main inserted above the work in each": {
       base: { "blob.bin": nul(lines(30, "line 30")), "c.txt": crlf(lines(30, "line 30")) },
@@ -2462,11 +2475,12 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       reviewed: [{ "a.txt": numbered({ 10: "x" }) }, { "z.txt": "2\n" }, { "a.txt": numbered({ 10: "x", 25: "y" }) }],
       rebased: [{ "a.txt": above + numbered({ 10: "x" }) }, { "z.txt": "2\n" }, { "a.txt": above + numbered({ 10: "x", 25: "y" }) }],
     },
+    // The work edits a line that reads as a diff's `---` header, among others that read as headers, each unique in the file.
     "a file holding diff headers, main inserted above the work": {
       base: { "notes.md": `${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` },
       main: { "notes.md": `${comments}${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` },
-      reviewed: [{ "notes.md": `${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks(1)}` }],
-      rebased: [{ "notes.md": `${comments}${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks(1)}` }],
+      reviewed: [{ "notes.md": `${blocks()}diff --git a/x b/x\n--- a/y\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` }],
+      rebased: [{ "notes.md": `${comments}${blocks()}diff --git a/x b/x\n--- a/y\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` }],
     },
   };
   for (const [name, scenario] of Object.entries(identical)) {

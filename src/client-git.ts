@@ -96,6 +96,12 @@ export const OVERRIDES: readonly (readonly [string, string])[] = [
  * and git runs either; MEASURED on git 2.54.0 through status, `log -p` and `hook run`.
  */
 const NAMED_KEYS = "^((filter|diff|merge)\\..*\\.(clean|smudge|process|required|command|textconv|driver)|protocol\\..*\\.allow|hook\\..*\\.(command|event|enabled)|core\\.(worktree|excludesfile))$";
+/**
+ * 35-S1-1: the review gate's runner also empties a diff driver's `algorithm`, which outranks `diff.algorithm` (git 2.42
+ * and later) and so chose the alignment range-diff's own log printed; MEASURED on git 2.54.0, an empty value leaves
+ * GATE_TEXT's `diff.algorithm` in force. A client checkout keeps its drivers' algorithms.
+ */
+const GATE_NAMED_KEYS = "^((filter|diff|merge)\\..*\\.(clean|smudge|process|required|command|textconv|driver)|diff\\..*\\.algorithm|protocol\\..*\\.allow|hook\\..*\\.(command|event|enabled)|core\\.(worktree|excludesfile))$";
 
 /** Subcommands that only read; they may run in the client's own repository. The flags follow the subcommand's name. */
 const READS: Readonly<Record<string, readonly string[]>> = {
@@ -121,7 +127,8 @@ const GATE_READS: Readonly<Record<string, readonly string[]>> = {
   "merge-base": [],
   "ls-tree": [],
   "cat-file": [],
-  diff: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=none"],
+  // 35-S1-1: on the command line the algorithm outranks a diff driver's own (MEASURED on git 2.54.0).
+  diff: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--diff-algorithm=myers"],
   "range-diff": ["--no-ext-diff", "--no-textconv"],
 };
 /** Subcommands that write; they run only in a repository this process cloned (cloneClientRepository). */
@@ -504,13 +511,13 @@ function prepare(repo: string, args: readonly string[]): { argv: string[]; env: 
 }
 
 /** The environment of a command in the repository at `root`, after the refusals that depend on its git and configuration. Runs nothing it reads. */
-function repositoryEnv(root: string): Record<string, string> {
+function repositoryEnv(root: string, keys: string = NAMED_KEYS): Record<string, string> {
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
   let named: string[] = [];
   try {
     // Without the operator's excludes override, which this read would otherwise list as a key of the client's.
-    named = [...new Set(run(["-C", root, "config", "--null", "--name-only", "--get-regexp", NAMED_KEYS], gitEnv(operator, [], true)).split("\0").filter(Boolean))];
+    named = [...new Set(run(["-C", root, "config", "--null", "--name-only", "--get-regexp", keys], gitEnv(operator, [], true)).split("\0").filter(Boolean))];
   } catch (error) {
     if ((error as { status?: number }).status !== 1) throw error;
   }
@@ -622,7 +629,7 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
     const refused = gateDiffRefusal(args);
     if (refused) throw new Error(refused);
     const argv = reviewedArgv(root, args, GATE_READS);
-    env ??= storedObjectsEnv(repositoryEnv(root));
+    env ??= storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS));
     try {
       return run(argv, env, { ...options, ...read });
     } catch (error) {
