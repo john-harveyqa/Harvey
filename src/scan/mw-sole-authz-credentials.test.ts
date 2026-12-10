@@ -297,8 +297,23 @@ describe("the lockfile fallback and a list of unattributed versions strip what t
     { shape: "40-character build part", value: `15.0.0+${placeholder("hiddenbuild40", 40)}`, canary: "hiddenbuild40" },
     { shape: "four-part version with a 40-character pre-release", value: `1.2.3.4-${placeholder("hiddenfour40", 40)}`, canary: "hiddenfour40" },
     { shape: "token as the second pre-release identifier", value: `15.0.0-rc.${placeholder("hiddensecond36", 36)}`, canary: "hiddensecond36" },
+    // 18-S4-1: the cut form (a value that ends in the ellipsis) and what the strip helpers return follow the same rule.
+    { shape: "36-character pre-release in a cut form", value: `15.0.0-${placeholder("hiddencut36", 36)}…`, canary: "hiddencut36" },
+    { shape: "40-character pre-release in a cut form", value: `15.0.0-${placeholder("hiddencut40", 40)}…`, canary: "hiddencut40" },
+    { shape: "a pre-release token followed by a colon, which the strip helper cuts to a release", value: `15.0.0-${placeholder("hiddencolon", 50)}:x`, canary: "hiddencolon" },
+    { shape: "a pre-release token followed by a build source, which the strip helper cuts to a release", value: `15.0.0-${placeholder("hiddenplus", 50)}+https://u:p@example.com/x.tgz`, canary: "hiddenplus" },
   ];
-  const READABLE_PARTS = ["15.0.0-canary.123", "15.0.0-rc.1", "15.0.0-beta_1", "15.0.0+build.5", "1.2.3.4-rc.1", "15.0.0-canary.123+build.5"];
+  const READABLE_PARTS = ["15.0.0-canary.123", "15.0.0-rc.1", "15.0.0-beta_1", "15.0.0+build.5", "1.2.3.4-rc.1", "15.0.0-canary.123+build.5", "16.2.10…", "15.0.0-rc.1…"];
+
+  // One property for every body in every table: nothing 20 or more characters long that the input carries is printed.
+  it("no run of 20 or more word characters that is in the input is in the printed text, for every body", () => {
+    const bodies = [...ORDINARY, ...SHAPED, ...TOKENS, ...RAW_SLOTS, ...LONG_PARTS.map((part) => part.value), ...READABLE_PARTS];
+    for (const body of bodies) {
+      for (const text of [listed([body]), listed([printedByTheStep(body)])]) {
+        for (const run of text.match(/[A-Za-z0-9_-]{20,}/g) ?? []) expect(body.includes(run), `${JSON.stringify(run)} from ${JSON.stringify(body)}`).toBe(false);
+      }
+    }
+  });
 
   for (const part of LONG_PARTS) {
     it(`a ${part.shape} is hidden on the fallback lockfile (v1 and v3), the tree's list and every surface`, () => {

@@ -1138,14 +1138,25 @@ const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.s
 const sharedVersionStrip = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
 // The wordings the strip emits in place of a source's text, found by running it, not listed by hand.
 const STRIP_WORDINGS: ReadonlySet<string> = new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip));
-const PLAIN_NEXT_VERSION = /^v?\d{1,9}(?:\.\d{1,9}){0,3}(?:-[\w-]{1,19}(?:\.[\w-]{1,19})*)?(?:\+[0-9A-Za-z-]{1,19}(?:\.[0-9A-Za-z-]{1,19})*)?$/;
-const CUT_NEXT_VERSION = /^v?\d{1,9}(?:\.\d{1,9})*(?:-[0-9A-Za-z.-]{1,40})?…$/;
+// The one identifier rule: each pre-release and build identifier is under 20 characters, so a whole token written there
+// is never kept. Every form this function keeps (a plain release, a cut form, a value the strip helpers return) passes it.
+const PRE_RELEASE = String.raw`(?:-[\w-]{1,19}(?:\.[\w-]{1,19})*)`;
+const BUILD = String.raw`(?:\+[0-9A-Za-z-]{1,19}(?:\.[0-9A-Za-z-]{1,19})*)`;
+const RELEASE_NUMBERS = String.raw`v?\d{1,9}`;
+const PLAIN_NEXT_VERSION = new RegExp(`^${RELEASE_NUMBERS}(?:\\.\\d{1,9}){0,3}${PRE_RELEASE}?${BUILD}?$`);
+const CUT_NEXT_VERSION = new RegExp(`^${RELEASE_NUMBERS}(?:\\.\\d{1,9})*${PRE_RELEASE}?…$`);
+// A value that reads as a release or a cut release, whatever its identifiers hold.
+const RELEASE_SHAPED = /^v?\d[\d.]*(?:[-+]\S*)?…?$/;
 const NEXT_DIST_TAGS: ReadonlySet<string> = new Set(["latest", "next", "canary", "beta", "alpha", "rc", "stable", "experimental", "nightly", "dev"]);
+const GENERIC_WORDING = lockfileSourceForReport("words with spaces");
+const keptForm = (value: string): boolean => PLAIN_NEXT_VERSION.test(value) || CUT_NEXT_VERSION.test(value);
+// What a strip helper returned is printed only when it is not release-shaped, or is a kept form.
+const afterStrip = (value: string): string => (RELEASE_SHAPED.test(value) && !keptForm(value) ? GENERIC_WORDING : value);
 function printedNextVersion(version: string): string {
-  if (PLAIN_NEXT_VERSION.test(version) || NEXT_DIST_TAGS.has(version) || CUT_NEXT_VERSION.test(version) || STRIP_WORDINGS.has(version)) return version;
+  if (keptForm(version) || NEXT_DIST_TAGS.has(version) || STRIP_WORDINGS.has(version)) return version;
   const stripped = sharedVersionStrip(version);
   // A value the shared step keeps whole but that is not provably plain (a short word, a token after `+`) is not printed.
-  return stripped === version ? lockfileSourceForReport(version) : stripped;
+  return afterStrip(stripped === version ? lockfileSourceForReport(version) : stripped);
 }
 
 // CVE-2025-29927: a request carrying `x-middleware-subrequest` skipped middleware entirely, so a
