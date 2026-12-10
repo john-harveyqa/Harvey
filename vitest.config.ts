@@ -230,3 +230,4 @@ export default defineConfig({
       : { include: SUITE_INCLUDE, poolOptions: { forks: { execArgv: [`--max-old-space-size=${LIGHT_WORKER_HEAP_MB}`] } } }),
   },
 });
+// Throwaway (GitLab #2735): a change here makes the hosted run take the full light suite, for a measurement.
