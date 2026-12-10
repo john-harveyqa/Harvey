@@ -324,20 +324,26 @@ const CURATED_PRODUCERS = ["next-curated-cves", "curated-dependency-cves"] as co
 // checkNextVersionCVEs prefers over any specifier anyway).
 const nextOf = (root: CuratedRoot): string | undefined => root.dependencies.next ?? root.tree?.versions.get("next");
 
+// GitLab #2689: the workspace members whose next the member path judges. A member that is also a nested lockfile
+// root is judged once, by the curated-root path, which reads the member's own lockfile (the install that applies).
+function ownedMemberNext(context: MechanicalScanContext, curatedRoots: readonly CuratedRoot[]) {
+  return workspaceNextDeclarations(context.workspace.manifests).filter((member) => !curatedRoots.some((root) => root.manifest === member.manifest && nextOf(root) !== undefined));
+}
+
 export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Object.freeze([
   // GitLab #1542: both curated producers run on the scanned root AND on every nested dependency root
   // (nestedCuratedRoots), each row located at its own root. Before, a nested root got the OSV pass only,
   // so a nested jsonwebtoken drew OSV's Medium instead of Harvey's disclosed High re-rating.
   definition({ id: "next-curated-cves", order: 5, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkNextVersionCVEs" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "nextEolSourceDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "checkWorkspaceNextEol" }, { file: "src/scan/dependencies.ts", exportName: "workspaceNextDeclarations" }], taxonomies: ["Known-vulnerable dependency", "EOL framework version", "Known-vulnerable dependency — coverage not assessed"], applicableFiles: population("the declared Next.js dependency and resolved version, per dependency root, and each lockfile read for a copy it records without a version", ({ pkg, curatedRoots, sourceLockfiles, context }) => [
     ...(pkg?.dependencies?.next ?? pkg?.devDependencies?.next ? ["next"] : []),
-    ...workspaceNextDeclarations(context.workspace.manifests).map((member) => `${member.manifest}#next`),
+    ...ownedMemberNext(context, curatedRoots).map((member) => `${member.manifest}#next`),
     ...curatedRoots.filter((root) => nextOf(root) !== undefined).map((root) => `${root.manifest}#next`),
     ...lockfileUnits(sourceLockfiles),
-  ]), enabled: ({ pkg, curatedRoots, sourceGaps, context }) => Boolean(pkg?.dependencies?.next ?? pkg?.devDependencies?.next) || workspaceNextDeclarations(context.workspace.manifests).length > 0 || curatedRoots.some((root) => nextOf(root) !== undefined) || sourceGaps.some((gap) => gap.name === "next"), invoke: ({ pkg, context, curatedRoots, sourceGaps }) => {
+  ]), enabled: ({ pkg, curatedRoots, sourceGaps, context }) => Boolean(pkg?.dependencies?.next ?? pkg?.devDependencies?.next) || ownedMemberNext(context, curatedRoots).length > 0 || curatedRoots.some((root) => nextOf(root) !== undefined) || sourceGaps.some((gap) => gap.name === "next"), invoke: ({ pkg, context, curatedRoots, sourceGaps }) => {
     const root = pkg?.dependencies?.next ?? pkg?.devDependencies?.next;
     return [
       ...(root ? checkNextVersionCVEs(root, "package.json", context.dependencyTree) : []),
-      ...checkWorkspaceNextEol(workspaceNextDeclarations(context.workspace.manifests), context.dependencyTree, Boolean(root)),
+      ...checkWorkspaceNextEol(ownedMemberNext(context, curatedRoots), context.dependencyTree, Boolean(root)),
       ...curatedRoots.flatMap((nested) => { const declared = nextOf(nested); return declared === undefined ? [] : checkNextVersionCVEs(declared, nested.manifest, nested.tree); }),
       ...nextEolSourceDisclosure(sourceGaps),
     ];

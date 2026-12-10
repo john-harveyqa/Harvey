@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
@@ -9,6 +9,23 @@ import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
+import { inventoryOsvInputs, runOsvScanner } from "./dependencies.js";
+
+// A stand-in osv-scanner: it reports every package the lockfile it is given resolves, as the real tool does for
+// `--all-packages`, so runOsvScanner builds a real, validated assessment and nestedCuratedRoots sees nested lockfiles.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const sbom = await import("../sbom.js");
+  return { ...actual, execFileSync: vi.fn((bin: string, args: string[], opts: unknown) => {
+    if (bin !== "osv-scanner") return actual.execFileSync(bin as never, args as never, opts as never);
+    const lockfile = args[args.length - 1]!;
+    const text = fs.readFileSync(lockfile, "utf8");
+    const parsed = path.basename(lockfile) === "pnpm-lock.yaml" ? sbom.parsePnpmLock(text) : sbom.parsePackageLock(text);
+    return JSON.stringify({ results: [{ source: { path: lockfile }, packages: parsed.components.map((component) => ({ package: { name: component.name, version: component.version, ecosystem: "npm" } })) }] });
+  }) };
+});
 
 // GitLab #2689: the end-of-life check read only the root manifest, so a Next.js monorepo whose root declares
 // no next and whose workspace app declares an end-of-life one drew no row, no disclosure, and a
@@ -29,9 +46,11 @@ const npmLock = (copies: Record<string, string>): string => JSON.stringify({
   packages: { "": { name: "root" }, ...Object.fromEntries(Object.entries(copies).map(([path, version]) => [path, { version }])) },
 });
 
-async function earlyRun(): Promise<{ rows: { id: string; location: string }[]; all: Awaited<ReturnType<typeof runRegisteredDependencyDetectors>>; record: { status: string; examinedUnitIdentities: unknown[] } }> {
+async function earlyRun(withOsv = false): Promise<{ rows: { id: string; location: string }[]; all: Awaited<ReturnType<typeof runRegisteredDependencyDetectors>>; record: { status: string; examinedUnitIdentities: unknown[] } }> {
   const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-  const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+  const context = new MechanicalScanContext(dir);
+  const run = withOsv ? runOsvScanner(dir, inventoryOsvInputs(dir, context.paths)) : undefined;
+  const all = await runRegisteredDependencyDetectors({ context, pkg, osv: run ? { result: run.result, assessment: run.assessment } : { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
   const record = all.records.find((entry) => entry.detector === "next-curated-cves")!;
   return { rows: all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL")).map((f) => ({ id: f.id, location: f.location })), all, record };
 }
@@ -183,5 +202,81 @@ describe("next declared only by a workspace member (GitLab #2689)", () => {
       expect(html, `${id} on the page`).toContain(esc(row!.evidence));
     }
     expect(html).toContain("apps/web/package.json");
+  });
+});
+
+// 15-R1-1: a workspace member that is also a nested lockfile root was judged by the member path and by the
+// nested-lockfile path, so one install drew two rows with one id and one examined unit twice. Every manifest has
+// one owner. These rows run with the OSV path ON, which the rows above (OSV unavailable) never reach.
+describe("one owner per manifest when the OSV path is on (15-R1-1)", () => {
+  const lock = (version: string): string => npmLock({ "node_modules/next": version });
+  const pnpmLock = (version: string): string => ["lockfileVersion: '9.0'", "", "importers:", "  .:", "    dependencies:", "      next:", `        specifier: ${version}`, `        version: ${version}`, "", "packages:", "", `  next@${version}:`, "    resolution: {integrity: sha512-AAAA}", "", "snapshots:", "", `  next@${version}: {}`, ""].join("\n");
+  const NESTED: Layout[] = [
+    { label: "npm workspaces, the member has its own lockfile and the root has none", member: "apps/web/package.json", write: () => {
+      put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+      put("apps/web/package.json", section("dependencies", "^12.3.4"));
+      put("apps/web/package-lock.json", lock("12.3.4"));
+    } },
+    { label: "npm workspaces, the member and the root each have a lockfile", member: "apps/web/package.json", write: () => {
+      put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+      put("package-lock.json", lock("12.3.4"));
+      put("apps/web/package.json", section("dependencies", "^12.3.4"));
+      put("apps/web/package-lock.json", lock("12.3.4"));
+    } },
+    { label: "pnpm workspace with a lockfile per member", member: "apps/web/package.json", write: () => {
+      put("package.json", { name: "root", private: true });
+      put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+      put("apps/web/package.json", section("dependencies", "12.3.4"));
+      put("apps/web/pnpm-lock.yaml", pnpmLock("12.3.4"));
+    } },
+    { label: "a nested lockfile root that is not a workspace member", member: "services/api/package.json", write: () => {
+      put("package.json", { name: "root", private: true });
+      put("services/api/package.json", section("dependencies", "12.3.4"));
+      put("services/api/package-lock.json", lock("12.3.4"));
+    } },
+  ];
+
+  const owned = (layout: Layout): void => void it(`${layout.label}: no duplicate finding id, no duplicate examined unit, a balanced ledger`, async () => {
+    layout.write();
+    const { all } = await earlyRun(true);
+    const ids = all.findings.map((f) => f.id);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i), "duplicate finding ids").toEqual([]);
+    for (const record of all.records) {
+      const units = record.examinedUnitIdentities.map((unit) => JSON.stringify(unit));
+      expect(units.filter((unit, i) => units.indexOf(unit) !== i), `${record.detector}: duplicate examined units`).toEqual([]);
+    }
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, all.findings, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-10", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Next end of life", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    expect(conservationLedger(all.findings, document.findings).ok).toBe(true);
+  });
+
+  for (const layout of [...LAYOUTS, ...NESTED]) owned(layout);
+
+  for (const layout of NESTED) {
+    it(`${layout.label}: the one row is the member's, resolved from the lockfile that applies`, async () => {
+      layout.write();
+      const { rows, all } = await earlyRun(true);
+      expect(rows.map((row) => row.id)).toEqual([`DEP-NEXT-EOL#${layout.member}`]);
+      const lockfile = layout.member.replace("package.json", layout.label.startsWith("pnpm") ? "pnpm-lock.yaml" : "package-lock.json");
+      expect(all.findings.find((f) => f.id === `DEP-NEXT-EOL#${layout.member}`)!.evidence).toContain(`resolved from ${lockfile}`);
+    });
+  }
+
+  it("two members with their own lockfiles on different versions: one row, for the end-of-life member, whichever is listed first", async () => {
+    for (const [old, current] of [["a", "b"], ["b", "a"]] as const) {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir);
+      put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+      put(`apps/${old}/package.json`, section("dependencies", "^12.3.4"));
+      put(`apps/${old}/package-lock.json`, lock("12.3.4"));
+      put(`apps/${current}/package.json`, section("dependencies", "^15.0.0"));
+      put(`apps/${current}/package-lock.json`, lock("15.0.1"));
+      const { rows, record } = await earlyRun(true);
+      expect(rows.map((row) => row.id)).toEqual([`DEP-NEXT-EOL#apps/${old}/package.json`]);
+      const units = record.examinedUnitIdentities.map((unit) => JSON.stringify(unit));
+      expect(units.filter((unit) => unit.includes(`apps/${old}/package.json#next`))).toHaveLength(1);
+    }
   });
 });
