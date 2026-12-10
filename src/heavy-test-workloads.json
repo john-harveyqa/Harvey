@@ -18,6 +18,7 @@
       "paths": [
         "src/audit-",
         "src/cli/run-audit.ts",
+        "src/trackers/findings-to-tickets.ts",
         "src/capture-dir.ts",
         "src/fs-walk.ts",
         "src/cli/run-audit.test.ts",
