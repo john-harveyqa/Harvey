@@ -1312,7 +1312,7 @@ const SHORT_FLAG_HEAD = /(?<![\w-])-p([^\S\n]*)(?=[^\s-])/g;
 const CREDENTIAL_WORD_ANYWHERE = /bearer|token|api[_-]?key|password|passwd|pwd|secret/i;
 const PROPERTY_PATH = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
 const CODE_KEYWORD = /^(?:await|try|yield|new|not|typeof|async|void|delete|function|lambda|true|false|null|nil|none|undefined|this|self)$/i;
-const OPERATOR_WORD_AHEAD = /^[^\S\n]+(?:or|and|if|else|\|\||&&|\?\?|\?|\+|\*|\/|<|>|==|!=)(?![\w])/;
+const OPERATOR_WORD_AHEAD = /^[^\S\n]+(?:or|\|\||\?\?)(?![\w])/;
 const BARE_VALUE = /[^\s"'`,;)\]}]+/y;
 const CONNECTOR = /[^\S\n]*(?:\?\?|\|\||\bor\b|\+|\.)[^\S\n]*/y;
 const STRING_PREFIX = /[bBrRuUfF]/;
@@ -1402,7 +1402,7 @@ function assignedValueRanges(text: string): [number, number][] {
   // an unquoted name, a lambda's body (`secret => secret`).
   const provablyCode = (token: string, end: number, op: string, closers: string): boolean =>
     token.includes("(") || PROPERTY_PATH.test(token) && !/\d/.test(token) || CODE_KEYWORD.test(token) || /^[$@!]/.test(token)
-    || (op === "=>" && closers === "") || OPERATOR_WORD_AHEAD.test(text.slice(end, end + 16));
+    || (op === "=>" && closers === "") || (/^[A-Za-z_]+$/.test(token) && OPERATOR_WORD_AHEAD.test(text.slice(end, end + 16)));
   each(ASSIGN_HEAD, (match, end) => {
     const [, key, closers, op] = match as unknown as [string, string, string, string];
     const strength = credentialNameStrength(key);
