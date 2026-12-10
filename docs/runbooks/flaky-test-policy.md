@@ -24,7 +24,8 @@ assertion is attached. The shared key lives in ci-infrastructure's
 [`docs/LOCK-CONTRACT.md`](https://gitlab.com/harvieux-enterprises-group/ci-infrastructure/-/blob/v1.0.1/docs/LOCK-CONTRACT.md)
 ("Triage key"); in short:
 
-- **Load-sensitive — re-run the file isolated before concluding anything.**
+- **Load-sensitive — re-run it before concluding anything** ("Re-running a
+  failure" below).
   An assertion about a process's **liveness** (`status: null`, a timeout, a
   bare exit code with no diagnostic — a killed child surfaces as an assertion
   on its exit status, so there *is* an assertion attached), an assertion over
@@ -40,8 +41,13 @@ failed assertion is evidence of a defect": both misclassify. Classify before
 you investigate, because the obvious response to a load timeout — go hunting
 in the code under test — is wasted work when the machine was simply busy.
 
-This host runs the GitLab runners, local `pnpm verify` runs, and concurrent
-sessions across repositories, all on 10 cores. MEASURED 2026-10-17:
+This host runs the local GitLab runners (the heavy jobs, the third-party
+corpus campaigns and the macOS sandbox tests) and concurrent sessions across
+repositories, all on 10 cores. Since 2026-12-09 no Harvey test runs on it by
+hand: the light suite runs in the hosted `verify` job on GitHub (`CLAUDE.md`,
+"Verification"). The measurements below predate that rule, from local
+`pnpm verify` runs; they are why a failure on this host is read against its
+load. MEASURED 2026-10-17:
 `secret-spawn-guard.test.ts` timed out at 30000ms under load **29.98** while
 an AoP `pnpm verify` ran in another checkout — 41.6s and 68.7s under that
 load, **6.9s** with the machine free, 196/196 passing, no code change
@@ -51,21 +57,28 @@ in 50.79s isolated. CI passed every one of those commits.
 
 `pnpm verify` now runs through the shared `verify-guard` bin from
 `@harvieux/verify-guard` (ci-infrastructure#2), which prints the
-load every run started, peaked and ended at, as a multiple of cores. Read
+load every run started, peaked and ended at, as a multiple of cores, in the
+log of the hosted `verify` job and of GitLab's `light:verify` alike. Read
 that line first:
 
 - **below 1.0 per core** — the machine was quiet. A timeout here is a real
   finding; treat it as you would any other failure.
 - **1.0 to 2.0 per core** — busy, but below the range where the false
   failures above were measured.
-- **2.0 per core or above** — the measured range. Re-run the failing files
-  isolated before concluding anything.
+- **2.0 per core or above** — the measured range. Re-run the failed job
+  before concluding anything.
 
 The guard serializes local verify runs against each other through a
 host-level lock, so the cross-repository case above is arbitrated rather
 than left to chance. It deliberately does **not** lock under CI: `light:verify`
 runs on a runner on this same host, and a CI job waiting on a lock a person
 holds would stall the pipeline. CI annotates and proceeds.
+
+**Re-running a failure.** Re-run it where it failed, never as a test run on
+this Mac. A hosted GitHub job: `gh run rerun <run id> -R john-harveyqa/Harvey
+--failed` starts the failed jobs again on fresh hosted runners. A job on the
+local GitLab runners (heavy, corpus, macOS sandbox): `glab ci retry <job id>
+-R harvieux-enterprises-group/Harvey`, then read the new run's load line.
 
 Report the distinction in whatever you write. "Timed out under load 22.80,
 passes isolated in 50.79s" is a different claim from "this test fails", and

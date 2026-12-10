@@ -10,12 +10,15 @@ Run `tools/harvey-tsx src/cli/file-findings.ts --auth-intake azure` for the curr
 
 ## 2. Offline checks (no token, no network)
 
+`src/trackers/azure-devops.test.ts` is a light-suite file. No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): it runs in the hosted `verify` job of the GitHub `ci` workflow, and a push run of `main` runs the whole light suite. Find that run for the commit you smoke from and read its `verify` job, then run the dry run here (a Harvey CLI, not a test):
+
 ```bash
-pnpm exec vitest run src/trackers/azure-devops.test.ts
+gh run list -R john-harveyqa/Harvey --workflow ci.yml --event push --commit "$(git rev-parse HEAD)" --json databaseId,conclusion,headSha
+gh run view <run id> -R john-harveyqa/Harvey --json jobs --jq '.jobs[] | select(.name == "verify") | .conclusion'
 tools/harvey-tsx src/cli/file-findings.ts dry-run/findings-report.json --target targets/calibration --tracker azure --connected
 ```
 
-Expected: the test file passes, and the second command prints a `[dry-run]` plan and exits 0 without touching the network. Without `--connected` nothing is filed.
+Expected: the `verify` job's conclusion is `success` (it prints nothing while the run is in progress; an empty run list means that commit has no push run on GitHub's `main`: smoke from a commit that has one), and the last command prints a `[dry-run]` plan and exits 0 without touching the network. Without `--connected` nothing is filed.
 
 ## 3. Process-template facts to confirm first
 

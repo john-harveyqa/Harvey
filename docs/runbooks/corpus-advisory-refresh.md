@@ -36,7 +36,13 @@ Review every target in the generated manifest, including targets with no finding
 For each pin compare the prior and new package/input population and the added, removed
 and changed advisory findings. A changed finding requires a human decision and a reason
 in the PR; a failed or partial refresh remains red and is retried from measured inputs,
-not silently omitted. Run `pnpm verify:changed`, the complete freshness preflight, and
-the full hosted corpus producer plus independent replay on the protected PR. Record the
+not silently omitted. No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"), so
+`pnpm verify:changed` is not run here: read the PR's hosted checks for the pushed head
+(`gh pr view <number> -R john-harveyqa/Harvey --json headRefOid,statusCheckRollup`). The
+complete freshness preflight and the full corpus producer plus independent replay run against
+third-party corpus repositories, so they stay on the operator's machine and never on GitHub's
+hosted runners (operator ruling 2026-12-08, `.github/workflows/ci.yml`); no job runs them at
+this head, and their local schedule is GitLab #2729. Until it lands, run them on the local
+machine as that issue sets out, or record them on the PR as not run with that reason. Record the
 exact head, all target receipts and required checks before merging. Keep the issue open
 until a real refresh crosses this boundary with all checks green.

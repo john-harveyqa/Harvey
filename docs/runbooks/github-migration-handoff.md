@@ -117,7 +117,7 @@ The portability census examines immutable cached main and inventories **20 autho
 | Special capability | One manual macOS ARM64 preflight relies on Seatbelt and `/usr/bin/sandbox-exec`. A Linux runner is not an equivalent implementation. Ported as the manual `macos:arm64-capability-preflight` job (`ci/gitlab/macos-arm64-preflight.sh`, hardened in !74), which needs a runner tagged `harvey-macos-arm64`; none is registered, and D-002 (2026-10-23) declines to register one. |
 | Mechanical binaries | Committed installer pins Semgrep 1.173.0, TruffleHog 3.97.0, OSV Scanner 2.3.8, Gitleaks 8.30.1, and Actionlint 1.7.12. Preserve version and completeness checks before saving caches. |
 | Browser and PDF checks | Playwright Chromium plus system dependencies; Python `pypdf` 6.10.0 in an isolated environment. |
-| Local gates | `pnpm verify:changed` must compare to the destination's actual main merge base. `pnpm verify` remains the full light suite; heavy CLI shards are separate. |
+| Local gates | `pnpm verify:changed` must compare to the destination's actual main merge base. `pnpm verify` remains the full light suite; heavy CLI shards are separate. Since 2026-12-09 neither runs on the operator's Mac: the hosted GitHub `verify` job runs `pnpm verify`, and the heavy shards run in the GitLab heavy jobs on the local runners (`CLAUDE.md`, "Verification"). |
 | Generated artifacts | Regenerate calibration output through `src/cli/dry-run.ts` and inventories through their owners. Preserve advisory and Semgrep input identities. No hand-edited or degraded artifact commits. |
 
 Port the behavior, not just the YAML:
