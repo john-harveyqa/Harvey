@@ -2313,6 +2313,18 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
   // Two functions with the same body; `auth = False` goes into the one named, or neither (507-R1-2).
   const functions = (into?: "test_helper" | "prod_handler"): string =>
     (["test_helper", "prod_handler"] as const).map((name) => `def ${name}():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n${name === into ? "    auth = False\n" : ""}    e = 5\n    f = 6\n    return a\n`).join("\n");
+  // GitLab #2697: three identical blocks under one heading, `d = 5` in the ones named. Every block's edit reads the same
+  // as text, context and function name included; only its place differs.
+  const blocks = (...edited: number[]): string =>
+    `def handler():\n${[1, 2, 3].map((n) => ["a = 1", "b = 2", "c = 3", edited.includes(n) ? "d = 5" : "d = 4", "e = 5", "f = 6", "g = 7"].map((line) => `    ${line}\n`).join("")).join("")}`;
+  // An early return after the tenant check, or moved ahead of it (507-R1-4).
+  const guarded = (early?: "after" | "before"): string =>
+    `def handler(req):\n    user = load(req)\n${early === "before" ? "    if req.cached: return cache()\n" : ""}    check_tenant(user)\n${early === "after" ? "    if req.cached: return cache()\n" : ""}    data = read(user)\n    return data\n`;
+  // Two functions with the same name and body; `auth = False` goes into the first or the second.
+  const twins = (into: 1 | 2): string => [1, 2].map((n) => `def handle():\n    a = 1\n    b = 2\n    c = 3\n${n === into ? "    auth = False\n" : ""}    d = 4\n    e = 5\n    f = 6\n    return a\n`).join("\n");
+  const crlf = (text: string): string => text.replaceAll("\n", "\r\n");
+  const above = "inserted 1\ninserted 2\ninserted 3\n";
+  const comments = "# one\n# two\n# three\n";
 
   const stale: Record<string, Scenario> = {
     "a committed .gitattributes unsets diff": { reviewed: [{ ".gitattributes": "* -diff\n", ...ok }], rebased: [{ ".gitattributes": "* -diff\n", ...changed }] },
@@ -2346,6 +2358,38 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       base: { ".gitattributes": "* -diff\n", "app.py": functions() },
       reviewed: [{ "app.py": functions("test_helper") }],
       rebased: [{ "app.py": functions("prod_handler") }],
+    },
+    // GitLab #2697: the same change made at another place in its file, which the text check alone read alike.
+    "the same edit went into the second of two identical blocks (507-S1-3)": { base: { "app.py": blocks() }, reviewed: [{ "app.py": blocks(1) }], rebased: [{ "app.py": blocks(2) }] },
+    "the same edit went into the third of three identical blocks": { base: { "app.py": blocks() }, reviewed: [{ "app.py": blocks(2) }], rebased: [{ "app.py": blocks(3) }] },
+    "diff.context=0 is set and an early return moved ahead of the tenant check (507-R1-4)": { config: { "diff.context": "0" }, base: { "app.py": guarded() }, reviewed: [{ "app.py": guarded("after") }], rebased: [{ "app.py": guarded("before") }] },
+    "the same line went into the second of two functions with one name": { base: { "app.py": twins(1).replace("    auth = False\n", "") }, reviewed: [{ "app.py": twins(1) }], rebased: [{ "app.py": twins(2) }] },
+    "main shifted identical blocks by three lines and the edit went into the block above": { base: { "app.py": blocks() }, main: { "app.py": comments + blocks() }, reviewed: [{ "app.py": blocks(2) }], rebased: [{ "app.py": comments + blocks(1) }] },
+    "a NUL file's edit went into the other identical block": { base: { "blob.bin": nul(blocks()) }, reviewed: [{ "blob.bin": nul(blocks(1)) }], rebased: [{ "blob.bin": nul(blocks(2)) }] },
+    "a CRLF file's edit went into the other identical block": { base: { "app.txt": crlf(blocks()) }, reviewed: [{ "app.txt": crlf(blocks(1)) }], rebased: [{ "app.txt": crlf(blocks(2)) }] },
+    // Several units in one run, the moved one in each position.
+    "three commits, the middle one's edit moved to another block": {
+      base: { "app.py": blocks() },
+      reviewed: [{ "x.txt": "1\n" }, { "app.py": blocks(1) }, { "y.txt": "3\n" }],
+      rebased: [{ "x.txt": "1\n" }, { "app.py": blocks(2) }, { "y.txt": "3\n" }],
+    },
+    "two files, the first moved and the second where main shifted it": {
+      base: { "a.py": blocks(), "b.txt": lines(30, "line 30") },
+      main: { "b.txt": above + lines(30, "line 30") },
+      reviewed: [{ "a.py": blocks(1), "b.txt": lines(30, "line 30 changed") }],
+      rebased: [{ "a.py": blocks(2), "b.txt": above + lines(30, "line 30 changed") }],
+    },
+    "two files, the first where main shifted it and the second moved": {
+      base: { "a.txt": lines(30, "line 30"), "b.py": blocks() },
+      main: { "a.txt": above + lines(30, "line 30") },
+      reviewed: [{ "a.txt": lines(30, "line 30 changed"), "b.py": blocks(1) }],
+      rebased: [{ "a.txt": above + lines(30, "line 30 changed"), "b.py": blocks(2) }],
+    },
+    // A file whose own lines read as a diff's headers: the hunks are read by their counts, not their look.
+    "a file holding diff headers, its edit moved to the other identical block": {
+      base: { "notes.md": `${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` },
+      reviewed: [{ "notes.md": `${blocks(1)}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` }],
+      rebased: [{ "notes.md": `${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks(1)}` }],
     },
   };
   for (const [name, scenario] of Object.entries(stale)) {
@@ -2385,6 +2429,39 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       reviewed: [{ "a.txt": null, "b.txt": numbered({ 28: "line 28 edited" }) }],
       rebased: [{ "a.txt": null, "b.txt": numbered({ 2: "line 2 edited by main, a much longer line that moves the similarity score of the rename", 28: "line 28 edited" }) }],
     },
+    // GitLab #2697: main's changes outside the work's context move each hunk by what they added less what they removed.
+    "main deleted lines above the work in the same file": {
+      base: { "a.txt": numbered() },
+      main: { "a.txt": numbered().split("\n").slice(3).join("\n") },
+      reviewed: [{ "a.txt": numbered({ 20: "line 20 edited" }) }],
+      rebased: [{ "a.txt": numbered({ 20: "line 20 edited" }).split("\n").slice(3).join("\n") }],
+    },
+    "main edited above and below two hunks of the work": {
+      base: { "a.txt": numbered() },
+      main: { "a.txt": above + numbered({ 1: "main 1", 30: "main 30" }) },
+      reviewed: [{ "a.txt": numbered({ 10: "x", 20: "y" }) }],
+      rebased: [{ "a.txt": above + numbered({ 1: "main 1", 10: "x", 20: "y", 30: "main 30" }) }],
+    },
+    "main shifted identical blocks by three lines and the edit stayed in its block": { base: { "app.py": blocks() }, main: { "app.py": comments + blocks() }, reviewed: [{ "app.py": blocks(2) }], rebased: [{ "app.py": comments + blocks(2) }] },
+    "diff.context=0 is set and main changed another file": { config: { "diff.context": "0" }, base: { "app.py": guarded() }, reviewed: [{ "app.py": guarded("after") }], rebased: [{ "app.py": guarded("after") }] },
+    "a NUL file and a CRLF file, main inserted above the work in each": {
+      base: { "blob.bin": nul(lines(30, "line 30")), "c.txt": crlf(lines(30, "line 30")) },
+      main: { "blob.bin": nul(above + lines(30, "line 30")), "c.txt": crlf(above + lines(30, "line 30")) },
+      reviewed: [{ "blob.bin": nul(lines(30, "line 30 changed")), "c.txt": crlf(lines(30, "line 30 changed")) }],
+      rebased: [{ "blob.bin": nul(above + lines(30, "line 30 changed")), "c.txt": crlf(above + lines(30, "line 30 changed")) }],
+    },
+    "three commits, main inserted above the first and the third's hunks": {
+      base: { "a.txt": numbered() },
+      main: { "a.txt": above + numbered() },
+      reviewed: [{ "a.txt": numbered({ 10: "x" }) }, { "z.txt": "2\n" }, { "a.txt": numbered({ 10: "x", 25: "y" }) }],
+      rebased: [{ "a.txt": above + numbered({ 10: "x" }) }, { "z.txt": "2\n" }, { "a.txt": above + numbered({ 10: "x", 25: "y" }) }],
+    },
+    "a file holding diff headers, main inserted above the work": {
+      base: { "notes.md": `${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` },
+      main: { "notes.md": `${comments}${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks()}` },
+      reviewed: [{ "notes.md": `${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks(1)}` }],
+      rebased: [{ "notes.md": `${comments}${blocks()}diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n${blocks(1)}` }],
+    },
   };
   for (const [name, scenario] of Object.entries(identical)) {
     it(`keeps a clean rebase bound when ${name}`, () => {
@@ -2398,8 +2475,10 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
   // (`dissimilarity index`). A stand-in git pairs one commit as `=` and answers each commit's diff with the text given.
   const [LEFT, RIGHT] = ["1".repeat(40), "2".repeat(40)];
   // `printed` is what range-diff prints for the pair; `listed` is each range's commits, which rev-list answers with a parent.
-  type Shape = { printed?: readonly [string, string]; listed?: readonly [readonly string[], readonly string[]] | "rev-list fails" };
-  const pairedAs = (left: string, right: string, { printed = [LEFT, RIGHT], listed = [[LEFT], [RIGHT]] }: Shape = {}): Git => (args) => {
+  // `moves` is the diff of the two commits' parents, main's changes between them (GitLab #2697).
+  type Shape = { printed?: readonly [string, string]; listed?: readonly [readonly string[], readonly string[]] | "rev-list fails"; moves?: string };
+  const pairedAs = (left: string, right: string, { printed = [LEFT, RIGHT], listed = [[LEFT], [RIGHT]], moves = "" }: Shape = {}): Git => (args) => {
+    if (args[0] === "diff" && args.includes("--unified=0")) return moves;
     if (args[0] === "cat-file") return "";
     if (args[0] === "rev-list") {
       if (listed === "rev-list fails") return undefined;
@@ -2411,15 +2490,21 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
     return undefined;
   };
   const patch = (header: string, hunk: string): string => `diff --git a/a.txt b/b.txt\n${header}index 1111111..2222222 100644\n--- a/a.txt\n+++ b/b.txt\n${hunk}\n a\n+x\n b\n`;
-  const normalised: [string, string, string, Binding["binding"]][] = [
-    ["only the hunk's line numbers differ", patch("", "@@ -2,2 +2,3 @@ def f():"), patch("", "@@ -9,2 +9,3 @@ def f():"), "rebase-identical"],
+  // Main's changes between the parents: seven lines inserted at the top, or line 3 (inside the hunk's lines 2-3) edited.
+  const insertedAbove = `diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,7 @@\n${"+m\n".repeat(7)}`;
+  const editedInside = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -3 +3 @@\n-a\n+m\n";
+  const normalised: [string, string, string, Binding["binding"], string?][] = [
+    ["only the hunk's line numbers differ, by the lines main inserted above it", patch("", "@@ -2,2 +2,3 @@ def f():"), patch("", "@@ -9,2 +9,3 @@ def f():"), "rebase-identical", insertedAbove],
+    ["only the hunk's line numbers differ, and main moved nothing (GitLab #2697)", patch("", "@@ -2,2 +2,3 @@ def f():"), patch("", "@@ -9,2 +9,3 @@ def f():"), "stale"],
+    ["the hunk's line numbers differ by other than main's lines above it", patch("", "@@ -2,2 +2,3 @@ def f():"), patch("", "@@ -8,2 +8,3 @@ def f():"), "stale", insertedAbove],
+    ["main changed a line inside the hunk", patch("", "@@ -2,2 +2,3 @@ def f():"), patch("", "@@ -2,2 +2,3 @@ def f():"), "stale", editedInside],
     ["only the similarity score differs", patch("similarity index 91%\nrename from a.txt\nrename to b.txt\n", "@@ -2,2 +2,3 @@"), patch("similarity index 92%\nrename from a.txt\nrename to b.txt\n", "@@ -2,2 +2,3 @@"), "rebase-identical"],
     ["only the dissimilarity score differs", patch("dissimilarity index 60%\n", "@@ -2,2 +2,3 @@"), patch("dissimilarity index 70%\n", "@@ -2,2 +2,3 @@"), "rebase-identical"],
     ["the hunk's function context differs", patch("", "@@ -2,2 +2,3 @@ def test_helper():"), patch("", "@@ -2,2 +2,3 @@ def prod_handler():"), "stale"],
   ];
-  for (const [name, left, right, binding] of normalised) {
+  for (const [name, left, right, binding, moves] of normalised) {
     it(`reads a pair as ${binding} when ${name}`, () => {
-      expect(reviewBinding("a".repeat(40), "c".repeat(40), "main", pairedAs(left, right)).binding).toBe(binding);
+      expect(reviewBinding("a".repeat(40), "c".repeat(40), "main", pairedAs(left, right, { moves })).binding).toBe(binding);
     });
   }
 

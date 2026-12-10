@@ -585,6 +585,10 @@ const GATE_TEXT: readonly (readonly [string, string])[] = [
   ["diff.orderFile", "/dev/null"],
   ["diff.algorithm", "myers"],
   ["diff.indentHeuristic", "true"],
+  // GitLab #2697: with `diff.context=0` the binding's pair diffs and range-diff's own log carried no context, so an
+  // inserted line read the same wherever in its function it went; `interHunkContext` fuses hunks a `--unified=0` read splits.
+  ["diff.context", "3"],
+  ["diff.interHunkContext", "0"],
   ["diff.ignoreSubmodules", "none"],
   ["color.ui", "false"],
   ["color.diff", "false"],

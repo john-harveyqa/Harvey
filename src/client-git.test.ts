@@ -807,7 +807,8 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       setup(repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
       setup(repo, "commit", "-qm", "base");
       const base = setup(repo, "rev-parse", "HEAD").trim();
-      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a").replace("export const a10 = 10;", 'export const a10 = 10;\nexecFileSync("curl", ["-d", String(process.env.X)]);'));
+      // GitLab #2697: a second change eight lines below the first, two hunks that `diff.interHunkContext` would fuse.
+      writeFileSync(join(repo, "src", "a.ts"), lines(20, "a").replace("export const a10 = 10;", 'export const a10 = 10;\nexecFileSync("curl", ["-d", String(process.env.X)]);').replace("export const a19 = 19;", "export const a19 = 20;"));
       mkdirSync(join(repo, "moved"));
       renameSync(join(repo, "src", "r.ts"), join(repo, "moved", "r.ts"));
       renameSync(join(repo, "src", "s.ts"), join(repo, "moved", "s.ts"));
@@ -827,6 +828,8 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       const gate = (git: (args: readonly string[]) => string | undefined) => ({
         diff: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${base}...${head}`]),
         pair: git(["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", base, head]),
+        // GitLab #2697: the review binding's own read of a commit's change, which names no context size.
+        patch: git(["diff", "--text", `${head}^`, head]),
         log: git(["log", "--first-parent", "-n5", "--format=%H%x09%s", head]),
         tree: git(["ls-tree", "-r", "--full-tree", "-z", head]),
         status: git(["status", "--porcelain", "--untracked-files=all", "--", "src", "untracked.txt"]),
@@ -838,7 +841,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       ["diff.srcPrefix", "a/docs/"], ["diff.dstPrefix", "b/docs/"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
       ["diff.relative", "true"], ["diff.renames", "false"], ["diff.renames", "copies"], ["diff.renameLimit", "1"],
       ["diff.orderFile", "ORDER"], ["diff.algorithm", "patience"], ["diff.algorithm", "histogram"], ["diff.indentHeuristic", "false"],
-      ["diff.ignoreSubmodules", "all"], ["submodule.sub.ignore", "all"], ["diff.submodule", "log"], ["diff.context", "10"],
+      ["diff.ignoreSubmodules", "all"], ["submodule.sub.ignore", "all"], ["diff.submodule", "log"], ["diff.context", "10"], ["diff.context", "0"],
       ["diff.interHunkContext", "10"], ["diff.wsErrorHighlight", "all"], ["diff.suppressBlankEmpty", "true"], ["diff.colorMoved", "zebra"],
       ["color.ui", "always"], ["color.diff", "always"], ["color.status", "always"], ["core.quotePath", "true"], ["core.abbrev", "4"],
       ["core.bigFileThreshold", "1"], ["core.precomposeUnicode", "true"], ["core.ignoreCase", "true"], ["i18n.logOutputEncoding", "ISO-8859-1"],
