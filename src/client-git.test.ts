@@ -174,7 +174,7 @@ else if (argv.includes("--get-regexp")) process.exit(1);
 /**
  * Whether this git reads `diff.srcPrefix` and `diff.dstPrefix`, measured. MEASURED 2026-12-10 (GitLab#2753): git 2.54.0
  * (the Mac) reads them; the hosted image's git 2.39.5 (run 48550400316) does not (see the probe in the pull request), so a row that
- * plants them there cannot fail whatever the gate pins.
+ * plants them there passes whatever the gate pins.
  */
 const PREFIX_KEYS_HONOURED = ((): boolean => {
   const dir = mkdtempSync(join(tmpdir(), "harvey-prefix-keys-"));
