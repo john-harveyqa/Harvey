@@ -3,13 +3,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { foldPath } from "./path-fold.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, readBlobs, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -2436,6 +2437,76 @@ describe("reviewBinding reads each rebased commit's change as text (GitLab #2665
       expect(reviewBinding("a".repeat(40), "c".repeat(40), "main", pairedAs(same, same, shape))).toMatchObject({ binding, detail: expect.stringContaining(detail) });
     });
   }
+});
+
+describe("a batched blob read answers as each single read does (GitLab #2750)", () => {
+  // One repository holding each entry shape the gate's reader meets, read through the gate's own runner: every id in one
+  // `cat-file --batch`, in both orders, against `cat-file blob <id>` alone, which is what the CLI read before and still
+  // reads for any id the batch leaves out.
+  const repo = mkdtempSync(join(tmpdir(), "review-batch-"));
+  afterAll(() => rmSync(repo, { recursive: true, force: true }));
+  const run = (...args: string[]): string => {
+    const r = spawnSync("git", ["-C", repo, "-c", "user.name=Batch fixture", "-c", "user.email=batch@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  run("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "plain.ts"), "export const plain = 1;\n");
+  writeFileSync(join(repo, "empty.txt"), "");
+  // 0x80 and 0xFF are not UTF-8 alone, and the NUL makes git call the file binary.
+  writeFileSync(join(repo, "latin.bin"), Buffer.from([0x61, 0x80, 0x00, 0xff, 0x0a, 0xc3, 0xa9]));
+  symlinkSync("plain.ts", join(repo, "link.ts"));
+  mkdirSync(join(repo, "dir"));
+  writeFileSync(join(repo, "dir", "inner.ts"), "export const inner = 2;\n");
+  run("add", "--", "plain.ts", "empty.txt", "latin.bin", "link.ts", "dir/inner.ts");
+  run("commit", "-qm", "files");
+  const commit = run("rev-parse", "HEAD");
+  // A submodule entry whose commit this repository lacks, and one whose commit it holds.
+  run("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub-absent`);
+  run("update-index", "--add", "--cacheinfo", `160000,${commit},sub-present`);
+  run("commit", "-qm", "submodules");
+  const entries = new Map(run("ls-tree", "--full-tree", "HEAD").split("\n").map((line) => {
+    const [meta, path] = line.split("\t") as [string, string];
+    return [path, meta.split(" ")[2]!] as const;
+  }));
+  const named: [string, string][] = [...entries, ["a missing object", "2".repeat(40)]];
+  const git = storedObjectsGit(repo);
+  const single = (id: string): string | undefined => git(["cat-file", "blob", id]);
+
+  it("holds every shape: a missing object, a symbolic link, two submodule entries, a tree and a file that is not UTF-8", () => {
+    expect([...entries.keys()].sort()).toEqual(["dir", "empty.txt", "latin.bin", "link.ts", "plain.ts", "sub-absent", "sub-present"]);
+    expect(single(entries.get("latin.bin")!)).toContain("�");
+    expect(single(entries.get("link.ts")!)).toBe("plain.ts");
+  });
+
+  for (const [order, ids] of [["listed", named], ["reversed", [...named].reverse()]] as const) {
+    it(`serves each blob as its single read does, and nothing a single read refuses, with the ids in ${order} order`, () => {
+      const served = readBlobs(git, ids.map(([, id]) => id));
+      expect(Object.fromEntries(ids.map(([path, id]) => [path, served.get(id)]))).toEqual(Object.fromEntries(ids.map(([path, id]) => [path, single(id)])));
+      expect([...served.keys()].sort()).toEqual(["empty.txt", "latin.bin", "link.ts", "plain.ts"].map((path) => entries.get(path)!).sort());
+    });
+  }
+
+  it("refuses a blob whose stored bytes do not hash to its id, which a single read serves (GitLab #2661)", () => {
+    const forgedRepo = mkdtempSync(join(tmpdir(), "review-batch-forged-"));
+    try {
+      const init = spawnSync("git", ["init", "-q", forgedRepo], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: forgedRepo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+      expect(init.status).toBe(0);
+      const id = spawnSync("git", ["-C", forgedRepo, "hash-object", "-w", "--stdin"], { input: "real content\n", encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: forgedRepo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).stdout.trim();
+      const loose = join(forgedRepo, ".git", "objects", id.slice(0, 2), id.slice(2));
+      chmodSync(loose, 0o644);
+      writeFileSync(loose, deflateSync(Buffer.from("blob 15\0forged content\n")));
+      const forged = storedObjectsGit(forgedRepo);
+      expect(forged(["cat-file", "blob", id])).toBe("forged content\n");
+      expect(() => readBlobs(forged, [id])).toThrow(/do not hash to that id/);
+    } finally {
+      rmSync(forgedRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("names full object ids only, so nothing else reaches the batch's stdin", () => {
+    expect(() => readBlobs(git, ["HEAD:plain.ts"])).toThrow(/is not an object id/);
+  });
 });
 
 describe("the review gate and history, through the CLI (GitLab #1921)", () => {

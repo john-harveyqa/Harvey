@@ -608,9 +608,10 @@ function storedObjectsEnv(env: Record<string, string>): Record<string, string> {
  * `.git`. The same refusals, environment and overrides as a client checkout, and every object read as it is stored
  * (STORED_OBJECTS); it also takes GATE_READS, a diff only between two commits. The runner reads the repository's configuration on its first command and keeps that environment for
  * the rest. Each command returns stdout (decoded as UTF-8, or one character per byte with `{ encoding: "latin1" }`), or
- * undefined when git exits non-zero; a refusal, or no git installed, throws.
+ * undefined when git exits non-zero; a refusal, or no git installed, throws. `{ input }` is written to its stdin (the
+ * gate's `cat-file --batch`, GitLab #2750).
  */
-export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "maxBuffer"> = {}): (args: readonly string[], read?: Pick<ClientGitOptions, "encoding">) => string | undefined {
+export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "maxBuffer"> = {}): (args: readonly string[], read?: Pick<ClientGitOptions, "encoding" | "input">) => string | undefined {
   const root = resolve(repo);
   let env: Record<string, string> | undefined;
   return (args, read = {}) => {
