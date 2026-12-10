@@ -109,7 +109,7 @@ export function notAssessedCheckNote(nextId: NextId, adapter: BoundaryAdapter, c
     location: scope,
     status: "Open",
     evidence: `${subject} framework detected as ${label}, which IS analysed on the boundary model, but the "${checkLabel}" check has no ${label} implementation — Next's marker for it (route segment / cache / dynamic-rendering config, the \`server-only\` poison-pill, \`<Suspense>\`, or the \`route.ts\` handler convention) has no shared analogue here.`,
-    impact: `This M9 surface is unassessed on this scope. Recorded explicitly so its absence reads as "not assessed here", not "assessed and clean" — the fail-loud coverage guard.`,
+    impact: `This M9 surface is unassessed on this scope. Recorded explicitly so its absence reads as "not assessed here", not "assessed and clean".`,
     fix: `None — informational. Review this surface for ${label} by hand; native ${label} support for this check is tracked follow-up.`,
     value: 1,
     ease: 5,
