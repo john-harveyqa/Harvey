@@ -1,8 +1,9 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { childOutputExcerpt, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
+import { afterAll, describe, expect, it } from "vitest";
+import { childOutputExcerpt, pathSpellings, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -127,5 +128,70 @@ describe("relativizeRunPaths: the checkout root above the target (GitLab #2538)"
   it("rewrites every string of a document, keys and numbers untouched", () => {
     const document = { [TARGET]: 3, rows: [{ detail: `pnpm quality-scan ${TARGET}`, n: 1, ok: true, none: null }], text: `${CHECKOUT}/x` };
     expect(relativizeRunPathsDeep(document, TARGET, CHECKOUT)).toEqual({ [TARGET]: 3, rows: [{ detail: "pnpm quality-scan <target>", n: 1, ok: true, none: null }], text: "<checkout>/x" });
+  });
+});
+
+// GitLab #2538, review 20-R1-1 and 20-R1-2: a probe quotes the spelling of a folder it was handed, and a checkout path
+// may hold any character, so the rewrite takes every spelling and matches it as an exact string.
+describe("relativizeRunPaths: every spelling, and checkout names that hold any character (GitLab #2538)", () => {
+  const CANARY = "opco-private-ZQCANARY";
+
+  it.each([
+    ["a space", `/work/Client Work/${CANARY}/repo`],
+    ["a comma", `/work/acme,inc/${CANARY}/repo`],
+    ["parentheses", `/work/(x) y/${CANARY}/repo`],
+    ["unicode", `/work/café 東京/${CANARY}/repo`],
+    ["quote characters", `/work/o'brien "q" \`b\`/${CANARY}/repo`],
+  ])("writes a checkout that holds %s whole when it is known, and the rest of the text stays", (_label, checkout) => {
+    const target = `${checkout}/apps/acme`;
+    const command = `pnpm mutation-scan ${target} --checkout-root ${checkout} [examined 1 source files]; falsifier: ls ${checkout}/x`;
+    expect(relativizeRunPaths(command, [target], [checkout])).toBe("pnpm mutation-scan <target> --checkout-root <checkout> [examined 1 source files]; falsifier: ls <checkout>/x");
+  });
+
+  it.each([
+    ["a space", `/work/Client Work/${CANARY}/repo`],
+    ["a comma", `/work/acme,inc/${CANARY}/repo`],
+    ["a quote", `/work/o'brien/${CANARY}/repo`],
+  ])("never prints part of a checkout that holds %s when the evidence does not record it", (_label, checkout) => {
+    const written = relativizeRunPaths(`pnpm mutation-scan /work/t --checkout-root ${checkout} [examined 1 source files]`, "/work/t");
+    expect(written).toContain("--checkout-root <checkout> [the rest of this text is withheld");
+    expect(written).not.toContain(CANARY);
+    expect(written).not.toMatch(/Work|acme|brien|repo/);
+    // Written twice, it stays as it is.
+    expect(relativizeRunPaths(written, "/work/t")).toBe(written);
+  });
+
+  describe("pathSpellings of a folder reached through links", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-spellings-"));
+    const real = join(base, "real parent", CANARY, "acme");
+    const viaParent = join(base, "via-parent", CANARY, "acme");
+    const itself = join(base, "the-target");
+    mkdirSync(real, { recursive: true });
+    symlinkSync(join(base, "real parent"), join(base, "via-parent"));
+    symlinkSync(real, itself);
+    afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+    it.each([
+      ["a symlinked parent", viaParent],
+      ["a symlink that is the folder", itself],
+      ["a trailing slash", `${viaParent}/`],
+      ["a parent step", join(viaParent, "src", "..")],
+      ["the real path", real],
+    ])("writes every spelling a probe may quote for %s", (_label, given) => {
+      const spellings = pathSpellings(given);
+      expect(spellings).toContain(realpathSync(real));
+      const text = [given.replace(/\/$/, ""), resolve(given), realpathSync(given)].map((spelling) => `reads ${spelling}/src/a.ts`).join("; ");
+      const written = relativizeRunPaths(text, spellings);
+      expect(written).toBe("reads <target>/src/a.ts; reads <target>/src/a.ts; reads <target>/src/a.ts");
+      expect(written).not.toContain(CANARY);
+    });
+
+    it("resolves a relative path against the working directory and writes only absolute spellings", () => {
+      const spellings = pathSpellings(relative(process.cwd(), real));
+      expect(spellings.every((spelling) => spelling.startsWith("/"))).toBe(true);
+      expect(relativizeRunPaths(`reads ${real}/x`, spellings)).toBe("reads <target>/x");
+      // The relative spelling itself is never a pattern: a word that is a folder's name is left alone.
+      expect(relativizeRunPaths("the acme folder", pathSpellings("acme"))).toBe("the acme folder");
+    });
   });
 });

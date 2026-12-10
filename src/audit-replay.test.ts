@@ -1,11 +1,11 @@
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
-import { createAuditReplayBinding, readAuditReplayBundle, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
+import { createAuditReplayBinding, readAuditReplayBundle, replayAuditBundle, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
 import { deliverAuditReplay } from "./audit-replay-delivery.js";
 import { runAudit, type Examined, type ModuleRunner } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -544,5 +544,48 @@ describe("versioned built-bundle replay compatibility", () => {
     expect(replay.result.recorded.find((row) => row.module === "M1")?.status).toBe("ran");
     expect(replay.builtBundle.delivery).toMatchObject({ availability: "not-assessed", populations: { candidateOccurrences: [] }, proof: { qualityUpgrade: "none" } });
     expect(retained.builtBundleOwnership?.wholeModule).toBe(false);
+  });
+});
+
+// GitLab #2538, review 20-R1-1 and 20-R1-2: the seam test that needs no real scan. A bundle is retained for a target reached
+// through a symlink, in a checkout whose name holds a space, a comma and parentheses, under a folder with a distinctive name;
+// it is assembled, and the document, SARIF, HTML and conservation file hold neither the name nor any spelling of the paths.
+describe("client paths in an assembled document (GitLab #2538)", () => {
+  const CANARY = "opco-private-ZQCANARY";
+  function retained(record: boolean) {
+    const root = mkdtempSync(join(tmpdir(), "harvey-replay-paths-")); scratch.push(root);
+    const checkout = join(root, `${CANARY} Client Work, Inc (x)`);
+    const real = join(checkout, "acme");
+    mkdirSync(real, { recursive: true });
+    writeFileSync(join(real, "source.ts"), "export const measured = 1;\n");
+    symlinkSync(checkout, join(root, "link"));
+    const typedCheckout = join(root, "link"), typed = join(typedCheckout, "acme");
+    const raw = join(root, "owning-run.json"); writeFileSync(raw, JSON.stringify({ producer: "fixture", result: "original bytes" }));
+    const sbom = join(root, "sbom.json"); writeFileSync(sbom, JSON.stringify({ bomFormat: "CycloneDX", specVersion: "1.5", components: [] }));
+    const now = Date.now();
+    const scopes: AuditEvidenceScope[] = AUDIT_MODULES.map((module) => ({ module, workspace: ".", tier: "source", surface: "module", wholeModule: true }));
+    const passes: AuditEvidenceInput[] = scopes.map((scope) => ({ scope, generatedAt: new Date(now - 2000).toISOString(), producer: { name: scope.module, version: "test-v1" }, result: { kind: "examined", unitsExamined: 4, scope: "source files", detail: scope.module === "M8" ? `pnpm mutation-scan ${typed} --checkout-root ${typedCheckout} [examined 4 source files]` : `pnpm quality-scan ${typed}; real path ${realpathSync(real)}`, findings: [finding(`${scope.module}-BASE`, scope.module)], ...(scope.module === "M10" ? { dataMap: {} } : {}) }, rawArtifacts: [raw] }));
+    const bundle = join(checkout, "retained-bundle");
+    const binding = createAuditReplayBinding(typed, { consent: { model: false, network: false }, mutate: ["src/**/*.ts"], ...(record ? { clientPaths: replayClientPaths(typed, typedCheckout) } : {}) });
+    writeAuditReplayBundle(bundle, { binding, scopes, passes, sbomPath: sbom, meta, now });
+    return { root, typed, bundle };
+  }
+
+  it.each([true, false])("holds neither the folder names nor any spelling of the target or the checkout (checkout recorded: %s)", async (record) => {
+    const f = retained(record);
+    const out = (name: string) => join(f.root, name);
+    await deliverAuditReplay({ target: f.typed, bundle: f.bundle, findingsOut: out("d.json"), sarifOut: out("d.sarif"), htmlOut: out("d.html"), conservationOut: out("d.ledger.json") });
+    const document = readFileSync(out("d.json"), "utf8");
+    for (const name of ["d.json", "d.sarif", "d.html", "d.ledger.json"]) {
+      const text = readFileSync(out(name), "utf8");
+      expect(text, name).not.toContain(CANARY);
+      expect(text, name).not.toContain("Client Work");
+    }
+    const coverage = JSON.stringify((JSON.parse(document) as FindingsDocument).coverage);
+    expect(coverage).toContain(record ? "--checkout-root <checkout> [examined 4 source files]" : "--checkout-root <checkout> [the rest of this text is withheld");
+    // The record is read from the bundle, not delivered with the document.
+    expect(document).not.toContain("clientPaths");
+    // The fallback engagement id names the bundle by a digest, never by its path.
+    expect((JSON.parse(document) as FindingsDocument).auditContext?.engagementId).toMatch(/^retained:[0-9a-f]{16}$/);
   });
 });

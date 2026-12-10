@@ -1,14 +1,14 @@
 import { validateReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { readinessConservationLedger } from "./readiness-conservation.js";
 import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
 import { assertAuditComplete } from "./audit-coverage.js";
 import { baselineLedger, conservationLedger, formatLedger } from "./conservation-ledger.js";
 import { applyBaseline, auditTargetId } from "./audit-diff.js";
-import { relativizeRunPathsDeep } from "./terminal-text.js";
+import { pathSpellings, relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
 import { validateFindings, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
@@ -42,6 +42,13 @@ export async function deliverAuditReplay(options: {
     ...(options.configPath ? { effectiveConfig: JSON.parse(readFileSync(options.configPath, "utf8")) as Record<string, unknown> } : {}),
   });
   const { result, evidence } = replay;
+  // GitLab #2538: every spelling of the target and the checkout the retained run recorded, then the ones this assembly can
+  // derive (a bundle retained before the record holds none: its checkout is not known, and terminal-text withholds a path it
+  // cannot bound). The record is not part of the delivered document.
+  const recordedPaths = (evidence.binding.effectiveConfig as { clientPaths?: { target?: string[]; checkout?: string[] } }).clientPaths;
+  const targetPaths = [...new Set([...(recordedPaths?.target ?? []), ...pathSpellings(evidence.binding.target.path), ...pathSpellings(options.target)])];
+  const checkoutPaths = recordedPaths?.checkout ?? [];
+  const forClient = <T>(value: T): T => relativizeRunPathsDeep(value, targetPaths, checkoutPaths);
   if (result.failures.length) throw new Error(`Replay failed: ${result.failures.map((failure) => `${failure.module}: ${failure.error}`).join("; ")}`);
   const env = { connected: false, dynamic: false, llm: false };
   assertAuditComplete(result.recorded, env);
@@ -59,8 +66,8 @@ export async function deliverAuditReplay(options: {
   }
   const freshContext = verifiedFreshContext(retainedContext, evidence, options.bundle);
   const unverifiedFresh = retainedContext?.provenance?.kind === "fresh-execution" && !freshContext;
-  const auditContext: AuditContext = freshContext ?? {
-    engagementId: !unverifiedFresh && retainedContext?.engagementId || `retained:${realpathSync(options.bundle)}`,
+  const heldContext: AuditContext = freshContext ?? {
+    engagementId: !unverifiedFresh && retainedContext?.engagementId || `retained:${auditTargetId(realpathSync(options.bundle)).slice("target:".length)}`,
     kind: !unverifiedFresh && retainedContext?.kind || "same-run-checkpoint",
     target: { id: auditTargetId(evidence.binding.target.path), revision: `${evidence.binding.target.revision}:${evidence.binding.target.sha256}` },
     schemaVersion: "finding-dispositions/1",
@@ -72,12 +79,19 @@ export async function deliverAuditReplay(options: {
     scopeComplete: !unverifiedFresh && evidence.missing.length === 0 && evidence.current.every((receipt) => !receipt.legacyReason) && result.recorded.every((row) => row.status === "ran"),
     ...(unverifiedFresh ? { limitations: ["The retained fresh engagement context is not bound to every verified owning-run artifact; original engagement identity remains unproved."] } : {}),
   };
+  // The context is verified above against what the bundle holds; the copy delivered is written for the client, and a context
+  // captured before the digest identity holds the target's path as its id (GitLab #2303).
+  const auditContext: AuditContext = (() => {
+    const id = heldContext.target.id;
+    const written = forClient({ ...heldContext, target: { ...heldContext.target, id: "" } });
+    return { ...written, target: { ...written.target, id: isAbsolute(id) ? auditTargetId(id) : id } };
+  })();
   const validationContext = { expectedBuiltBundle: replay.builtBundle };
   let doc: FindingsDocument & { auditEvidence: AuditEvidenceReconciliation & { retentionIntegrity: typeof replay.retentionIntegrity; builtBundleRetention?: typeof replay.builtBundleRetention }; conservation: ReturnType<typeof conservationLedger> } = {
-    ...assembleEngagementDocument(result.recorded, env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality, undefined, replay.readiness, replay.builtBundle, result.journeyCoverage),
+    ...assembleEngagementDocument(forClient(result.recorded), env, result.findings, meta, result.hotspots, result.dataMap, forClient(result.testQuality), undefined, replay.readiness, replay.builtBundle, forClient(result.journeyCoverage)),
     // GitLab #2538: the receipts keep the target's absolute path (the binding, each probe's re-run command); the
     // document the client reads writes it `<target>`.
-    auditEvidence: relativizeRunPathsDeep({ ...evidence, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }, evidence.binding.target.path),
+    auditEvidence: forClient({ ...evidence, binding: { ...evidence.binding, effectiveConfig: Object.fromEntries(Object.entries(evidence.binding.effectiveConfig).filter(([key]) => key !== "clientPaths")) }, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }),
     conservation: conservationLedger([], []),
     auditContext,
   };
@@ -98,7 +112,7 @@ export async function deliverAuditReplay(options: {
   const valid = validateFindings(doc, validationContext);
   if (!valid.ok) throw new Error(`Replayed document is invalid: ${valid.errors.join("; ")}`);
   const outputs: [string | undefined, unknown][] = [
-    [options.findingsOut, doc], [options.coverageOut, result.recorded],
+    [options.findingsOut, doc], [options.coverageOut, forClient(result.recorded)],
     [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, builtBundle: doc.builtBundle, validationContext, readinessDiff: doc.readinessDiff })],
     [options.sbomOut, replay.sbom],
     [options.conservationOut, { ...doc.conservation, findingOwners: evidence.findingOwners, currentReceipts: evidence.current.map((receipt) => receipt.id), history: evidence.history.map((row) => ({ receipt: row.receipt.id, supersededBy: row.supersededBy, reason: row.reason })) }],

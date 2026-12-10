@@ -447,6 +447,30 @@ describe("fresh audit execution context", () => {
       expect(context.target.id).toMatch(/^target:[0-9a-f]{16}$/);
     });
 
+    // Review 20-R1-1: run-audit hands a probe the path as typed, and the context was rewritten against the real path only.
+    it.each(["a symlinked parent", "a symlink that is the target", "a trailing slash"])("writes the path as typed, not only the real path, when the target is reached through %s", (how) => {
+      const base = fixture();
+      const checkout = join(base.root, `${CANARY} Client Work, Inc`);
+      const real = join(checkout, "acme");
+      mkdirSync(real, { recursive: true });
+      writeFileSync(join(real, "app.ts"), "export const n = 1;");
+      const typed = how === "a symlinked parent" ? join(base.root, "link-to-client", "acme") : how === "a symlink that is the target" ? join(base.root, "link-to-acme") : `${real}/`;
+      if (how === "a symlinked parent") symlinkSync(checkout, join(base.root, "link-to-client"));
+      if (how === "a symlink that is the target") symlinkSync(real, join(base.root, "link-to-acme"));
+      const capture = beginFreshAuditContext({ ...base, target: typed, checkoutRoot: how === "a symlinked parent" ? join(base.root, "link-to-client") : checkout });
+      const quoted = how === "a trailing slash" ? typed.replace(/\/$/, "") : typed;
+      for (const module of AUDIT_MODULES) {
+        capture.observeModule(module, module === "M8"
+          ? quoting(quoted, checkout, true)
+          : [{ kind: "not-assessed", reason: `scanned 0 product source files under ${module === "M7" ? realpathSync(real) : quoted}`, provenance: "MEASURED", falsifier: "rerun" }]);
+      }
+      const context = capture.finish([]);
+      const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, context);
+      for (const [name, text] of Object.entries({ context: JSON.stringify(context), html: buildHtml(document), sarif: JSON.stringify(toSarif([], { coverage: [] }, { auditContext: context })) })) {
+        expect(text, name).not.toContain(CANARY);
+      }
+    });
+
     it("still tells the same target from another and the same run from a source change", () => {
       const options = nested();
       const first = complete(beginFreshAuditContext(options));

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import type { ProbeReport } from "./audit-runner.js";
 import { auditTargetId } from "./audit-diff.js";
-import { relativizeRunPaths } from "./terminal-text.js";
+import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
 import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
@@ -115,9 +115,12 @@ export function beginFreshAuditContext(options: {
   // here. A text whose root did not come out whole is not trusted: the plain redactor reads the original, as before.
   // GitLab #2538, #2303: every text the context quotes (a probe's reason or scope, a limitation) is client text, as the
   // coverage rows are (clientText in audit-runner.ts): the target and the checkout are written `<target>` and `<checkout>`.
+  // Every spelling the target and the checkout were handed over by, not only the target's real path (GitLab #2538).
+  const targetPaths = [...new Set([...pathSpellings(options.target), target])];
+  const checkoutPaths = options.checkoutRoot === undefined ? undefined : pathSpellings(options.checkoutRoot);
   const withClientPaths = (report: ProbeReport): ProbeReport => {
     const written: Record<string, unknown> = { ...report };
-    for (const key of ["reason", "scope"]) if (typeof written[key] === "string") written[key] = relativizeRunPaths(written[key], target, options.checkoutRoot);
+    for (const key of ["reason", "scope"]) if (typeof written[key] === "string") written[key] = relativizeRunPaths(written[key], targetPaths, checkoutPaths);
     return written as unknown as ProbeReport;
   };
   const keepingNames = (value: string): string => redactHeldKeepingNamesMarked(value, target) ?? safe(value);
