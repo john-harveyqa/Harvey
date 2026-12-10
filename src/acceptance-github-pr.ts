@@ -12,7 +12,7 @@
 // `GitLab#N`, a number inside a backtick code span excepted, and a closing keyword is refused outright: GitHub
 // acts on `Closes #N` against its own N. The gate rewrites `GitLab#N` to the `#N` the shared parser reads and
 // fails every grammar line that still carries another `#N`.
-import { checkAcceptance, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
+import { checkAcceptance, pageNotes, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
 
 /** The venue label checkAcceptance gives the body under test; a parse error from any other venue quotes GitLab text. */
@@ -340,6 +340,7 @@ export function formatPublicAcceptance(report: Report, rerun: string): string {
     const mapped = issue.criteria.filter((c) => c.disposition).length;
     out.push(`${issue.ok ? "✓" : "✗"} GitLab${issue.ref}: ${mapped}/${issue.criteria.length} criteria dispositioned${issue.noStatedCriteria ? " (no-stated-criteria)" : ""}${issue.problems.length > 0 ? `, ${issue.problems.length} issue-level problem(s)` : ""}`);
     for (const c of issue.criteria) out.push(`    ${c.problems.length === 0 ? "✓" : "✗"} ${issue.issue}.${c.index} [${c.disposition ?? "UNMAPPED"}]${c.problems.length > 0 ? ` ${c.problems.length} problem(s)` : ""}`);
+    for (const line of pageNotes(issue)) out.push(`    ${line}`);
   }
   for (const r of report.remainders) {
     out.push(`${r.ok ? "✓" : "✗"} ${r.kind} GitLab#${r.remainder}${r.original !== undefined ? ` (split out of GitLab#${r.original})` : ""}: ${r.conditions.map((c) => `${c.name} ${c.status}`).join(", ")}`);

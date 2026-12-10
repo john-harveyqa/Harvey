@@ -71,6 +71,12 @@ export interface IssueRecord {
   number: number;
   state: "OPEN" | "CLOSED";
   body: string;
+  /**
+   * GitLab #2716: the issue page as GitLab renders `body` (GraphQL `descriptionHtml`, with `data-sourcepos` on
+   * every Markdown block). Set by the GitLab reader only; when present the criteria are main's reading of `body`
+   * plus every top-level list item the page shows in its Acceptance section (`parseAcceptanceCriteria`).
+   */
+  bodyHtml?: string;
   comments: IssueComment[];
   /**
    * The PRs GitHub links to this issue as closing it (`closedByPullRequestsReferences`, which the
@@ -313,6 +319,10 @@ interface ParsedCriteria {
   /** Bullets nested under a criterion. Elaboration, not separately dispositioned — reported so the choice is visible. */
   nestedFolded: number;
   source: "acceptance-section" | "checklist" | "none";
+  /** GitLab #2716: criteria only the rendered page shows, numbered after the body's own (set only when a page was read). */
+  pageOnly?: number;
+  /** GitLab #2716: of `pageOnly`, the items with no source position, required under their page text (19-R2-1). */
+  pageUnplaced?: number;
 }
 
 /**
@@ -329,14 +339,14 @@ interface ParsedCriteria {
  * item can sit 1-3 spaces in and still be top level), so the least-indented nesting rule is applied
  * only to bodies where nothing was removed.
  */
-function withoutHiddenLines(body: string): { all: string[]; removed: boolean } {
+function withoutHiddenLines(body: string): { all: string[]; removed: boolean; at: number[] } {
   const raw = lines(body);
   // A hazard anywhere: main's reading (GitLab #2654, `mainHiddenLines`) for the whole body, not from the hazard on.
   const { drop, stop } = criteriaHiddenLines(raw);
   const dropped = stop < raw.length ? mainHiddenLines(raw, body) : drop;
   // Only a removed line main's reader would have read as structure can change its result.
   const changes = raw.some((l, k) => dropped[k] && (heading(l) !== undefined || plainSectionLabel(l) !== undefined || BULLET.test(l) || CHECKLIST.test(l)));
-  return { all: raw.filter((_, k) => !dropped[k]), removed: changes };
+  return { all: raw.filter((_, k) => !dropped[k]), removed: changes, at: raw.flatMap((_, k) => (dropped[k] ? [] : [k])) };
 }
 
 /**
@@ -419,10 +429,10 @@ function fencedLineFlags(all: string[]): boolean[] {
   });
 }
 
-const bulletsIn = (all: string[], s: Section): { indent: number; text: string }[] =>
-  all.slice(s.start, s.end).flatMap((l) => {
+const bulletsIn = (all: string[], s: Section): { indent: number; text: string; k: number }[] =>
+  all.slice(s.start, s.end).flatMap((l, j) => {
     const m = BULLET.exec(l);
-    return m ? [{ indent: m[1]!.length, text: m[2]! }] : [];
+    return m ? [{ indent: m[1]!.length, text: m[2]!, k: s.start + j }] : [];
   });
 
 /**
@@ -455,36 +465,272 @@ function chosenSection(all: string[]): Section | undefined {
   return first;
 }
 
-export function parseAcceptanceCriteria(body: string): ParsedCriteria {
-  const { all, removed } = withoutHiddenLines(body);
+/**
+ * The criteria an issue states. Without `html`, the reading of `body` alone (main's, GitLab #2654 to #2680).
+ * With `html`, GitLab's rendered page of that body (GitLab #2716): main's criteria at main's numbers, then every
+ * top-level list item the page shows in its Acceptance section that main's reading does not list, numbered after
+ * main's last. A criterion is never removed or renumbered, so the reader lists at least what main lists, under the
+ * numbers the body alone gives, and at least what the page shows: where the body hides a heading in raw HTML, a link
+ * title, a code span or anything else the hand-written reader does not model, the page decides, and nothing it reads
+ * wrong can take a criterion away or move one. A bullet main lists and the page hides stays listed (asked for, never
+ * waved through).
+ */
+export function parseAcceptanceCriteria(body: string, html?: string): ParsedCriteria {
+  const main = sourceCriteria(body);
+  if (html === undefined) return main.parsed;
+  return withPageCriteria(body, main, pageAcceptanceItems(html));
+}
+
+function sourceCriteria(body: string): { parsed: ParsedCriteria; lines: number[] } {
+  const { all, removed, at } = withoutHiddenLines(body);
   const section = chosenSection(all);
 
   if (section === undefined) {
     // No Acceptance section. A checklist anywhere in the body is the other convention this repo
     // uses; an issue with neither has NO stated criteria, which is where this failure is easiest,
     // so it is reported as such rather than passing on an empty set.
-    const items = all.flatMap((l) => CHECKLIST.exec(l)?.[1] ?? []);
+    const items = all.flatMap((l, k) => {
+      const text = CHECKLIST.exec(l)?.[1];
+      return text === undefined ? [] : [{ text, line: at[k]! + 1 }];
+    });
     return {
-      criteria: items.map((text, i) => ({ index: i + 1, text })),
-      nestedFolded: 0,
-      source: items.length > 0 ? "checklist" : "none",
+      parsed: { criteria: items.map((c, i) => ({ index: i + 1, text: c.text })), nestedFolded: 0, source: items.length > 0 ? "checklist" : "none" },
+      lines: items.map((c) => c.line),
     };
   }
 
   const bullets = bulletsIn(all, section);
-  if (bullets.length === 0) return { criteria: [], nestedFolded: 0, source: "none" };
+  if (bullets.length === 0) return { parsed: { criteria: [], nestedFolded: 0, source: "none" }, lines: [] };
   // A bullet is nested only under an EARLIER, less-indented one. Taking the least indent of the whole
   // section let a bullet further down (GitLab #2680: one the section now reaches past a code block)
   // fold every earlier criterion indented 1-3 spaces, and CommonMark lists those as top-level items.
   let least = Infinity;
-  const criteria = bullets
-    .filter((b) => {
-      const nested = removed ? b.indent > 3 : b.indent > least;
-      least = Math.min(least, b.indent);
-      return !nested;
-    })
-    .map((b, i) => ({ index: i + 1, text: b.text }));
-  return { criteria, nestedFolded: bullets.length - criteria.length, source: "acceptance-section" };
+  const kept = bullets.filter((b) => {
+    const nested = removed ? b.indent > 3 : b.indent > least;
+    least = Math.min(least, b.indent);
+    return !nested;
+  });
+  return {
+    parsed: { criteria: kept.map((b, i) => ({ index: i + 1, text: b.text })), nestedFolded: bullets.length - kept.length, source: "acceptance-section" },
+    lines: kept.map((b) => at[b.k]! + 1),
+  };
+}
+
+/**
+ * Main's criteria, then the page's items main does not list (GitLab #2716, 19-R1-3, 19-R2-1). GitLab numbers lines as
+ * `lines` does: it drops a lone CR and ends a line at LF or CRLF (MEASURED 2026-12-10 through the Markdown API), so a
+ * page item on the line of a main criterion is that criterion. Main's criteria keep main's numbers, so a disposition
+ * `#N.k` written against the body alone points at the same criterion however GitLab renders it; the page's other items
+ * follow, in page order, each named by its source bullet text where its line holds one (as main names it), else by the
+ * text the page shows. An item with no source position (a raw HTML `<li>`, or every item if GitLab stopped writing
+ * `data-sourcepos`) stands for a main criterion only when its text is that of one no other item stood for; every other
+ * one is required too, appended under its page text, and counted in `pageUnplaced` for the report. Where the reader is
+ * in doubt it asks for one disposition more, never one fewer.
+ */
+function withPageCriteria(body: string, main: { parsed: ParsedCriteria; lines: number[] }, page: PageAcceptance): ParsedCriteria {
+  const taken = new Set(main.lines);
+  const src = lines(body);
+  const plain = (s: string): string => s.replace(/[`*_~\\]/g, "").replace(/\s+/g, " ").trim();
+  // Main criteria no positioned page item stood for, by plain text: what a positionless item may stand for, once each.
+  const positioned = new Set(page.items.flatMap((i) => (i.line !== undefined && taken.has(i.line) ? [i.line] : [])));
+  const open = main.parsed.criteria.filter((_, k) => !positioned.has(main.lines[k]!)).map((c) => plain(c.text));
+  const added: string[] = [];
+  let unplaced = 0;
+  for (const item of page.items) {
+    if (item.line === undefined) {
+      const k = open.indexOf(plain(item.text));
+      if (k !== -1) {
+        open.splice(k, 1);
+        continue;
+      }
+      unplaced++;
+      added.push(item.text);
+      continue;
+    }
+    if (taken.has(item.line)) continue;
+    taken.add(item.line);
+    added.push(BULLET.exec(src[item.line - 1] ?? "")?.[2] ?? item.text);
+  }
+  if (added.length === 0) return main.parsed;
+  const first = main.parsed.criteria.length;
+  const source = main.parsed.source !== "none" ? main.parsed.source : page.section ? "acceptance-section" : "checklist";
+  return {
+    criteria: [...main.parsed.criteria, ...added.map((text, i) => ({ index: first + i + 1, text }))],
+    nestedFolded: main.parsed.nestedFolded,
+    source,
+    pageOnly: added.length,
+    pageUnplaced: unplaced,
+  };
+}
+
+interface PageItem {
+  /** The 1-based source line of the item's `data-sourcepos`, or undefined for an element with none. */
+  line: number | undefined;
+  text: string;
+}
+
+interface PageAcceptance {
+  items: PageItem[];
+  /** Whether the items are an Acceptance section's, rather than the checklist read when the page has none. */
+  section: boolean;
+}
+
+// `nest`: how many quoting containers (QUOTING) are open around the block; `layout`: how many layout containers
+// (LAYOUT). A heading or paragraph at nest 0 is one main's reader reads in the source; an item at nest 1 sits in a list
+// that is not itself quoted.
+type PageBlock =
+  | { kind: "heading"; level: number; nest: number; layout: number; text: string }
+  | { kind: "paragraph"; nest: number; layout: number; text: string }
+  | { kind: "item"; nest: number; layout: number; line: number | undefined; task: boolean; text: string; open: boolean };
+
+// 19-R1-2, 19-R2-2: a heading in a quote, a list item or code is quotation (its source line starts with `>`, a list
+// marker or an indent, so main's reader does not read it as a heading): it neither starts nor ends the page's section,
+// and a list in it is not this issue's. A details block, a table cell or a definition list is the author's own layout:
+// an Acceptance heading or label inside one starts the section as main's reader starts it there, and its items count.
+// Other raw HTML wrappers (`<div>`) are transparent.
+const QUOTING = /^(?:blockquote|ul|ol|li|pre|code)$/;
+const LAYOUT = /^(?:details|summary|table|caption|thead|tbody|tfoot|tr|td|th|dl|dt|dd)$/;
+
+const HTML_TOKEN = /<!--[\s\S]*?(?:-->|$)|<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/g;
+const VOID_ELEMENT = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
+const HIDDEN_ELEMENT = /^(?:script|style|template)$/i;
+// Bold markers (private-use characters) inside a paragraph's text: a line that is one <strong> element is main's
+// bold pseudo-heading.
+const BOLD_OPEN = "";
+const BOLD_CLOSE = "";
+const PAGE_BOLD_LINE = /^\s*([^]+)\s*:?\s*$/;
+
+const decodeEntities = (s: string): string =>
+  s.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(lt|gt|quot|apos|amp|nbsp|#39));/gi, (whole, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+    const code = hex !== undefined ? parseInt(hex, 16) : dec !== undefined ? Number(dec) : undefined;
+    if (code !== undefined) return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    return ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", "#39": "'" } as Record<string, string>)[name!.toLowerCase()] ?? whole;
+  });
+
+/**
+ * The blocks of a page GitLab rendered, in document order: headings, paragraphs and list items, each with the number
+ * of quoting and layout containers around it. Comments, scripts and styles show nothing. Inside code and math a line
+ * break shows as a space, so a `Label:` there is not a line of its own. Text is decoded before any rule reads it: the issue page
+ * (GraphQL `descriptionHtml`) writes every line break as `&#x000A;`, the Markdown API as a raw LF (19-R1-1). GitLab's
+ * HTML is well formed (its sanitizer serialises it), so an element stack is enough; an unmatched close tag is ignored.
+ */
+function pageBlocks(html: string): { blocks: PageBlock[]; text: string } {
+  const blocks: PageBlock[] = [];
+  const stack: { name: string; block?: PageBlock; inline?: boolean }[] = [];
+  let nest = 0;
+  let layout = 0;
+  let inline = 0;
+  let all = "";
+  const write = (raw: string): void => {
+    const decoded = decodeEntities(raw);
+    const shown = inline > 0 ? decoded.replace(/\n/g, " ") : decoded;
+    all += shown;
+    for (const s of stack) {
+      if (s.block === undefined) continue;
+      if (s.block.kind === "item" && !s.block.open) continue;
+      s.block.text += shown;
+    }
+  };
+  let at = 0;
+  HTML_TOKEN.lastIndex = 0;
+  for (let m = HTML_TOKEN.exec(html); m !== null; m = HTML_TOKEN.exec(html)) {
+    write(html.slice(at, m.index));
+    at = m.index + m[0].length;
+    if (m[2] === undefined) continue;
+    const [, close, rawName, attrs = ""] = m;
+    const name = rawName!.toLowerCase();
+    if (!close && HIDDEN_ELEMENT.test(name)) {
+      const end = html.toLowerCase().indexOf(`</${name}`, at);
+      at = end === -1 ? html.length : html.indexOf(">", end) + 1 || html.length;
+      HTML_TOKEN.lastIndex = at;
+      continue;
+    }
+    if (close) {
+      const k = stack.map((s) => s.name).lastIndexOf(name);
+      if (k === -1) continue;
+      for (const s of stack.splice(k)) {
+        if (s.inline) inline--;
+        if (QUOTING.test(s.name)) nest--;
+        if (LAYOUT.test(s.name)) layout--;
+        if (s.block?.kind === "item") s.block.open = false;
+      }
+      if (name === "strong") write(BOLD_CLOSE);
+      continue;
+    }
+    const pos = /\sdata-sourcepos\s*=\s*"(\d+):\d+-\d+:\d+"/.exec(attrs);
+    const line = pos === null ? undefined : Number(pos[1]);
+    if (VOID_ELEMENT.test(name) || m[0].endsWith("/>")) {
+      if (name === "br") write("\n");
+      continue;
+    }
+    const entry: { name: string; block?: PageBlock; inline?: boolean } = { name };
+    // A nested list ends the text of every item around it: an item is named by its own first line.
+    if (name === "ul" || name === "ol") for (const s of stack) if (s.block?.kind === "item") s.block.open = false;
+    if (/^h[1-6]$/.test(name)) entry.block = { kind: "heading", level: Number(name[1]), nest, layout, text: "" };
+    else if (name === "p") entry.block = { kind: "paragraph", nest, layout, text: "" };
+    else if (name === "li") entry.block = { kind: "item", nest, layout, line, task: /\bclass\s*=\s*"[^"]*\btask-list-item\b/.test(attrs), text: "", open: true };
+    if (name === "code" || name === "pre" || (name === "span" && /\sdata-math-style\s*=/.test(attrs))) {
+      entry.inline = true;
+      inline++;
+    }
+    if (QUOTING.test(name)) nest++;
+    if (LAYOUT.test(name)) layout++;
+    if (entry.block !== undefined) blocks.push(entry.block);
+    stack.push(entry);
+    if (name === "strong") write(BOLD_OPEN);
+  }
+  write(html.slice(at));
+  return { blocks, text: all };
+}
+
+const shownText = (text: string): string => text.replace(/[]/g, "");
+const firstLine = (text: string): string => shownText(text).trim().split("\n")[0]!.trim();
+
+/**
+ * The criteria the rendered page shows (GitLab #2716), by the rules `src/acceptance-conservation-rendered.test.ts`
+ * reads the page with, which are main's boundary rules applied to what the page shows, outside quotation only (no
+ * quote, list item or code around it, 19-R1-2; a details block, table cell or definition list is layout, 19-R2-2): the
+ * section starts at the first such heading reading `Acceptance...`, else at the first such paragraph line that is an
+ * `Acceptance...:` label or a bold `Acceptance...` line; it ends at the next such heading at or above its level (any
+ * heading after a label), or such a paragraph line that is a `Label:` (a bold line too, after a label or bold start),
+ * in the start's layout container or outside it: a heading in a details block or table opened inside the section is
+ * not taken to end it, so in doubt an item is asked for. Its criteria are the non-empty items of the lists in it that
+ * are not quoted. With no section and no "acceptance" anywhere on the page, the checklist items at any depth, as main
+ * reads a checklist.
+ */
+function pageAcceptanceItems(html: string): PageAcceptance {
+  const { blocks, text } = pageBlocks(html);
+  const lineOf = (b: PageBlock): string[] => shownText(b.text).split("\n");
+  let start = blocks.findIndex((b) => b.kind === "heading" && b.nest === 0 && ACCEPTANCE_HEADING.test(shownText(b.text).trim()));
+  let level = start === -1 ? 0 : (blocks[start] as { level: number }).level;
+  let plain = false;
+  if (start === -1) {
+    start = blocks.findIndex((b) => b.kind === "paragraph" && b.nest === 0 && b.text.split("\n").some((l) => {
+      const bold = PAGE_BOLD_LINE.exec(l);
+      const label = plainSectionLabel(shownText(l));
+      return (bold !== null && ACCEPTANCE_HEADING.test(bold[1]!)) || (label !== undefined && ACCEPTANCE_HEADING.test(label));
+    }));
+    if (start !== -1) {
+      const bold = blocks[start]!.text.split("\n").some((l) => ACCEPTANCE_HEADING.test(PAGE_BOLD_LINE.exec(l)?.[1] ?? ""));
+      level = bold ? 7 : 0;
+      plain = !bold;
+    }
+  }
+  if (start === -1) {
+    if (/acceptance/i.test(text)) return { items: [], section: false };
+    const items = blocks.flatMap((b) => (b.kind === "item" && b.task && firstLine(b.text) !== "" ? [{ line: b.line, text: firstLine(b.text) }] : []));
+    return { items, section: false };
+  }
+  const items: PageItem[] = [];
+  const startLayout = blocks[start]!.layout;
+  for (const b of blocks.slice(start + 1)) {
+    const top = b.nest === 0 && b.layout <= startLayout;
+    if (top && b.kind === "heading" && (plain || b.level <= level)) break;
+    if (top && b.kind === "paragraph" && lineOf(b).some((l) => plainSectionLabel(l) !== undefined)) break;
+    if (top && b.kind === "paragraph" && (plain || level === 7) && b.text.split("\n").some((l) => PAGE_BOLD_LINE.test(l))) break;
+    if (b.kind === "item" && b.nest === 1 && firstLine(b.text) !== "") items.push({ line: b.line, text: firstLine(b.text) });
+  }
+  return { items, section: true };
 }
 
 /**
@@ -1578,6 +1824,9 @@ interface IssueVerdict {
   criteria: CriterionVerdict[];
   nestedFolded: number;
   source: ParsedCriteria["source"];
+  /** GitLab #2716: see ParsedCriteria. Reported, so a criterion numbered after the body's own, or one left ungraded, is visible. */
+  pageOnly?: number;
+  pageUnplaced?: number;
   noStatedCriteria?: string;
   problems: string[];
   /**
@@ -1692,7 +1941,8 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
     return { issue, ref: target.ref, exists: false, criteria: [], nestedFolded: 0, source: "none", problems: [`${target.ref} does not exist — a closing keyword pointing at nothing`], supersedingComments: [], ok: false };
   }
 
-  const { criteria, nestedFolded, source } = parseAcceptanceCriteria(record.body);
+  const { criteria, nestedFolded, source, pageOnly, pageUnplaced } = parseAcceptanceCriteria(record.body, record.bodyHtml);
+  const page = { ...(pageOnly ? { pageOnly } : {}), ...(pageUnplaced ? { pageUnplaced } : {}) };
   const declaredNone = parsed.noCriteria.find((n) => n.issue === issue);
   const problems: string[] = [];
   const supersedingComments = supersedingAcceptanceComments(record.comments);
@@ -1703,7 +1953,7 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
     } else if (declaredNone.bar.trim().length < 12) {
       problems.push(`#${issue} no-stated-criteria names a bar of ${declaredNone.bar.trim().length} characters — say what the bar actually was`);
     }
-    return { issue, ref: target.ref, exists: true, criteria: [], nestedFolded, source, noStatedCriteria: declaredNone?.bar, problems, supersedingComments, ok: problems.length === 0 };
+    return { issue, ref: target.ref, exists: true, criteria: [], nestedFolded, source, ...page, noStatedCriteria: declaredNone?.bar, problems, supersedingComments, ok: problems.length === 0 };
   }
 
   if (declaredNone) {
@@ -1809,7 +2059,7 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
   });
 
   const ok = problems.length === 0 && verdicts.every((v) => v.problems.length === 0);
-  return { issue, ref: target.ref, exists: true, criteria: verdicts, nestedFolded, source, problems, supersedingComments, ok };
+  return { issue, ref: target.ref, exists: true, criteria: verdicts, nestedFolded, source, ...page, problems, supersedingComments, ok };
 }
 
 interface AcceptanceExtras {
@@ -1933,6 +2183,22 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
   };
 }
 
+/**
+ * GitLab #2716: what the rendered page added to the body's criteria, and what it showed that is not graded. Numbers
+ * only, never page text, so the public pull-request report prints the same lines.
+ */
+export function pageNotes(issue: { issue: number; criteria: readonly unknown[]; pageOnly?: number; pageUnplaced?: number }): string[] {
+  const out: string[] = [];
+  if (issue.pageOnly) {
+    const from = issue.criteria.length - issue.pageOnly + 1;
+    out.push(`ℹ ${issue.pageOnly} criterion/criteria (${issue.issue}.${from} to ${issue.issue}.${issue.criteria.length}) shown only on GitLab's rendered page, numbered after the body's own`);
+  }
+  if (issue.pageUnplaced) {
+    out.push(`ℹ ${issue.pageUnplaced} of them carry no source position on the page (raw HTML list items), so each is graded by the text the page shows; disposition it by its number like any other criterion`);
+  }
+  return out;
+}
+
 export function formatAcceptance(report: AcceptanceReport): string {
   // The two gates share one job and one check context, so each states its own relevance verdict
   // FIRST. GitHub's required-checks list is branch-level — there is no per-PR-type requirement — so
@@ -1999,6 +2265,7 @@ export function formatAcceptance(report: AcceptanceReport): string {
     if (issue.nestedFolded > 0) {
       out.push(`    ℹ ${issue.nestedFolded} nested bullet(s) folded into their parent criterion — read as elaboration, not separately dispositioned`);
     }
+    for (const line of pageNotes(issue)) out.push(`    ${line}`);
     if (issue.noStatedCriteria) out.push(`    no-stated-criteria: ${issue.noStatedCriteria}`);
     for (const s of issue.supersedingComments) {
       out.push(`    ⚠ THE BAR MAY HAVE MOVED (#1603): ${issue.ref} carries a comment with its own acceptance list — ${s.bullets} bullet(s) under "${s.heading}" — at ${s.url}`);

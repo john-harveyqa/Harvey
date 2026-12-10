@@ -55,6 +55,12 @@ beforeAll(async () => {
     const text = file ? HEAD_FILES[decodeURIComponent(file[1]!)] : undefined;
     if (text !== undefined) return send(200, { encoding: "base64", content: Buffer.from(text).toString("base64") });
     if (url.pathname === "/gl/projects/acme%2Fwidgets") return send(200, { id: 42, path_with_namespace: "acme/widgets" });
+    if (url.pathname === "/graphql") {
+      // GitLab #2716: `../graphql` from the REST root `${base}/gl`; the rendered page, served empty.
+      const wanted = /^\{project\(fullPath:"acme\/widgets"\)\{issue\(iid:"(\d+)"\)\{description descriptionHtml\}\}\}$/.exec(url.searchParams.get("query") ?? "");
+      const found = wanted ? world.issues[Number(wanted[1])] : undefined;
+      return send(200, { data: { project: { issue: found ? { description: found.description, descriptionHtml: "" } : null } } });
+    }
     const m = /^\/gl\/projects\/42\/issues\/(\d+)(\/notes|\/related_merge_requests)?$/.exec(url.pathname);
     const issue = m ? world.issues[Number(m[1])] : undefined;
     if (!m || !issue) return send(404, { message: "404 Not found" });
@@ -280,6 +286,7 @@ const route = path.split("?")[0];
 if (route === "projects/acme%2Fwidgets") { process.stdout.write(JSON.stringify({ id: 42, path_with_namespace: "acme/widgets" })); process.exit(0); }
 if (route === "projects/42/issues/5") { process.stdout.write(JSON.stringify({ iid: 5, state: "opened", description: ${JSON.stringify(CRITERIA)}, labels: ["P2"], web_url: "https://gitlab.example/5" })); process.exit(0); }
 if (route.startsWith("projects/42/issues/5/")) { process.stdout.write("[]"); process.exit(0); }
+if (route === "../graphql") { process.stdout.write(JSON.stringify({ data: { project: { issue: { description: ${JSON.stringify(CRITERIA)}, descriptionHtml: "" } } } })); process.exit(0); }
 process.stdout.write('{"message":"404 Not found"}'); console.error("glab: 404 Not found (HTTP 404)"); process.exit(1);
 `;
 

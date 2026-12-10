@@ -851,6 +851,13 @@ if (verb !== "api" || process.argv.length !== 4) { console.error("stub glab: une
 const fixtures = JSON.parse(fs.readFileSync(process.env.HARVEY_GLAB_FIXTURES, "utf8"));
 const [route, query = ""] = path.split("?");
 const page = Number((/(?:^|&)page=(\\d+)/.exec(query) || [])[1] || "1");
+if (route === "../graphql") {
+  // GitLab #2716: the rendered page of the issue the query names, served empty (it adds no criterion).
+  const iid = (/issue\\(iid:"(\\d+)"\\)/.exec(decodeURIComponent(query.replace(/^query=/, ""))) || [])[1];
+  const found = fixtures["projects/42/issues/" + iid];
+  process.stdout.write(JSON.stringify({ data: { project: { issue: found && found.$status === undefined ? { description: found.description, descriptionHtml: "" } : null } } }));
+  process.exit(0);
+}
 if (!(route in fixtures)) { process.stdout.write('{"message":"404 Not found"}'); console.error("glab: 404 Not found (HTTP 404)"); process.exit(1); }
 const value = fixtures[route];
 if (value && value.$status !== undefined) { process.stdout.write(value.$stdout); console.error(value.$stderr); process.exit(value.$status); }
@@ -945,7 +952,10 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
     const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`Closes victim-group/secret#7\nrefs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700) });
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("NOT ASSESSED  closing reference `victim-group/secret#7` names an issue in another project");
-    expect(r.calls.filter((c) => c !== "api projects/:id" && !c.startsWith("api projects/42/"))).toEqual([]);
+    // GitLab #2716: the rendered page is read over GraphQL, and its query names the pinned project only.
+    const pages = r.calls.filter((c) => c.startsWith("api ../graphql?query=")).map((c) => decodeURIComponent(c.slice("api ../graphql?query=".length)));
+    expect(pages).toEqual(['{project(fullPath:"acme/widgets"){issue(iid:"700"){description descriptionHtml}}}']);
+    expect(r.calls.filter((c) => c !== "api projects/:id" && !c.startsWith("api projects/42/") && !c.startsWith("api ../graphql?query="))).toEqual([]);
   });
 
   // 478-R1-1: the shipping line orders the MR under test by its merge time against the slice MR merged before it.

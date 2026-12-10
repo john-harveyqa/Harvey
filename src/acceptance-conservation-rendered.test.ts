@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkAcceptance, parseAcceptanceCriteria, type IssueRecord } from "./acceptance-conservation.js";
+import { checkAcceptance, formatAcceptance, parseAcceptanceCriteria, type IssueRecord } from "./acceptance-conservation.js";
 
 interface Row {
   name: string;
@@ -27,37 +27,66 @@ const fixture = JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-rende
 const LABEL = /^\s*[A-Za-z][A-Za-z0-9 /&()_-]{0,79}\s*:\s*$/;
 const decode = (s: string): string => s.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 
-/** The criteria a reader of the rendered page sees: comments and scripts are not shown. */
-function pageCriteria(html: string): string[] {
+// GitLab #2716 reviews 19-R1-2 and 19-R2-2: a heading, label or list in a quote, a list item or code is quotation, not
+// one main's reader reads in the source, so it neither starts nor ends the section, and a quoted list is not counted. A
+// details block, a table cell or a definition list is the author's layout: a heading in one starts the section as
+// main's reader starts it there, and one opened inside the section does not end it. MEASURED 2026-12-10: on every row
+// of this file and every departure this reading equals the earlier list-depth-only one.
+const QUOTING = /^(?:blockquote|ul|ol|li|pre|code)$/i;
+const LAYOUT = /^(?:details|summary|table|caption|thead|tbody|tfoot|tr|td|th|dl|dt|dd)$/i;
+
+/**
+ * The criteria a reader of the rendered page sees: comments and scripts are not shown. Reads either serialisation:
+ * the Markdown API writes a line break as LF, the issue page (GraphQL `descriptionHtml`) as `&#x000A;`.
+ */
+function pageCriteria(page: string): string[] {
+  const html = page.replace(/&#x000A;/g, "\n");
   const shown = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script[\s\S]*?(?:<\/script>|$)/gi, "");
-  const start = /<h([1-6])\b[^>]*>(?:\s|<[^>]*>)*Acceptance/i.exec(shown);
-  // With no Acceptance heading, a paragraph line `Acceptance...:` starts the section, as main's plain label does, and
-  // every heading ends it.
-  const label = start === null ? [...shown.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].find((p) => p[1]!.split("\n").some((l) => LABEL.test(decode(l)) && /^\s*acceptance\b/i.test(decode(l)))) : undefined;
+  // Every tag, with the number of quoting and layout containers open before it.
+  const seen: { close: boolean; name: string; index: number; end: number; nest: number; layout: number }[] = [];
+  let nest = 0;
+  let layout = 0;
+  for (const m of shown.matchAll(/<(\/?)([a-z][a-z0-9]*)\b[^>]*>/gi)) {
+    const close = m[1] === "/";
+    const name = m[2]!.toLowerCase();
+    if (close && QUOTING.test(name)) nest--;
+    if (close && LAYOUT.test(name)) layout--;
+    seen.push({ close, name, index: m.index, end: m.index + m[0].length, nest, layout });
+    if (!close && QUOTING.test(name)) nest++;
+    if (!close && LAYOUT.test(name)) layout++;
+  }
+  const inner = (t: { end: number; name: string }): string => shown.slice(t.end, shown.indexOf(`</${t.name}`, t.end));
+  let level = 0;
+  let from = seen.findIndex((t) => !t.close && /^h[1-6]$/.test(t.name) && t.nest === 0 && /^\s*acceptance/i.test(decode(inner(t))));
+  if (from !== -1) level = Number(seen[from]!.name[1]);
+  else {
+    // With no Acceptance heading, a top-level paragraph line `Acceptance...:` starts the section, as main's plain
+    // label does, and every heading ends it.
+    const label = seen.findIndex((t) => !t.close && t.name === "p" && t.nest === 0 && inner(t).split("\n").some((l) => LABEL.test(decode(l)) && /^\s*acceptance\b/i.test(decode(l))));
+    if (label !== -1) {
+      level = 6;
+      from = seen.findIndex((t, k) => k > label && t.close && t.name === "p");
+    }
+  }
   // With neither, and no "Acceptance" anywhere on the page, main's checklist rule: every task-list item, at any depth
   // (!514 round 3). Where the word shows in other text (raw HTML, a table cell), what a reader takes for the section is
   // not known, and the oracle reads nothing.
-  if (start === null && label === undefined) {
+  if (from === -1) {
     if (/acceptance/i.test(decode(shown))) return [];
     return [...shown.matchAll(/<li\b[^>]*\btask-list-item\b[^>]*>([\s\S]*?)(?=<\/li>|<ul\b|<ol\b)/gi)].map((m) => decode(m[1]!).trim().split("\n")[0]!.trim()).filter((t) => t !== "");
   }
-  const level = start === null ? 6 : Number(start[1]);
-  const rest = start === null ? shown.slice(label!.index! + label![0].length) : shown.slice(start.index + start[0].length);
-  const tags = /<(\/?)(h[1-6]|ul|ol|li|p)\b[^>]*>/gi;
   const out: string[] = [];
-  let depth = 0;
-  for (let m = tags.exec(rest); m !== null; m = tags.exec(rest)) {
-    const [whole, close, tag] = m;
-    const name = tag!.toLowerCase();
-    const after = m.index + whole.length;
-    if (!close && name.startsWith("h") && Number(name[1]) <= level && depth === 0) break;
-    if (name === "ul" || name === "ol") depth += close ? -1 : 1;
-    else if (name === "p" && !close && depth === 0 && rest.slice(after, rest.indexOf("</p>", after)).split("\n").some((l) => LABEL.test(decode(l)))) break;
-    else if (name === "li" && !close && depth === 1) {
+  const startLayout = seen[from]!.layout;
+  for (const t of seen.slice(from + 1)) {
+    if (t.close) continue;
+    const top = t.nest === 0 && t.layout <= startLayout;
+    if (/^h[1-6]$/.test(t.name) && Number(t.name[1]) <= level && top) break;
+    if (t.name === "p" && top && inner(t).split("\n").some((l) => LABEL.test(decode(l)))) break;
+    if (t.name === "li" && t.nest === 1) {
       // An item left empty (its text was a comment, or a code block left empty when the item ended) states no
       // criterion. One that opens with a code block is CODE_BLOCK: the reader names that bullet by its source text
       // (a fence, or the code itself), so it matches whatever the reader lists there.
-      const body = rest.slice(after).split(/<\/li>|<ul\b|<ol\b/i)[0]!;
+      const body = shown.slice(t.end).split(/<\/li>|<ul\b|<ol\b/i)[0]!;
       const code = /^\s*(?:<div\b[^>]*>\s*)?<pre\b/.test(body);
       const text = decode(body).trim();
       if (text !== "") out.push(code ? CODE_BLOCK : text.split("\n")[0]!.trim());
@@ -335,5 +364,204 @@ describe("the reader departs from main only where GitLab's page does (!514 round
     const row = fixture.rows.find((r) => r.body === n.body);
     expect(row, "the body is a rendered row of acceptance-rendered.json").toBeDefined();
     expect(isSubsequence(pageCriteria(row!.html), n.main)).toBe(true);
+  });
+});
+
+// GitLab #2716: the reader with GitLab's rendered page, as the closing gate reads an issue (`IssueRecord.bodyHtml`,
+// GraphQL `descriptionHtml`). Its criteria are main's, at main's numbers, then every item the page shows that main
+// does not list (19-R1-3), so on every rendered body (this file's rows, the differential's departures, and the
+// distinct bodies of acceptance-page.json) main's criteria are a numbered prefix of its list, it lists every criterion
+// the page shows, and nothing beyond the two. The page names an item by its rendered text and the reader by its source
+// text, so a reader criterion names a page item when it starts with it (a trailing comment) or reads as it with a
+// footnote reference removed.
+//
+// The issue page writes every line break as `&#x000A;`, the Markdown API as a raw LF (19-R1-1). Every page here is
+// read in the issue page's serialisation (`issuePage`), acceptance-page.json is stored in it, and each reading must
+// equal the reading of the same page with raw LFs: a rule that looks at a raw newline fails here instead of doing
+// nothing in production.
+interface PageRow { name: string; body: string; endpoint: string; html: string; main: string[] }
+const pageFixture = JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-page.json", import.meta.url), "utf8")) as { command: string; endpoints: Record<string, string>; rows: PageRow[] };
+const ISSUE_PAGE_ENDPOINT = "markdown-api, issue-page serialisation";
+const issuePage = (html: string): string => html.replace(/\n/g, "&#x000A;");
+const rawLines = (html: string): string => html.replace(/&#x000A;/g, "\n");
+const names = (page: string, reader: string): boolean => matches(page, reader) || reader.startsWith(page) || page.startsWith(reader.replace(/\[\^[^\]]*\]/g, ""));
+const within = (small: string[], big: string[], eq: (a: string, b: string) => boolean): boolean => {
+  let k = 0;
+  for (const x of big) if (k < small.length && eq(small[k]!, x)) k++;
+  return k === small.length;
+};
+/** Page items no reader criterion names, each reader criterion naming at most one: the page's order is not the reader's. */
+const unnamed = (page: string[], reader: string[]): string[] => {
+  const left = [...reader];
+  return page.filter((p) => {
+    const k = left.findIndex((r) => names(p, r));
+    if (k === -1) return true;
+    left.splice(k, 1);
+    return false;
+  });
+};
+const withPage = (body: string, html: string): string[] => parseAcceptanceCriteria(body, issuePage(html)).criteria.map((c) => c.text);
+const row = (name: string): PageRow => pageFixture.rows.find((r) => r.name.startsWith(`${name} `))!;
+// The rows whose page shows a criterion main's reading does not name (by the page oracle above).
+const MISSED = [
+  "A1", "A2", "A3", "A4", "A5", "A6", "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15", "A16", "A17", "A18", "A19", "A20",
+  "B9", "N1", "N2", "N3", "N4", "N7", "N20", "N21", "N31", "N39", "N40", "N48", "C2", "C7", "R1", "R2", "R3",
+  "L1", "L2", "L3", "L5", "R4",
+];
+
+describe("with GitLab's rendered page, the reader lists every criterion main lists and every one the page shows (#2716)", () => {
+  it("holds distinct bodies in the issue page's serialisation, and main misses a criterion the page shows in the A, C and R rows and the new shapes", () => {
+    expect(pageFixture.command).toContain("glab api -X POST markdown");
+    expect(new Set(pageFixture.rows.map((r) => r.body)).size).toBe(pageFixture.rows.length);
+    expect(Object.keys(pageFixture.endpoints)).toEqual([ISSUE_PAGE_ENDPOINT]);
+    for (const r of pageFixture.rows) {
+      // 19-R1-1: a row in the Markdown API's raw-LF serialisation is not the page the gate reads.
+      expect(r.endpoint, r.name).toBe(ISSUE_PAGE_ENDPOINT);
+      expect(r.html.includes("\n"), `${r.name} carries a raw LF; the issue page writes &#x000A;`).toBe(false);
+      // The reader without a page is main's, unchanged.
+      expect(readerCriteria(r.body), r.name).toEqual(r.main);
+    }
+    const missed = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names)).map((r) => r.name.split(" ")[0]);
+    expect(missed).toEqual(MISSED);
+  });
+
+  it("reads the A7 math span the same in both serialisations: a label inside it is no line of its own", () => {
+    const a7 = row("A7");
+    expect(withPage(a7.body, a7.html)).toEqual(["one", "two"]);
+    expect(parseAcceptanceCriteria(a7.body, rawLines(a7.html)).criteria.map((c) => c.text)).toEqual(["one", "two"]);
+  });
+
+  const collections = {
+    "acceptance-page.json": pageFixture.rows.map((r) => ({ name: r.name, body: r.body, html: r.html })),
+    "acceptance-rendered.json": fixture.rows.map((r) => ({ name: r.name, body: r.body, html: r.html })),
+    "the differential's departures": differential.departures.map((d, k) => ({ name: `departure ${k}`, body: d.body, html: d.html })),
+  };
+  for (const [from, rows] of Object.entries(collections)) {
+    it(`${from}: ${rows.length} bodies, main's criteria a numbered prefix, never fewer than the page, never more than both, either serialisation`, () => {
+      const wrong: string[] = [];
+      for (const r of rows) {
+        const main = parseAcceptanceCriteria(r.body).criteria;
+        const page = pageCriteria(r.html);
+        const read = parseAcceptanceCriteria(r.body, issuePage(r.html));
+        const head = read.criteria.map((c) => c.text);
+        // 19-R1-3: main's criteria keep main's numbers, whatever the page adds.
+        if (JSON.stringify(read.criteria.slice(0, main.length)) !== JSON.stringify(main)) wrong.push(`${r.name}: main ${JSON.stringify(main)} is not the numbered prefix of ${JSON.stringify(read.criteria)}`);
+        if (read.criteria.some((c, i) => c.index !== i + 1)) wrong.push(`${r.name}: numbers ${JSON.stringify(read.criteria.map((c) => c.index))}`);
+        // 19-R2-1: every item the page shows is asked for, a positionless one too.
+        const missing = unnamed(page, head);
+        if (missing.length > 0) wrong.push(`${r.name}: page items ${JSON.stringify(missing)} not among ${JSON.stringify(head)}`);
+        if (head.length > main.length + page.length) wrong.push(`${r.name}: ${head.length} criteria, more than main's ${main.length} and the page's ${page.length}`);
+        // 19-R1-1: the issue page's serialisation reads as the raw-LF one.
+        if (JSON.stringify(parseAcceptanceCriteria(r.body, rawLines(issuePage(r.html)))) !== JSON.stringify(read)) wrong.push(`${r.name}: the two serialisations read differently`);
+        // 19-R1-3, 19-R2-1: a page with no source positions keeps main's numbers and asks for every item it shows, at
+        // worst once more under its page text, never fewer.
+        const bare = parseAcceptanceCriteria(r.body, issuePage(r.html).replace(/\sdata-sourcepos="[^"]*"/g, "")).criteria;
+        if (JSON.stringify(bare.slice(0, main.length)) !== JSON.stringify(main)) wrong.push(`${r.name}: with no source positions main is not the numbered prefix of ${JSON.stringify(bare)}`);
+        if (unnamed(page, bare.map((c) => c.text)).length > 0) wrong.push(`${r.name}: with no source positions a page item is missing from ${JSON.stringify(bare)}`);
+        if (bare.length > main.length + page.length) wrong.push(`${r.name}: with no source positions ${bare.length} criteria, more than main's and the page's`);
+      }
+      expect(wrong).toEqual([]);
+    });
+  }
+
+  it("keeps a bullet main lists where the page hides it (the fail-safe direction)", () => {
+    for (const name of ["B2", "B7", "B8", "B10", "B14", "N6"]) {
+      const r = row(name);
+      expect(withPage(r.body, r.html), name).toEqual(r.main);
+      expect(pageCriteria(r.html).length, name).toBeLessThan(r.main.length);
+    }
+  });
+
+  // 19-R1-2, 19-R2-2: an Acceptance heading or label in a quote or a list item (quotation) starts no section on the page;
+  // one in a details block, a table cell or a definition list (the author's layout) starts it as main starts it there,
+  // and its items are asked for. A heading in a quote, or in a details block opened inside the section, ends none.
+  it.each([
+    ["C1", ["m1", "m2"]],
+    ["C2", ["one", "two"]],
+    ["C3", []],
+    ["C4", ["d1"]],
+    ["C5", ["t1"]],
+    ["C6", ["one", "two"]],
+    ["C7", ["one", "two"]],
+    ["C8", ["one", "two"]],
+    ["L1", ["one", "two"]],
+    ["L2", ["one", "two"]],
+    ["L3", ["one", "two"]],
+    ["L4", ["a"]],
+    ["L5", ["one", "two"]],
+  ] as const)("%s: a quoted heading or label neither starts nor ends the page's section; one in the author's layout does", (name, expected) => {
+    const r = row(name);
+    expect(withPage(r.body, r.html)).toEqual(expected);
+  });
+
+  // 19-R1-3: a page item main does not list follows main's criteria, so `#N.k` keeps pointing at the criterion the body
+  // gives k; an item with no source position (a raw HTML list) is asked for too, under the text the page shows
+  // (19-R2-1), even when it repeats a criterion's text (R4: the page shows `first` twice).
+  it.each([
+    ["N39", ["three", "one- two"], 0],
+    ["R1", ["second", "third", "first"], 1],
+    ["R2", ["one", "two", "three"], 1],
+    ["R3", ["one", "four", "two", "three"], 0],
+    ["R4", ["first", "second", "first"], 1],
+  ] as const)("%s: main's criteria keep main's numbers", (name, expected, unplaced) => {
+    const r = row(name);
+    const read = parseAcceptanceCriteria(r.body, issuePage(r.html));
+    expect(read.criteria).toEqual(expected.map((text, i) => ({ index: i + 1, text })));
+    expect(read.criteria.slice(0, r.main.length).map((c) => c.text)).toEqual(r.main);
+    expect(read.pageUnplaced ?? 0).toBe(unplaced);
+  });
+
+  // 19-R2-1: a page item with no source position is a criterion like any other: the gate fails until it has a
+  // disposition, and says that every bullet is mapped only when that is so.
+  it("grades a page item with no source position, and says every bullet is mapped only when it is", () => {
+    const report = (name: string, n: number, count: number) => {
+      const r = row(name);
+      const issue = record(n, r.body, r.html);
+      const text = [`Closes #${n}`, "", ...dispositions(n, count)].join("\n");
+      return checkAcceptance(text, (i) => (i === n ? issue : undefined));
+    };
+    expect(formatAcceptance(report("A5", 400, 0))).toContain("ℹ 2 criterion/criteria (400.2 to 400.3) shown only on GitLab's rendered page");
+    const two = report("R1", 401, 2);
+    expect(two.ok).toBe(false);
+    expect(formatAcceptance(two)).toContain("ℹ 1 of them carry no source position on the page (raw HTML list items), so each is graded by the text the page shows");
+    expect(formatAcceptance(two)).toContain("401.3 [—] first");
+    expect(formatAcceptance(two)).not.toContain("every acceptance bullet of every issue this PR closes is mapped");
+    const three = report("R1", 401, 3);
+    expect(three.ok).toBe(true);
+    expect(formatAcceptance(three)).toContain("every acceptance bullet of every issue this PR closes is mapped");
+  });
+
+  // The production seam: checkIssue grades the record's page. One disposition fewer than the page shows never closes
+  // the issue; exactly main's criteria plus the page's items main does not name close it, and one fewer does not.
+  // Several issues in one gate run are each graded by their own page.
+  const record = (number: number, body: string, bodyHtml?: string): IssueRecord => ({ number, state: "OPEN", body, bodyHtml: bodyHtml === undefined ? undefined : issuePage(bodyHtml), comments: [] });
+  const dispositions = (n: number, count: number): string[] => Array.from({ length: count }, (_, i) => `ACCEPTANCE #${n}.${i + 1} met: \`pnpm verify\` green`);
+  // Collecting reads the fixture and the page oracle only, never the reader under test.
+  const aRows = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names));
+  aRows.forEach((row, k) => {
+    it(`#${200 + k} (${row.name}): one disposition fewer than the page's criteria does not close it; main's and the page's together do`, () => {
+      const n = 200 + k;
+      const r = record(n, row.body, row.html);
+      const lookup = (i: number) => (i === n ? r : undefined);
+      const page = pageCriteria(row.html);
+      const union = row.main.length + unnamed(page, row.main).length;
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, page.length - 1)].join("\n"), lookup).ok).toBe(false);
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, union - 1)].join("\n"), lookup).ok).toBe(false);
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, union)].join("\n"), lookup).ok).toBe(true);
+    });
+  });
+
+  it("grades each issue of one run by its own page, in any order", () => {
+    const records = [["A1", 301], ["N31", 302], ["B10", 303]].map(([name, n]) => record(n as number, row(name as string).body, row(name as string).html));
+    const lookup = (i: number) => records.find((r) => r.number === i);
+    // A1: the page's 2 (main 1); N31: the page's 3 (main 1); B10: main's 3 (the page 2).
+    const full = [...dispositions(301, 2), ...dispositions(302, 3), ...dispositions(303, 3)];
+    for (const order of [[301, 302, 303], [303, 302, 301], [302, 301, 303]]) {
+      const head = `Closes ${order.map((n) => `#${n}`).join(", closes ")}`;
+      expect(checkAcceptance([head, "", ...full].join("\n"), lookup).ok, `order ${order.join(",")}`).toBe(true);
+      for (const drop of ["ACCEPTANCE #301.2", "ACCEPTANCE #302.3", "ACCEPTANCE #303.3"]) {
+        expect(checkAcceptance([head, "", ...full.filter((l) => !l.startsWith(drop))].join("\n"), lookup).ok, `order ${order.join(",")} without ${drop}`).toBe(false);
+      }
+    }
   });
 });

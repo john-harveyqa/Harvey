@@ -10,7 +10,8 @@
 // time and read for its dispositions of N (with their split remainders) only. Design note and review
 // rounds on !478 and GitLab #1385.
 // Only the pinned project is ever read: a path is `projects/:id`, `projects/<encoded --repo>` or
-// `projects/<numeric id>/...`, never a project named by the text under test.
+// `projects/<numeric id>/...`, or a GraphQL query naming the pinned project's own path (an issue's rendered
+// page, GitLab #2716), never a project named by the text under test.
 //
 // Every failure but one stops the run: the only read that becomes "does not exist" is GitLab's exact
 // not-found for an issue, never the text 404 somewhere in an error (GitLab #2602).
@@ -117,6 +118,26 @@ function mergedAt(value: unknown): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+/**
+ * GitLab #2716: the issue page as GitLab renders it, which the criteria reader adds to its reading of the body. Read
+ * over GraphQL by GET (`../graphql` from the REST root: glab and the HTTP reader both resolve it to `/api/graphql`,
+ * MEASURED 2026-12-10), with the description it rendered, which must be the body the REST read returned: an edit
+ * between the two reads, or a page GitLab did not render, stops the run rather than grading one body against
+ * another's page.
+ */
+function renderedPage(api: GlabApi, project: GitLabProject, issue: number, body: string): string {
+  const query = `{project(fullPath:${JSON.stringify(project.path)}){issue(iid:${JSON.stringify(String(issue))}){description descriptionHtml}}}`;
+  const raw = readJson(api, `../graphql?query=${encodeURIComponent(query)}`);
+  const found = isRecord(raw) && raw.errors === undefined && isRecord(raw.data) && isRecord(raw.data.project) ? raw.data.project.issue : undefined;
+  if (!isRecord(found) || !(typeof found.description === "string" || found.description === null)) {
+    throw new GitLabReadError(`the rendered page of #${issue} could not be read over GraphQL (no issue, or an error answer)`);
+  }
+  if ((found.description ?? "") !== body) throw new GitLabReadError(`#${issue} changed between its two reads (its description and its rendered page); run the gate again`);
+  if (typeof found.descriptionHtml === "string") return found.descriptionHtml;
+  if (body === "" && found.descriptionHtml === null) return "";
+  throw new GitLabReadError(`GitLab returned no rendered page for #${issue}`);
+}
+
 export interface GitLabTracker {
   project: GitLabProject;
   lookup: (issue: number, repo?: string) => IssueRecord | undefined;
@@ -182,10 +203,12 @@ export function gitLabTracker(api: GlabApi, project: GitLabProject): GitLabTrack
       // remainder's mention of the original satisfy the original's cross-link, the reverse direction.
       return note.system ? [] : [{ body: note.body, url: typeof note.id === "number" ? `${webUrl}#note_${note.id}` : undefined }];
     });
+    const body = raw.description ?? "";
     const record: IssueRecord = {
       number: issue,
       state: raw.state === "opened" ? "OPEN" : "CLOSED",
-      body: raw.description ?? "",
+      body,
+      bodyHtml: renderedPage(api, project, issue, body),
       comments,
       linkedPrs: linkedMrs(issue),
       labelNames: raw.labels as string[],

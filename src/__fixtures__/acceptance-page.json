@@ -1,0 +1,891 @@
+{
+  "about": "GitLab #2716: distinct issue bodies rendered by GitLab, read by parseAcceptanceCriteria with the page (src/acceptance-conservation-rendered.test.ts). A rows are the issue's A1-A20, B rows its B examples, N rows new shapes (raw HTML blocks and inline tags, comments in every position, footnotes, link titles, code spans and fences, nested lists, entities, mixed line endings, heading forms), C rows an Acceptance heading or label inside a container (review 19-R1-2), R rows page items main does not list before or among its criteria, or with no source position (19-R1-3). 'main' is the reading of the reader before GitLab #2716 (main 3b0cdc1b0), which the reader without a page still gives. Each row's 'endpoint' names how its html was produced; see 'endpoints'.",
+  "endpoints": {
+    "markdown-api, issue-page serialisation": "Rendered by GitLab's Markdown API (the command below), with every LF then written as `&#x000A;`, which is how the page the gate reads, GraphQL `descriptionHtml`, serialises a line break (19-R1-1). MEASURED 2026-12-10: no issue's descriptionHtml carries a raw LF, and for 552 issues (every fifth of 2,757) the reader gives the same criteria from this stand-in as from the issue's own descriptionHtml. GraphQL renders a body only as an issue's page, so the stand-in is used, and the test holds every row to the issue-page serialisation."
+  },
+  "command": "glab api -X POST markdown -f text=<body> -f gfm=true -f project=harvieux-enterprises-group/Harvey",
+  "capturedAt": "2026-12-10",
+  "rows": [
+    {
+      "name": "A1 style block holding a heading",
+      "body": "## Acceptance\n- one\n<style>\n## Notes\n</style>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;## Notes&#x000A;&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A2 comment closed by --!>",
+      "body": "## Acceptance\n- one\n\n<!--\na\n--!>\n## Notes\n-->\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!--&#x000A;a&#x000A;-->&#x000A;## Notes&#x000A;--&gt;&#x000A;<ul data-sourcepos=\"9:1-9:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"9:1-9:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A3 unclosed attribute swallows a heading",
+      "body": "## Acceptance\n- one\n\n<div title=\"x\n\n<!--\n## Notes\n-->\n\n- two\n\nend\" >\n\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<div title=\"x&#x000A;&lt;!--&#x000A;## Notes&#x000A;--&gt;&#x000A;&lt;ul data-sourcepos=\">&#x000A;two&#x000A;&#x000A;<p data-sourcepos=\"12:1-12:6\">end\" &gt;</p>&#x000A;<ul data-sourcepos=\"14:1-14:7\">&#x000A;<li data-sourcepos=\"14:1-14:7\">three</li>&#x000A;</ul></div>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A4 incomplete tag in an HTML block",
+      "body": "## Acceptance\n- one\n\n<div>\nsee <b class=\"x\n\n<!--\n## Notes\n-->\n\n- two\n\nq\" >\n\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<div>&#x000A;see <b>&#x000A;two&#x000A;&#x000A;<p data-sourcepos=\"13:1-13:4\">q\" &gt;</p>&#x000A;<ul data-sourcepos=\"15:1-15:7\">&#x000A;<li data-sourcepos=\"15:1-15:7\">three</li>&#x000A;</ul></b></div>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A5 CDATA before a comment",
+      "body": "## Acceptance\n- one\n\n<svg><![CDATA[\n\n<!--\n## Notes\n-->\n\n- two\n]]></svg>\n\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-4:14\" dir=\"auto\">&lt;![CDATA[</p>&#x000A;<!--&#x000A;## Notes&#x000A;-->&#x000A;<ul data-sourcepos=\"10:1-13:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"10:1-11:9\">&#x000A;<p data-sourcepos=\"10:3-11:9\">two&#x000A;]]&gt;</p>&#x000A;</li>&#x000A;<li data-sourcepos=\"13:1-13:7\">&#x000A;<p data-sourcepos=\"13:3-13:7\">three</p>&#x000A;</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A6 footnote holding a label",
+      "body": "## Acceptance\n- one\n\n[^1]: note \"title\nNotes:\n\"\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A7 inline math across lines holding a label",
+      "body": "## Acceptance\n- one\n\ntext $a\nNotes:\nb$ more\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-6:7\" dir=\"auto\">text <span data-math-style=\"inline\" data-sourcepos=\"4:6-6:2\" class=\"js-render-math\">a&#x000A;Notes:&#x000A;b</span> more</p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A8 code-span math across lines holding a label",
+      "body": "## Acceptance\n- one\n\ntext $`a\nNotes:\nb`$ more\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-6:8\" dir=\"auto\">text <code data-math-style=\"inline\" data-sourcepos=\"4:6-6:3\" class=\"js-render-math\">a Notes: b</code> more</p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A9 inline comment hiding a numbered line and a label",
+      "body": "## Acceptance\n- one\n\ntext <!-- a\n2. step\nNotes:\n--> more\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-7:8\" dir=\"auto\">text <!-- a&#x000A;2. step&#x000A;Notes:&#x000A;--> more</p>&#x000A;<ul data-sourcepos=\"9:1-9:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"9:1-9:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "step"
+      ]
+    },
+    {
+      "name": "A10 comment under a nested list",
+      "body": "## Acceptance\n- a\n  - a1\n<!--\n## Notes\n-->\n- b",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:6\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-3:6\">a&#x000A;<ul data-sourcepos=\"3:3-3:6\">&#x000A;<li data-sourcepos=\"3:3-3:6\">a1</li>&#x000A;</ul>&#x000A;</li>&#x000A;</ul>&#x000A;<!--&#x000A;## Notes&#x000A;-->&#x000A;<ul data-sourcepos=\"7:1-7:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"7:1-7:3\">b</li>&#x000A;</ul>",
+      "main": [
+        "a"
+      ]
+    },
+    {
+      "name": "A11 lone marker opens a fence the item closes",
+      "body": "## Acceptance\n- one\n\n-\n  ```\nx\n```\n<!--\n```\n- two\n-->",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-5:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">&#x000A;<p data-sourcepos=\"2:3-2:5\">one</p>&#x000A;</li>&#x000A;<li data-sourcepos=\"4:1-5:5\">&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"5:3-5:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"6:1-6:1\" dir=\"auto\">x</p>&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"7:1-9:3\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">&lt;!--</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;<ul data-sourcepos=\"10:1-11:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"10:1-11:3\">two&#x000A;--&gt;</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A12 chained comment that closes",
+      "body": "## Acceptance\n- one\n\n<!-- a --> <!--\n- two\n\n## Notes\n-->\n- three\n\n<!--\nx\n-->\n- four",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!-- a --> <!--&#x000A;<ul data-sourcepos=\"5:1-5:5\">&#x000A;<li data-sourcepos=\"5:1-5:5\">two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"7:1-7:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<p data-sourcepos=\"8:1-8:3\">--&gt;</p>&#x000A;<ul data-sourcepos=\"9:1-9:7\">&#x000A;<li data-sourcepos=\"9:1-9:7\">three</li>&#x000A;</ul>&#x000A;<!--&#x000A;x&#x000A;-->&#x000A;<ul data-sourcepos=\"14:1-14:6\" dir=\"auto\">&#x000A;<li data-sourcepos=\"14:1-14:6\">four</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "A13 unclosed attribute after a comment closer",
+      "body": "## Acceptance\n- one\n\n<!--\n## Notes\n--> <span title=\"x\n\n- two\n\n\"> end\n\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!--&#x000A;## Notes&#x000A;--> <span title=\"x&#x000A;&lt;ul data-sourcepos=\">&#x000A;two&#x000A;&#x000A;<p data-sourcepos=\"10:1-10:6\">\"&gt; end</p>&#x000A;<ul data-sourcepos=\"12:1-12:7\">&#x000A;<li data-sourcepos=\"12:1-12:7\">three</li>&#x000A;</ul></span>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A14 raw-text element later in the body",
+      "body": "## Acceptance\n- one\n\n<!--\n## Notes\n-->\n\n- two\n\nsee <textarea> here\n\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!--&#x000A;## Notes&#x000A;-->&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"10:1-10:19\" dir=\"auto\">see  here&lt;/p&gt;&#x000A;&lt;ul data-sourcepos=\"12:1-12:7\"&gt;&#x000A;&lt;li data-sourcepos=\"12:1-12:7\"&gt;three&lt;/li&gt;&#x000A;&lt;/ul&gt;</p>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A15 double-escaped script past its block",
+      "body": "## Acceptance\n- one\n<script>\n<!--\n<script>\n</script>\n## Notes\n-->\n</script>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p dir=\"auto\"></p>&#x000A;<ul data-sourcepos=\"10:1-10:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"10:1-10:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A16 inline comment holding --",
+      "body": "## Acceptance\n- one\n\ntext <!-- a -- b\nNotes:\n--> more\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-6:8\" dir=\"auto\">text <!-- a -- b&#x000A;Notes:&#x000A;--> more</p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A17 multi-line titles outside the strict form",
+      "body": "## Acceptance\n- one\n\n[x]: https://e.com\n\"title\nNotes:\n\"\n\n- two\n\n[y]: <https://e.com> 'ti\\'tle\n**Scope**\n'\n\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<ul data-sourcepos=\"9:1-9:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"9:1-9:5\">two</li>&#x000A;</ul>&#x000A;<ul data-sourcepos=\"15:1-15:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"15:1-15:7\">three</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A18 comment-hidden heading and a no-break space",
+      "body": "## Acceptance\n- one\n<!--\n## Notes\n-->\n- two\n\nlast line",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!--&#x000A;## Notes&#x000A;-->&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"8:1-8:10\" dir=\"auto\">last&nbsp;line</p>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A19 label in a link-definition title",
+      "body": "## Acceptance\n- one\n\n[x]: https://e.com \"title\nNotes:\n\"\n\n- two\n\n## Out\n- out",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-out\" data-sourcepos=\"10:1-10:6\" dir=\"auto\">Out<a href=\"#out\" aria-label=\"Link to heading 'Out'\" data-heading-content=\"Out\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"11:1-11:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"11:1-11:5\">out</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "A20 definition under the heading, label in its title",
+      "body": "## Acceptance\n[x]: https://e.com \"title\nNotes:\n\"\n- one\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"5:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"5:1-5:5\">one</li>&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": []
+    },
+    {
+      "name": "B2 comment in an item a fence ends",
+      "body": "## Acceptance\n- a\n  <!--\n```\n-->\n<!--\n- ghost\n-->\n```\n- b",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:6\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-3:6\">a&#x000A;<!--&#x000A;</li>&#x000A;</ul>&#x000A;<pre data-sourcepos=\"4:1-9:3\"><code>--&gt;&#x000A;&lt;!--&#x000A;- ghost&#x000A;--&gt;&#x000A;</code></pre>&#x000A;<ul data-sourcepos=\"10:1-10:3\">&#x000A;<li data-sourcepos=\"10:1-10:3\">b</li>&#x000A;</ul>--></li></ul>",
+      "main": [
+        "a",
+        "ghost",
+        "b"
+      ]
+    },
+    {
+      "name": "B7 fence after a quote marker",
+      "body": "## Acceptance\n- one\n> ```\n<!--\n- two\n-->\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<blockquote data-sourcepos=\"3:1-3:5\" dir=\"auto\">&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:3-3:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;</blockquote>&#x000A;<!--&#x000A;- two&#x000A;-->&#x000A;<ul data-sourcepos=\"7:1-7:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"7:1-7:7\">three</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two",
+        "three"
+      ]
+    },
+    {
+      "name": "B8 numbered line in a link title",
+      "body": "## Acceptance\n- one\n\n[x]: https://e.com (title\n2. ghost\n)\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "ghost",
+        "two"
+      ]
+    },
+    {
+      "name": "B9 inline comment on an item line",
+      "body": "## Acceptance\n- one <!-- x\nNotes:\n-->\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-5:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-4:3\">one <!-- x&#x000A;Notes:&#x000A;--></li>&#x000A;<li data-sourcepos=\"5:1-5:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one <!-- x"
+      ]
+    },
+    {
+      "name": "B10 hidden bullet in a body with a quote",
+      "body": "## Acceptance\n- one\n<!--\n- ghost\n-->\n- two\n\n> quote",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!--&#x000A;- ghost&#x000A;-->&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>&#x000A;<blockquote data-sourcepos=\"8:1-8:7\" dir=\"auto\">&#x000A;<p data-sourcepos=\"8:3-8:7\">quote</p>&#x000A;</blockquote>",
+      "main": [
+        "one",
+        "ghost",
+        "two"
+      ]
+    },
+    {
+      "name": "B14 hidden bullet in a body with a definition",
+      "body": "## Acceptance\n- one\n<!--\n- ghost\n-->\n- two\n\n[a]: /u",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!--&#x000A;- ghost&#x000A;-->&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "ghost",
+        "two"
+      ]
+    },
+    {
+      "name": "N1 details block holding a heading",
+      "body": "## Acceptance\n- one\n\n<details>\n## Notes\n</details>\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<details>&#x000A;## Notes&#x000A;</details>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N2 details with summary, heading after a blank",
+      "body": "## Acceptance\n- one\n\n<details><summary>more</summary>\n\n## Notes\n\n</details>\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<details><summary>more</summary>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"6:1-6:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;</details>&#x000A;<ul data-sourcepos=\"10:1-10:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"10:1-10:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N3 pre block holding a heading",
+      "body": "## Acceptance\n- one\n<pre>\n## Notes\n</pre>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<pre>## Notes&#x000A;</pre>&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N4 textarea block holding a label",
+      "body": "## Acceptance\n- one\n<textarea>\nNotes:\n</textarea>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;Notes:&#x000A;&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N5 inline span opened before a label line",
+      "body": "## Acceptance\n- one\n\nsee <span>\nNotes:\n</span> here\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-6:12\" dir=\"auto\">see <span>&#x000A;Notes:&#x000A;</span> here</p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N6 div block with a bullet inside",
+      "body": "## Acceptance\n- one\n<div>\n- inner\n</div>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<div>&#x000A;- inner&#x000A;</div>&#x000A;- two",
+      "main": [
+        "one",
+        "inner",
+        "two"
+      ]
+    },
+    {
+      "name": "N7 raw html list items",
+      "body": "## Acceptance\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n\n## Out\n- out",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul dir=\"auto\">&#x000A;<li>one</li>&#x000A;<li>two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-out\" data-sourcepos=\"7:1-7:6\" dir=\"auto\">Out<a href=\"#out\" aria-label=\"Link to heading 'Out'\" data-heading-content=\"Out\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">out</li>&#x000A;</ul>",
+      "main": []
+    },
+    {
+      "name": "N8 table holding a label cell",
+      "body": "## Acceptance\n- one\n\n| Notes: |\n|---|\n| x |\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<table data-sourcepos=\"4:1-6:5\" dir=\"auto\">&#x000A;<thead>&#x000A;<tr data-sourcepos=\"4:1-4:10\">&#x000A;<th data-sourcepos=\"4:2-4:9\">Notes:</th>&#x000A;</tr>&#x000A;</thead>&#x000A;<tbody>&#x000A;<tr data-sourcepos=\"6:1-6:5\">&#x000A;<td data-sourcepos=\"6:2-6:4\">x</td>&#x000A;</tr>&#x000A;</tbody>&#x000A;</table>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N9 comment before the heading",
+      "body": "<!--\n## Acceptance\n- fake\n-->\n## Acceptance\n- one\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<!--&#x000A;## Acceptance&#x000A;- fake&#x000A;-->&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"5:1-5:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"6:1-7:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">one</li>&#x000A;<li data-sourcepos=\"7:1-7:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N10 comment on the heading line",
+      "body": "## Acceptance <!-- hidden -->\n- one\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance-\" data-sourcepos=\"1:1-1:29\" dir=\"auto\">Acceptance <!-- hidden --><a href=\"#acceptance-\" aria-label=\"Link to heading 'Acceptance '\" data-heading-content=\"Acceptance \" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N11 comment after the last bullet",
+      "body": "## Acceptance\n- one\n- two\n<!--\n## Notes\n-->",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<!--&#x000A;## Notes&#x000A;-->",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N12 unclosed comment after the section",
+      "body": "## Acceptance\n- one\n- two\n\n<!--\n## Notes\n- x",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<!--&#x000A;## Notes&#x000A;- x-->",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N13 comment inside an item continuation",
+      "body": "## Acceptance\n- one\n  <!--\n  ## Notes\n  -->\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-5:5\">one&#x000A;<!--&#x000A;## Notes&#x000A;-->&#x000A;</li>&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N14 indented comment opener",
+      "body": "## Acceptance\n- one\n\n   <!--\n## Notes\n-->\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-4:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-4:7\">&#x000A;<p data-sourcepos=\"2:3-2:5\">one</p>&#x000A; <!--&#x000A;</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"5:1-5:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<p data-sourcepos=\"6:1-6:3\">--&gt;</p>&#x000A;<ul data-sourcepos=\"7:1-7:5\">&#x000A;<li data-sourcepos=\"7:1-7:5\">two</li>&#x000A;</ul>--></li></ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N15 comment opener mid-paragraph line",
+      "body": "## Acceptance\n- one\n\nsome <!-- x\n## Notes\n--> text\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-4:11\" dir=\"auto\">some &lt;!-- x</p>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"5:1-5:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<p data-sourcepos=\"6:1-6:8\" dir=\"auto\">--&gt; text</p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N16 empty comment then heading",
+      "body": "## Acceptance\n- one\n<!---->\n## Notes\n- n",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<!---->&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"4:1-4:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"5:1-5:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"5:1-5:3\">n</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N17 footnote whose continuation holds a heading",
+      "body": "## Acceptance\n- one\n\n[^1]: note\n    ## Notes\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<ul data-sourcepos=\"7:1-7:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"7:1-7:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N18 footnote reference and definition",
+      "body": "## Acceptance\n- one[^n]\n- two\n\n[^n]: the note\n\n## Notes\n- x",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:9\">one<sup data-sourcepos=\"2:6-2:9\" class=\"footnote-ref\"><a href=\"#fn-n-4347\" id=\"fnref-n-4347\" data-footnote-ref=\"\">1</a></sup></li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"7:1-7:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"8:1-8:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:3\">x</li>&#x000A;</ul>&#x000A;<section data-sourcepos=\"5:1-5:14\" data-footnotes=\"\" class=\"footnotes\">&#x000A;<ol>&#x000A;<li data-sourcepos=\"5:1-5:14\" id=\"fn-n-4347\">&#x000A;<p data-sourcepos=\"5:7-5:14\">the note <a href=\"#fnref-n-4347\" data-footnote-backref=\"\" data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\" title=\"Back to reference 1\" class=\"footnote-backref\">↩</a></p>&#x000A;</li>&#x000A;</ol>&#x000A;</section>",
+      "main": [
+        "one[^n]",
+        "two"
+      ]
+    },
+    {
+      "name": "N19 parenthesised title holding a heading",
+      "body": "## Acceptance\n- one\n\n[x]: /u (title\n## Notes\n)\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-4:14\" dir=\"auto\">[x]: /u (title</p>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"5:1-5:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<p data-sourcepos=\"6:1-6:1\" dir=\"auto\">)</p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N20 single-quoted title holding a label",
+      "body": "## Acceptance\n- one\n\n[x]: /u 'title\nNotes:\n'\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N21 code span across lines holding a label",
+      "body": "## Acceptance\n- one\n\nuse `a\nNotes:\nb` here\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-6:7\" dir=\"auto\">use <code data-sourcepos=\"4:5-6:2\">a Notes: b</code> here</p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N22 fenced block holding a heading",
+      "body": "## Acceptance\n- one\n```\n## Notes\n```\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:1-5:3\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">## Notes</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N23 tilde fence holding a label",
+      "body": "## Acceptance\n- one\n~~~\nNotes:\n~~~\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:1-5:3\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">Notes:</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N24 indented code holding a heading",
+      "body": "## Acceptance\n- one\n\n    ## Notes\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-4:12\">&#x000A;<p data-sourcepos=\"2:3-2:5\">one</p>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"4:5-4:12\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;</li>&#x000A;<li data-sourcepos=\"6:1-6:5\">&#x000A;<p data-sourcepos=\"6:3-6:5\">two</p>&#x000A;</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N25 fence in an item holding a heading",
+      "body": "## Acceptance\n- one\n  ```\n## Notes\n  ```\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-3:5\">one&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:3-3:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"4:1-4:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"5:3-6:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">- two</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N26 unclosed fence",
+      "body": "## Acceptance\n- one\n```\n## Notes\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:1-5:5\" class=\"code highlight js-syntax-highlight language-plaintext\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"plaintext\">## Notes</span>&#x000A;<span id=\"LC2\" class=\"line\" data-lang=\"plaintext\">- two</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N27 math block holding a label",
+      "body": "## Acceptance\n- one\n\n$$\nNotes:\n$$\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"4:1-6:2\" dir=\"auto\"><span data-math-style=\"display\" data-sourcepos=\"4:1-6:2\" class=\"js-render-math\">&#x000A;Notes:&#x000A;</span></p>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N28 math fence holding a heading",
+      "body": "## Acceptance\n- one\n```math\n## Notes\n```\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"3:1-5:3\" data-canonical-lang=\"math\" data-math-style=\"display\" class=\"js-render-math code highlight js-syntax-highlight language-math\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"math\">## Notes</span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N29 nested bullets",
+      "body": "## Acceptance\n- one\n  - one.a\n  - one.b\n- two\n\n## Out\n- out",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-5:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-4:9\">one&#x000A;<ul data-sourcepos=\"3:3-4:9\">&#x000A;<li data-sourcepos=\"3:3-3:9\">one.a</li>&#x000A;<li data-sourcepos=\"4:3-4:9\">one.b</li>&#x000A;</ul>&#x000A;</li>&#x000A;<li data-sourcepos=\"5:1-5:5\">two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-out\" data-sourcepos=\"7:1-7:6\" dir=\"auto\">Out<a href=\"#out\" aria-label=\"Link to heading 'Out'\" data-heading-content=\"Out\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"8:1-8:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:5\">out</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N30 nested numbered under bullets",
+      "body": "## Acceptance\n1. one\n   - detail\n2. two\n   1. sub\n3. three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ol data-sourcepos=\"2:1-6:8\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-3:11\">one&#x000A;<ul data-sourcepos=\"3:4-3:11\">&#x000A;<li data-sourcepos=\"3:4-3:11\">detail</li>&#x000A;</ul>&#x000A;</li>&#x000A;<li data-sourcepos=\"4:1-5:9\">two&#x000A;<ol data-sourcepos=\"5:4-5:9\">&#x000A;<li data-sourcepos=\"5:4-5:9\">sub</li>&#x000A;</ol>&#x000A;</li>&#x000A;<li data-sourcepos=\"6:1-6:8\">three</li>&#x000A;</ol>",
+      "main": [
+        "one",
+        "two",
+        "three"
+      ]
+    },
+    {
+      "name": "N31 two-space nested then outdent",
+      "body": "## Acceptance\n- one\n - two\n  - three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-4:9\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:2-3:6\">two</li>&#x000A;<li data-sourcepos=\"4:3-4:9\">three</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N32 bullets with blank lines between",
+      "body": "## Acceptance\n- one\n\n- two\n\n\n- three\n\n## Notes",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-7:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">&#x000A;<p data-sourcepos=\"2:3-2:5\">one</p>&#x000A;</li>&#x000A;<li data-sourcepos=\"4:1-4:5\">&#x000A;<p data-sourcepos=\"4:3-4:5\">two</p>&#x000A;</li>&#x000A;<li data-sourcepos=\"7:1-7:7\">&#x000A;<p data-sourcepos=\"7:3-7:7\">three</p>&#x000A;</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"9:1-9:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>",
+      "main": [
+        "one",
+        "two",
+        "three"
+      ]
+    },
+    {
+      "name": "N33 entity-encoded heading marks",
+      "body": "## Acceptance\n- one\n&#35;&#35; Notes\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-4:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-3:16\">one&#x000A;## Notes</li>&#x000A;<li data-sourcepos=\"4:1-4:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N34 entity in a label",
+      "body": "## Acceptance\n- one\nNotes&#58;\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-4:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-3:10\">one&#x000A;Notes:</li>&#x000A;<li data-sourcepos=\"4:1-4:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N35 escaped heading",
+      "body": "## Acceptance\n- one\n\\## Notes\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-4:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-3:9\">one&#x000A;<span data-escaped-char=\"\" data-sourcepos=\"3:1-3:2\">#</span># Notes</li>&#x000A;<li data-sourcepos=\"4:1-4:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N36 CRLF line endings",
+      "body": "## Acceptance\r\n- one\r\n- two\r\n\r\n## Notes\r\n- n",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"5:1-5:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"6:1-6:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:3\">n</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N37 mixed CRLF and LF",
+      "body": "## Acceptance\r\n- one\n- two\r\n<!--\r\n## Notes\n-->\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<!--&#x000A;## Notes&#x000A;-->&#x000A;<ul data-sourcepos=\"7:1-7:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"7:1-7:7\">three</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two",
+        "three"
+      ]
+    },
+    {
+      "name": "N38 lone CR before the section",
+      "body": "Intro\rmore\n## Acceptance\n- one\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<p data-sourcepos=\"1:1-1:9\" dir=\"auto\">Intromore</p>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"2:1-2:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"3:1-4:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"3:1-3:5\">one</li>&#x000A;<li data-sourcepos=\"4:1-4:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N39 lone CR inside the section",
+      "body": "## Acceptance\n- one\r- two\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:10\">one- two</li>&#x000A;<li data-sourcepos=\"3:1-3:7\">three</li>&#x000A;</ul>",
+      "main": [
+        "three"
+      ]
+    },
+    {
+      "name": "N40 setext heading as the section",
+      "body": "Acceptance\n----------\n- one\n- two\n\nNotes\n-----\n- n",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-2:10\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"3:1-4:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"3:1-3:5\">one</li>&#x000A;<li data-sourcepos=\"4:1-4:5\">two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"6:1-7:5\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"8:1-8:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:3\">n</li>&#x000A;</ul>",
+      "main": []
+    },
+    {
+      "name": "N41 setext heading ends the section",
+      "body": "## Acceptance\n- one\n\nNotes\n=====\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<h1 id=\"user-content-notes\" data-sourcepos=\"4:1-5:5\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h1>&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N42 bold heading section",
+      "body": "**Acceptance**\n- one\n- two\n\n**Notes**\n- n",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<p data-sourcepos=\"1:1-1:14\" dir=\"auto\"><strong data-sourcepos=\"1:1-1:14\">Acceptance</strong></p>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"5:1-5:9\" dir=\"auto\"><strong data-sourcepos=\"5:1-5:9\">Notes</strong></p>&#x000A;<ul data-sourcepos=\"6:1-6:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:3\">n</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N43 plain label section",
+      "body": "Acceptance:\n- one\n- two\n\nNotes:\n- n",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<p data-sourcepos=\"1:1-1:11\" dir=\"auto\">Acceptance:</p>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<p data-sourcepos=\"5:1-5:6\" dir=\"auto\">Notes:</p>&#x000A;<ul data-sourcepos=\"6:1-6:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:3\">n</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N44 heading in a blockquote",
+      "body": "## Acceptance\n- one\n> ## Notes\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<blockquote data-sourcepos=\"3:1-3:10\" dir=\"auto\">&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"3:3-3:10\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;</blockquote>&#x000A;<ul data-sourcepos=\"4:1-4:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"4:1-4:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N45 closed ATX heading",
+      "body": "## Acceptance ##\n- one\n- two\n## Notes ##\n- n",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:16\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-3:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:1-3:5\">two</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"4:1-4:11\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"5:1-5:3\" dir=\"auto\">&#x000A;<li data-sourcepos=\"5:1-5:3\">n</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N46 checklist with no section",
+      "body": "Intro\n\n- [ ] one\n- [x] two\n- plain",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<p data-sourcepos=\"1:1-1:5\" dir=\"auto\">Intro</p>&#x000A;<ul class=\"task-list\" data-sourcepos=\"3:1-5:7\" dir=\"auto\">&#x000A;<li class=\"task-list-item\" data-sourcepos=\"3:1-3:9\"><input type=\"checkbox\" data-checkbox-sourcepos=\"3:4-3:4\" class=\"task-list-item-checkbox\" disabled=\"\" aria-label=\"Check option: one\"> one</li>&#x000A;<li class=\"task-list-item\" data-sourcepos=\"4:1-4:9\"><input type=\"checkbox\" data-checkbox-sourcepos=\"4:4-4:4\" class=\"task-list-item-checkbox\" checked=\"\" disabled=\"\" aria-label=\"Check option: two\"> two</li>&#x000A;<li data-sourcepos=\"5:1-5:7\">plain</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N47 front matter then section",
+      "body": "---\ntitle: x\n---\n## Acceptance\n- one\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<div class=\"gl-relative markdown-code-block js-markdown-code\"><pre data-sourcepos=\"1:1-3:3\" data-canonical-lang=\"yaml\" data-lang-params=\"frontmatter\" class=\"code highlight js-syntax-highlight language-yaml\" v-pre=\"true\"><code><span id=\"LC1\" class=\"line\" data-lang=\"yaml\"><span class=\"na\">title</span><span class=\"pi\">:</span> <span class=\"s\">x</span></span></code></pre><copy-code></copy-code><insert-code-snippet></insert-code-snippet></div>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"4:1-4:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"5:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"5:1-5:5\">one</li>&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N48 multiline blockquote fence",
+      "body": "## Acceptance\n- one\n>>>\n## Notes\n>>>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<blockquote data-sourcepos=\"3:1-5:3\" dir=\"auto\">&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"4:1-4:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;</blockquote>&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "N49 html heading tag",
+      "body": "## Acceptance\n- one\n<h2>Notes</h2>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<h2 dir=\"auto\">Notes</h2>&#x000A;- two",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "N50 plain body no criteria",
+      "body": "Just a description with no section.",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<p data-sourcepos=\"1:1-1:35\" dir=\"auto\">Just a description with no section.</p>",
+      "main": []
+    },
+    {
+      "name": "C1 quoted Acceptance section before the real one",
+      "body": "Remainder of an earlier issue, whose criteria were:\n\n> ## Acceptance\n> - q1\n> - q2\n\n## Acceptance\n- m1\n- m2",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<p data-sourcepos=\"1:1-1:51\" dir=\"auto\">Remainder of an earlier issue, whose criteria were:</p>&#x000A;<blockquote data-sourcepos=\"3:1-5:6\" dir=\"auto\">&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"3:3-3:15\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"4:3-5:6\">&#x000A;<li data-sourcepos=\"4:3-4:6\">q1</li>&#x000A;<li data-sourcepos=\"5:3-5:6\">q2</li>&#x000A;</ul>&#x000A;</blockquote>&#x000A;<h2 id=\"user-content-acceptance-1\" data-sourcepos=\"7:1-7:13\" dir=\"auto\">Acceptance<a href=\"#acceptance-1\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"8:1-9:4\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:4\">m1</li>&#x000A;<li data-sourcepos=\"9:1-9:4\">m2</li>&#x000A;</ul>",
+      "main": [
+        "m1",
+        "m2"
+      ]
+    },
+    {
+      "name": "C2 quoted section before a real section with a style block",
+      "body": "> ## Acceptance\n> - q\n\n## Acceptance\n- one\n<style>\n## Notes\n</style>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<blockquote data-sourcepos=\"1:1-2:5\" dir=\"auto\">&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:3-1:15\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:3-2:5\">&#x000A;<li data-sourcepos=\"2:3-2:5\">q</li>&#x000A;</ul>&#x000A;</blockquote>&#x000A;<h2 id=\"user-content-acceptance-1\" data-sourcepos=\"4:1-4:13\" dir=\"auto\">Acceptance<a href=\"#acceptance-1\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"5:1-5:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"5:1-5:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;## Notes&#x000A;&#x000A;<ul data-sourcepos=\"9:1-9:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"9:1-9:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "C3 Acceptance heading inside a list item",
+      "body": "- ## Acceptance\n  - a\n\n## Notes\n\n- x\n  - y",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<ul data-sourcepos=\"1:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"1:1-2:5\">&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:3-1:15\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:3-2:5\">&#x000A;<li data-sourcepos=\"2:3-2:5\">a</li>&#x000A;</ul>&#x000A;</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"4:1-4:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"6:1-7:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-7:5\">x&#x000A;<ul data-sourcepos=\"7:3-7:5\">&#x000A;<li data-sourcepos=\"7:3-7:5\">y</li>&#x000A;</ul>&#x000A;</li>&#x000A;</ul>",
+      "main": []
+    },
+    {
+      "name": "C4 details holding an Acceptance heading before the real one",
+      "body": "<details>\n\n## Acceptance\n- d1\n\n</details>\n\n## Acceptance\n- one\n<style>\n## Notes\n</style>\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<details>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"3:1-3:13\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"4:1-4:4\">&#x000A;<li data-sourcepos=\"4:1-4:4\">d1</li>&#x000A;</ul>&#x000A;</details>&#x000A;<h2 id=\"user-content-acceptance-1\" data-sourcepos=\"8:1-8:13\" dir=\"auto\">Acceptance<a href=\"#acceptance-1\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"9:1-9:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"9:1-9:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;## Notes&#x000A;&#x000A;<ul data-sourcepos=\"13:1-13:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"13:1-13:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "d1"
+      ]
+    },
+    {
+      "name": "C5 table cell holding an Acceptance heading before the real one",
+      "body": "<table><tr><td>\n\n## Acceptance\n- t1\n\n</td></tr></table>\n\n## Acceptance\n- one\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<table dir=\"auto\"><tbody><tr><td>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"3:1-3:13\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"4:1-4:4\">&#x000A;<li data-sourcepos=\"4:1-4:4\">t1</li>&#x000A;</ul>&#x000A;</td></tr></tbody></table>&#x000A;<h2 id=\"user-content-acceptance-1\" data-sourcepos=\"8:1-8:13\" dir=\"auto\">Acceptance<a href=\"#acceptance-1\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"9:1-10:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"9:1-9:5\">one</li>&#x000A;<li data-sourcepos=\"10:1-10:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "t1"
+      ]
+    },
+    {
+      "name": "C6 quoted label inside the section",
+      "body": "## Acceptance\n- one\n\n> Notes:\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<blockquote data-sourcepos=\"4:1-4:8\" dir=\"auto\">&#x000A;<p data-sourcepos=\"4:3-4:8\">Notes:</p>&#x000A;</blockquote>&#x000A;<ul data-sourcepos=\"6:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "C7 heading in a details block inside the section",
+      "body": "## Acceptance\n- one\n\n<details>\n\n## Notes\n\n</details>\n\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;<details>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"6:1-6:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;</details>&#x000A;<ul data-sourcepos=\"10:1-10:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"10:1-10:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "C8 quoted Acceptance label before a plain-label section",
+      "body": "> Acceptance:\n> - q\n\nAcceptance:\n- one\n- two",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<blockquote data-sourcepos=\"1:1-2:5\" dir=\"auto\">&#x000A;<p data-sourcepos=\"1:3-1:13\">Acceptance:</p>&#x000A;<ul data-sourcepos=\"2:3-2:5\">&#x000A;<li data-sourcepos=\"2:3-2:5\">q</li>&#x000A;</ul>&#x000A;</blockquote>&#x000A;<p data-sourcepos=\"4:1-4:11\" dir=\"auto\">Acceptance:</p>&#x000A;<ul data-sourcepos=\"5:1-6:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"5:1-5:5\">one</li>&#x000A;<li data-sourcepos=\"6:1-6:5\">two</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "two"
+      ]
+    },
+    {
+      "name": "R1 raw list item before the bullets",
+      "body": "## Acceptance\n<ul><li>first</li></ul>\n\n- second\n- third",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul dir=\"auto\"><li>first</li></ul>&#x000A;<ul data-sourcepos=\"4:1-5:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"4:1-4:8\">second</li>&#x000A;<li data-sourcepos=\"5:1-5:7\">third</li>&#x000A;</ul>",
+      "main": [
+        "second",
+        "third"
+      ]
+    },
+    {
+      "name": "R2 raw list item after a hidden heading",
+      "body": "## Acceptance\n- one\n<style>\n## Notes\n</style>\n<ul><li>two</li></ul>\n\n- three",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:5\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;## Notes&#x000A;&#x000A;<ul dir=\"auto\"><li>two</li></ul>&#x000A;<ul data-sourcepos=\"8:1-8:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"8:1-8:7\">three</li>&#x000A;</ul>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "R3 page-only item between main's criteria",
+      "body": "## Acceptance\n- one\n - two\n  - three\n- four",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-5:6\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:5\">one</li>&#x000A;<li data-sourcepos=\"3:2-3:6\">two</li>&#x000A;<li data-sourcepos=\"4:3-4:9\">three</li>&#x000A;<li data-sourcepos=\"5:1-5:6\">four</li>&#x000A;</ul>",
+      "main": [
+        "one",
+        "four"
+      ]
+    },
+    {
+      "name": "L1 section in a details block with a summary and a style block",
+      "body": "<details>\n<summary>Criteria</summary>\n\n## Acceptance\n- one\n<style>\n## Notes\n</style>\n- two\n\n</details>",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<details>&#x000A;<summary>Criteria</summary>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"4:1-4:13\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"5:1-5:5\">&#x000A;<li data-sourcepos=\"5:1-5:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;## Notes&#x000A;&#x000A;<ul data-sourcepos=\"9:1-9:5\">&#x000A;<li data-sourcepos=\"9:1-9:5\">two</li>&#x000A;</ul>&#x000A;</details>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "L2 section in a table cell with a style block",
+      "body": "<table><tr><td>\n\n## Acceptance\n- one\n<style>\n## Notes\n</style>\n- two\n\n</td></tr></table>",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<table dir=\"auto\"><tbody><tr><td>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"3:1-3:13\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"4:1-4:5\">&#x000A;<li data-sourcepos=\"4:1-4:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;## Notes&#x000A;&#x000A;<ul data-sourcepos=\"8:1-8:5\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>&#x000A;</td></tr></tbody></table>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "L3 section in a definition list with a style block",
+      "body": "<dl><dt>Criteria</dt><dd>\n\n## Acceptance\n- one\n<style>\n## Notes\n</style>\n- two\n\n</dd></dl>",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<dl><dt>Criteria</dt><dd>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"3:1-3:13\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"4:1-4:5\">&#x000A;<li data-sourcepos=\"4:1-4:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;## Notes&#x000A;&#x000A;<ul data-sourcepos=\"8:1-8:5\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>&#x000A;</dd></dl>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "L4 section in a details block ended by a heading in it",
+      "body": "<details>\n\n## Acceptance\n- a\n\n## Notes\n- n\n\n</details>",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<details>&#x000A;<h2 id=\"user-content-acceptance\" data-sourcepos=\"3:1-3:13\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"4:1-4:3\">&#x000A;<li data-sourcepos=\"4:1-4:3\">a</li>&#x000A;</ul>&#x000A;<h2 id=\"user-content-notes\" data-sourcepos=\"6:1-6:8\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"7:1-7:3\">&#x000A;<li data-sourcepos=\"7:1-7:3\">n</li>&#x000A;</ul>&#x000A;</details>",
+      "main": [
+        "a"
+      ]
+    },
+    {
+      "name": "L5 section label in a table cell",
+      "body": "<table><tr><td>\n\nAcceptance:\n- one\n<style>\nNotes:\n</style>\n- two\n\n</td></tr></table>",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<table dir=\"auto\"><tbody><tr><td>&#x000A;<p data-sourcepos=\"3:1-3:11\">Acceptance:</p>&#x000A;<ul data-sourcepos=\"4:1-4:5\">&#x000A;<li data-sourcepos=\"4:1-4:5\">one</li>&#x000A;</ul>&#x000A;&#x000A;Notes:&#x000A;&#x000A;<ul data-sourcepos=\"8:1-8:5\">&#x000A;<li data-sourcepos=\"8:1-8:5\">two</li>&#x000A;</ul>&#x000A;</td></tr></tbody></table>",
+      "main": [
+        "one"
+      ]
+    },
+    {
+      "name": "R4 raw list item repeating a criterion's text",
+      "body": "## Acceptance\n- first\n<ul><li>first</li></ul>\n\n- second",
+      "endpoint": "markdown-api, issue-page serialisation",
+      "html": "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>&#x000A;<ul data-sourcepos=\"2:1-2:7\" dir=\"auto\">&#x000A;<li data-sourcepos=\"2:1-2:7\">first</li>&#x000A;</ul>&#x000A;<ul dir=\"auto\"><li>first</li></ul>&#x000A;<ul data-sourcepos=\"5:1-5:8\" dir=\"auto\">&#x000A;<li data-sourcepos=\"5:1-5:8\">second</li>&#x000A;</ul>",
+      "main": [
+        "first",
+        "second"
+      ]
+    }
+  ]
+}
