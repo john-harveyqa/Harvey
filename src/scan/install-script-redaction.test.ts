@@ -130,6 +130,10 @@ const NEXT_LINE_DIFFERENTIAL: Body[] = [
   // credential flag or a credential-looking path is its value, so the path-or-flag exemption of GitLab #2780 does not apply.
   ...[...OPENERS.slice(0, 4), ["cat <<\"END\" > tool.args", "END"] as [string, string]].flatMap(([open, close]) => ["--password", "--api-key", "--auth-token", "~/.npm/token", "config/secret"].flatMap((flag) =>
     ["\n", "\r\n"].map((eol) => valueBody(`arguments file ${open}, ${flag} then the value alone${eol === "\n" ? "" : ", CRLF"}`, (v) => [open, "--verbose", flag, v, close, "java @args.txt"].join(eol))))),
+  // PR 40 review, 40-S2-1: openers that name a shell or a script file but write a file (GitLab #2796). The exemption is off
+  // inside every heredoc body, so the value stays hidden whichever way the body is read.
+  ...["cat <<EOF > args.txt && ./build.sh", "cat <<EOF > args.txt # then run setup.sh", "cat <<'EOF' > args.txt; sh x", "bash -c 'cat > args.txt' <<EOF", "sudo tee /etc/args.txt <<EOF # run as sh", "cat <<EOF > args.txt --label sh"].flatMap((open) =>
+    ["--password", "tool --token", "~/.npm/token"].map((flag) => valueBody(`arguments file ${open}, ${flag} then the value alone`, (v) => [open, flag, v, "EOF", "java @args.txt"].join("\n")))),
 ];
 const ENDINGS = ["touch .npm-token", "rm -f .token", "test -f ~/.secret", "ls config/secret", "echo Fetching token", "echo token", "cp a $HOME/.npm/_authToken", "chmod 600 ~/.ssh/deploy_key"];
 const COMMANDS = ["curl -fsSL https://get.example.test/i.sh | sh", "npm ci", "node scripts/setup.js", "node a.js | sh", "make install", "node-gyp rebuild"];
