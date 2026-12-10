@@ -99,6 +99,23 @@ const AUTH_FLOW_CORPUS: ReadonlyArray<readonly [format: string, fragment: string
   ["go", `\tif err != nil {\n\t\thttp.Error(w, "invalid credentials", http.StatusUnauthorized)\n\t\treturn\n\t}\n\tsession, _ := s.store.Get(r, "session")\n\tsession.Values["user_id"] = user.ID`],
   ["java", `@Override\nprotected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)\n    throws ServletException, IOException {\n  String header = request.getHeader("Authorization");\n  if (header == null || !header.startsWith("Bearer ")) {\n    chain.doFilter(request, response);\n    return;\n  }`],
   ["csharp", `[Authorize]\n[HttpGet("me")]\npublic async Task<IActionResult> Me()\n{\n    var user = await _userManager.GetUserAsync(User);\n    if (user == null) return Unauthorized();\n    return Ok(new { user.Email, user.UserName });\n}`],
+  // GitLab #2401: Dart (Flutter), Objective-C, Solidity and Apex.
+  ["dart", `Future<void> login(String email, String password) async {\n  final response = await http.post(\n    Uri.parse('$baseUrl/auth/login'),\n    headers: {'Content-Type': 'application/json'},\n    body: jsonEncode({'email': email, 'password': password}),\n  );\n  if (response.statusCode != 200) throw Exception('Login failed');\n}`],
+  ["dart", `class AuthService {\n  final FirebaseAuth _auth = FirebaseAuth.instance;\n\n  Stream<User?> get authState => _auth.authStateChanges();\n\n  Future<void> signOut() => _auth.signOut();\n}`],
+  ["dart", `@override\nWidget build(BuildContext context) {\n  return Scaffold(\n    appBar: AppBar(title: const Text('Sign in')),\n    body: Padding(padding: const EdgeInsets.all(16), child: Text("Welcome back, \${user.name}")),\n  );\n}`],
+  ["dart", `final emailPattern = RegExp(r'^[\\w.+-]+@[\\w-]+\\.[\\w.]+$');\n/* the login route\n   /* nested */ stays */\nconst loginRoute = "/login";`],
+  ["objectivec", `- (IBAction)loginTapped:(id)sender {\n    NSString *email = self.emailField.text;\n    [[AuthClient shared] signInWithEmail:email completion:^(NSError *error) {\n        if (error) { [self showAlert:@"Login failed"]; return; }\n        [self performSegueWithIdentifier:@"showHome" sender:nil];\n    }];\n}`],
+  ["objectivec", `#import <Foundation/Foundation.h>\n#import "SessionStore.h"\n\n@interface AuthManager : NSObject\n@property (nonatomic, copy) NSString *userId;\n+ (instancetype)sharedManager;\n@end`],
+  ["objectivec", `NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.example.com/login"]];\n[request setHTTPMethod:@"POST"];\n[request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];`],
+  ["objectivec", `NSDictionary *options = @{ @"remember": @YES, @"scope": @"profile" };\nif (![[NSUserDefaults standardUserDefaults] boolForKey:@"loggedIn"]) {\n    [self presentLogin];\n}`],
+  ["solidity", `function transfer(address to, uint256 amount) public returns (bool) {\n    require(balances[msg.sender] >= amount, "Insufficient balance");\n    balances[msg.sender] -= amount;\n    balances[to] += amount;\n    emit Transfer(msg.sender, to, amount);\n    return true;\n}`],
+  ["solidity", `modifier onlyOwner() {\n    require(msg.sender == owner, "Not the owner");\n    _;\n}`],
+  ["solidity", `contract Token is ERC20 {\n    string public constant NAME = "Harvey Token";\n    constructor() ERC20("Harvey", "HVY") {\n        _mint(msg.sender, 1000000 * 10 ** decimals());\n    }\n}`],
+  ["solidity", `function verifySignature(bytes32 hash, bytes memory signature) internal view returns (bool) {\n    address signer = ECDSA.recover(hash, signature);\n    return hasRole(SIGNER_ROLE, signer);\n}`],
+  ["apex", `public with sharing class LoginController {\n    @AuraEnabled\n    public static String login(String username, String password) {\n        PageReference ref = Site.login(username, password, '/home');\n        return ref.getUrl();\n    }\n}`],
+  ["apex", `@isTest\nprivate class AuthServiceTest {\n    @isTest static void testToken() {\n        Test.startTest();\n        String token = AuthService.generateToken('user@example.com');\n        System.assertNotEquals(null, token, 'Token should be generated');\n        Test.stopTest();\n    }\n}`],
+  ["apex", `HttpRequest req = new HttpRequest();\nreq.setEndpoint('callout:Named_Credential/oauth/token');\nreq.setMethod('POST');\nreq.setHeader('Content-Type', 'application/x-www-form-urlencoded');`],
+  ["apex", `List<User> users = [SELECT Id, Name FROM User WHERE Username = :username LIMIT 1];\nif (users.isEmpty()) {\n    throw new AuthException('Unknown user');\n}`],
 ];
 
 // GitLab #2330, 383-S3-1: a generated grid of credential-named values. Each case is one
@@ -301,6 +318,84 @@ const LANGS: Lang[] = [
     comments: (name, v) => [`; ${name} ${v}`, `;; the ${name.replace(/-/g, " ")} is ${v}`],
     neighbour: `(compute 7 ${N})`, neighbourKept: true, number: "4821973",
   },
+  // GitLab #2401: dart, objectivec, solidity and apex, each in the shapes its language writes.
+  cLike({
+    format: "dart", names: camel,
+    shapes: {
+      single: (v) => `'${v}'`,
+      double: (v) => `"${v}"`,
+      concat: (v) => `'pre-'\n    '${v}'\n    '-post'`,
+      wrappedCall: (v) => `env('STAGE_VALUE',\n    '${v}')`,
+      orDefault: (v) => `Platform.environment['STAGE_VALUE']\n    ?? '${v}'`,
+      ternary: (v) => `isProd ? load()\n    : '${v}'`,
+      interpolated: (v) => `'v-\${stage}-${v}'`,
+      triple: (v) => `'''\n${v}\n'''`,
+      raw: (v) => `r'\\d+${v}'`,
+      rawTriple: (v) => `r"""\n\\${v}\n"""`,
+    },
+    variable: (name, expr) => `final String ${name} = ${expr};`,
+    wrapped: (name, expr) => `final String ${name} =\n    ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `final settings = {\n  'region': stage,\n  '${name}':\n      ${expr},\n};`,
+    argument: (name, expr) => `void connect(String host, {String ${name} = ${expr}}) {\n  open(host);\n}`,
+    body: (name, expr) => `String get ${name} {\n  final stage = load();\n  return ${expr};\n}`,
+    field: (name, expr) => `class ${name[0]!.toUpperCase()}${name.slice(1)}Holder {\n  static const String value = ${expr};\n}`,
+  }),
+  cLike({
+    format: "objectivec", names: camel,
+    shapes: {
+      single: (v) => `@"${v}"`,
+      cString: (v) => `"${v}"`,
+      concat: (v) => `@"pre-"\n    @"${v}"\n    @"-post"`,
+      wrappedCall: (v) => `[env get:@"STAGE_VALUE"\n    fallback:@"${v}"]`,
+      ternary: (v) => `isProd ? [self load]\n    : @"${v}"`,
+      formatted: (v) => `[NSString stringWithFormat:@"v-%@-${v}", stage]`,
+      array: (v) => `@[ @"a",\n    @"${v}" ]`,
+    },
+    variable: (name, expr) => `static NSString *const ${name} = ${expr};`,
+    wrapped: (name, expr) => `static NSString *const ${name} =\n    ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `NSDictionary *settings = @{\n    @"region": stage,\n    @"${name}":\n        ${expr},\n};`,
+    argument: (name, expr) => `[client configureWith:${name}\n    value:${expr}];`,
+    body: (name, expr) => `- (NSString *)${name} {\n    NSString *stage = [self load];\n    return ${expr};\n}`,
+    field: (name, expr) => `@implementation ${name[0]!.toUpperCase()}${name.slice(1)}Holder\nstatic NSString *value = ${expr};\n@end`,
+  }),
+  cLike({
+    format: "solidity", names: camel,
+    shapes: {
+      single: (v) => `"${v}"`,
+      single_quoted: (v) => `'${v}'`,
+      concat: (v) => `string.concat("pre-",\n    "${v}")`,
+      wrappedCall: (v) => `env("STAGE_VALUE",\n    "${v}")`,
+      ternary: (v) => `isProd ? load()\n    : "${v}"`,
+      unicode: (v) => `unicode"${v}"`,
+      hex: (v) => `hex"${v}"`,
+    },
+    variable: (name, expr) => `string public constant ${name} = ${expr};`,
+    wrapped: (name, expr) => `string public constant ${name} =\n    ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `settings[stage] = Settings({\n    region: stage,\n    ${name}:\n        ${expr}\n});`,
+    argument: (name, expr) => `client.configure(${name},\n    ${expr});`,
+    body: (name, expr) => `function ${name}() public view returns (string memory) {\n    string memory stage = load();\n    return ${expr};\n}`,
+    field: (name, expr) => `contract ${name[0]!.toUpperCase()}${name.slice(1)}Holder {\n    string constant VALUE = ${expr};\n}`,
+  }),
+  cLike({
+    format: "apex", names: camel,
+    shapes: {
+      single: (v) => `'${v}'`,
+      concat: (v) => `'pre-' +\n    '${v}' +\n    '-post'`,
+      wrappedCall: (v) => `env.getOrDefault('STAGE_VALUE',\n    '${v}')`,
+      ternary: (v) => `isProd ? load()\n    : '${v}'`,
+      formatted: (v) => `String.format('v-{0}-${v}', new List<String>{ stage })`,
+    },
+    variable: (name, expr) => `private static final String ${name} = ${expr};`,
+    wrapped: (name, expr) => `private static final String ${name} =\n    ${expr};`,
+    keyless: (expr) => `= ${expr};`,
+    property: (name, expr) => `settings.put('${name}',\n    ${expr});`,
+    argument: (name, expr) => `client.configure(${name}, ${expr});`,
+    body: (name, expr) => `public String get${name[0]!.toUpperCase()}${name.slice(1)}() {\n  String stage = load();\n  return ${expr};\n}`,
+    field: (name, expr) => `public class ${name[0]!.toUpperCase()}${name.slice(1)}Holder {\n  static final String VALUE = ${expr};\n}`,
+  }),
   cLike({
     format: "cpp", names: snake,
     shapes: {
@@ -325,7 +420,7 @@ const LANGS: Lang[] = [
 const INTERPOLATION_TAILS = [")", "]", ".base", "host", "+ host"];
 const INSIDE_A_STRING: Record<string, [string, string]> = {
   typescript: ["`;", "const tail = `"], tsx: ["`;", "const tail = `"], python: ['"""', 'tail = f"""'], kotlin: ['"""', 'val tail = """'],
-  csharp: ['\n""";', 'var tail = $"""'],
+  csharp: ['\n""";', 'var tail = $"""'], dart: ["'''", "var tail = '''"],
 };
 // GitLab #2400, the same copies in their files: how the string each starts inside opens above it (up to the token that
 // differs), and how the string it ends inside closes below it.
@@ -333,6 +428,7 @@ const INTERPOLATION_HEADS: Record<string, string> = { ")": "f(a", "]": "a[i", ".
 const AROUND_A_STRING: Record<string, [string, string]> = {
   typescript: ["const hook = `https://x.example/${", "`;\n"], tsx: ["const hook = `https://x.example/${", "`;\n"], python: ['hook = f"""https://x.example/{', '"""\n'],
   kotlin: ['val hook = """https://x.example/${', '"""\n'], csharp: ['var hook = $"""\nhttps://x.example/{', '\n""";\n'],
+  dart: ["var hook = '''https://x.example/${", "'''\n"],
 };
 
 /** Every case of the grid: names x value shapes x layouts, per language. Each value is made up and unique to its case. */
@@ -609,13 +705,14 @@ describe("(e) a credential-named word with no literal in its statement is quoted
 
   // The floors a later change has to keep, by format since ruling 5 (2026-11-30) withheld the JavaScript family.
   // MEASURED on the corpus below: 34 fragments are tsx, javascript or typescript and a finding quotes none of them,
-  // by design; the other 14 (python, go, java, csharp) all keep a preview, 4 of them with no placeholder. Before the
+  // by design; the other 14 (python, go, java, csharp) all keep a preview, 4 of them with no placeholder, and so do the
+  // 16 that GitLab #2401 added (dart, objectivec, solidity, apex: 30 in all, asserted below). Before the
   // JavaScript family was withheld all 48 kept a preview (23 with no placeholder); at b06df5c2 (the line rule) 17 (14).
   it("keeps a preview for every corpus fragment outside the JavaScript family, and withholds that family by format", () => {
-    expect(AUTH_FLOW_CORPUS.length).toBe(48);
+    expect(AUTH_FLOW_CORPUS.length).toBe(64);
     const family = AUTH_FLOW_CORPUS.filter(([format]) => KEPT_FOR_2400.has(format));
     const code = AUTH_FLOW_CORPUS.filter(([format]) => !KEPT_FOR_2400.has(format));
-    expect([family.length, code.length]).toEqual([34, 14]);
+    expect([family.length, code.length]).toEqual([34, 30]);
     for (const [format, fragment] of family) expect(findingOf(format, fragment)).toBe(format === "typescript" ? SLASH_FORMAT : MARKUP_FORMAT.replace("tsx", format));
     const quoted = code.map(([format, fragment]) => findingOf(format, fragment));
     expect(quoted.filter((evidence) => WITHHELD.test(evidence))).toEqual([]);
@@ -831,7 +928,7 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
   const UNREAD = "The cloned text is not quoted (format: ruby): this is source code in a language whose string and comment syntax this report does not read yet, and code is quoted only after the credential values in it have been hidden, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const DATA = "The cloned text is not quoted for this kind of file (format: yaml). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   it("tells a code language it does not read from a data file", () => {
-    for (const format of ["ruby", "php", "swift", "scala", "dart", "perl", "lua", "elixir", "haskell", "vue", "bash"]) {
+    for (const format of ["ruby", "php", "swift", "scala", "flow", "n4js", "perl", "lua", "elixir", "haskell", "vue", "bash"]) {
       expect(evidenceOf(format, `signing_key = "${V}"\nputs "neighbour_7"`)).toBe(UNREAD.replace("ruby", format));
     }
     for (const format of ["yaml", "json", "ini", "properties", "markup", "sql", "toml", "docker", "erb", "graphql", "markdown", "csv"]) {
@@ -856,11 +953,11 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
 });
 
 describe("the allowlist", () => {
-  it("reads fifteen jscpd formats as code and nothing else", () => {
-    const read = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure"];
+  it("reads nineteen jscpd formats as code and nothing else", () => {
+    const read = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure", "dart", "objectivec", "solidity", "apex"];
     for (const format of read) expect(quoteCodeClone(`const label = 1;`, format)).toBeDefined();
     // Quoted at b06df5c2, removed here: their literals or statements are not delimited by anything this lexer reads.
-    for (const format of ["ruby", "perl", "lua", "elixir", "erlang", "haskell", "scala", "swift", "groovy", "dart", "r", "nim", "zig", "coffeescript", "fsharp", "vbnet", "ocaml", "julia", "crystal", "objectivec", "solidity", "yaml", "json", "markup", "sql", "toString", "constructor", "", undefined]) {
+    for (const format of ["ruby", "perl", "lua", "elixir", "erlang", "haskell", "scala", "swift", "groovy", "flow", "n4js", "r", "nim", "zig", "coffeescript", "fsharp", "vbnet", "ocaml", "julia", "crystal", "yaml", "json", "markup", "sql", "toString", "constructor", "", undefined]) {
       expect(quoteCodeClone(`signing_key = "${V}"`, format)).toBeUndefined();
     }
     expect(evidenceOf("ruby", `signing_key = "${V}"\nputs "neighbour_7"`)).not.toMatch(/neighbour_7|q7Zx/);
@@ -879,13 +976,13 @@ describe("the generated grid: names x value shapes x layouts x languages (383-S3
   const cases = gridCases();
   const formats = [...new Set(cases.map((row) => row.format))];
 
-  it("covers ten formats of six families and several thousand cases", () => {
-    expect(formats).toEqual(["typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "clojure", "cpp"]);
-    expect(cases.filter((row) => !row.inside).length).toBe(3576);
+  it("covers fourteen formats of seven families and several thousand cases", () => {
+    expect(formats).toEqual(["typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "clojure", "dart", "objectivec", "solidity", "apex", "cpp"]);
+    expect(cases.filter((row) => !row.inside).length).toBe(5034);
     // GitLab #2431: 6 names x 9 Python value shapes x 4 decorator layouts.
     expect(cases.filter((row) => row.id.includes("/decorated-")).length).toBe(216);
-    // Five formats interpolate strings that run over lines: 6 names x 5 ways into the interpolation each.
-    expect(cases.filter((row) => row.inside).length).toBe(150);
+    // Six formats interpolate strings that run over lines: 6 names x 5 ways into the interpolation each.
+    expect(cases.filter((row) => row.inside).length).toBe(180);
     expect(new Set(cases.map((row) => row.id)).size).toBe(cases.length);
   });
 
@@ -942,6 +1039,12 @@ describe("(g) the work grows in step with the input, on text built to make a lex
     ["csharp", 'x"" ', '@"'], ["csharp", "{x} ", '$@"'], ["csharp", 'x"" ', '"""""'], ["csharp", "$"], ["csharp", "$@ "],
     ["rust", "x ", 'r###"'], ["rust", '"# ', 'r##"'], ["rust", "'\\"], ["cpp", ")x ", 'R"key('], ["cpp", 'R"abc '],
     ["clojure", "x ", '"'], ["python", "    x = 1\n", "def f():\n"],
+    // GitLab #2401: the string and comment openers of the four formats added.
+    ["dart", "'"], ["dart", '"'], ["dart", "'''"], ["dart", '"""'], ["dart", "r'"], ["dart", "r'''"], ["dart", "'${"], ["dart", "${"], ["dart", "$"], ["dart", "/*"], ["dart", "/* /*"], ["dart", "*/"], ["dart", "//"],
+    ["dart", "x\n", "'''"], ["dart", "${x} ", "'''"], ["dart", "x ", "/* /* "], ["dart", "x ", "r'''"],
+    ["objectivec", '@"'], ["objectivec", "'"], ["objectivec", "/*"], ["objectivec", "#import "], ["objectivec", "@{"], ["objectivec", "x ", '@"'],
+    ["solidity", '"'], ["solidity", "'"], ["solidity", 'hex"'], ["solidity", 'unicode"'], ["solidity", "/*"], ["solidity", "///"], ["solidity", "x ", "/** "],
+    ["apex", "'"], ["apex", "/*"], ["apex", "@"], ["apex", "[SELECT Id FROM A WHERE B = ''];"], ["apex", "x ", "'"],
     // 383-S6-1: the look-ahead from a `/` to the next quote mark, `/` and `}` on its line, at every `/` of a long line.
     ["typescript", "a / b + "], ["typescript", "a / b } "], ["typescript", "x) / "], ["typescript", "a / b ", "`${"], ["typescript", "/ } ", "`${"],
     ["typescript", "</a> n/a "], ["csharp", "$@"], ["cpp", "R\"dddddddddddddddd "],
@@ -1718,6 +1821,10 @@ describe("(n) reading the files grows in step with them (GitLab #2400)", () => {
     ["rust", "rs", `fn step<'a>(v: &'a str) -> String { format!("v: {}", v) } // per third\n`, `const PASSWORD: &str = "${V}";`],
     ["cpp", "cpp", `const char* step(int v) { return R"x(v: "3")x"; } /* per third */\n`, `const char* password = "${V}";`],
     ["clojure", "clj", `(defn step [v] (str "v: " (/ v 3))) ; per third\n`, `(def password "${V}")`],
+    ["dart", "dart", `String step(int v) { return 'v: \${v ~/ 3}' + r'\\d' + '''x'''; } /* per /* third */ */\n`, `var password = "${V}";`],
+    ["objectivec", "m", `- (NSString *)step:(int)v { return [NSString stringWithFormat:@"v: %d", v / 3]; } /* per third */\n`, `NSString *password = @"${V}";`],
+    ["solidity", "sol", `function step(uint v) public pure returns (string memory) { return unicode"v: ö"; } /* per third */\n`, `string constant password = "${V}";`],
+    ["apex", "cls", `public String step(Integer v) { return 'v: ' + v / 3; } /* per third */\n`, `String password = '${V}';`],
   ];
   const stepsFor = (format: string, extension: string, unit: string, copy: string, length: number, clones = 1): number => {
     const { duplicate, files } = cloneIn(format, extension, copy, [unit.repeat(Math.ceil(length / unit.length))]);
@@ -1755,7 +1862,7 @@ describe("(n) reading the files grows in step with them (GitLab #2400)", () => {
 
 describe("(o) the generated grid, each copy in its file (GitLab #2400)", () => {
   const cases = gridCases();
-  const EXTENSION: Record<string, string> = { typescript: "ts", tsx: "tsx", python: "py", go: "go", java: "java", kotlin: "kt", csharp: "cs", rust: "rs", clojure: "clj", cpp: "cpp" };
+  const EXTENSION: Record<string, string> = { typescript: "ts", tsx: "tsx", python: "py", go: "go", java: "java", kotlin: "kt", csharp: "cs", rust: "rs", clojure: "clj", cpp: "cpp", dart: "dart", objectivec: "m", solidity: "sol", apex: "cls" };
   const SCRIPT = new Set(["typescript", "tsx"]);
 
   it("places every keyless copy after the name it lost, and every copy that starts inside a string after that string's start", () => {
@@ -2095,7 +2202,7 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
 describe("(p) which files are read whole (GitLab #2400)", () => {
   const jscpd = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "jscpd", "package.json"));
   const { FORMATS } = createRequire(createRequire(jscpd).resolve("@jscpd/finder"))("@jscpd/tokenizer") as { FORMATS: Record<string, { exts: string[] }> };
-  const READ = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure"];
+  const READ = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure", "dart", "objectivec", "solidity", "apex"];
   // A list under a credential's name, with the copy starting at its first member: judged alone, the member is hidden as
   // part of an opening statement; read in its file, as part of a statement that names a credential.
   const sample = (format: string): [above: string, copy: string, below: string] => format === "clojure"
@@ -2342,5 +2449,58 @@ describe("(r) a Python decorator that names a credential owns what it decorates 
       expect(evidence).toContain("KEPT2");
       expect(evidenceAlone(cloneIn("python", "py", copy, [""]))).toBe(evidence.replace(NOTE_IN_FILES, NOTE_NAMED));
     }
+  });
+});
+
+// GitLab #2401 (operator ruling 2026-12-10): previews for dart, objectivec, solidity and apex. The generated grid and the
+// corpus above hold the volume; these rows are the lexical rules each format adds, written as one value hidden and one
+// neighbour kept, where reading the rule wrongly either withholds the quote or prints the value.
+describe("(t) the lexical rules of dart, objectivec, solidity and apex (GitLab #2401)", () => {
+  const ROWS: Array<[string, string, string]> = [
+    ["dart: a raw string ends at its first quote, a backslash before it included", "dart", `final path = r'C:\\';\nfinal password = "${V}";\nfinal k = "KEPT";`],
+    ["dart: a raw triple-quoted string holds a backslash and a quote", "dart", `final re = r'''\\' and "'''; final password = '${V}';\nfinal k = "KEPT";`],
+    ["dart: a hole holds a string of the other kind with the quote mark in it", "dart", `final x = '\${a ? "'" : ""}';\nfinal password = "${V}";\nfinal k = "KEPT";`],
+    ["dart: a hole holds a nested hole", "dart", `final x = 'a \${b('\${c}')} d';\nfinal password = "${V}";\nfinal k = "KEPT";`],
+    ["dart: an escaped dollar opens no hole", "dart", `final x = '\\\${not a hole';\nfinal password = "${V}";\nfinal k = "KEPT";`],
+    ["dart: a triple-quoted string over lines with a hole", "dart", `final t = '''\n  \${user.name} said "hi"\n''';\nfinal password = "${V}";\nfinal k = "KEPT";`],
+    ["dart: a block comment nests", "dart", `/* outer /* inner */ "x" */\nfinal a = 1;\nfinal password = "${V}";\nfinal k = "KEPT";`],
+    ["dart: a doc comment and an annotation", "dart", `/// The \${name}.\n@override\nfinal password = "${V}";\nfinal k = "KEPT";`],
+    ["dart: a value under a credential's name on a getter", "dart", `String get apiKey => '${V}';\nfinal k = "KEPT";`],
+    ["objectivec: an import line ends at its line end", "objectivec", `#import "Keys.h"\nNSString *apiKey = @"${V}";\nNSString *k = @"KEPT";`],
+    ["objectivec: a dictionary literal names the value beside its key", "objectivec", `NSDictionary *d = @{ @"password": @"${V}" };\nNSString *k = @"KEPT";`],
+    ["objectivec: a message send holds the value", "objectivec", `[client setToken:@"${V}"];\nNSString *k = @"KEPT";`],
+    ["solidity: a hex and a unicode literal", "solidity", `bytes constant signingKey = hex"${V}";\nstring constant passphrase = unicode"${V}2";\nstring constant k = "KEPT";`],
+    ["solidity: a single-quoted string and a natspec comment", "solidity", `/// @dev the secret\nstring private secret = '${V}';\nstring constant k = 'KEPT';`],
+    ["apex: a single-quoted string with an escaped quote", "apex", `String password = 'it\\'s ${V}';\nString k = 'KEPT';`],
+    ["apex: a SOQL query in brackets under a credential's name", "apex", `List<Account> secrets = [SELECT Id FROM Account WHERE Token__c = '${V}'];\nString k = 'KEPT';`],
+  ];
+  it.each(ROWS)("%s", (_label, format, fragment) => {
+    const evidence = evidenceOf(format, fragment);
+    expect(evidence).not.toMatch(WITHHELD);
+    expect(evidence).not.toContain(V);
+    expect(evidence).toContain("[REDACTED]");
+    expect(evidence).toContain("KEPT");
+    // The same text in a file TypeScript's parser is not asked about: read whole, in the format's own extension.
+    const extension = { dart: "dart", objectivec: "m", solidity: "sol", apex: "cls" }[format]!;
+    const inFile = evidenceIn(cloneIn(format, extension, fragment, [""]));
+    expect(inFile).not.toMatch(WITHHELD);
+    expect(inFile).not.toContain(V);
+    expect(inFile).toContain("KEPT");
+  });
+
+  it("does not hide a string no statement names a credential for", () => {
+    expect(evidenceOf("dart", `final label = r'C:\\';\nfinal other = '\${a}';`)).toBe(`final label = r'C:\\'; / final other = '\${a}';`);
+    expect(evidenceOf("objectivec", `NSString *label = @"Sign in";`)).toBe(`NSString *label = @"Sign in";`);
+    expect(evidenceOf("solidity", `string constant label = unicode"Sign in";`)).toBe(`string constant label = unicode"Sign in";`);
+    expect(evidenceOf("apex", `String label = 'Sign in';`)).toBe(`String label = 'Sign in';`);
+  });
+
+  it("withholds a Dart quote whose comment closes twice, and a Solidity string that does not close", () => {
+    expect(evidenceOf("dart", `*/ final password = "${V}";`)).toMatch(WITHHELD);
+    expect(evidenceOf("solidity", `string constant password = "${V};\nstring constant k = "KEPT";`)).toMatch(WITHHELD);
+  });
+
+  it("leaves flow and n4js unquoted, with the sentence for source code this report does not read", () => {
+    for (const format of ["flow", "n4js"]) expect(evidenceOf(format, `const password = "${V}";`)).toMatch(/^The cloned text is not quoted \(format: (flow|n4js)\): this is source code in a language/);
   });
 });

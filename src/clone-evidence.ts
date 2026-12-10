@@ -31,15 +31,29 @@ const REDACTED = "[REDACTED]";
 
 // Python is `"py"` in this file: src/python-child.test.ts reviews every string that spells the interpreter's name, and
 // these name a language to lex, never a program to start.
-type Lang = "js" | "py" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure";
+type Lang = "js" | "py" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure" | "dart";
 
 // jscpd format names (@jscpd/tokenizer getSupportedFormats) whose lexical rules are written out below. Any other
-// format quotes no text.
+// format quotes no text. GitLab #2401 (operator ruling 2026-12-10) added four, each read by the family it is written like:
+//   dart: its own lexer ("dart", below). Strings: `'` and `"` with backslash escapes that end at their line, triple-quoted
+//     strings over lines, each with `${...}` holes (`$name` is plain text in the string), and the same four forms after
+//     an `r` with no escapes and no holes. Comments: `//` and `///` to the line end, and `/* ... */` that nest. A
+//     statement ends at `;` or a block's `}`, as in Java; `@` opens an annotation.
+//   objectivec: the C rules. `@"..."` is the C string after an `@` mark, `'...'` a character, `//` and `/* */`
+//     comments, a `#` line (`#import`, `#define`) ends at its line end, and a statement ends at `;` or a block's `}`.
+//   solidity: the C rules. Strings are `"..."` or `'...'` over one line with backslash escapes, `hex"..."` and
+//     `unicode"..."` (the prefix is a word before the string), comments are `//`, `///`, `/* */` and `/** */`, and
+//     statements end at `;` or a block's `}`.
+//   apex: the Java rules. Strings are `'...'` over one line with backslash escapes (SOQL in `[...]` is code in
+//     brackets), comments are `//` and `/* */`, `@annotation` lines, and statements end at `;` or a block's `}`.
+// `flow` and `n4js` stay unread: they are JavaScript dialects, a family quoted only from files TypeScript's parser reads
+// (WITHHELD_BY_FORMAT), and jscpd files no extension under either (@jscpd/tokenizer 4.2.6 FORMATS, `exts: []`).
 const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
   javascript: { lang: "js", jsx: true }, jsx: { lang: "js", jsx: true }, typescript: { lang: "js" }, tsx: { lang: "js", jsx: true },
   python: { lang: "py" }, go: { lang: "go" }, java: { lang: "java" }, kotlin: { lang: "kotlin" }, csharp: { lang: "csharp" },
   rust: { lang: "rust" }, c: { lang: "c" }, cpp: { lang: "c" }, "c-header": { lang: "c" }, "cpp-header": { lang: "c" },
   clojure: { lang: "clojure" },
+  dart: { lang: "dart" }, objectivec: { lang: "c" }, solidity: { lang: "c" }, apex: { lang: "java" },
 };
 
 
@@ -48,14 +62,14 @@ const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
 // ruby, perl, crystal, elixir, coffeescript, livescript (heredocs, percent and sigil literals, bare-word values);
 // scala, swift, d, groovy, zig, vala, haxe (string forms not modelled here: XML literals, `#"…"#`, `q"{…}"`, slashy and
 // `\\` line strings); lua, julia, r, nim, erlang, haskell, ocaml, fsharp, elm, purescript, reason, rescript, vbnet
-// (statements that end with neither a terminator nor a bracket, so a value is not delimited); dart, objectivec,
-// solidity, apex, flow, n4js (no lexer written). Then the other programming languages jscpd names, php and the
+// (statements that end with neither a terminator nor a bracket, so a value is not delimited); flow and n4js
+// (JavaScript dialects, see FORMATS above). dart, objectivec, solidity and apex have a lexer since GitLab #2401. Then the other programming languages jscpd names, php and the
 // component formats (vue, svelte, astro) among them. A format on neither list (configuration, data, markup, templates,
 // query languages, a name jscpd adds later) keeps the data-file sentence.
 const UNREAD_CODE: ReadonlySet<string> = new Set([
   "ruby", "perl", "crystal", "elixir", "coffeescript", "livescript", "scala", "swift", "d", "groovy", "zig", "vala", "haxe",
   "lua", "julia", "r", "nim", "erlang", "haskell", "ocaml", "fsharp", "elm", "purescript", "reason", "rescript", "vbnet",
-  "dart", "objectivec", "solidity", "apex", "flow", "n4js",
+  "flow", "n4js",
   "php", "vue", "svelte", "astro", "bash", "powershell", "batch", "awk", "tcl", "vim", "abap", "actionscript", "ada", "apl",
   "applescript", "arduino", "armasm", "asm6502", "nasm", "autohotkey", "autoit", "basic", "visual-basic", "cobol", "eiffel",
   "factor", "fortran", "gdscript", "glsl", "hlsl", "wgsl", "opencl", "idris", "agda", "lisp", "scheme", "racket", "matlab",
@@ -99,7 +113,7 @@ type Withheld =
 // Clojure have no interpolation (Rust's `format!` holes are text inside one plain string token), and jscpd never
 // starts a copy inside a string token it reads whole.
 const RUNS_OVER_LINES: Partial<Record<Lang, RegExp>> = {
-  js: /^`/, kotlin: /^"""/, py: /^[a-z]{0,2}(?:"""|''')/i, csharp: /^\$*"""/,
+  js: /^`/, kotlin: /^"""/, py: /^[a-z]{0,2}(?:"""|''')/i, csharp: /^\$*"""/, dart: /^r?(?:"""|''')/,
 };
 
 interface CloneQuote {
@@ -203,6 +217,9 @@ function opener(src: string, i: number, lang: Lang): { len: number; spec: StrSpe
       return c === '"' ? { len: 1, spec: { close: '"', esc: true, lines: true } } : undefined;
     case "c":
       return c === "`" ? undefined : { len: 1, spec: plain(c) };
+    case "dart":
+      if (c === "`") return undefined;
+      return triple ? { len: 3, spec: { close: c.repeat(3), esc: true, lines: true, hole: "${" } } : { len: 1, spec: { close: c, esc: true, lines: false, hole: "${" } };
   }
 }
 
@@ -225,6 +242,21 @@ const CONTROL_HEADER = new Set(["if", "while", "for", "with"]);
 // The tokens after which a division is plainly out of the question (383-S7-1's list). A regular expression after any
 // other token is still read as one, and withholds the quote when it holds a quote mark.
 const NO_DIVISION_AFTER = new Set(["=", "(", ",", "[", ":", "?", "{", ";", "&&", "||", "=>"]);
+
+/** The offset just past the block comment that opens at `at`, or -1 when it does not close. Dart's comments nest. */
+function blockCommentEnd(src: string, at: number, lang: Lang): number {
+  if (lang !== "dart") {
+    const end = src.indexOf("*/", at + 2);
+    return end < 0 ? -1 : end + 2;
+  }
+  let depth = 1;
+  let i = at + 2;
+  while (i < src.length - 1) {
+    const pair = src[i]! + src[i + 1]!;
+    if (pair === "/*") { depth++; i += 2; } else if (pair === "*/") { depth--; i += 2; if (depth === 0) return i; } else i++;
+  }
+  return -1;
+}
 
 /** The end of the regular expression that opens at `at`, by the regex rules (escapes, a class), or -1 when its line ends first. */
 function regexEnd(src: string, at: number, meter: { steps: number }): number {
@@ -277,9 +309,9 @@ function scanString(src: string, i: number, spec: StrSpec, lang: Lang, meter: { 
       i++;
     } else if (slashComments && ch === "/" && src[i + 1] === "*") {
       // A comment inside an interpolation: a quote mark in it is no string.
-      const end = src.indexOf("*/", i + 2);
+      const end = blockCommentEnd(src, i, lang);
       if (end < 0) return -1;
-      i = end + 2;
+      i = end;
     } else if (slashComments && ch === "/" && src[i + 1] === "/") {
       const end = src.indexOf("\n", i);
       i = end < 0 ? n : end;
@@ -428,10 +460,10 @@ function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number })
       continue;
     }
     if (slashComments && ch === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
+      const end = blockCommentEnd(src, i, lang);
       if (end < 0) return failed;
-      push(COMMENT, i, end + 2);
-      i = end + 2;
+      push(COMMENT, i, end);
+      i = end;
       continue;
     }
     // A comment closer with no opener: the copy starts inside a block comment.
@@ -525,7 +557,14 @@ function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number })
       const word = src.slice(i, j);
       const next = src[j];
       // `${` outside a template: the copy starts inside one.
-      if ((lang === "js" || lang === "kotlin") && word.endsWith("$") && next === "{") return failed;
+      if ((lang === "js" || lang === "kotlin" || lang === "dart") && word.endsWith("$") && next === "{") return failed;
+      if (lang === "dart" && word === "r" && (next === '"' || next === "'")) {
+        // A raw string: no escapes and no holes.
+        const quote = opener(src, j, lang)!;
+        i = string(i, j + quote.len, { close: quote.spec.close, esc: false, lines: quote.spec.lines });
+        if (i < 0) return failed;
+        continue;
+      }
       if (lang === "py" && (next === '"' || next === "'") && /^[rbuft]{1,2}$/i.test(word)) {
         const quote = opener(src, j, lang)!;
         const spec: StrSpec = /[ft]/i.test(word) ? { ...quote!.spec, hole: "{" } : quote!.spec;
@@ -1107,7 +1146,7 @@ export function readCodeClone(fragment: string, format: string | undefined, mete
   if (runsOverLines) {
     // Where a reading "the copy starts inside an interpolation" would have the interpolation end or begin.
     const opening = tokens.k.findIndex((kind) => kind !== COMMENT && kind !== NL);
-    const atOpener = opening >= 0 && (lang === "kotlin"
+    const atOpener = opening >= 0 && (lang === "kotlin" || lang === "dart"
       ? tokens.k[opening] === WORD && fragment[tokens.s[opening]!] === "$"
       : (lang === "py" || lang === "csharp") && tokens.p[opening] === "{");
     // The copy starts AT such a literal: its first mark may be the closing one of a string that began above the copy
@@ -1263,6 +1302,7 @@ const NATIVE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   python: ["py", "pyx", "pxd", "pxi"], go: ["go"], java: ["java"], kotlin: ["kt", "kts"], csharp: ["cs"], rust: ["rs"],
   c: ["c"], cpp: ["cpp", "c++", "cc", "cxx"], "c-header": ["h"], "cpp-header": ["hpp", "h++", "hh", "hxx"],
   clojure: ["cljs", "clj", "cljc", "cljx"],
+  dart: ["dart"], objectivec: ["m", "mm"], solidity: ["sol"], apex: ["cls", "trigger", "apex"],
 };
 // How TypeScript's parser is told to read each JavaScript-family extension. A `.js` file is read as JavaScript, not as
 // TSX: in a JavaScript file the parser does not take `a < b > (c)` for a call with type arguments, so `a < b > /x/`
