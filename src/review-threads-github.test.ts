@@ -173,6 +173,159 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     expect(r.error).not.toContain(value);
   });
 
+  // GitLab #2744: a credential after `=>`, behind a bracket key, under a camelCase name, after `?=` or `+=`, or as a call
+  // argument. One rule in redactSecrets (the value side of any key or argument whose name is a credential name), so each
+  // shape is refused by the "credential pattern" rule. Obvious placeholders only.
+  const FAKE = "FAKEplaceholder123";
+  const assignedShapes: [string, string][] = [
+    ["a `=>` arrow with a quoted key", `'password' => '${FAKE}'`],
+    ["a symbol key and `=>`", `:api_key => "${FAKE}"`],
+    ["a bracket key", `config['password'] = '${FAKE}'`],
+    ["a bracket key with a header name", `headers["X-Api-Key"] = "${FAKE}"`],
+    ["a hash-style bracket key", `$cfg{'token'} => '${FAKE}'`],
+    ["signingKey", `signingKey = '${FAKE}'`],
+    ["accessKey", `accessKey: '${FAKE}'`],
+    ["encryptionKey", `encryptionKey = ${FAKE}`],
+    ["masterKey", `masterKey = "${FAKE}"`],
+    ["passphrase", `passphrase = '${FAKE}'`],
+    ["pass", `pass = '${FAKE}'`],
+    ["`?=`", `PASSWORD ?= ${FAKE}`],
+    ["`+=`", `password += '${FAKE}'`],
+    ["`:=`", `client_secret := ${FAKE}`],
+    ["a full-width equals sign", `password＝'${FAKE}'`],
+    ["a setter call", `setPassword("${FAKE}")`],
+    ["a builder call", `.withApiKey('${FAKE}')`],
+    ["sshpass -p", `sshpass -p ${FAKE} ssh host`],
+    ["mysql -p attached", `mysql -p${FAKE} db`],
+    ["a long flag", `curl --password ${FAKE} https://example.test`],
+    ["a compound `??=`", `passphrase ??= "${FAKE}"`],
+    ["a compound `||=`", `apiToken ||= '${FAKE}'`],
+    ["blank spaces around an arrow", `password\u00a0=>\u00a0'${FAKE}'`],
+    ["a string-literal key argument", `config.set("passphrase", "${FAKE}")`],
+    ["a prefixed literal", `authKey = b"${FAKE}"`],
+    ["a fallback literal", `const encryptionKey = process.env.ENC ?? "${FAKE}"`],
+  ];
+  it.each(assignedShapes)("refuses %s, naming the credential pattern, and shows nothing of the value", (_name, shape) => {
+    const r = send(`the log held ${shape} and went on`);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1")).toContain("credential pattern");
+    expect(r.error).not.toContain(FAKE);
+  });
+  // The same shapes in one finding, in both orders: a verdict kept across the shapes would clear a later one.
+  it.each([false, true])("refuses every shape of one finding that holds them all, none shown (reversed: %s)", (reversed) => {
+    const lines = assignedShapes.map(([, shape]) => `see ${shape} here`);
+    const r = send((reversed ? [...lines].reverse() : lines).join("\n"));
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect((r.error ?? "").match(/\[hidden: [^\]]+\]/g)?.length).toBeGreaterThanOrEqual(assignedShapes.length);
+  });
+  it.each([
+    "the password field is rotated",
+    "pass the token to the function",
+    "bypass = true",
+    "cacheKey = lookupTable",
+    "masterKey: CryptoKey",
+    "sortKey = ascending",
+    "pass: true",
+    "mkdir -p build and mysql -p mydatabase",
+    "secrets.forEach(secret => rotate(secret))",
+    "The CLI accepts --password on the command line",
+    "const pass = findFreshPass(ctx, runner.module)",
+    "getPassword(name) returns the stored hash",
+    "compass = 'northwestern'",
+  ])("still sends the neighbour of a credential shape: %s", (why) => {
+    const r = send(why);
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain(why);
+  });
+
+  // No limit turns a refusal into a send (GitLab #2744, round 2): a credential name of any length, bare or behind a dotted path,
+  // at the lengths a bound once sat at (126 to 129) and far beyond, is refused with no trace of the value; so are the spellings
+  // of a name that main's rule reads in any case and the aligned and compound forms.
+  it.each([126, 127, 128, 129, 5_000].flatMap((n) => [[`a ${n}-character name`, `${"Q".repeat(n)}_SIGNING_KEY=${FAKE}`], [`a dotted path and a ${n}-character name`, `cfg.${"q".repeat(n)}_SIGNING_KEY=${FAKE}`]]))(
+    "refuses %s ending in _SIGNING_KEY",
+    (_name, shape) => {
+      const r = send(`the log held ${shape} and went on`);
+      expect(r.writes).toEqual([]);
+      expect(r.error).not.toContain(FAKE);
+      expect(r.error).toBeDefined();
+    },
+  );
+  it.each([
+    ["passPhrase", `passPhrase = '${FAKE}'`],
+    ["pass_phrase", `pass_phrase => '${FAKE}'`],
+    ["keyPassPhrase", `keyPassPhrase => '${FAKE}'`],
+    ["17 blanks before an arrow", `'password'${" ".repeat(17)}=> '${FAKE}'`],
+    ["a nodemailer pass", `auth: { user: 'svc', pass: '${FAKE}' }`],
+  ])("refuses %s", (_name, shape) => {
+    const r = send(`the log held ${shape} and went on`);
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect(r.error).toBeDefined();
+  });
+
+  // A name behind a number and a dot or dash (`1.SIGNING_KEY=`, `10.0.0.5-SERVICE_ROLE_KEY:`) is still a credential name
+  // (GitLab #2744, round 3). Every prefix shape in front of every name and separator is refused, so a name read on main
+  // and not at head fails here.
+  const NUMBERED = ["1.", "2-", "10.0.0.5-", "0x1.", "3.4.5.", "9-8-", "1a.", "a.1.", "-1.", ".7-"].flatMap((prefix) =>
+    ["SIGNING_KEY=", "SERVICE_ROLE_KEY: ", "token = ", "MAPBOX_KEY="].map((name): [string, string] => [prefix + name, `${prefix}${name}${FAKE}`]),
+  );
+  it.each(NUMBERED)("refuses a credential name behind a numbered prefix: %s", (_name, shape) => {
+    const r = send(`the log held ${shape} and went on`);
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect(r.error).toBeDefined();
+  });
+  it.each([["a version and a host", "version 1.5.2 on 10.0.0.5-web: started, build 3.4-rc"], ["a numbered list", "1. the key point is simple\n2- the rotation is described"]])(
+    "still sends the neighbour of a numbered prefix: %s",
+    (_name, body) => {
+      const r = send(body);
+      expect(r.error).toBeUndefined();
+    },
+  );
+
+  // Main's own assignment expression, copied here as the oracle: whatever it reads under a credential name, the check refuses.
+  // A seeded generator (names with quotes, dots, dashes, numbers, brackets and prefixes; operators and blanks; values) runs every
+  // body through the oracle and the whole check and asserts oracle-refused is a subset of refused (GitLab #2744, round 4).
+  const MAIN_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+  const CREDENTIAL_ENDINGS = /(?:_KEY|_SECRET|_TOKEN|password|passwd|token|secret)$/i;
+  it("refuses at head every body main's assignment rule refuses (seeded, 4,000 bodies)", () => {
+    let seed = 20_261_210;
+    const rand = (n: number): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return seed % n;
+    };
+    const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
+    const prefixes = ["", "", "env.", "env.", "1.", "10.0.0.5-", "2-", "-", ".", "a.", "a-", "0x1.", "cfg.", "x1.", "..", "--", "$", "@", "env['", 'env["', "[", "{", "_"];
+    const names = ["SIGNING_KEY", "MAPBOX_KEY", "SERVICE_ROLE_KEY", "STRIPE_WEBHOOK_SECRET", "api_token", "token", "password", "Q".repeat(130) + "_SECRET"];
+    const quotes = ["", "", '"', "'"];
+    const operators = ["=", ":", " = ", ": ", "  =  ", "\t=\t", " : "];
+    const tails = ["", "", "]", "']", '"]', "}"];
+    const cases: { body: string; oracle: boolean }[] = [];
+    for (let i = 0; i < 4_000; i++) {
+      const q = pick(quotes);
+      const body = `log: ${pick(prefixes)}${q}${pick(names)}${q}${pick(tails)}${pick(operators)}${pick(['"', "'", "", "`"])}${FAKE}${pick(["", '"', " tail", "'"])} end`;
+      const oracle = [...body.matchAll(MAIN_ASSIGNMENT)].some((m) => CREDENTIAL_ENDINGS.test(m[2]!.replaceAll("-", "_")));
+      cases.push({ body, oracle });
+    }
+    expect(cases.filter((c) => c.oracle).length).toBeGreaterThan(500);
+    const sentThoughRefusedOnMain = cases.filter((c) => c.oracle && send(c.body).error === undefined).map((c) => c.body);
+    expect(sentThoughRefusedOnMain.slice(0, 5)).toEqual([]);
+  });
+  it.each([
+    ["a quoted name after a dot (Jenkinsfile)", `env."MAPBOX_KEY" = "${FAKE}"`],
+    ["a quoted name after a dash", `x-"SIGNING_KEY": '${FAKE}'`],
+  ])("refuses %s", (_name, shape) => {
+    const r = send(`pipeline had ${shape} in a stage`);
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect(r.error).toBeDefined();
+  });
+  it("still sends the neighbours of a quoted name after a dot", () => {
+    expect(send('the stage env."BUILD_ID" = "ok" ran').error).toBeUndefined();
+    expect(send("cfg.'region' = 'eu-west' applied").error).toBeUndefined();
+  });
+
   // Pure hex is sent only at 7 to 31 characters or as exactly 40 lower-case (a git sha); every other length
   // of 32 or more, and an upper-case run of 32 or more, is a key length.
   const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";

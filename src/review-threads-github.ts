@@ -147,7 +147,11 @@ const credentialName = (name: string): boolean => {
   return /_(?:KEY|SECRET|TOKEN)$/i.test(n) || environmentCredentialValues({ [n]: "xxxxxxxx" }).length > 0;
 };
 
-const ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+// Main's expression, unchanged: a body it refused is refused here for every input, so no change to the expression below can turn
+// a refusal into a send (GitLab #2744: the first rewrite did, three rounds running, each time for another shape of name).
+const LEGACY_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+// The same shape read from the start of a run of name characters only, so it stays linear (GitLab #2744).
+const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
 
 const VENDOR_PREFIX = /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-proj-|sk-|npm_|sb_secret_|AGE-SECRET-KEY-|gh[opsu]_|github_pat_|glpat-|xox[abp]-)[A-Za-z0-9_-]{8,}/g;
 
@@ -210,9 +214,11 @@ function replacedSpans(text: string, redacted: string): { from: number; to: numb
 
 function credentialHits(text: string, secrets: readonly string[]): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   const hits: Hit[] = [];
-  for (const m of text.matchAll(ASSIGNMENT)) {
-    const [from, to] = m.indices![3]!;
-    if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
+  for (const re of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
+    for (const m of text.matchAll(re)) {
+      const [from, to] = m.indices![3]!;
+      if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
+    }
   }
   for (const m of text.matchAll(ENV_NAMED)) {
     if (credentialName(m.slice(1).find((g) => g !== undefined)!)) hits.push({ from: m.index, to: lineEnd(text, m.index), rule: "credential-named environment read" });
