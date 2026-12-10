@@ -1868,8 +1868,8 @@ function wideValueRanges(text: string): [number, number][] {
   }
   return ranges;
 }
-// The tag of the last unambiguous heredoc a line that names a credential opens, for the line redactor, which cannot look
-// ahead for the terminator.
+// The tag of the last unambiguous heredoc a line that names a credential opens, for the line redactor, which reads one line
+// at a time and so hides the body until it meets the terminator.
 function openedHeredoc(line: string): string | undefined {
   if (!HEREDOC_LINE_HINT.test(line)) return undefined;
   let tag: string | undefined;
