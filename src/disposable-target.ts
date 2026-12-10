@@ -53,12 +53,20 @@ export type DisposableCleanupReceipt =
       source: SourcePreservationReceipt;
     };
 
+/**
+ * A source path the disposable copy left out, and why. GitLab #1439 (operator ruling 2026-12-10, option b): a committed
+ * link whose target does not resolve is left out with its own reason rather than refusing the whole readiness tier.
+ */
+type DisposableCopyExclusion =
+  | { readonly path: string; readonly reasonCode: "excluded-artifact"; readonly reason: string }
+  | { readonly path: string; readonly reasonCode: "unresolvable-source-link"; readonly reason: string; readonly falsifier: string };
+
 export interface DisposableTarget {
   readonly root: string;
   readonly targetRoot: string;
   readonly sourceRoot: string;
   readonly sourceBefore: SourceSentinelV1;
-  readonly copy: { readonly files: number; readonly bytes: number; readonly excluded: readonly string[] };
+  readonly copy: { readonly files: number; readonly bytes: number; readonly excluded: readonly DisposableCopyExclusion[] };
 }
 
 type DisposableTargetCreation =
@@ -318,6 +326,21 @@ function excluded(path: string): boolean {
   const parts = path.split("/");
   return parts.some((part) => EXCLUDED_NAMES.has(part) || part === ".env" || part.startsWith(".env."))
     || parts.some((part, index) => part === ".yarn" && ["cache", "unplugged", "install-state.gz", "build-state.yml"].includes(parts[index + 1] ?? ""));
+}
+
+const EXCLUDED_ARTIFACT_REASON = "A dependency, build output, version-control or credential-configuration path is never copied into the disposable target.";
+const UNRESOLVED_LINK_CAUSES: Readonly<Record<string, string>> = {
+  ENOENT: "its target does not exist (ENOENT)",
+  ENOTDIR: "a component of its target is not a directory (ENOTDIR)",
+  ELOOP: "it resolves through a link cycle (ELOOP)",
+};
+
+function unresolvableLink(path: string, code: string): DisposableCopyExclusion {
+  return {
+    path, reasonCode: "unresolvable-source-link",
+    reason: `The committed source link ${path} was left out of the disposable copy because ${UNRESOLVED_LINK_CAUSES[code]}; no readiness stage could read it.`,
+    falsifier: `Commit the target of ${path} inside the source tree, or remove the link, then rerun readiness.`,
+  };
 }
 
 function refusal(error: unknown): { reasonCode: string; reason: string; falsifier: string } {
@@ -722,7 +745,7 @@ export async function createDisposableTarget(source: string, options: { tempPare
     const root = await realpath(allocatedRoot);
     assertChain(parentChain);
     if (within(before.sourceRoot, root) || within(root, before.sourceRoot)) throw new BoundaryError("source-run-overlap", "The source and disposable roots overlap.");
-    const copy = { files: 0, bytes: 0, excluded: [] as string[] };
+    const copy = { files: 0, bytes: 0, excluded: [] as DisposableCopyExclusion[] };
     target = Object.freeze({ root, targetRoot: join(root, "target"), sourceRoot: before.sourceRoot, sourceBefore: before, copy });
     const destination = ownedDirectory(root);
     const state: TargetState = { rootIdentity: destination.info, rootChain: destination.chain, limits };
@@ -733,21 +756,30 @@ export async function createDisposableTarget(source: string, options: { tempPare
     let copiedEntries = 0;
     const copyEntry = async (from: string, to: string, rel: string): Promise<void> => {
       if (++copiedEntries > limits.maxEntries || rel.split("/").length > limits.maxDepth) throw new BoundaryError("copy-limit", "Disposable copy entry/depth bound was exceeded.");
-      if (excluded(rel)) { copy.excluded.push(rel); return; }
+      if (excluded(rel)) { copy.excluded.push({ path: rel, reasonCode: "excluded-artifact", reason: EXCLUDED_ARTIFACT_REASON }); return; }
       assertChain(sourceObservation.chain);
       assertDestination(destination, to);
       const info = await lstat(from, { bigint: true });
       if (info.isSymbolicLink()) {
-        const resolved = await realpath(from);
-        const linkRelative = relative(before.sourceRoot, resolved).split(sep).join("/");
-        if (!within(before.sourceRoot, resolved) || excluded(linkRelative)) {
-          throw new BoundaryError("source-link-escape", "A retained source link escapes the source or points to an excluded dependency/build artifact.");
+        let resolved: string | undefined;
+        try { resolved = await realpath(from); } catch (error) {
+          // Only a link that resolves to nothing is left out: it reaches nothing outside the copy. Any other failure
+          // (EACCES on the way to its target) is still an unverified filesystem and refuses the tier.
+          const code = (error as NodeJS.ErrnoException).code ?? "";
+          if (!Object.hasOwn(UNRESOLVED_LINK_CAUSES, code)) throw error;
+          copy.excluded.push(unresolvableLink(rel, code));
         }
-        // Rebase absolute internal links into the copy, removing their original source path.
-        assertChain(sourceObservation.chain);
-        assertDestination(destination, to);
-        await symlink(relative(dirname(to), join(target!.targetRoot, linkRelative)) || ".", to);
-        assertDestination(destination, to);
+        if (resolved !== undefined) {
+          const linkRelative = relative(before.sourceRoot, resolved).split(sep).join("/");
+          if (!within(before.sourceRoot, resolved) || excluded(linkRelative)) {
+            throw new BoundaryError("source-link-escape", "A retained source link escapes the source or points to an excluded dependency/build artifact.");
+          }
+          // Rebase absolute internal links into the copy, removing their original source path.
+          assertChain(sourceObservation.chain);
+          assertDestination(destination, to);
+          await symlink(relative(dirname(to), join(target!.targetRoot, linkRelative)) || ".", to);
+          assertDestination(destination, to);
+        }
       } else if (info.isDirectory()) {
         await assertDirectory(from, before.sourceRoot, info);
         assertChain(sourceObservation.chain);

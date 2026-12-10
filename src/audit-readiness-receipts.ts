@@ -105,6 +105,19 @@ export interface ReadinessExecutionV1 {
   status: "passed" | "failed" | "not-assessed";
   stages: StageReceiptV1[];
   cleanup: DisposableCleanupReceipt;
+  /**
+   * Committed source links the disposable copy left out because they resolve to nothing (GitLab #1439), each with its
+   * own reason. Absent when there is none, so a receipt from a tree without one is unchanged.
+   */
+  copyOmissions?: ReadinessCopyOmissionV1[];
+}
+
+/** One source link the disposable copy left out; every readiness stage ran without it. */
+interface ReadinessCopyOmissionV1 {
+  path: string;
+  reasonCode: "unresolvable-source-link";
+  reason: string;
+  falsifier: string;
 }
 
 type StageExpectationBase = Pick<ReadinessStageV1, "id" | "kind" | "workspaceId" | "prerequisiteStageIds" | "requiredEnvNames" | "safety" | "provenance"> & {
@@ -732,6 +745,17 @@ function validateCleanup(value: unknown, source: SourceSentinelV1): asserts valu
   }
   if (!equal(preservation.before, source) || (row.status === "passed") !== (removal.status === "removed" && preservation.status === "passed")) invalid("cleanup/source result binding");
 }
+function validateCopyOmissions(value: unknown): asserts value is ReadinessCopyOmissionV1[] {
+  if (!Array.isArray(value) || value.length === 0) invalid("copy omissions");
+  const paths: string[] = [];
+  for (const item of value) {
+    const row = object(item, ["path", "reasonCode", "reason", "falsifier"]);
+    text(row.path); text(row.reason); text(row.falsifier);
+    if (row.reasonCode !== "unresolvable-source-link" || isAbsolute(row.path) || row.path.split("/").some((part) => part === "" || part === "." || part === "..")) invalid("copy omission");
+    paths.push(row.path);
+  }
+  if (new Set(paths).size !== paths.length) invalid("duplicate copy omission");
+}
 function aggregate(stages: readonly StageReceiptV1[], cleanup: DisposableCleanupReceipt): ReadinessExecutionV1["status"] {
   if (cleanup.status === "failed" || stages.some((stage) => stage.status === "failed")) return "failed";
   if (cleanup.status === "not-required" && stages.some((stage) => stage.execution.kind !== "not-run")) return "failed";
@@ -782,7 +806,12 @@ function safeExecution(state: ReceiptState, input: ReadinessExecutionV1): Readin
   assertPublicIdentities(state);
   // Version/status/time/hash fields are typed observations. Identity text is checked above;
   // it must never be silently exempted from the producer's known-value guard.
-  return { ...input, source: safeSource(state, input.source), stages: input.stages.map((stage) => safeReceipt(state, stage)), cleanup: safeCleanup(state, input.cleanup) };
+  return {
+    ...input, source: safeSource(state, input.source), stages: input.stages.map((stage) => safeReceipt(state, stage)), cleanup: safeCleanup(state, input.cleanup),
+    ...(input.copyOmissions === undefined ? {} : { copyOmissions: input.copyOmissions.map((row) => ({
+      ...row, path: state.registry.redact(row.path), reason: state.registry.redact(row.reason), falsifier: state.registry.redact(row.falsifier),
+    })) }),
+  };
 }
 
 /** Exact plan-ID closure is mandatory before any receipt set can be serialized or called clean. */
@@ -790,6 +819,7 @@ export function closeReadinessExecutionV1(context: ReadinessReceiptContext, inpu
   binding: ReadinessPlanBindingV1;
   receipts: readonly StageReceiptV1[];
   cleanup: DisposableCleanupReceipt;
+  copyOmissions?: readonly ReadinessCopyOmissionV1[];
 }): ReadinessExecutionV1 {
   const state = stateOf(context);
   assertPublicIdentities(state);
@@ -799,11 +829,14 @@ export function closeReadinessExecutionV1(context: ReadinessReceiptContext, inpu
   validateCleanup(input.cleanup, input.binding.source);
   const expected = executionExpectations(state);
   for (const receipt of input.receipts) validateStage(expected, receipt);
+  const omissions = input.copyOmissions?.length ? structuredClone([...input.copyOmissions]).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) : undefined;
+  if (omissions) validateCopyOmissions(omissions);
   const value: ReadinessExecutionV1 = {
     schemaVersion: 1, kind: "harvey-audit-readiness-execution", planSha256: state.planSha256,
     source: structuredClone(input.binding.source),
     status: aggregate(input.receipts, input.cleanup), stages: structuredClone([...input.receipts]).sort((a, b) => a.stageId.localeCompare(b.stageId, "en")),
     cleanup: structuredClone(input.cleanup),
+    ...(omissions ? { copyOmissions: omissions } : {}),
   };
   return immutable(validateReadinessExecutionV1(context, safeExecution(state, value)));
 }
@@ -818,9 +851,14 @@ export function validateReadinessExecutionV1(context: ReadinessReceiptContext, i
 
 /** Pure evidence checks shared by the live producer and offline importer; never grants execution authority. */
 export function validateReadinessExecutionAgainstExpectationsV1(expected: ExecutionExpectations, input: unknown, expectedSource?: SourceSentinelV1): ReadinessExecutionV1 {
-  const row = object(input, ["schemaVersion", "kind", "planSha256", "source", "status", "stages", "cleanup"]);
+  const row = object(input, ["schemaVersion", "kind", "planSha256", "source", "status", "stages", "cleanup"], ["copyOmissions"]);
   if (row.schemaVersion !== 1 || row.kind !== "harvey-audit-readiness-execution" || row.planSha256 !== expected.originalPlanSha256 || !Array.isArray(row.stages)) invalid("execution version/plan binding");
   validateSource(row.source); validateCleanup(row.cleanup, row.source);
+  if (row.copyOmissions !== undefined) {
+    validateCopyOmissions(row.copyOmissions);
+    // Only a disposable copy that was made can have left a link out of it.
+    if (!Object.hasOwn(row.cleanup, "removal")) invalid("copy omissions without a disposable copy");
+  }
   if (expectedSource !== undefined) { validateSource(expectedSource); if (!equal(row.source, expectedSource)) invalid("expected source binding"); }
   for (const stage of row.stages) validateStage(expected, stage);
   const stages = row.stages as StageReceiptV1[];

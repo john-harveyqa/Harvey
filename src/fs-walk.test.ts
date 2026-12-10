@@ -16,7 +16,7 @@ import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSite
 import { buildResidualScopeInventory } from "./residual-scope.js";
 import { planMutationWorkspaces } from "./mutation-workspace.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
-import { captureSourceSentinel, createDisposableTarget } from "./disposable-target.js";
+import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget } from "./disposable-target.js";
 import { copyFilteredSourceTreeVerified } from "./source-copy.js";
 import { walkSourceFiles } from "./scan/common.js";
 import { measureCodebaseSize } from "./scan/codebase-size.js";
@@ -54,7 +54,9 @@ function plantTarget(): string {
   writeFileSync(join(dir, "real.js"), "module.exports = {};\n");
   symlinkSync("../.env.local", join(dir, "src", "missing.env"));
   symlinkSync("./nowhere.ts", join(dir, "src", "missing.ts"));
-  symlinkSync("real.js/child", join(dir, "src", "through-a-file"));
+  // Through src/real.ts, a regular file beside the link: ENOTDIR. (`real.js/child` would resolve against src/, where no
+  // real.js exists, and be a second ENOENT; GitLab #1439 measured it.)
+  symlinkSync("real.ts/child", join(dir, "src", "through-a-file"));
   symlinkSync("cycle-b", join(dir, "src", "cycle-a"));
   symlinkSync("cycle-a", join(dir, "src", "cycle-b"));
   // The mechanical context inventories ordered migration history, so include that surface rather
@@ -282,14 +284,39 @@ describe("realpathSync walkers survive a committed dangling symlink (#1418)", ()
   }
 });
 
-describe("realpath boundary refuses a committed dangling symlink rather than crashing (#1418)", () => {
-  it("createDisposableTarget resolves to a disclosed not-assessed receipt", async () => {
+// The realpath row of UNBANNED rests on this: the readiness boundary neither crashes on a committed dangling link nor
+// refuses the whole tier for one (GitLab #1439, operator ruling 2026-12-10, option b). It leaves each such link out of
+// the disposable copy under its own named reason, and a link that does resolve outside the source is still refused.
+describe("realpath boundary omits and discloses a committed dangling symlink, and still refuses an escaping one (#1418, GitLab #1439)", () => {
+  it("createDisposableTarget copies the tree and names every unresolvable link with the way it fails to resolve", async () => {
     const dir = plantTarget();
     const scratch = mkdtempSync(join(tmpdir(), "harvey-dangling-scratch-"));
     dirs.push(scratch);
     const result = await createDisposableTarget(dir, { tempParent: scratch });
-    expect(result.status).toBe("not-assessed");
-    if (result.status === "not-assessed") expect(result.reason.length).toBeGreaterThan(0);
+    if (result.status !== "ready") throw new Error(`refused: ${result.reasonCode}: ${result.reason}`);
+    const links = result.target.copy.excluded.flatMap((row) => row.reasonCode === "unresolvable-source-link" ? [row] : []);
+    const cause = (path: string): string | undefined => /\((ENOENT|ENOTDIR|ELOOP)\)/.exec(links.find((row) => row.path === path)?.reason ?? "")?.[1];
+    expect(links.map((row) => row.path).sort()).toEqual([
+      ".github/workflows/broken.yml", "src/cycle-a", "src/cycle-b", "src/missing.env", "src/missing.ts", "src/through-a-file", "supabase/migrations/002_missing.sql",
+    ]);
+    expect([cause("src/missing.env"), cause("src/through-a-file"), cause("src/cycle-a")]).toEqual(["ENOENT", "ENOTDIR", "ELOOP"]);
+    for (const row of links) {
+      expect(row.reason).toContain(row.path);
+      expect(row.falsifier).toContain(row.path);
+    }
+    expect(readNamesBounded(join(result.target.targetRoot, "src"), DIRECTORY_ENTRY_LIMIT, () => new Error("too wide"))).toEqual(["real.ts"]);
+    await cleanupDisposableTarget(result.target);
+  });
+
+  it("still refuses a link that resolves outside the source", async () => {
+    const dir = plantTarget();
+    const outside = mkdtempSync(join(tmpdir(), "harvey-dangling-outside-"));
+    dirs.push(outside);
+    writeFileSync(join(outside, "secret.txt"), "outside\n");
+    symlinkSync(join(outside, "secret.txt"), join(dir, "src", "escape.txt"));
+    const scratch = mkdtempSync(join(tmpdir(), "harvey-dangling-scratch-"));
+    dirs.push(scratch);
+    expect(await createDisposableTarget(dir, { tempParent: scratch })).toMatchObject({ status: "not-assessed", reasonCode: "source-link-escape" });
   });
 });
 

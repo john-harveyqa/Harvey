@@ -240,10 +240,13 @@ function readinessNotifications(delivery: ReadinessDeliveryV1): SarifNotificatio
       properties: { planned, receipt, workspaceIds: delivery.descriptor.workspaces.filter((workspace) => workspace.stageIds.includes(receipt.stageId)).map((workspace) => workspace.id), artifactReferences: delivery.artifactReferences, interpretation: delivery.interpretation },
     };
   });
+  // GitLab #1439: a committed link that resolves to nothing is left out of the disposable copy and named here.
+  const omissions = delivery.execution.copyOmissions ?? [];
+  const omitted = omissions.length ? ` ${omissions.length} committed source link(s) did not resolve and were left out of the disposable copy: ${omissions.map((row) => row.path).join(", ")}.` : "";
   return [...workspaceRows, ...stageRows, {
-    descriptor: { id: "harvey/readiness/execution" }, level: delivery.status === "passed" ? "note" : "warning",
-    message: { text: `Readiness execution: ${delivery.status}; cleanup: ${delivery.execution.cleanup.status}. Process success does not establish target test assertions or a quality score.` },
-    properties: { cleanup: delivery.execution.cleanup, bindings: delivery.bindings, unitsExamined: delivery.unitsExamined, rawPlanExport: delivery.rawPlanExport, interpretation: delivery.interpretation },
+    descriptor: { id: "harvey/readiness/execution" }, level: delivery.status === "passed" && !omissions.length ? "note" : "warning",
+    message: { text: `Readiness execution: ${delivery.status}; cleanup: ${delivery.execution.cleanup.status}.${omitted} Process success does not establish target test assertions or a quality score.` },
+    properties: { cleanup: delivery.execution.cleanup, ...(omissions.length ? { copyOmissions: omissions } : {}), bindings: delivery.bindings, unitsExamined: delivery.unitsExamined, rawPlanExport: delivery.rawPlanExport, interpretation: delivery.interpretation },
   }];
 }
 

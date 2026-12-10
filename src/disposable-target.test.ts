@@ -108,7 +108,7 @@ describe("disposable source copy", () => {
     }
     for (const file of [".env", ".env.production", ".npmrc", ".yarnrc.yml"]) await writeFile(join(source, file), "CREDENTIAL_CANARY=never-forward");
     const target = await ready(source, scratch);
-    expect(target.copy.excluded).toEqual(expect.arrayContaining(["node_modules", "dist", ".next", ".hg", ".yarn/cache", ".env", ".env.production", ".npmrc", ".yarnrc.yml"]));
+    expect(target.copy.excluded.map((row) => row.path)).toEqual(expect.arrayContaining(["node_modules", "dist", ".next", ".hg", ".yarn/cache", ".env", ".env.production", ".npmrc", ".yarnrc.yml"]));
     expect(names(target.targetRoot)).not.toContain("node_modules");
     expect((await lstat(join(target.targetRoot, "source.txt"))).ino).not.toBe((await lstat(join(source, "source.txt"))).ino);
     await exec(process.execPath, ["-e", "require('node:fs').writeFileSync('source.txt','changed only in the copy');require('node:fs').writeFileSync('generated.txt','output')"], { cwd: target.targetRoot, timeout: 10_000 });
@@ -136,12 +136,12 @@ describe("disposable source copy", () => {
     expect((await cleanupDisposableTarget(target)).status).toBe("passed");
   });
 
-  it.each(["outside", "excluded", "broken"])("refuses a %s source link and cleans its partially created copy", async (kind) => {
+  it.each(["outside", "excluded"])("refuses a %s source link and cleans its partially created copy", async (kind) => {
     const { root, source, scratch } = await fixture();
     await writeFile(join(root, "outside.txt"), "outside-canary");
     await mkdir(join(source, "node_modules"));
     await writeFile(join(source, "node_modules", "dependency.txt"), "dependency-canary");
-    const destination = kind === "outside" ? join(root, "outside.txt") : kind === "excluded" ? join(source, "node_modules", "dependency.txt") : join(source, "missing");
+    const destination = kind === "outside" ? join(root, "outside.txt") : join(source, "node_modules", "dependency.txt");
     await symlink(destination, join(source, "unsafe-link"));
     const result = await createDisposableTarget(source, { tempParent: scratch });
     expect(result.status).toBe("not-assessed");
@@ -152,6 +152,24 @@ describe("disposable source copy", () => {
     expect(await readlink(join(source, "unsafe-link"))).toBe(destination);
   });
 
+  // GitLab #1439 (operator ruling 2026-12-10, option b): a link that resolves to nothing reaches nothing, so it is left
+  // out under a reason that names it, and the rest of the tree is copied. A link aimed outside the source that does not
+  // resolve is the same case: it is the resolved target, never the spelling, that the escape refusal judges.
+  it.each([["inside", "missing"], ["outside", "../outside-missing"]])("leaves out a broken source link aimed %s the source and names it", async (_where, destination) => {
+    const { source, scratch } = await fixture();
+    await symlink(destination, join(source, "broken-link"));
+    const target = await ready(source, scratch);
+    expect(target.copy.excluded.filter((row) => row.reasonCode === "unresolvable-source-link")).toEqual([{
+      path: "broken-link", reasonCode: "unresolvable-source-link",
+      reason: "The committed source link broken-link was left out of the disposable copy because its target does not exist (ENOENT); no readiness stage could read it.",
+      falsifier: "Commit the target of broken-link inside the source tree, or remove the link, then rerun readiness.",
+    }]);
+    await expect(lstat(join(target.targetRoot, "broken-link"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(target.targetRoot, "source.txt"), "utf8")).toBe("original contents\n");
+    expect((await cleanupDisposableTarget(target)).status).toBe("passed");
+    expect(await readlink(join(source, "broken-link"))).toBe(destination);
+  });
+
   it("excludes an original dependency symlink instead of reusing its source installation", async () => {
     const { root, source, scratch } = await fixture();
     const external = join(root, "shared-dependencies");
@@ -159,7 +177,7 @@ describe("disposable source copy", () => {
     await writeFile(join(external, "unchanged"), "existing installation");
     await symlink(external, join(source, "node_modules"));
     const target = await ready(source, scratch);
-    expect(target.copy.excluded).toContain("node_modules");
+    expect(target.copy.excluded.map((row) => row.path)).toContain("node_modules");
     await expect(lstat(join(target.targetRoot, "node_modules"))).rejects.toMatchObject({ code: "ENOENT" });
     expect((await cleanupDisposableTarget(target)).status).toBe("passed");
     expect(await readFile(join(external, "unchanged"), "utf8")).toBe("existing installation");
@@ -249,7 +267,7 @@ describe("source and cleanup receipts", () => {
     await git(source, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-qm", "fixture"]);
     const target = await ready(source, scratch);
     expect(target.sourceBefore.git).toMatchObject({ status: "present", head: expect.stringMatching(/^[a-f0-9]{40}$/) });
-    expect(target.copy.excluded).toContain(".git");
+    expect(target.copy.excluded.map((row) => row.path)).toContain(".git");
     await git(source, ["rm", "--cached", "source.txt"]);
     expect(await cleanupDisposableTarget(target)).toMatchObject({ status: "failed", source: { status: "failed", reasonCode: "source-changed" } });
   });
