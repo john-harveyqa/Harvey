@@ -2273,6 +2273,22 @@ describe("redactSecrets: assignment-like and argument positions (GitLab #2744)",
     ...SIZES_AROUND(4).flatMap((n): [string, string][] => [[`sshpass -p and ${n} blanks`, `sshpass -p${" ".repeat(n)}${V} ssh host`], [`a keyed call and ${n} blanks`, `config.set("passphrase",${" ".repeat(n)}"${V}")`]]),
     ...[3, 4, 5, 6, 50].map((n): [string, string] => [`a chain of ${n} literals`, `signingKey: ${Array.from({ length: n }, () => '"a"').join(" + ")} + "${V}"`]),
   ];
+  // A `-p` flag belongs to the command named after the line's last separator, however far back: a compiler's `-pthread` and
+  // `-pedantic` stay readable on a short or a long line, and mysql's `-p<value>` is hidden on both.
+  const PADDING = "src/module.cpp ".repeat(40);
+  it.each([
+    ["a short gcc line", "gcc -O2 main.c -pthread -o app", "readable"],
+    ["a long g++ line", `g++ -O2 ${PADDING}-pthread -o app`, "readable"],
+    ["a long clang line, -pedantic", `clang ${PADDING}-pedantic`, "readable"],
+    ["a short mysqldump line", `mysqldump -u root -p${V} db`, "hide"],
+    ["a long mysqldump line", `mysqldump -u root ${PADDING}-p${V}`, "hide"],
+    ["a long mysql line after a pipe", `cat dump.sql | mysql ${PADDING}-p${V}`, "hide"],
+    ["a long gcc line after a mysql one", `mysql -h db; gcc ${PADDING}-pthread`, "readable"],
+  ])("reads the command of a short flag from the whole line: %s", (_name, body, outcome) => {
+    const out = redactSecrets(body);
+    if (outcome === "hide") expect(out).not.toContain(V);
+    else expect(out).toBe(redactSecretsWithoutQuotedValues(body));
+  });
   it.each(longRows)("hides the value past a limit: %s", (_name, body) => {
     expect(redactSecrets(body)).not.toContain(V);
     expect(shownInside(body), body).toBe(true);

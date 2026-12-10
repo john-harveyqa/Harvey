@@ -264,6 +264,26 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     expect(r.error).toBeDefined();
   });
 
+  // A name behind a number and a dot or dash (`1.SIGNING_KEY=`, `10.0.0.5-SERVICE_ROLE_KEY:`) is still a credential name
+  // (GitLab #2744, round 3). Every prefix shape in front of every name and separator is refused, so a name read on main
+  // and not at head fails here.
+  const NUMBERED = ["1.", "2-", "10.0.0.5-", "0x1.", "3.4.5.", "9-8-", "1a.", "a.1.", "-1.", ".7-"].flatMap((prefix) =>
+    ["SIGNING_KEY=", "SERVICE_ROLE_KEY: ", "token = ", "MAPBOX_KEY="].map((name): [string, string] => [prefix + name, `${prefix}${name}${FAKE}`]),
+  );
+  it.each(NUMBERED)("refuses a credential name behind a numbered prefix: %s", (_name, shape) => {
+    const r = send(`the log held ${shape} and went on`);
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect(r.error).toBeDefined();
+  });
+  it.each([["a version and a host", "version 1.5.2 on 10.0.0.5-web: started, build 3.4-rc"], ["a numbered list", "1. the key point is simple\n2- the rotation is described"]])(
+    "still sends the neighbour of a numbered prefix: %s",
+    (_name, body) => {
+      const r = send(body);
+      expect(r.error).toBeUndefined();
+    },
+  );
+
   // Pure hex is sent only at 7 to 31 characters or as exactly 40 lower-case (a git sha); every other length
   // of 32 or more, and an upper-case run of 32 or more, is a key length.
   const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";

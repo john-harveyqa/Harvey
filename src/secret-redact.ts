@@ -1438,15 +1438,25 @@ function assignedValueRanges(text: string): [number, number][] {
     if (value === undefined || text[end] === "-") return 0;
     return value.quoted || value.end - value.start >= 8 ? add(value) : value.end;
   });
+  // The command a `-p` belongs to is whatever follows the last pipe, semicolon, ampersand or newline before it, however far back
+  // that is. The text is read once, forward, from one flag to the next, so the cost stays linear; a command that is not
+  // named (`gcc ... -pthread`) is left as main leaves it.
+  let scanned = 0;
+  let mysqlLike = false;
+  let sshpassLike = false;
   each(SHORT_FLAG_HEAD, (match, end) => {
-    // The command is looked for in the 200 characters before the flag, up to the last pipe, semicolon, ampersand or newline;
-    // a context that is not in view (no separator in those 200 characters) is read as the credential's, attached form only.
-    const before = text.slice(Math.max(0, match.index - 200), match.index);
-    const cut = Math.max(before.lastIndexOf("\n"), before.lastIndexOf("|"), before.lastIndexOf(";"), before.lastIndexOf("&"));
-    const context = before.slice(cut + 1);
-    const attached = match[1] === "";
-    const known = attached ? /\b(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)\b/.test(context) : /\bsshpass\b/.test(context);
-    if (!known && !(attached && cut < 0 && before.length === 200)) return 0;
+    for (let at = scanned; at < match.index; at++) {
+      if (text[at] === "\n" || text[at] === "|" || text[at] === ";" || text[at] === "&") {
+        mysqlLike = false;
+        sshpassLike = false;
+        scanned = at + 1;
+      }
+    }
+    const chunk = text.slice(scanned, match.index);
+    mysqlLike ||= /\b(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)\b/.test(chunk);
+    sshpassLike ||= /\bsshpass\b/.test(chunk);
+    scanned = match.index;
+    if (!(match[1] === "" ? mysqlLike : sshpassLike)) return 0;
     const value = valueAt(end, true);
     if (value === undefined || /^\d{1,5}:\d{1,5}$/.test(text.slice(value.start, value.end))) return 0;
     return add(value);
