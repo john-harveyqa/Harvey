@@ -67,7 +67,7 @@ const HARVEY_PATH = rootPattern(HARVEY_ROOT);
 const CHECKOUT_ROOT_ARGUMENT = /(^|\s)(--checkout-root(?:=|\s+))(?:\/|~|<tmp>\/|[A-Za-z]:[\\/])[^\n]*?(?=[;.]\s|\s\[|$)/gm;
 
 /** What a call knows about the checkout folder. Nothing withholds unless it is set. */
-export interface RunPathOptions {
+interface RunPathOptions {
   /**
    * Set only by an assembly of a bundle that carries no record of the checkout (one retained before the record). Its texts
    * hold the command as it ran, so the value of a `--checkout-root` argument is replaced by a placeholder. A run, and a
