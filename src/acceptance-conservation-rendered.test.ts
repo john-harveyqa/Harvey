@@ -27,11 +27,13 @@ const fixture = JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-rende
 const LABEL = /^\s*[A-Za-z][A-Za-z0-9 /&()_-]{0,79}\s*:\s*$/;
 const decode = (s: string): string => s.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 
-// GitLab #2716 review 19-R1-2: a heading, label or list in a quote, a list item, a details block, a table or code is
-// not one main's reader reads in the source, so only a top-level one starts or ends the section, and only the items
-// of a top-level list count. MEASURED 2026-12-10: on every row of this file and every departure the container-aware
-// reading equals the earlier list-depth-only one.
-const CONTAINER = /^(?:blockquote|ul|ol|li|details|summary|table|caption|thead|tbody|tfoot|tr|td|th|pre|code|dl|dt|dd)$/i;
+// GitLab #2716 reviews 19-R1-2 and 19-R2-2: a heading, label or list in a quote, a list item or code is quotation, not
+// one main's reader reads in the source, so it neither starts nor ends the section, and a quoted list is not counted. A
+// details block, a table cell or a definition list is the author's layout: a heading in one starts the section as
+// main's reader starts it there, and one opened inside the section does not end it. MEASURED 2026-12-10: on every row
+// of this file and every departure this reading equals the earlier list-depth-only one.
+const QUOTING = /^(?:blockquote|ul|ol|li|pre|code)$/i;
+const LAYOUT = /^(?:details|summary|table|caption|thead|tbody|tfoot|tr|td|th|dl|dt|dd)$/i;
 
 /**
  * The criteria a reader of the rendered page sees: comments and scripts are not shown. Reads either serialisation:
@@ -40,15 +42,18 @@ const CONTAINER = /^(?:blockquote|ul|ol|li|details|summary|table|caption|thead|t
 function pageCriteria(page: string): string[] {
   const html = page.replace(/&#x000A;/g, "\n");
   const shown = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script[\s\S]*?(?:<\/script>|$)/gi, "");
-  // Every tag, with the number of containers open before it.
-  const seen: { close: boolean; name: string; index: number; end: number; nest: number }[] = [];
+  // Every tag, with the number of quoting and layout containers open before it.
+  const seen: { close: boolean; name: string; index: number; end: number; nest: number; layout: number }[] = [];
   let nest = 0;
+  let layout = 0;
   for (const m of shown.matchAll(/<(\/?)([a-z][a-z0-9]*)\b[^>]*>/gi)) {
     const close = m[1] === "/";
     const name = m[2]!.toLowerCase();
-    if (close && CONTAINER.test(name)) nest--;
-    seen.push({ close, name, index: m.index, end: m.index + m[0].length, nest });
-    if (!close && CONTAINER.test(name)) nest++;
+    if (close && QUOTING.test(name)) nest--;
+    if (close && LAYOUT.test(name)) layout--;
+    seen.push({ close, name, index: m.index, end: m.index + m[0].length, nest, layout });
+    if (!close && QUOTING.test(name)) nest++;
+    if (!close && LAYOUT.test(name)) layout++;
   }
   const inner = (t: { end: number; name: string }): string => shown.slice(t.end, shown.indexOf(`</${t.name}`, t.end));
   let level = 0;
@@ -71,10 +76,12 @@ function pageCriteria(page: string): string[] {
     return [...shown.matchAll(/<li\b[^>]*\btask-list-item\b[^>]*>([\s\S]*?)(?=<\/li>|<ul\b|<ol\b)/gi)].map((m) => decode(m[1]!).trim().split("\n")[0]!.trim()).filter((t) => t !== "");
   }
   const out: string[] = [];
+  const startLayout = seen[from]!.layout;
   for (const t of seen.slice(from + 1)) {
     if (t.close) continue;
-    if (/^h[1-6]$/.test(t.name) && Number(t.name[1]) <= level && t.nest === 0) break;
-    if (t.name === "p" && t.nest === 0 && inner(t).split("\n").some((l) => LABEL.test(decode(l)))) break;
+    const top = t.nest === 0 && t.layout <= startLayout;
+    if (/^h[1-6]$/.test(t.name) && Number(t.name[1]) <= level && top) break;
+    if (t.name === "p" && top && inner(t).split("\n").some((l) => LABEL.test(decode(l)))) break;
     if (t.name === "li" && t.nest === 1) {
       // An item left empty (its text was a comment, or a code block left empty when the item ended) states no
       // criterion. One that opens with a code block is CODE_BLOCK: the reader names that bullet by its source text
@@ -398,7 +405,8 @@ const row = (name: string): PageRow => pageFixture.rows.find((r) => r.name.start
 // The rows whose page shows a criterion main's reading does not name (by the page oracle above).
 const MISSED = [
   "A1", "A2", "A3", "A4", "A5", "A6", "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15", "A16", "A17", "A18", "A19", "A20",
-  "B9", "N1", "N2", "N3", "N4", "N7", "N20", "N21", "N31", "N39", "N40", "N48", "C2", "C4", "C5", "C7", "R1", "R2", "R3",
+  "B9", "N1", "N2", "N3", "N4", "N7", "N20", "N21", "N31", "N39", "N40", "N48", "C2", "C7", "R1", "R2", "R3",
+  "L1", "L2", "L3", "L5", "R4",
 ];
 
 describe("with GitLab's rendered page, the reader lists every criterion main lists and every one the page shows (#2716)", () => {
@@ -439,15 +447,18 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
         // 19-R1-3: main's criteria keep main's numbers, whatever the page adds.
         if (JSON.stringify(read.criteria.slice(0, main.length)) !== JSON.stringify(main)) wrong.push(`${r.name}: main ${JSON.stringify(main)} is not the numbered prefix of ${JSON.stringify(read.criteria)}`);
         if (read.criteria.some((c, i) => c.index !== i + 1)) wrong.push(`${r.name}: numbers ${JSON.stringify(read.criteria.map((c) => c.index))}`);
-        // A page item with no source position is disclosed (`pageUnplaced`), not graded.
+        // 19-R2-1: every item the page shows is asked for, a positionless one too.
         const missing = unnamed(page, head);
-        if (missing.length > (read.pageUnplaced ?? 0)) wrong.push(`${r.name}: page items ${JSON.stringify(missing)} not among ${JSON.stringify(head)}`);
+        if (missing.length > 0) wrong.push(`${r.name}: page items ${JSON.stringify(missing)} not among ${JSON.stringify(head)}`);
         if (head.length > main.length + page.length) wrong.push(`${r.name}: ${head.length} criteria, more than main's ${main.length} and the page's ${page.length}`);
         // 19-R1-1: the issue page's serialisation reads as the raw-LF one.
         if (JSON.stringify(parseAcceptanceCriteria(r.body, rawLines(issuePage(r.html)))) !== JSON.stringify(read)) wrong.push(`${r.name}: the two serialisations read differently`);
-        // 19-R1-3: a page with no source positions never lists a criterion twice; with main's criteria it adds none.
-        const unplaced = parseAcceptanceCriteria(r.body, issuePage(r.html).replace(/\sdata-sourcepos="[^"]*"/g, ""));
-        if (main.length > 0 && JSON.stringify(unplaced.criteria) !== JSON.stringify(main)) wrong.push(`${r.name}: with no source positions ${JSON.stringify(unplaced.criteria.map((c) => c.text))}, not main's ${JSON.stringify(main.map((c) => c.text))}`);
+        // 19-R1-3, 19-R2-1: a page with no source positions keeps main's numbers and asks for every item it shows, at
+        // worst once more under its page text, never fewer.
+        const bare = parseAcceptanceCriteria(r.body, issuePage(r.html).replace(/\sdata-sourcepos="[^"]*"/g, "")).criteria;
+        if (JSON.stringify(bare.slice(0, main.length)) !== JSON.stringify(main)) wrong.push(`${r.name}: with no source positions main is not the numbered prefix of ${JSON.stringify(bare)}`);
+        if (unnamed(page, bare.map((c) => c.text)).length > 0) wrong.push(`${r.name}: with no source positions a page item is missing from ${JSON.stringify(bare)}`);
+        if (bare.length > main.length + page.length) wrong.push(`${r.name}: with no source positions ${bare.length} criteria, more than main's and the page's`);
       }
       expect(wrong).toEqual([]);
     });
@@ -461,29 +472,37 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
     }
   });
 
-  // 19-R1-2: an Acceptance heading or label in a quote, a list item, a details block or a table cell starts no
-  // section on the page, and a heading or label in a quote or details block inside the section ends none.
+  // 19-R1-2, 19-R2-2: an Acceptance heading or label in a quote or a list item (quotation) starts no section on the page;
+  // one in a details block, a table cell or a definition list (the author's layout) starts it as main starts it there,
+  // and its items are asked for. A heading in a quote, or in a details block opened inside the section, ends none.
   it.each([
     ["C1", ["m1", "m2"]],
     ["C2", ["one", "two"]],
     ["C3", []],
-    ["C4", ["d1", "one", "two"]],
-    ["C5", ["t1", "one", "two"]],
+    ["C4", ["d1"]],
+    ["C5", ["t1"]],
     ["C6", ["one", "two"]],
     ["C7", ["one", "two"]],
     ["C8", ["one", "two"]],
-  ] as const)("%s: only a top-level heading or label starts or ends the page's section", (name, expected) => {
+    ["L1", ["one", "two"]],
+    ["L2", ["one", "two"]],
+    ["L3", ["one", "two"]],
+    ["L4", ["a"]],
+    ["L5", ["one", "two"]],
+  ] as const)("%s: a quoted heading or label neither starts nor ends the page's section; one in the author's layout does", (name, expected) => {
     const r = row(name);
     expect(withPage(r.body, r.html)).toEqual(expected);
   });
 
   // 19-R1-3: a page item main does not list follows main's criteria, so `#N.k` keeps pointing at the criterion the body
-  // gives k; an item with no source position (a raw HTML list) is reported, never graded beside main's criteria.
+  // gives k; an item with no source position (a raw HTML list) is asked for too, under the text the page shows
+  // (19-R2-1), even when it repeats a criterion's text (R4: the page shows `first` twice).
   it.each([
     ["N39", ["three", "one- two"], 0],
-    ["R1", ["second", "third"], 1],
-    ["R2", ["one", "three"], 1],
+    ["R1", ["second", "third", "first"], 1],
+    ["R2", ["one", "two", "three"], 1],
     ["R3", ["one", "four", "two", "three"], 0],
+    ["R4", ["first", "second", "first"], 1],
   ] as const)("%s: main's criteria keep main's numbers", (name, expected, unplaced) => {
     const r = row(name);
     const read = parseAcceptanceCriteria(r.body, issuePage(r.html));
@@ -492,15 +511,24 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
     expect(read.pageUnplaced ?? 0).toBe(unplaced);
   });
 
-  it("says in the gate's report which criteria only the page shows and which page items are not graded", () => {
-    const report = (name: string, n: number) => {
+  // 19-R2-1: a page item with no source position is a criterion like any other: the gate fails until it has a
+  // disposition, and says that every bullet is mapped only when that is so.
+  it("grades a page item with no source position, and says every bullet is mapped only when it is", () => {
+    const report = (name: string, n: number, count: number) => {
       const r = row(name);
       const issue = record(n, r.body, r.html);
-      return formatAcceptance(checkAcceptance(`Closes #${n}\n`, (i) => (i === n ? issue : undefined)));
+      const text = [`Closes #${n}`, "", ...dispositions(n, count)].join("\n");
+      return checkAcceptance(text, (i) => (i === n ? issue : undefined));
     };
-    expect(report("A5", 400)).toContain("ℹ 2 criterion/criteria (400.2 to 400.3) shown only on GitLab's rendered page");
-    expect(report("R1", 401)).toContain("⚠ NOT GRADED  1 item(s) in the Acceptance section of GitLab's rendered page carry no source position");
-    expect(report("A5", 402)).not.toContain("NOT GRADED");
+    expect(formatAcceptance(report("A5", 400, 0))).toContain("ℹ 2 criterion/criteria (400.2 to 400.3) shown only on GitLab's rendered page");
+    const two = report("R1", 401, 2);
+    expect(two.ok).toBe(false);
+    expect(formatAcceptance(two)).toContain("ℹ 1 of them carry no source position on the page (raw HTML list items), so each is graded by the text the page shows");
+    expect(formatAcceptance(two)).toContain("401.3 [—] first");
+    expect(formatAcceptance(two)).not.toContain("every acceptance bullet of every issue this PR closes is mapped");
+    const three = report("R1", 401, 3);
+    expect(three.ok).toBe(true);
+    expect(formatAcceptance(three)).toContain("every acceptance bullet of every issue this PR closes is mapped");
   });
 
   // The production seam: checkIssue grades the record's page. One disposition fewer than the page shows never closes
@@ -508,10 +536,8 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
   // Several issues in one gate run are each graded by their own page.
   const record = (number: number, body: string, bodyHtml?: string): IssueRecord => ({ number, state: "OPEN", body, bodyHtml: bodyHtml === undefined ? undefined : issuePage(bodyHtml), comments: [] });
   const dispositions = (n: number, count: number): string[] => Array.from({ length: count }, (_, i) => `ACCEPTANCE #${n}.${i + 1} met: \`pnpm verify\` green`);
-  // Rows where main lists criteria and the page holds a list item with no source position (R1, R2) are reported, not
-  // graded, and are held above; the test reads the html here, not the reader, so collecting runs no production code.
-  const positionless = (r: PageRow): boolean => r.main.length > 0 && /<li(?![^>]*\bdata-sourcepos)/i.test(r.html);
-  const aRows = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names) && !positionless(r));
+  // Collecting reads the fixture and the page oracle only, never the reader under test.
+  const aRows = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names));
   aRows.forEach((row, k) => {
     it(`#${200 + k} (${row.name}): one disposition fewer than the page's criteria does not close it; main's and the page's together do`, () => {
       const n = 200 + k;
