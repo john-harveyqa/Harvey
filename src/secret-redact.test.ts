@@ -2303,6 +2303,20 @@ describe("redactSecrets: assignment-like and argument positions (GitLab #2744)",
   ])("does work in proportion to the text: %s", (_name, make) => {
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
   });
+  // The counter above does not see the steps inside one regular-expression execution, so the policy asks every expression to
+  // carry its own bound. The key scan of the first version (`[\w.-]*` from every start after a `.` or `-`) was 16 s on a 100 kB
+  // line, and no count shows it; this row reads the pass's expressions and holds each repeat to a bound.
+  it("bounds every repeat in the assignment-shape expressions", () => {
+    const source = readFileSync(new URL("./secret-redact.ts", import.meta.url), "utf8");
+    const names = ["OPERATOR", "ASSIGN_HEAD", "CALL_HEAD", "KEYED_CALL_HEAD", "LONG_FLAG_HEAD", "SHORT_FLAG_HEAD", "BARE_VALUE", "CONNECTOR"];
+    const lines = names.map((name) => source.split("\n").find((line) => line.startsWith(`const ${name} = `)));
+    expect(lines.map((line) => line !== undefined)).toEqual(names.map(() => true));
+    for (const [i, line] of lines.entries()) {
+      // Escaped characters and character classes hold no quantifier; what is left may carry `{m,n}`, `?` and groups only.
+      const bare = line!.replace(/\\./g, "").replace(/\[(?:\\.|[^\]\\])*\]/g, "[]");
+      expect(bare.replace(/\{\d+,\d+\}/g, "").match(/[*+]/), names[i]).toBeNull();
+    }
+  });
   it("counts a rule that scans the rest of the text from each start as growing (the instrument's own failing direction)", () => {
     const rescanning = (text: string): void => {
       for (let i = 0; i < text.length; i += 50) text.indexOf("#", i);
