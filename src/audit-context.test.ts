@@ -427,8 +427,8 @@ describe("fresh audit execution context", () => {
       writeFileSync(join(target, "app.ts"), "export const n = 1;");
       return { ...base, target, checkout: realpathSync(checkout), root: base.root };
     }
-    // The checkout is quoted as a plain path only when the run was told it; as a `--checkout-root` argument it is rewritten either way.
-    const quoting = (target: string, checkout: string, named: boolean) => [{ kind: "not-assessed" as const, reason: `live Vitals capture ranked 0 files under ${target}; ${named ? `the checkout ${checkout} holds no lockfile; ` : ""}re-run: pnpm quality-scan ${target} --checkout-root ${checkout}`, provenance: "MEASURED" as const, falsifier: "rerun" }];
+    // The checkout is quoted only when the run was told it: a run that names no checkout never quotes one.
+    const quoting = (target: string, checkout: string, named: boolean) => [{ kind: "not-assessed" as const, reason: `live Vitals capture ranked 0 files under ${target}; ${named ? `the checkout ${checkout} holds no lockfile; ` : ""}re-run: pnpm quality-scan ${target}${named ? ` --checkout-root ${checkout}` : ""}`, provenance: "MEASURED" as const, falsifier: "rerun" }];
 
     it.each([false, true])("writes neither the target's path nor a folder above it in the context, the report or the SARIF (checkout named: %s)", (named) => {
       const options = nested();
