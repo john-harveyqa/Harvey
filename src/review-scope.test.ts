@@ -2721,11 +2721,16 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
 
     // 472-R1-1: a main checkout one merge behind the base answered with the rules the base replaced (the `.zz` rule
     // missing: Medium, acceptance only, a passing gate); the base's own rule code rates the same MR High.
+    const onCurrent = () => commitOnce("mr-on-current", current.sha, {}, { "notes.zz": "notes\n" });
     it("refuses a main checkout behind the MR's base, which would rate the MR with older rules", () => {
-      const mr = commitIn("mr-on-current", current.sha, {}, { "notes.zz": "notes\n" });
+      const mr = onCurrent();
       const behind = `is not the MR's base ${current.sha} in src/review-scope.ts, src/zz-rule.ts`;
       refused("a main checkout behind the base, tier", run(mainSide, mr.diff, "--repo", mr.path, "--main", current.sha), behind);
       refused("a main checkout behind the base, gate", gateOf(mainSide, mr, current.sha, "--repo", mr.path), behind);
+    });
+
+    it("rates the same MR High by the rule code of a checkout at its base", () => {
+      const mr = onCurrent();
       const atBase = run(current.path, mr.diff, "--repo", mr.path, "--main", current.sha);
       expect(atBase.status, atBase.stderr).toBe(0);
       expect(JSON.parse(atBase.stdout)).toMatchObject({ tier: "high", paths: [{ path: "notes.zz", tier: "high", reason: "the zz rule" }] });
@@ -2739,10 +2744,15 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
 
     // GitLab #2613: a `paths` entry in tsconfig.json hands the rule code's `typescript` import to a file the MR commits.
     // Main's rules rated it Medium with no security pass; from the MR's own checkout the substituted module answered.
-    it("rates a committed tsconfig.json High with the security pass from main, and refuses to answer from the MR's own checkout", () => {
-      const mr = commitIn("mr-tsconfig-paths", head, {}, { "tsconfig.json": '{ "compilerOptions": { "paths": { "typescript": ["./src/zz/ts-shim.mjs"] } } }\n', "src/zz/ts-shim.mjs": "export {};\n" });
+    const tsconfigPaths = () => commitOnce("mr-tsconfig-paths", head, {}, { "tsconfig.json": '{ "compilerOptions": { "paths": { "typescript": ["./src/zz/ts-shim.mjs"] } } }\n', "src/zz/ts-shim.mjs": "export {};\n" });
+    it("refuses to answer for an MR that commits a tsconfig.json from the MR's own checkout", () => {
+      const mr = tsconfigPaths();
       refused("the head, tier", run(mr.path, mr.diff, "--main", head), `is not the MR's base ${head} in tsconfig.json`);
       refused("the head, gate", gateOf(mr.path, mr, head), `is not the MR's base ${head} in tsconfig.json`);
+    });
+
+    it("rates a committed tsconfig.json High with the security pass from main", () => {
+      const mr = tsconfigPaths();
       const mainTier = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
       expect(mainTier.status, mainTier.stderr).toBe(0);
       expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required", securityPass: true, matches: [{ path: "tsconfig.json", reason: securityDecidingPaths().get("tsconfig.json") }] });
@@ -2786,14 +2796,20 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
 
     // 498-S1-1: an `extends` through a committed link put the file tsx loads outside the chain, and an edit to it was
     // Medium. Each shape is committed with a real link, and refused from main and from the MR's own checkout.
-    it.each([
+    const EXTENDS = [
       ["a linked directory", { "tsconfig.json": '{ "extends": "./cfg/base.json" }\n', "zz-shared/base.json": "{}\n" }, { cfg: "zz-shared" }, "cfg/base.json is a symbolic link or lies under one"],
       ["a linked file", { "tsconfig.json": '{ "extends": "./base.json" }\n', "{}": "{}\n" }, { "base.json": "{}" }, "base.json is a symbolic link or lies under one"],
       ["a package specifier", { "tsconfig.json": '{ "extends": "zz-pkg/tsconfig.json" }\n' }, {}, 'extends "zz-pkg/tsconfig.json", which is not a relative path to a .json file'],
-    ] as const)("refuses an MR that commits an extends through %s, from main and from its own checkout", (label, added, links, message) => {
-      const mr = commitIn(`mr-extends-${label.replace(/\W+/g, "-")}`, head, {}, added, [], links);
+    ] as const;
+    const extendsMr = (label: string, added: Readonly<Record<string, string>>, links: Readonly<Record<string, string>>) => commitOnce(`mr-extends-${label.replace(/\W+/g, "-")}`, head, {}, added, [], links);
+    it.each(EXTENDS)("refuses an MR that commits an extends through %s, from main", (label, added, links, message) => {
+      const mr = extendsMr(label, added, links);
       refused("main, tier", run(mainSide, mr.diff, "--repo", mr.path, "--main", head), message);
       refused("main, gate", gateOf(mainSide, mr, head, "--repo", mr.path), message);
+    });
+
+    it.each(EXTENDS)("refuses an MR that commits an extends through %s, from its own checkout", (label, added, links, message) => {
+      const mr = extendsMr(label, added, links);
       refused("its own checkout, tier", run(mr.path, mr.diff, "--main", head), message);
     });
 
