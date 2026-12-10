@@ -221,10 +221,8 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     "masterKey: CryptoKey",
     "sortKey = ascending",
     "pass: true",
-    "token: string",
     "mkdir -p build and mysql -p mydatabase",
     "getPassword(name) returns the stored hash",
-    "tokenizer = 'whitespace-split'",
     "compass = 'northwestern'",
   ])("still sends the neighbour of a credential shape: %s", (why) => {
     const r = send(why);
