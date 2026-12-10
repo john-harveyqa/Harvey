@@ -316,39 +316,41 @@ interface ParsedCriteria {
 }
 
 /**
- * GitLab #2654. INVARIANT: the criteria reader returns main's result, except that whole lines inside an
- * HTML comment `visibleView` read as EXACT (certainly hidden) are removed before main's raw rules
- * (section start, section end, bullets, the nested-bullet rule) run, so a heading or label hidden in
- * such a comment neither ends the Acceptance section nor adds a criterion. NOTHING is removed when the
- * body has leading front matter (a marker on its first or second non-blank line), or names a raw-text or
- * escapable-raw-text HTML element anywhere, in backticks or not (GitLab prints what follows such a tag as
- * visible text, comments included, and pairs backticks in ways this rule does not follow). Everything else stays raw, the stricter
- * reading: a line only partly in a comment, anything doubtful, fenced, in a list or `<details>`, or
- * inside a comment that never closes. `<script>` bodies and multi-line link-definition titles are not
- * modelled either, so they can add a criterion, never drop one.
+ * GitLab #2654, widened by GitLab #2671. INVARIANT: the criteria reader returns main's result, except that
+ * the whole lines `criteriaHiddenLines` proves the rendered page hides are removed before main's raw rules
+ * (section start, section end, bullets, the nested-bullet rule) run, so a heading or label the page hides
+ * neither ends the Acceptance section nor adds a criterion. Which lines those are, and why the page hides
+ * every one of them, is stated on `criteriaHiddenLines`. FAIL SAFE (!514 round 2): when it stops at a hazard
+ * anywhere in the body, the lines removed are exactly main's (`mainHiddenLines`) for the WHOLE body, so the
+ * reader returns main's exact answer for every body it does not read to the end; it departs from main only on a
+ * body whose every line it read.
  * When a removed line is one main's reader would have read as structure (a heading, label, bullet or
  * checkbox), every bullet indented 0-3 spaces counts as a criterion (a visible list
  * item can sit 1-3 spaces in and still be top level), so the least-indented nesting rule is applied
  * only to bodies where nothing was removed.
  */
-const RAW_TEXT_TAG = /<(?:title|textarea|style|script|xmp|iframe|noembed|noframes|plaintext|noscript)\b/i;
-// Optional BOM, then the first or second non-blank line starts with a front-matter marker. GitLab accepts
-// more shapes than a rule can list (any first line holding `coding:` is an encoding line), so the
-// encoding line is not modelled: a marker on either line is enough.
-function startsLikeFrontMatter(raw: string[]): boolean {
-  const firstTwo = raw.map((l) => l.replace(/^\uFEFF/, "").trimStart()).filter((l) => l !== "").slice(0, 2);
-  return firstTwo.some((l) => /^(?:---|\+\+\+|;;;)/.test(l));
-}
-
 function withoutHiddenLines(body: string): { all: string[]; removed: boolean } {
   const raw = lines(body);
-  if (raw.some((l) => RAW_TEXT_TAG.test(l)) || startsLikeFrontMatter(raw)) return { all: raw, removed: false };
-  const view = visibleView(body);
-  const hidden = new Set(view.hidden.map((h) => h.line));
-  const dropped = raw.map((_, k) => hidden.has(k + 1) && (view.unterminatedCommentAt === undefined || k + 1 < view.unterminatedCommentAt));
+  // A hazard anywhere: main's reading (GitLab #2654, `mainHiddenLines`) for the whole body, not from the hazard on.
+  const { drop, stop } = criteriaHiddenLines(raw);
+  const dropped = stop < raw.length ? mainHiddenLines(raw, body) : drop;
   // Only a removed line main's reader would have read as structure can change its result.
   const changes = raw.some((l, k) => dropped[k] && (heading(l) !== undefined || plainSectionLabel(l) !== undefined || BULLET.test(l) || CHECKLIST.test(l)));
   return { all: raw.filter((_, k) => !dropped[k]), removed: changes };
+}
+
+/**
+ * Main's reading before GitLab #2671 (GitLab #2654): whole lines inside an HTML comment `visibleView` reads as exact,
+ * and nothing at all when the body names a raw-text element anywhere or opens like front matter. It is what the
+ * reader removes from a body where `criteriaHiddenLines` stops at a hazard, so such a body reads exactly as on main.
+ */
+const RAW_TEXT_TAG = /<(?:title|textarea|style|script|xmp|iframe|noembed|noframes|plaintext|noscript)\b/i;
+function mainHiddenLines(raw: string[], body: string): boolean[] {
+  const firstTwo = raw.map((l) => l.replace(/^\uFEFF/, "").trimStart()).filter((l) => l !== "").slice(0, 2);
+  if (raw.some((l) => RAW_TEXT_TAG.test(l)) || firstTwo.some((l) => /^(?:---|\+\+\+|;;;)/.test(l))) return raw.map(() => false);
+  const view = visibleView(body);
+  const hidden = new Set(view.hidden.map((h) => h.line));
+  return raw.map((_, k) => hidden.has(k + 1) && (view.unterminatedCommentAt === undefined || k + 1 < view.unterminatedCommentAt));
 }
 
 interface Section {
@@ -789,6 +791,410 @@ function visibleView(text: string): VisibleView {
     doubtfulOpener = i + 1;
   }
   return { lines: out, hidden, doubtful, ...(doubtfulOpener === undefined ? {} : { doubtfulOpener }), ...(unterminatedCommentAt === undefined ? {} : { unterminatedCommentAt }) };
+}
+
+const RAW_TEXT_ELEMENT = /<(title|textarea|style|xmp|iframe|noembed|noframes|plaintext|noscript|script)\b/gi;
+const RAW_TEXT_OPEN = /^<(?:title|textarea|style|xmp|iframe|noembed|noframes|plaintext|noscript|script)\b/i;
+const SCRIPT_BLOCK = /^ {0,3}<script(?=[\s>]|$)/i;
+const TYPE1_START = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*[ \t]*<(?:pre|style|textarea|script)(?=[\s>]|$)/i;
+const TYPE1_END = /<\/(?:script|pre|style|textarea)>/i;
+const UNMODELLED_HTML_BLOCK = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*[ \t]*<(?:\?|![A-Za-z[])/;
+const OPEN_TAG = /<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>/y;
+const CLOSE_TAG = /<\/[A-Za-z][A-Za-z0-9-]*\s*>/y;
+const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
+const LINE_COMMENT = /^ {0,3}<!--/;
+const ATX_LINE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+// !514 round 2: the only text an inline comment may run over. A plain line is 0-3 spaces in, starts
+// with a letter, a digit, a quote or `(`, is no list item, and holds only characters that open no inline construct,
+// block or container in any Markdown flavour GitLab may run (no `<`, `>`, `[`, backtick, backslash, `$`, `|`, `&`,
+// `*`, `_`, `~`, `!`). So it continues the paragraph and is nothing else. Anything else stops the scan, and the line
+// stays (fail safe: a footnote definition, display math or a GitLab block this reader does not know ends a paragraph
+// in some flavour, and a scan that ran over it dropped a visible label).
+const PLAIN_TEXT = /^[A-Za-z0-9 ,.;:'"?()/+=%#@-]*$/;
+const plainContinuation = (l: string | undefined): boolean =>
+  l !== undefined && /^ {0,3}[A-Za-z0-9"'(]/.test(l) && PLAIN_TEXT.test(l) && !ITEM_MARKER.test(l.trimStart());
+// The line holding an inline comment's closer, which ends at column `end`: plain text before the closer, or the closer
+// first, so the line continues the paragraph; no table pipe on it.
+const closerLine = (l: string, end: number): boolean =>
+  /^ {0,3}(?:[A-Za-z0-9"'(]|-->)/.test(l) && PLAIN_TEXT.test(l.slice(0, Math.max(0, end - 3))) && !ITEM_MARKER.test(l.trimStart()) && !l.includes("|");
+// A fence opened after list, quote or footnote markers (`- ```, `2. ~~~`, `> ```, `[^1]: ```): code this reader
+// does not track.
+const MARKER_FENCE = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|\[\^[^\]]+\]:))+[ \t]*(?:`{3,}|~{3,})/;
+// gems/gitlab-banzai/lib/gitlab/front_matter.rb (PATTERN_UNTRUSTED), with RE2's \s spelled out. Its optional
+// encoding line (any first line holding `coding:`) is tried separately in frontMatterEnd: inside the pattern, a
+// first line with many `coding:` made the match quadratic.
+const FRONT_MATTER = /(?<![\s\S])(?:[\t\f\r ]*\n)*(?:---|\+\+\+|;;;)[ \t]*[^\t\n\f\r ]*\n[\s\S]*?^(?:---|\+\+\+|;;;|\.{3})[\t\f ]*$/m;
+// !514 round 4: the label of every link-reference definition (and footnote definition) ends in `]:`, at the margin, in a
+// list item or quote, or on the second line of a label that runs over two. The reader hides no definition: a body
+// holding `]:` on any line reads as on main.
+const DEFINITION_LABEL_END = "]:";
+// CommonMark's blank line: spaces and tabs only (JavaScript's `trim` and `\s` also clear U+00A0, U+3000, form feed...).
+const BLANK = /^[ \t]*$/;
+// A character outside the alphabet the reader's rules were measured on: a C0 or C1 control other than tab (a lone CR
+// among them; `lines` has folded CR LF), DEL, form feed, vertical tab, and every character JavaScript reads as
+// whitespace and CommonMark does not (U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF).
+// A byte-order mark at the very start is one too: GitLab drops it, while main's raw rules read `## Acceptance` after it
+// as text, so a label the reader drops could be the only thing that started main's section.
+// eslint-disable-next-line no-control-regex -- the control characters are what this pattern finds
+const OUTSIDE_ALPHABET = /[\x00-\x08\x0B-\x1F\x7F-\x9F\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]/;
+
+/**
+ * Whether `text`, the characters between an inline `<!--` and the `-->` after it, makes them one HTML comment under
+ * both CommonMark rules GitLab's renderers have followed: 0.31 (any text without `-->`) and 0.30 (text that does not
+ * start with `>` or `->`, does not end with `-` and holds no `--`). The stricter reading rules out `<!--->`
+ * swallowing a closer and `<!-- a -- b -->`, whose readings differ between the two.
+ */
+const commentUnderBothRules = (text: string): boolean => !/^-?>/.test(text) && !text.endsWith("-") && !text.includes("--");
+
+/** The last line of GitLab front matter, -1 when there is none, or "hazard" when a line in it would close the fence GitLab substitutes for it. */
+function frontMatterEnd(src: string[]): number | "hazard" {
+  const text = src.join("\n").replace(/^\uFEFF/, "");
+  const firstEnd = text.indexOf("\n");
+  // GitLab's optional group prefers to consume an encoding line, so that reading is tried first.
+  const encoded = firstEnd >= 0 && text.slice(0, firstEnd).includes("coding:") ? FRONT_MATTER.exec(text.slice(firstEnd + 1)) : null;
+  const m = encoded ?? FRONT_MATTER.exec(text);
+  if (m === null) return -1;
+  const last = m[0].split("\n").length - 1 + (encoded ? 1 : 0);
+  return src.slice(0, last).some((l) => /^ {0,3}`{3,}[ \t]*$/.test(l)) ? "hazard" : last;
+}
+
+/** Raw HTML from column `from`: "ok", "hazard" (a tag, `<!` or `<?` that does not close on the line, or a raw-text element), or the column of a `<!--` that does not close on the line. */
+function rawHtmlLine(l: string, from: number): "ok" | "hazard" | number {
+  for (let k = l.indexOf("<", from); k >= 0; k = l.indexOf("<", k + 1)) {
+    if (l.startsWith("<!--", k)) {
+      const e = commentEnd(l, k);
+      if (e < 0) return k;
+      k = e - 1;
+      continue;
+    }
+    AUTOLINK.lastIndex = k;
+    if (AUTOLINK.test(l)) {
+      k = AUTOLINK.lastIndex - 1;
+      continue;
+    }
+    const next = l[k + 1] ?? "";
+    if (next === "!" || next === "?") return "hazard";
+    const tag = next === "/" ? CLOSE_TAG : /[A-Za-z]/.test(next) ? OPEN_TAG : undefined;
+    if (tag === undefined) continue;
+    tag.lastIndex = k;
+    if (!tag.test(l) || (tag === OPEN_TAG && RAW_TEXT_OPEN.test(l.slice(k)))) return "hazard";
+    k = tag.lastIndex - 1;
+  }
+  return "ok";
+}
+
+/**
+ * Whether a Markdown (not raw HTML) line names a raw-text element GitLab may read as a real tag. Not when the
+ * line is certainly code (visibleView's exemption: every `<` in a single-backtick span closed on the line, no
+ * backslash, no double backtick, and no code span open from an earlier line of the paragraph), and not when
+ * every such element closes on the same line in a line with no backtick or backslash (`<plaintext>` never closes).
+ */
+function namesRawTextElement(l: string, tickAbove: boolean): boolean {
+  const found = [...l.matchAll(RAW_TEXT_ELEMENT)];
+  if (found.length === 0) return false;
+  if (!tickAbove && leadingWidth(l) < 4 && anglesOnlyInSingleSpans(l)) return false;
+  if (/[`\\]/.test(l)) return true;
+  return found.some((m) => m[1]!.toLowerCase() === "plaintext" || !l.slice(m.index! + m[0].length).toLowerCase().includes(`</${m[1]!.toLowerCase()}`));
+}
+
+/**
+ * Where a browser ends a script element whose text starts at `from`: the index of the closing `</script`, or -1.
+ * The HTML tokenizer's script states: `<!--` enters the escaped state, where `<script` enters the double-escaped
+ * one; `-->` returns to plain script text; `</script` ends the element except when double-escaped, where it
+ * returns to escaped.
+ */
+function scriptCloseAt(text: string, from: number): number {
+  let state: "data" | "escaped" | "double" = "data";
+  for (let k = from; k < text.length; k++) {
+    if (text[k] !== "<" && text[k] !== "-") continue;
+    const ahead = text.slice(k, k + 9).toLowerCase();
+    if (state === "data" && ahead.startsWith("<!--")) {
+      k += 4;
+      while (text[k] === "-") k++;
+      if (text[k] !== ">") {
+        state = "escaped";
+        k--;
+      }
+    } else if (state !== "data" && ahead.startsWith("-->")) {
+      state = "data";
+      k += 2;
+    } else if (/^<\/script[\s/>]/.test(ahead)) {
+      if (state !== "double") return k;
+      state = "escaped";
+    } else if (state === "escaped" && /^<script[\s/>]/.test(ahead)) state = "double";
+  }
+  return -1;
+}
+
+/**
+ * A `<!--` left open in the raw text after a comment's closer (`<!-- a --> <!--`) opens a browser comment that
+ * ends at the next RAW closer, so every line up to the next closer in the source is hidden, whatever that closer
+ * is. When the stretch holds no `<` at all and the text after the first comment is Markdown, that closer is
+ * escaped text and the comment runs on to the next one. Returns the last line it hides, and `stop` when nothing
+ * after it may be dropped: no closer follows (the rest is hidden), or the stretch held a fence or an HTML line,
+ * whose effect on the Markdown after it this reader does not follow. The stretch itself is hidden either way.
+ */
+function chainedComment(src: string[], from: number, markdown: boolean): { to: number; stop: boolean } {
+  for (let k = from; ; ) {
+    let m = k + 1;
+    while (m < src.length && closerEnd(src[m]!, 0) < 0) m++;
+    // No closer follows at all: no raw one either, so the comment runs to the end of the page.
+    if (m >= src.length) return { to: src.length - 1, stop: true };
+    const stretch = src.slice(k + 1, m + 1);
+    if (stretch.some((x) => FENCE_LINE.test(x) || MARKER_FENCE.test(x) || HTML_START.test(x))) return { to: m, stop: true };
+    if (!markdown || stretch.some((x) => x.includes("<"))) return { to: m, stop: false };
+    k = m;
+  }
+}
+
+const ITEM_MARKER = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+const SIMPLE_ITEM = /^(?:[-*+]|\d{1,9}[.)]) (?![ \t])/;
+// Item content that opens a container or a block this reader does not follow inside an item.
+const ITEM_CONTENT_OPENS = /^(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|`{3,}|~{3,}|<|\[\^)/;
+
+/**
+ * GitLab #2671, !514 round 2. The positive test of block structure: a non-blank line, outside every block the reader
+ * follows (a fence, an HTML block, front matter, a dropped stretch), is STRUCTURALLY PLAIN when its leading whitespace
+ * holds no tab, it does not start a blockquote (`>`) or a footnote definition (`[^x]:`), and either
+ *   - it is a list item at most 3 columns from the margin, outside any open item, whose marker (`-`, `*`, `+`, `1.`,
+ *     `1)`) is followed by exactly one space and then content that opens no container or block (`>`, another marker,
+ *     a fence, `<`, `[^`); that item's content column is then `item`;
+ *   - or it is any other line at most 3 columns from its container's content column (the open item's, when the line
+ *     is indented that far, else the margin), and, if it is a fence, it sits at the margin.
+ * Everything else (a marker alone on its line, a marker followed by 2+ spaces or a tab, a nested item, indented code
+ * in any container or at the margin, a quote, a footnote, a fence indented at all) is "hazard". A line indented less
+ * than the open item's content column ends the item here; whether GitLab keeps it as a lazy continuation does not
+ * matter, because what follows then needs the same test against the margin.
+ */
+function structure(l: string, item: number | undefined): { item: number | undefined } | "hazard" {
+  if (/^[ ]*\t/.test(l)) return "hazard";
+  const w = leadingWidth(l);
+  const inItem = item !== undefined && w >= item;
+  if ((inItem ? w - item : w) > 3) return "hazard";
+  const c = l.slice(w);
+  if (c.startsWith(">") || /^\[\^[^\]]+\]:/.test(c)) return "hazard";
+  if (ITEM_MARKER.test(c)) {
+    if (inItem || !SIMPLE_ITEM.test(c)) return "hazard";
+    const marker = /^(?:[-*+]|\d{1,9}[.)]) /.exec(c)![0];
+    return ITEM_CONTENT_OPENS.test(c.slice(marker.length)) ? "hazard" : { item: w + marker.length };
+  }
+  if (/^(?:`{3,}|~{3,})/.test(c) && w > 0) return "hazard";
+  return { item: inItem ? item : undefined };
+}
+
+/**
+ * GitLab #2671. The whole lines of a body that GitLab's rendered page certainly hides, for the criteria reader
+ * only: the disposition reader keeps `visibleView`, whose doubtful zone is deliberately stricter than the page.
+ * Every rule below was measured against GitLab's Markdown API (`POST /markdown`, gfm, in the project's context);
+ * the rendered test bodies are in src/__fixtures__/acceptance-rendered.json.
+ *
+ * WHY A DROPPED LINE IS ALWAYS HIDDEN. Each dropped stretch starts at a real opener and ends no later than the
+ * first closer after it in the source:
+ *   - a comment `<!--` at the start of a line (0-3 spaces, so never indented code; GitLab starts an HTML block
+ *     there in a list too, directly under an item), through the first line holding `-->` or `--!>`, or to the end
+ *     of the body when none follows. A browser ends a comment only at a raw closer, the renderer escapes every
+ *     closer that is not raw HTML, and raw HTML is the source's own text, so the page hides at least that much.
+ *     Text after the closer on its line is raw HTML, never Markdown structure, so that line goes too, and a
+ *     `<!--` in it opens another comment (`chainedComment`).
+ *   - a `<!--` in the middle of a line at the margin, in a paragraph that holds only plain text before it, whose
+ *     lines up to the `-->` are all plain (`plainContinuation`: letters, digits, spaces and punctuation that opens nothing,
+ *     so each one continues the paragraph in any flavour), and whose text makes it one comment under both CommonMark
+ *     0.30 and 0.31 (`commentUnderBothRules`), in a paragraph that ends as one (`endsPlainly`). The lines after
+ *     the opener go. Anything less certain drops nothing: the scan never runs over a list item, footnote, quote,
+ *     tag, code span, math or a `<!--->` that may or may not close the comment, nor starts after one.
+ *   - a `<script>` block at the start of a line, through where a browser ends it (`scriptCloseAt`, followed over
+ *     GitLab's HTML block, which is all raw): GitLab's sanitizer removes the element with its text. Only outside any
+ *     other HTML block, in a list item whose lines all stay inside it, with a complete start tag. When the block ends with
+ *     the script still open, the rest of the body is hidden if no later line holds `</script`; if one does, that is
+ *     a hazard (the body reads as on main).
+ * HAZARDS: what could make an opener text or code, or anything the reader does not follow, stops it at that line and
+ * returns the line; the caller then removes exactly what main's #2654 reader removes (`mainHiddenLines`) for the
+ * whole body, so every body with a hazard reads exactly as on main. Whether an opener is real, and whether its
+ * stretch is raw, is checked before any of it is dropped (!514 round 1):
+ *   - FAIL SAFE ON THE ALPHABET (!514 round 3): a body holding a character outside the alphabet these rules were
+ *     measured on (`OUTSIDE_ALPHABET`: controls, and whitespace JavaScript and CommonMark read differently) stops
+ *     at its first line; a blank line is spaces and tabs only (`BLANK`);
+ *   - LINK DEFINITIONS READ AS MAIN (!514 round 4): a body holding `]:` on any line (`DEFINITION_LABEL_END`, the end of
+ *     every definition's label) stops at its first line, so the reader never hides a definition on its own judgement;
+ *   - FAIL SAFE ON STRUCTURE (!514 round 2): every line the reader steps through must pass `structure`, the positive
+ *     test of block structure; the first line that does not (a quote, a footnote, a nested or non-simple list item,
+ *     indented code, a fence anywhere but the margin, a tab in the indent) is a hazard. An HTML block is followed
+ *     only from the margin;
+ *   - fenced code (visibleView's opener and closer rules) and GitLab front matter (FRONT_MATTER, GitLab's own
+ *     pattern) are code, never openers;
+ *   - a raw-text element (`namesRawTextElement`), or raw HTML that does not close on its line (`rawHtmlLine`),
+ *     can make what follows text or an attribute;
+ *   - a fence-like line in raw HTML, and a comment or script indented `w` columns whose stretch holds a line indented
+ *     less: the container may have ended early, and the fence pairing that decides what is code is no longer known;
+ *   - a chained comment that closes, or a script that ends past its HTML block: the stretch is Markdown stepped over
+ *     unread, so the reader stops there;
+ *   - a comment closed by `--!>` (the page shows the rest of that HTML block as text), a `<?`, `<!X` or CDATA
+ *     block, and front matter holding a line that would close GitLab's substituted fence early.
+ */
+function criteriaHiddenLines(src: string[]): { drop: boolean[]; stop: number } {
+  const drop = src.map(() => false);
+  if (src.some((l) => OUTSIDE_ALPHABET.test(l) || l.includes(DEFINITION_LABEL_END))) return { drop, stop: 0 };
+  const fm = frontMatterEnd(src);
+  if (fm === "hazard") return { drop, stop: 0 };
+  const hide = (a: number, b: number): void => {
+    for (let m = a; m <= b; m++) drop[m] = true;
+  };
+  let fence: { char: string; length: number } | undefined;
+  let html: "blank" | "type1" | undefined;
+  let item: number | undefined;
+  let tickAbove = false;
+  // A stretch whose opener sits `w` columns in and that holds a line indented less: the container the opener is in,
+  // and with it the HTML block, may have ended inside the stretch, so what follows may be Markdown.
+  const leftItem = (a: number, b: number, w: number): boolean => w > 0 && src.slice(a + 1, b + 1).some((x) => !BLANK.test(x) && leadingWidth(x) < w);
+  // Whether every earlier line of line i's paragraph is plain, back to a blank line, an ATX heading or the start.
+  const plainSince = (i: number): boolean => {
+    for (let k = i - 1; k > fm; k--) {
+      if (BLANK.test(src[k]!) || ATX_LINE.test(src[k]!)) return true;
+      if (!plainContinuation(src[k])) return false;
+    }
+    return true;
+  };
+  // Whether the paragraph holding line k ends as a paragraph: plain lines after it, then a blank line, the end, an ATX
+  // heading or a list item that interrupts a paragraph. A setext underline would make it a heading and a table row a
+  // table header, and any other line might be either.
+  const endsPlainly = (k: number): boolean => {
+    for (let m = k + 1; m < src.length; m++) {
+      const x = src[m]!;
+      if (BLANK.test(x) || ATX_LINE.test(x) || /^ {0,3}(?:[-*+]|1[.)]) +\S/.test(x)) return true;
+      if (!plainContinuation(x)) return false;
+    }
+    return true;
+  };
+
+  for (let i = fm + 1; i < src.length; i++) {
+    const l = src[i]!;
+    const blank = BLANK.test(l);
+    const w = leadingWidth(l);
+    const f = FENCE_LINE.exec(l);
+    const fenceOk = f !== null && w <= 3;
+    if (fence !== undefined) {
+      if (fenceOk && f![1]![0] === fence.char && f![1]!.length >= fence.length && BLANK.test(f![2]!)) fence = undefined;
+      tickAbove = false;
+      continue;
+    }
+    if (blank) {
+      if (html === "blank") html = undefined;
+      tickAbove = false;
+      continue;
+    }
+    if (html === undefined) {
+      // Dropping goes on only while every line's block structure is accounted for (`structure`).
+      const s = structure(l, item);
+      if (s === "hazard") return { drop, stop: i };
+      item = s.item;
+    }
+
+    if (fenceOk && !(f![1]![0] === "`" && f![2]!.includes("`"))) {
+      if (html !== undefined) return { drop, stop: i };
+      fence = { char: f![1]![0]!, length: f![1]!.length };
+      continue;
+    }
+
+    // What decides whether the opener is real (a fence, front matter, a raw-text element or raw HTML above) is a
+    // hazard before this line is reached. Whether the stretch is raw HTML (a list item or HTML block that may end
+    // inside it) is checked before any of it is dropped, so a stretch in doubt drops nothing. A hazard in the raw
+    // text after the closer, or in a chained comment, concerns only what follows a stretch the page hides.
+    if (LINE_COMMENT.test(l)) {
+      const at = l.indexOf("<!--");
+      let j = i;
+      let end = commentEnd(l, at);
+      while (end < 0 && j + 1 < src.length) end = closerEnd(src[++j]!, 0);
+      if (end < 0) {
+        hide(i, src.length - 1);
+        return { drop, stop: src.length };
+      }
+      const region = src.slice(i, j + 1);
+      if (src[j]!.slice(0, end).endsWith("--!>") || leftItem(i, j, w) || (html === "type1" && region.some((x) => TYPE1_END.test(x)))) return { drop, stop: i };
+      if (html !== undefined && region.some((x) => BLANK.test(x)) && region.some((x) => FENCE_LINE.test(x) || MARKER_FENCE.test(x))) return { drop, stop: i };
+      hide(i, j);
+      const tail = rawHtmlLine(src[j]!, end);
+      if (tail === "hazard") return { drop, stop: j + 1 };
+      if (typeof tail === "number") {
+        // The chained stretch is Markdown this reader stepped over unread: unless it runs to the end, a hazard.
+        const to = chainedComment(src, j, html === undefined).to;
+        hide(j + 1, to);
+        return { drop, stop: to + 1 };
+      }
+      tickAbove = false;
+      i = j;
+      continue;
+    }
+
+    if (SCRIPT_BLOCK.test(l)) {
+      // Followed only where the whole stretch is certainly raw script text: outside any other HTML block (inside
+      // one, a blank line returns to Markdown), not in a list item that may end early, with a complete start tag.
+      // GitLab's HTML block then runs to the first line holding `</script>`, `</pre>`, `</style>` or `</textarea>`,
+      // all of it raw, so a browser's script states can be followed exactly up to there.
+      let blockEnd = i;
+      while (blockEnd + 1 < src.length && !TYPE1_END.test(src[blockEnd]!)) blockEnd++;
+      const start = l.search(/<script/i);
+      OPEN_TAG.lastIndex = start;
+      if (html !== undefined || leftItem(i, blockEnd, w) || !OPEN_TAG.test(l)) return { drop, stop: i };
+      const tagEnd = OPEN_TAG.lastIndex;
+      const text = [l.slice(tagEnd), ...src.slice(i + 1, blockEnd + 1)].join("\n");
+      const close = scriptCloseAt(text, 0);
+      if (close < 0) {
+        // Still a script where the block ends: the element ends no earlier than the next `</script` in the source.
+        let n = blockEnd + 1;
+        while (n < src.length && !/<\/script/i.test(src[n]!)) n++;
+        hide(i, Math.min(n, src.length - 1));
+        return { drop, stop: Math.min(n, src.length - 1) + 1 };
+      }
+      const j = i + text.slice(0, close).split("\n").length - 1;
+      const closeCol = (j === i ? tagEnd : 0) + close - (text.lastIndexOf("\n", close) + 1) + "</script".length;
+      if (j !== blockEnd || rawHtmlLine(src[j]!, src[j]!.indexOf(">", closeCol) + 1) !== "ok") return { drop, stop: i };
+      hide(i, j);
+      tickAbove = false;
+      i = j;
+      continue;
+    }
+
+    if (html === undefined && HTML_START.test(l)) {
+      // An HTML block is followed only from the margin: one in an item ends with the item.
+      if (w > 0 || UNMODELLED_HTML_BLOCK.test(l)) return { drop, stop: i };
+      html = TYPE1_START.test(l) && !TYPE1_END.test(l) ? "type1" : "blank";
+      if (rawHtmlLine(l, 0) !== "ok") return { drop, stop: i };
+      continue;
+    }
+    if (html !== undefined) {
+      if (rawHtmlLine(l, 0) !== "ok") return { drop, stop: i };
+      if (html === "type1" && TYPE1_END.test(l)) html = undefined;
+      continue;
+    }
+
+    if (namesRawTextElement(l, tickAbove)) return { drop, stop: i };
+    const heading = ATX_LINE.test(l);
+    const at = l.indexOf("<!--");
+    // An inline comment only where it certainly is one: on a line at the margin whose paragraph holds only plain text
+    // before it, over plain lines only, to a `-->` that ends one comment under both CommonMark rules, in a paragraph
+    // that ends as a paragraph (`endsPlainly`: no setext underline or table row after it), and not where the text the
+    // page shows on that line (before the opener and after the closer) is itself a `Label:` line.
+    if (at > 0 && w === 0 && plainContinuation(l.slice(0, at)) && plainSince(i)) {
+      let k = i;
+      let end = commentEnd(l, at);
+      while (end < 0 && k + 1 < src.length) {
+        const next = src[k + 1]!;
+        const e = closerEnd(next, 0);
+        if (e < 0 ? !plainContinuation(next) : !closerLine(next, e)) break;
+        k++;
+        end = e;
+      }
+      const text = [l.slice(at + 4), ...src.slice(i + 1, k), src[k]!.slice(0, Math.max(0, end - 3))].join("\n");
+      if (end >= 0 && k > i && src[k]!.slice(0, end).endsWith("-->") && commentUnderBothRules(text) && endsPlainly(k) && plainSectionLabel(l.slice(0, at) + src[k]!.slice(end)) === undefined) {
+        hide(i + 1, k);
+        tickAbove = !ticksSelfContained(src[k]!.slice(end)) || !opensNothing(src[k]!.slice(end));
+        i = k;
+        continue;
+      }
+    }
+    tickAbove = heading ? false : tickAbove || !ticksSelfContained(l) || !opensNothing(l);
+  }
+  return { drop, stop: src.length };
 }
 
 const GRAMMAR_ATTEMPT = /^ACCEPTANCE\s+#\d/i;
