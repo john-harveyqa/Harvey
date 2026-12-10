@@ -39,7 +39,7 @@ type Lang = "js" | "py" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "
 //     strings over lines, each with `${...}` holes (`$name` is plain text in the string), and the same four forms after
 //     an `r` with no escapes and no holes. Comments: `//` and `///` to the line end, and `/* ... */` that nest. A
 //     statement ends at `;` or a block's `}`, as in Java; `@` opens an annotation.
-//   objectivec: the C rules without C++ raw strings and digit separators ("objc"). `@"..."` is the C string after an `@` mark, `'...'` a character, `//` and `/* */`
+//   objectivec: the C rules, C++ raw strings and digit separators included (`.mm` is Objective-C++) ("objc"). `@"..."` is the C string after an `@` mark, `'...'` a character, `//` and `/* */`
 //     comments, a `#` line (`#import`, `#define`) ends at its line end, and a statement ends at `;` or a block's `}`.
 //   solidity: the C rules without raw strings, digit separators and `#` lines ("sol"). Strings are `"..."` or `'...'` over one line with backslash escapes, `hex"..."` and
 //     `unicode"..."` (the prefix is a word before the string), comments are `//`, `///`, `/* */` and `/** */`, and
@@ -554,7 +554,7 @@ function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number })
         if (isWord(d, src[j]!)) continue;
         const digitNext = src.charCodeAt(j + 1) >= 48 && src.charCodeAt(j + 1) <= 57;
         // `1.5`, and the C++ digit separator in `1'000`.
-        if (number && digitNext && (d === 46 || (lang === "c" && d === 39))) continue;
+        if (number && digitNext && (d === 46 || ((lang === "c" || lang === "objc") && d === 39))) continue;
         break;
       }
       const word = src.slice(i, j);
@@ -593,7 +593,7 @@ function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number })
           }
         }
       }
-      if (lang === "c" && next === '"' && word.endsWith("R")) {
+      if ((lang === "c" || lang === "objc") && next === '"' && word.endsWith("R")) {
         // A C++ raw string: R"delimiter( … )delimiter".
         const head = /"([^\s()\\"]{0,16})\(/y;
         head.lastIndex = j;
@@ -1121,11 +1121,14 @@ function reasonsOf(walked: Walk, meter: { steps: number }, named = walked.named)
 // reading of the four (the slash rule, the markup reading) is still here and still tested, and no finding reaches it.
 const WITHHELD_BY_FORMAT: Readonly<Record<string, Withheld>> = {
   javascript: "markup-format", jsx: "markup-format", tsx: "markup-format", typescript: "slash-format",
-  // GitLab #2401, round 1: jscpd's Dart tokenizer reads a one-line string with a same-quote string in a `${}` hole as
-  // pieces split at every quote, honours a backslash in a raw `r'...'` string and ends a nested comment at its first
-  // `*/` (MEASURED 2026-12-10, @jscpd/tokenizer 4.2.6), so a copy can start inside what Dart reads as one string or
-  // comment. Dart is quoted from the two files read whole only, where such a start is a partial literal.
-  dart: "text-only-format",
+  // GitLab #2401, rounds 1 and 2: the four formats added there are quoted from the two files read whole. Each round found
+  // a place where jscpd's tokenizer and the language disagree about where a string or comment ends (MEASURED 2026-12-10,
+  // @jscpd/tokenizer 4.2.6): Dart splits a one-line string at a same-quote string in a `${}` hole, honours a backslash in a
+  // raw `r'...'` string and ends a nested comment at its first `*/`; objectivec files `.mm` (Objective-C++, with raw
+  // strings and digit separators); apex ends a SOQL `[...]` token at the first `]` even inside a string. A copy can start
+  // inside what the language reads as one string or comment, and from the copied text alone that start is not visible;
+  // read from the files it is a partial literal.
+  dart: "text-only-format", objectivec: "text-only-format", solidity: "text-only-format", apex: "text-only-format",
 };
 
 /**
@@ -2958,7 +2961,7 @@ const NOT_QUOTED_BECAUSE: Record<Withheld, string> = {
   "ambiguous-slash": "a `/` in the copied text has no one sure reading where it stands (a division, the start of a regular expression, or part of markup), and the readings differ in where this copy's strings and brackets fall, so the check that hides credential values had no sure way to tell which of them is right",
   "markup-format": "this is source code in a format that can mix markup with code, and without the lines above the copy this report has no sure way to tell markup text from the strings in it",
   "slash-format": "this is JavaScript-family source code, in which a `/` starts either a division or a regular expression, and without the lines above the copy this report has no sure way to tell strings from code in it",
-  "text-only-format": "this is Dart source code, in which the duplication engine can start a copy inside a string or comment that Dart reads as one piece (a string inside an interpolation, a raw string with a backslash, a nested comment), and without the files this report has no sure way to tell whether this copy starts inside one",
+  "text-only-format": "this is source code in a language where the duplication engine can start a copy inside a string or comment that the language reads as one piece, and without the files this report has no sure way to tell whether this copy starts inside one",
   "markup-quote": "the markup in the copied text holds a quote mark or a backslash that is plain text there and reads as part of a string, so the check that hides credential values had no sure way to tell where this copy's strings begin and end",
   "ends-at-literal": "the copy ends at the closing mark of a multi-line string, or a few plain words after it, and that mark can as well be the opening mark of a string that runs on below the copy, so the check that hides credential values had no sure way to tell whether the text before it was read in step",
   "uncertain-start": "the copy closes a brace that it does not open and later holds a multi-line string that can carry code inside it, so the check that hides credential values had no sure way to tell whether this copy starts inside such a string",

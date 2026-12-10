@@ -31,8 +31,11 @@ function findingOf(format: string, fragment: string): string {
 // cloneEvidence exactly as a finding composes it), not what a finding shows; the tests on findingOf say what a finding
 // shows without its files. Every other format goes through the finding.
 const KEPT_FOR_2400 = new Set(["javascript", "jsx", "tsx", "typescript"]);
+// GitLab #2401: the four formats added there are quoted from their files; judged alone a finding quotes nothing, so
+// these rows read the rule, as they do for the JavaScript family. Block (w) says what a finding shows.
+const RULE_ONLY = new Set(["dart", "objectivec", "solidity", "apex"]);
 function evidenceOf(format: string, fragment: string): string {
-  if (!KEPT_FOR_2400.has(format) && format !== "dart") return findingOf(format, fragment);
+  if (!KEPT_FOR_2400.has(format) && !RULE_ONLY.has(format)) return findingOf(format, fragment);
   const dup = { format, lines: 12, tokens: 90, firstFile: { name: "a.x" }, secondFile: { name: "b.x" } };
   return cloneEvidence(dup, readCodeClone(fragment, format), 240);
 }
@@ -2543,7 +2546,7 @@ describe("(u) Apex keywords are read in any case (GitLab #2401)", () => {
 // and escapes and agree with their lexers, apart from the C++ raw string `FOOR"(...)"`, which jscpd does not read for
 // objectivec or solidity and which these two no longer read either.
 describe("(v) Dart is quoted from its files, never from the copied text alone (GitLab #2401)", () => {
-  const TEXT_ONLY = "this is Dart source code, in which the duplication engine can start a copy inside a string or comment that Dart reads as one piece (a string inside an interpolation, a raw string with a backslash, a nested comment), and without the files this report has no sure way to tell whether this copy starts inside one";
+  const TEXT_ONLY = "this is source code in a language where the duplication engine can start a copy inside a string or comment that the language reads as one piece, and without the files this report has no sure way to tell whether this copy starts inside one";
   // [what the start is, the lines above the copy, the copy]
   const STARTS: Array<[string, string, string]> = [
     ["a string inside the hole of a one-line string", `final a = 'Bearer \${prod ? '`, `${V}' : 'dev'}';\nfinal other = 1;`],
@@ -2564,10 +2567,52 @@ describe("(v) Dart is quoted from its files, never from the copied text alone (G
     expect(evidence).toBe(`final apiKey = [REDACTED] / final k = "KEPT"; ${NOTE_IN_FILES}`);
   });
 
-  it("does not read a C++ raw string in objectivec or solidity", () => {
-    for (const format of ["objectivec", "solidity"]) {
-      // jscpd reads `"(a "` and `" c)"` as two strings with a word between them; a raw reading is one string.
-      expect(readCodeClone(`x = FOOR"(a "password" c)";`, format)!.text).toBe(`x = FOOR[REDACTED]password[REDACTED];`);
-    }
+});
+
+// GitLab #2401, round 2 (37-R2-1, 37-S2-1). The four formats this change adds are quoted from the two files read whole,
+// never from the copied text alone: three rounds each found a place where jscpd's tokenizer and the language disagree about
+// where a string ends. `.mm` is Objective-C++ (raw strings, digit separators); jscpd ends a SOQL `[...]` token at the first
+// `]` even inside an Apex string.
+describe("(w) objectivec, solidity, apex and dart are quoted from their files only (GitLab #2401)", () => {
+  const TEXT_ONLY = "this is source code in a language where the duplication engine can start a copy inside a string or comment that the language reads as one piece, and without the files this report has no sure way to tell whether this copy starts inside one";
+  const ABOVE_MM = "void f() {\n  ";
+  const SOQL_ABOVE = "void f() {\n  List<User> u = [SELECT Id FROM User WHERE Name = 'a]";
+  // [what it is, format, extension, the lines above the copy, the copy]
+  const ROWS: Array<[string, string, string, string, string]> = [
+    ["Objective-C++: a raw string holding a quote, copy starts in code", "objectivec", "mm", ABOVE_MM, `NSString *password = flag ? R"(a"b)" : @"${V}"; // see "x`],
+    ["Objective-C++: a digit separator and a quote in a string, copy starts in code", "objectivec", "mm", ABOVE_MM, `long n = 1'000 + f("a'b"); NSString *password = @"${V}"; // "`],
+    ["Objective-C++: a copy that starts inside a raw string", "objectivec", "mm", `${ABOVE_MM}NSString *s = flag ? R"(a`, `"b)" : @"${V}"; // see "x`],
+    ["Objective-C++: a wide raw string prefix", "objectivec", "mm", ABOVE_MM, `auto w = LR"(a"b)"; NSString *password = @"${V}"; // "`],
+    ["Apex: a copy that starts inside a string a SOQL token was cut in", "apex", "cls", SOQL_ABOVE, `b']; String password = '${V}'; // it's`],
+    ["Apex: the same, with the next statement on its own line", "apex", "cls", SOQL_ABOVE, `b'];\nString password = '${V}';\nInteger a = 1;`],
+  ];
+  it.each(ROWS)("%s", (_label, format, extension, above, copy) => {
+    // The text alone: withheld, with a sentence that names no language.
+    const alone = evidenceAlone(cloneIn(format, extension, copy, [above, "\n}\n"]));
+    expect(alone).toBe(notQuoted(format, TEXT_ONLY));
+    expect(quoteCodeClone(copy, format)).toEqual({ withheld: "text-only-format", named: -1, headless: -1 });
+    // From the files: no value, whether the copy starts in code or inside a string.
+    expect(evidenceIn(cloneIn(format, extension, copy, [above, "\n}\n"]))).not.toContain(V);
+  });
+
+  const CONTROLS: Array<[string, string, string]> = [
+    ["dart", "dart", `final apiKey = '${V}';\nfinal k = "KEPT";`],
+    ["objectivec", "mm", `NSString *apiKey = @"${V}";\nNSString *k = @"KEPT";`],
+    ["solidity", "sol", `string constant apiKey = "${V}";\nstring constant k = "KEPT";`],
+    ["apex", "cls", `String apiKey = '${V}';\nString k = 'KEPT';`],
+  ];
+  it.each(CONTROLS)("%s: a copy that starts in code still quotes from its files, the value hidden", (format, extension, copy) => {
+    const evidence = evidenceIn(cloneIn(format, extension, copy, [""]));
+    expect(evidence).not.toMatch(WITHHELD);
+    expect(evidence).not.toContain(V);
+    expect(evidence).toContain("KEPT");
+    expect(evidenceAlone(cloneIn(format, extension, copy, [""]))).toBe(notQuoted(format, TEXT_ONLY));
+  });
+
+  it("reads a C++ raw string and a digit separator in an Objective-C file, and not in a Solidity one", () => {
+    expect(readCodeClone(`x = FOOR"(a "password" c)";`, "objectivec")!.text).toBe(`x = [REDACTED];`);
+    expect(readCodeClone(`x = R"(a "password" c)";`, "objectivec")!.text).toBe(`x = [REDACTED];`);
+    expect(readCodeClone(`long n = 1'000; NSString *password = @"${V}";`, "objectivec")!.text).toBe(`long n = 1'000; NSString *password = @[REDACTED];`);
+    expect(readCodeClone(`x = R"(a "password" c)";`, "solidity")!.text).not.toBe(`x = [REDACTED];`);
   });
 });
