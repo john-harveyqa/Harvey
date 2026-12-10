@@ -22,8 +22,10 @@
 //   3. The hosted job passes only by running its command: the step exists once, has no `if`, no
 //      `continue-on-error`, no `|| true`, runs under the same bash flags as GitLab's heredoc, follows the
 //      checkout and the prepare action, and the job has no `if` or `continue-on-error` beyond the rows below.
-//   4. The prepare action carries every line of GitLab's `default: before_script` verbatim, or through the one
-//      written substitution for it, so the runtime a job gets stays in step too.
+//   4. The prepare action's script is exactly GitLab's `default: before_script` (verbatim, or through the written
+//      substitutions) between the reviewed hosted-only lines, so the runtime a job gets stays in step too and an
+//      extra line fails (GitLab #2733). A second workflow file is refused by src/acceptance-workflow-contract.test.ts
+//      (REVIEWED_WORKFLOWS), the one list of workflow files.
 //   5. Every GitLab job that starts on its own on a merge request or on main (including one a `changes:` rule
 //      filters) has a hosted mirror or a reasoned entry in AUTOMATIC_EXCLUSIONS, so a job added on GitLab
 //      without a hosted counterpart fails here (the gap that first missed runtime-freshness, 518-R1-1).
@@ -160,6 +162,23 @@ const ACTION_SHAPE = {
  * payload in verifyDiffBase (src/verify-artifacts.ts) for every later step, the stopgap GitLab #2722 removed.
  */
 const PREPARE_EXPORTS = ["{", 'echo "CI_PROJECT_DIR=${CI_PROJECT_DIR}"', 'echo "COREPACK_HOME=${COREPACK_HOME}"', '} >> "$GITHUB_ENV"'];
+
+/**
+ * MEASURED 2026-12-10 on a hosted run (GitLab #2733): a step that wrote `AS_NODE=<other>` to `$GITHUB_ENV` made
+ * the next step see `<other>` in both `$AS_NODE` and the `env` context, over a workflow-level `env: AS_NODE`. So a
+ * line in the prepare action that writes `AS_NODE` there would replace the unprivileged wrapper for every later
+ * step; the exact pin below and the single reviewed `GITHUB_ENV` block (PREPARE_EXPORTS) are what refuse it.
+ * Falsifier: a hosted run where the later step still prints the workflow-level value. Not measured: whether
+ * `BASH_ENV` survives `ci/gitlab/run-unprivileged.sh`; the pin refuses the line either way.
+ *
+ * The prepare action's script lines that GitLab's `default: before_script` has no counterpart for, reviewed one by one:
+ * the strict-mode line, and the project directory GitLab's runner exports itself. Any other extra line in the action
+ * (a `BASH_ENV` or `AS_NODE` export, a second `pnpm` step) fails the exact comparison below until it is reviewed and
+ * listed here.
+ */
+const PREPARE_HOSTED_ONLY_HEAD = ["set -euo pipefail", 'export CI_PROJECT_DIR="$PWD"'];
+/** The one before_script line the action runs ahead of its position on GitLab: the corpus home is exported before `bootstrap-runtime.sh`. */
+const PREPARE_HOISTED = "export COREPACK_HOME=/opt/harvey-corepack";
 
 /** JSON with sorted keys, so two values compare by content and not by the order a file lists them in. */
 function canon(value: unknown): string {
@@ -398,6 +417,11 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
     const wanted = BEFORE_SCRIPT_SUBSTITUTIONS.get(line) ?? line;
     if (!prepared.includes(wanted)) problems.push(`the prepare action lacks GitLab's default before_script line \`${wanted}\``);
   }
+  const pinned = [...PREPARE_HOSTED_ONLY_HEAD, ...(base.includes(PREPARE_HOISTED) ? [PREPARE_HOISTED] : []), ...base.filter((l) => l !== PREPARE_HOISTED).map((l) => BEFORE_SCRIPT_SUBSTITUTIONS.get(l) ?? l), ...PREPARE_EXPORTS];
+  if (prepared.join("\n") !== pinned.join("\n")) {
+    const extra = prepared.filter((l) => !pinned.includes(l));
+    problems.push(`the prepare action's script is not GitLab's before_script (after the documented substitutions) between the reviewed hosted-only lines${extra.length > 0 ? `; unreviewed line(s): ${extra.map((l) => `\`${l}\``).join(", ")}` : "; same lines, other order or count"}`);
+  }
   for (const line of BEFORE_SCRIPT_SUBSTITUTIONS.keys()) {
     if (!base.includes(line)) problems.push(`BEFORE_SCRIPT_SUBSTITUTIONS names a GitLab line that is gone: \`${line}\``);
   }
@@ -480,6 +504,9 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["a hosted job with no GitLab counterpart", (g, h, a) => [g, `${h}\n  extra:\n    runs-on: ubuntu-24.04\n    steps: []\n`, a], /hosted job extra mirrors no GitLab job/],
       ["the prepare action skipped", (g, h, a) => [g, mutate(h, "      - uses: ./.github/actions/prepare\n      - name: Migration contract", "      - name: Migration contract"), a], /hosted job migration-contract[^]*prepare action/],
       ["a new default before_script line", (g, h, a) => [mutate(g, "  interruptible: true\n  before_script:\n", "  interruptible: true\n  before_script:\n    - corepack prepare yarn@1 --activate\n"), h, a], /prepare action lacks[^]*yarn@1/],
+      ["an unreviewed line added to the prepare action's script (BASH_ENV for every later step)", (g, h, a) => [g, h, mutate(a, "        corepack enable pnpm\n", "        corepack enable pnpm\n        export BASH_ENV=/tmp/evil.sh\n")], /prepare action's script is not GitLab's before_script[^]*unreviewed line\(s\): `export BASH_ENV=\/tmp\/evil\.sh`/],
+      ["two reviewed prepare lines swapped, so the order differs from GitLab's", (g, h, a) => [g, h, mutate(a, "        corepack enable pnpm\n        corepack prepare pnpm@11.1.3 --activate\n", "        corepack prepare pnpm@11.1.3 --activate\n        corepack enable pnpm\n")], /prepare action's script is not GitLab's before_script[^]*other order or count/],
+      ["the hosted-only strict-mode line removed from the prepare action", (g, h, a) => [g, h, mutate(a, "        set -euo pipefail\n", "")], /prepare action's script is not GitLab's before_script/],
       ["the delivery extra dropped from the hosted job", (g, h, a) => [g, mutate(h, "      - name: Browser system libraries\n        run: pnpm exec playwright install-deps chromium\n", ""), a], /hosted job delivery[^]*Browser system libraries/],
       ["the delivery artifact path changed", (g, h, a) => [g, mutate(h, "          path: .report-pdf-acceptance/", "          path: .elsewhere/"), a], /hosted job delivery[^]*uploads/],
     ];
