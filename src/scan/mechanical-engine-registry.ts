@@ -142,6 +142,9 @@ const NON_PRODUCER_REGISTRY_CALLS = new Set([
   // spell examined-unit identities with it. It emits no finding and has no single owner.
   "src/scan/target-path-identity.ts#encodedTargetPath",
   "src/scan/target-path-identity.ts#targetPathIdentityProblem",
+  // The digest a receipt binds to an examined-unit population (GitLab #2770: the dependency registry
+  // binds a not-assessed producer's selected population with it). It emits no finding.
+  "src/scan/mechanical-phase-cache.ts#mechanicalExaminedUnitDigest",
 ]);
 
 interface DiscoveredMechanicalFindingProducer {

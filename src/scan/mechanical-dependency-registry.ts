@@ -25,6 +25,7 @@ import {
 } from "./supply-chain.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 import {
+  mechanicalExaminedUnitDigest,
   type MechanicalExaminedUnitIdentity,
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
@@ -158,6 +159,8 @@ interface DependencyDetectorDefinition {
   cadence: MechanicalEngineEvidence;
   enabled?: (state: DependencyState) => boolean;
   invoke: (state: DependencyState) => Finding[] | Promise<Finding[]>;
+  /** The disclosure the runner delivers in place of this producer's rows when its examined population repeats a unit (GitLab #2770). */
+  unassessedRows: (repeatedCount: number) => Finding[];
 }
 
 // GitLab #1719: lockfile-sync lives in supply-chain.ts, but its fixtures are in src/scan/lockfile-sync.test.ts.
@@ -170,6 +173,7 @@ function definition(input: Pick<DependencyDetectorDefinition, "id" | "order" | "
     countExaminedUnits: (_state, selected) => selected.length,
     examinedUnitIdentities: (_state: DependencyState, selected: readonly unknown[]) => dependencyExaminedUnits(input.id, selected),
     prerequisites: Object.freeze([]), fallback: "An unavailable external source emits a named disclosure; manifest-only and lockfile-only bounds remain explicit.",
+    unassessedRows: (repeatedCount: number): Finding[] => [duplicateUnitDisclosure(input.id, repeatedCount)],
     ...producerAssurance(input.id, input.implementation, fixtureFor(input.implementation.file, input.id)),
     ...input,
   } as DependencyDetectorDefinition);
@@ -200,6 +204,41 @@ function semanticExaminedUnits(producer: string, kind: string, identities: reado
 
 function receiptRecord(input: Omit<MechanicalProducerRecord, "unitsExamined">): MechanicalProducerRecord {
   return { ...input, unitsExamined: input.examinedUnitIdentities.length };
+}
+
+// GitLab #2770: the phase receipt refuses a producer that names one unit twice, and that refusal used to discard
+// every producer's rows with it. A producer whose own population repeats a unit is disclosed as not assessed
+// instead, and the others deliver.
+function repeatedUnits(units: readonly MechanicalExaminedUnitIdentity[]): string[] {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const unit of units) {
+    const key = JSON.stringify([unit.kind, unit.identity]);
+    if (seen.has(key)) repeated.add(`${unit.kind} ${unit.identity.length > 90 ? `${unit.identity.slice(0, 90)}…` : unit.identity}`);
+    seen.add(key);
+  }
+  return [...repeated];
+}
+
+// The row names the producer and counts the repeated units and quotes none of them: the unit names come from the target's manifests.
+function duplicateUnitDisclosure(detector: string, repeatedCount: number): Finding {
+  return {
+    id: `SUP-SCOPE-01#${detector}`,
+    title: `Dependency check ${detector} was not assessed: its examined population named ${repeatedCount} unit${repeatedCount === 1 ? "" : "s"} twice`,
+    taxonomy: "Coverage — supply-chain check scope",
+    location: "(repo-wide)",
+    evidence: `The ${detector} producer selected a population in which ${repeatedCount} unit${repeatedCount === 1 ? " appears" : "s appear"} more than once. Its rows were not produced, because a population that counts a unit twice cannot show what was examined. Every other dependency producer delivered its rows. MEASURED at the dependency registry boundary; falsifier: re-run the scan and read this producer's receipt, which names each examined unit once when the row is gone.`,
+    impact: "No finding from this check is delivered for this target, so the absence of its findings is a disclosed gap, NOT a verdict that the dependencies it examines are clean.",
+    fix: "Report this row with the target's manifest layout; the producer's unit selection repeats a manifest or dependency.",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Supply chain",
+    status: "Open",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
 }
 
 function dependencyExaminedUnits(producer: string, selected: readonly unknown[]): MechanicalExaminedUnitIdentity[] {
@@ -276,12 +315,20 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
     const real = realpathSync(join(input.context.legacyAdapterRoot(), dirname(manifest)));
     return real === scanReal || real.startsWith(`${scanReal}${sep}`);
   };
-  return roots.filter((root) => contained(root.manifest)).map((root): NestedSupply => {
+  const reachable = roots.filter((root) => contained(root.manifest));
+  // One owner per manifest (GitLab #2770): a nested root that declares workspaces reads its members, and a member
+  // no lockfile covers is also a root of its own, so the same manifest was read twice and its examined units
+  // repeated. The root nearest the scan owns it, whatever order the roots arrive in, and a manifest the scanned
+  // root's workspace holds was read with the root's.
+  const claimed = new Set(rootLabels);
+  const supplies = new Map<CuratedRoot, NestedSupply>();
+  const depth = (root: CuratedRoot): number => dirname(root.manifest).split("/").length;
+  for (const root of [...reachable].sort((a, b) => depth(a) - depth(b) || (a.manifest < b.manifest ? -1 : a.manifest > b.manifest ? 1 : 0))) {
     const prefix = dirname(root.manifest);
     const at = (path: string): string => posix.join(prefix, path);
     const dir = join(input.context.legacyAdapterRoot(), prefix);
-    // A nested root that is itself a member of the scanned root's workspace was read with the root's.
-    const manifests = collectWorkspaceManifests(dir).manifests.map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !rootLabels.has(manifest.label));
+    const manifests = collectWorkspaceManifests(dir).manifests.map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !claimed.has(manifest.label));
+    for (const manifest of manifests) claimed.add(manifest.label);
     const scope = licenseScope(dir);
     const relabel = (edge: DependencyRangeEdge): DependencyRangeEdge => dependencyRangeEdge({
       source: at(edge.source), format: edge.format, sourceVersion: edge.sourceVersion, ownerPath: edge.direct ? at(edge.ownerPath) : edge.ownerPath,
@@ -289,8 +336,9 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
     });
     const license: LicenseScope = { ...scope, rangeScopes: scope.rangeScopes.map((range) => ({ ...range, source: at(range.source), edges: range.edges.map(relabel) })) };
     const population = supplyPopulation(manifests, license, true);
-    return { manifest: root.manifest, manifests, license, source: scope.source === "(none)" ? root.manifest : at(scope.source), declaredNames: population.declaredNames, allNames: population.allNames, rangeDeclarations: population.rangeDeclarations };
-  });
+    supplies.set(root, { manifest: root.manifest, manifests, license, source: scope.source === "(none)" ? root.manifest : at(scope.source), declaredNames: population.declaredNames, allNames: population.allNames, rangeDeclarations: population.rangeDeclarations });
+  }
+  return reachable.map((root) => supplies.get(root)!);
 }
 
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
@@ -324,6 +372,10 @@ const CURATED_PRODUCERS = ["next-curated-cves", "curated-dependency-cves"] as co
 // checkNextVersionCVEs prefers over any specifier anyway).
 const nextOf = (root: CuratedRoot): string | undefined => root.dependencies.next ?? root.tree?.versions.get("next");
 
+// GitLab #2771: a nested lockfile-less manifest's next goes through the member check, so a specifier naming no version is
+// disclosed by name there instead of drawing no row; no lockfile applies to it, which `unlocked` records.
+const lockfileLessNext = (roots: readonly CuratedRoot[]) => roots.filter((root) => !root.tree && root.dependencies.next !== undefined).map((root) => ({ manifest: root.manifest, specifier: root.dependencies.next!, unlocked: true as const }));
+
 // GitLab #2689: a workspace member that is also a nested lockfile root is judged once, by the curated-root path,
 // which reads the member's own lockfile (the install that applies); the member path judges the rest.
 const notOwnedByCuratedRoot = (roots: readonly CuratedRoot[]) => (member: { manifest: string }): boolean => !roots.some((root) => root.manifest === member.manifest && nextOf(root) !== undefined);
@@ -341,8 +393,8 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     const root = pkg?.dependencies?.next ?? pkg?.devDependencies?.next;
     return [
       ...(root ? checkNextVersionCVEs(root, "package.json", context.dependencyTree) : []),
-      ...checkWorkspaceNextEol(workspaceNextDeclarations(context.workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)), context.dependencyTree, Boolean(root)),
-      ...curatedRoots.flatMap((nested) => { const declared = nextOf(nested); return declared === undefined ? [] : checkNextVersionCVEs(declared, nested.manifest, nested.tree); }),
+      ...checkWorkspaceNextEol([...workspaceNextDeclarations(context.workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)), ...lockfileLessNext(curatedRoots)], context.dependencyTree, Boolean(root)),
+      ...curatedRoots.flatMap((nested) => { const declared = nested.tree ? nextOf(nested) : undefined; return declared === undefined ? [] : checkNextVersionCVEs(declared, nested.manifest, nested.tree); }),
       ...nextEolSourceDisclosure(sourceGaps),
     ];
   } }),
@@ -472,6 +524,20 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
     const unitsExamined = scoped(() => detector.countExaminedUnits(state, selected));
     const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(state, selected));
     if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
+    const repeated = repeatedUnits(examinedUnitIdentities);
+    if (repeated.length > 0) {
+      const disclosure = detector.unassessedRows(repeated.length);
+      findingsByDetector[detector.id] = disclosure;
+      findings.push(...disclosure);
+      records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 1, durationMs: 0, status: "not-assessed",
+        notAssessed: {
+          reason: `The producer's examined population named ${repeated.length} unit${repeated.length === 1 ? "" : "s"} more than once (${repeated.slice(0, 3).join("; ")}), so no exact examined population can be stated.`,
+          provenance: "MEASURED at the dependency registry boundary: the producer's selected unit identities were compared before it ran.",
+          falsifier: "Re-run the scan: the producer is assessed when its receipt lists each examined unit once, which exits 0 for a layout that no longer repeats a manifest.",
+          inventory: { broadUnits: examinedUnitIdentities.length, selectedUnits: 0, pathSetDigest: mechanicalExaminedUnitDigest(examinedUnitIdentities), scope: "the producer's selected dependency units, each named once or the producer is not assessed" },
+        } }));
+      continue;
+    }
     const started = performance.now();
     const emitted = await scoped(() => detector.invoke(state));
     assertProducerTaxonomyOwnership(detector, emitted);

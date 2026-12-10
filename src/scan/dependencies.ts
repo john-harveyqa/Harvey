@@ -798,11 +798,16 @@ export function nextEolSourceDisclosure(gaps: readonly CuratedSourceGap[]): Find
   });
 }
 
-/** GitLab #2689: a workspace member (or a library root) that declares next in a section the root's own check does not read. */
+/**
+ * GitLab #2689: a workspace member (or a library root) that declares next in a section the root's own check does not read.
+ * GitLab #2771: also a nested lockfile-less manifest, whose `section` is not known (the manifest read merges its sections)
+ * and which `unlocked` marks: no lockfile applies to it, so the scanned root's copies are not attributed to it.
+ */
 interface WorkspaceNextDeclaration {
   manifest: string;
   specifier: string;
-  section: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
+  section?: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
+  unlocked?: true;
 }
 
 const NEXT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
@@ -838,20 +843,21 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
   const findings: Finding[] = [];
   const unassessed: string[] = [];
   for (const member of members) {
-    const mine = memberCopies(member.specifier, copies);
+    const available = member.unlocked ? [] : copies;
+    const mine = memberCopies(member.specifier, available);
     if (mine.length > 0) {
       if (rootJudgedCopies) continue;
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...resolved!, candidates: new Map([["next", mine]]) }));
     } else if (declaredFloor(member.specifier) !== undefined) {
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest));
     } else {
-      unassessed.push(`${member.manifest} declares next in ${member.section} as "${declaredSpecForReport(member.specifier)}", which names no version${copies.length > 0 ? `, and the lockfile records ${copies.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
+      unassessed.push(`${member.manifest} declares next${member.section ? ` in ${member.section}` : ""} as "${declaredSpecForReport(member.specifier)}", which names no version${available.length > 0 ? `, and the lockfile records ${available.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
     }
   }
   if (unassessed.length === 0) return findings;
   return [...findings, {
     id: "DEP-NEXT-EOL-01",
-    title: `Next.js end-of-life check did not assess ${unassessed.length} workspace member${unassessed.length === 1 ? "" : "s"} declaring next: no version can be determined`,
+    title: `Next.js end-of-life check did not assess ${unassessed.length} manifest${unassessed.length === 1 ? "" : "s"} declaring next: no version can be determined`,
     severity: "Info",
     precisionTier: "high",
     confidence: "N/A",
@@ -859,8 +865,8 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     taxonomy: "Known-vulnerable dependency — coverage not assessed",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Not assessed: the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches, and ${unassessed.join("; ")}. MEASURED by reading each workspace member's package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named member, or commit a lockfile that records one copy per member, and re-run this scan; this row disappears when every member's next version can be determined.`,
-    impact: "A workspace member whose next version is unknown was not compared with the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
+    evidence: `Not assessed: the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches, and ${unassessed.join("; ")}. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named member, or commit a lockfile that records one copy per member, and re-run this scan; this row disappears when every member's next version can be determined.`,
+    impact: "A manifest whose next version is unknown was not compared with the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
     fix: `Declare an exact or caret next version in each named member, or confirm by hand that each is on major ${EOL_BELOW_MAJOR} or later.`,
     value: 1,
     ease: 3,
