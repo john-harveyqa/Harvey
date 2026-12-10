@@ -198,6 +198,12 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     ["sshpass -p", `sshpass -p ${FAKE} ssh host`],
     ["mysql -p attached", `mysql -p${FAKE} db`],
     ["a long flag", `curl --password ${FAKE} https://example.test`],
+    ["a compound `??=`", `passphrase ??= "${FAKE}"`],
+    ["a compound `||=`", `apiToken ||= '${FAKE}'`],
+    ["blank spaces around an arrow", `password\u00a0=>\u00a0'${FAKE}'`],
+    ["a string-literal key argument", `config.set("passphrase", "${FAKE}")`],
+    ["a prefixed literal", `authKey = b"${FAKE}"`],
+    ["a fallback literal", `const encryptionKey = process.env.ENC ?? "${FAKE}"`],
   ];
   it.each(assignedShapes)("refuses %s, naming the credential pattern, and shows nothing of the value", (_name, shape) => {
     const r = send(`the log held ${shape} and went on`);
@@ -222,6 +228,9 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     "sortKey = ascending",
     "pass: true",
     "mkdir -p build and mysql -p mydatabase",
+    "secrets.forEach(secret => rotate(secret))",
+    "The CLI accepts --password on the command line",
+    "const pass = findFreshPass(ctx, runner.module)",
     "getPassword(name) returns the stored hash",
     "compass = 'northwestern'",
   ])("still sends the neighbour of a credential shape: %s", (why) => {

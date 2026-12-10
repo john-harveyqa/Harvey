@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsTail, routeCredentialSecrets, safeNativeDiagnostic, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, declareCredentialNamesToChildren, environmentCredentialValues, heldCredentials, redactAdjacentHexTokens, redactConfiguredSecrets, redactConfiguredSecretsKeepingNames, redactSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsWithoutQuotedValues, redactSecretsTail, routeCredentialSecrets, safeNativeDiagnostic, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -2165,5 +2165,148 @@ describe("a quoted credential value is hidden to its closing quote, spaces inclu
     const out = redactSecretsTail(text, 50);
     expect(out).not.toMatch(/Qw\d+z/);
     expect(out.endsWith("kept\n")).toBe(true);
+  });
+});
+
+// GitLab #2744: a credential after `=>`, behind a bracket key, under a camelCase name, after a compound assignment operator, or as
+// a call argument. A differential table of distinct bodies: "hide" bodies print an obviously fake value that must not survive,
+// "readable" bodies are code or prose main leaves as it is and head must too. Each accepted over-redaction is marked with its reason.
+describe("redactSecrets: assignment-like and argument positions (GitLab #2744)", () => {
+  const V = "FAKEplaceholder123";
+  const rows: [string, "hide" | "readable"][] = [
+    // the issue's shapes
+    [`'password' => '${V}'`, "hide"], [`:api_key => "${V}"`, "hide"], [`config['password'] = '${V}'`, "hide"], [`headers["X-Api-Key"] = "${V}"`, "hide"],
+    [`$cfg{'token'} => '${V}'`, "hide"], [`signingKey = '${V}'`, "hide"], [`accessKey: '${V}'`, "hide"], [`encryptionKey = ${V}`, "hide"], [`masterKey = "${V}"`, "hide"],
+    [`passphrase = '${V}'`, "hide"], [`pass = '${V}'`, "hide"], [`PASSWORD ?= ${V}`, "hide"], [`password += '${V}'`, "hide"], [`client_secret := ${V}`, "hide"],
+    [`password＝'${V}'`, "hide"], [`setPassword("${V}")`, "hide"], [`.withApiKey('${V}')`, "hide"], [`sshpass -p ${V} ssh host`, "hide"], [`mysql -p${V} db`, "hide"],
+    [`curl --password ${V} https://example.test`, "hide"],
+    // operator families, blanks and escaped quotes
+    [`passphrase ??= "${V}"`, "hide"], [`apiToken ||= '${V}'`, "hide"], [`ENV['PASSPHRASE'] ||= '${V}'`, "hide"], [`signingKey &&= "${V}"`, "hide"], [`masterKey |= "${V}"`, "hide"],
+    [`options[:password] ||= '${V}'`, "hide"], [`@password ||= '${V}'`, "hide"], [`this.password ||= '${V}'`, "hide"], [`config.password ??= "${V}"`, "hide"],
+    [`$password .= '${V}'`, "hide"], [`password &&= '${V}'`, "hide"], [`password |= '${V}'`, "hide"], [`password -= '${V}'`, "hide"], [`password <- "${V}"`, "hide"],
+    [`password\u00a0=>\u00a0'${V}'`, "hide"], [`password =>\u00a0'${V}'`, "hide"], [`password\u3000＝\u3000${V}`, "hide"],
+    [`{\\"password\\" => \\"${V}\\"}`, "hide"], [`'password' => '${V} and the rest of the line`, "hide"],
+    // call arguments, prefixed literals, fallbacks and joined literals
+    [`config.set("passphrase", "${V}")`, "hide"], [`headers.put("X-Api-Key", "${V}")`, "hide"], [`map.put("signingKey", "${V}")`, "hide"],
+    [`authKey = b"${V}"`, "hide"], [`accessKey = r'${V}'`, "hide"], [`const encryptionKey = process.env.ENC ?? "${V}"`, "hide"], [`signingKey: "abc" + "${V}"`, "hide"],
+    // accepted over-redaction: a lambda that returns a literal reads as an assignment of it
+    [`secret => "${V}"`, "hide"],
+    // main leaves these readable, and so does head
+    ["secrets.forEach(secret => rotate(secret))", "readable"], ["users.filter(password => password.length > 12)", "readable"],
+    ["const pass = findFreshPass(ctx, runner.module)", "readable"], ['{ pass: "semantic", other: 1 }', "readable"], ["const licenseKey = getLicenseFromDisk();", "readable"],
+    ["privateKey: fs.readFileSync(keyPath),", "readable"], ["passphrase: Uint8Array;", "readable"], ["def check(passphrase: Optional[bytes] = None)", "readable"],
+    ["t.pass('reached the callback')", "readable"], ['lexer.token("identifier")', "readable"], ["The CLI accepts --password on the command line", "readable"],
+    ["Use --api-key or --secret in CI", "readable"], ["Tests pass: 1234/5678 ok", "readable"], ["docker run --name db mysql:8 -p3306:3306", "readable"],
+    ["the password field is rotated", "readable"], ["pass the token to the function", "readable"], ["bypass = true", "readable"], ["cacheKey = lookupTable", "readable"],
+    ["masterKey: CryptoKey", "readable"], ["sortKey = ascending", "readable"], ["pass: true", "readable"], ["mkdir -p build and mysql -p mydatabase", "readable"],
+    ["getPassword(name) returns the stored hash", "readable"], ["compass = 'northwestern'", "readable"], ["if (password == other) return", "readable"],
+    ["if (signingKey !== expected)", "readable"], ["total >= limit", "readable"],
+  ];
+
+  it.each(rows)("%s", (body, outcome) => {
+    const out = redactSecrets(body);
+    if (outcome === "hide") {
+      expect(out).not.toContain(V);
+      expect(out).toContain("[REDACTED]");
+    } else {
+      expect(out).toBe(redactSecretsWithoutQuotedValues(body));
+    }
+  });
+
+  // Shapes in one text, in both orders: a verdict kept across them would clear a later one.
+  it.each([false, true])("hides every shape of one text that holds them all (reversed: %s)", (reversed) => {
+    const lines = rows.filter(([, outcome]) => outcome === "hide").map(([body]) => body);
+    const out = redactSecrets((reversed ? [...lines].reverse() : lines).join("\n"));
+    expect(out).not.toContain(V);
+    expect(out.split("[REDACTED]").length - 1).toBeGreaterThanOrEqual(lines.length);
+  });
+
+  // The property: a character main hides is never readable at head. Main's own output is redactSecretsWithoutQuotedValues; every
+  // visible piece of head's output must sit inside a visible piece of main's, in order.
+  const shownInside = (text: string): boolean => {
+    const mine = redactSecrets(text).split("[REDACTED]");
+    const main = redactSecretsWithoutQuotedValues(text).split("[REDACTED]");
+    let at = 0;
+    let offset = 0;
+    for (const piece of mine) {
+      let found = main[at]!.indexOf(piece, offset);
+      while (found < 0 && at < main.length - 1) {
+        at++;
+        offset = 0;
+        found = main[at]!.indexOf(piece, offset);
+      }
+      if (found < 0) return false;
+      offset = found + piece.length;
+    }
+    return true;
+  };
+  it("shows nothing that main hides, over every body above alone and joined, and over the neighbours of each credential word", () => {
+    const words = ["password", "token", "api_key", "secret", "Bearer", "passwd", "pwd", "passphrase", "signingKey"];
+    const seps = [" = ", ": ", "=", "=>", " := ", "='", ': "'];
+    const values = ["Zq9PlainPass2500", "ab cd efgh", "short", "https://u:p@host/", "x"];
+    const generated = words.flatMap((w) => seps.flatMap((s) => values.map((v) => `see ${w}${s}${v} and go on`)));
+    for (const body of [...rows.map(([text]) => text), rows.map(([text]) => text).join("\n"), ...generated]) expect(shownInside(body), body).toBe(true);
+  });
+
+  // Work, not wall time (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): a stand-in for RegExp.prototype.exec and
+  // the string searches charges each call the characters it scanned; the work per input character may grow at most 1.5 times from
+  // one size to the next (four times as long). A rule that scans the rest of the text again from each start grows it four times.
+  const scannedBy = (run: () => void): number => {
+    const exec = RegExp.prototype.exec;
+    const indexOf = String.prototype.indexOf;
+    const lastIndexOf = String.prototype.lastIndexOf;
+    let scanned = 0;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const from = this.global || this.sticky ? this.lastIndex : 0;
+      const match = exec.call(this, text);
+      scanned += 1 + (match ? match.index + match[0].length - from : this.sticky ? 0 : text.length - from);
+      return match;
+    };
+    String.prototype.indexOf = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, position ?? 0);
+      const at = indexOf.call(this, search, position);
+      scanned += 1 + (at >= 0 ? at + search.length - from : this.length - from);
+      return at;
+    };
+    String.prototype.lastIndexOf = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, Math.min(position ?? this.length, this.length));
+      const at = lastIndexOf.call(this, search, position);
+      scanned += 1 + (at >= 0 ? from - at : from);
+      return at;
+    };
+    try {
+      run();
+    } finally {
+      RegExp.prototype.exec = exec;
+      String.prototype.indexOf = indexOf;
+      String.prototype.lastIndexOf = lastIndexOf;
+    }
+    return scanned;
+  };
+  const SIZES = [5_000, 20_000, 80_000] as const;
+  const growth = (make: (n: number) => string, run: (text: string) => void): number => {
+    const perCharacter = SIZES.map((n) => scannedBy(() => run(make(n))) / n);
+    return Math.max(...perCharacter.slice(1).map((w, i) => w / perCharacter[i]!));
+  };
+  it.each([
+    ["a dotted run and a trailing operator", (n: number) => ".a".repeat(n / 2) + "="],
+    ["a dashed run and a trailing operator", (n: number) => "-a".repeat(n / 2) + "="],
+    ["a dotted run and an arrow", (n: number) => "a.".repeat(n / 2) + "a =>"],
+    ["a repeated sshpass word", (n: number) => "sshpass ".repeat(n / 8) + "="],
+    ["a repeated mysql word and a short flag", (n: number) => "mysql ".repeat(n / 6) + "-pabc"],
+    ["a repeated short flag", (n: number) => "x -p ".repeat(n / 5)],
+    ["unterminated quotes after assignments", (n: number) => "a='x ".repeat(n / 5)],
+    ["unterminated quotes after calls", (n: number) => "f('x ".repeat(n / 5)],
+    ["unterminated quotes after credential names", (n: number) => "password = '".repeat(n / 11)],
+    ["a long name and an operator", (n: number) => "a".repeat(n) + "= b"],
+    ["many credential assignments", (n: number) => "signingKey = 'v'\n".repeat(n / 17)],
+  ])("does work in proportion to the text: %s", (_name, make) => {
+    expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
+  });
+  it("counts a rule that scans the rest of the text from each start as growing (the instrument's own failing direction)", () => {
+    const rescanning = (text: string): void => {
+      for (let i = 0; i < text.length; i += 50) text.indexOf("#", i);
+    };
+    expect(growth((n) => "a".repeat(n), rescanning)).toBeGreaterThan(3);
   });
 });

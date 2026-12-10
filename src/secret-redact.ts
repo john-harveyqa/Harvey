@@ -1028,7 +1028,13 @@ export function redactSecretsWithoutQuotedValues(text: string, configuredSecrets
  * before `text` starts).
  */
 export function hideQuotedValues(rendered: string, text: string, context = text, at = 0): string {
-  return withExtraHidden(rendered, text, readQuotedValues(context).map(([from, to]) => [from - at, to - at]));
+  // GitLab #2744: the assignment-like shapes never cross a line, so they are read on the lines `text` covers, not on the
+  // whole context again for each line a caller asks about (a source excerpt asks once per line of a file).
+  const first = at > 0 ? context.lastIndexOf("\n", at - 1) + 1 : 0;
+  const after = context.indexOf("\n", at + text.length);
+  const last = after < 0 ? context.length : after;
+  const assigned = quotedPass.read ? assignedValueRanges(context.slice(first, last)).map(([from, to]): [number, number] => [from + first, to + first]) : [];
+  return withExtraHidden(rendered, text, [...readQuotedOnly(context), ...assigned].map(([from, to]) => [from - at, to - at]));
 }
 
 /**
@@ -1266,16 +1272,23 @@ function redactSecretsWith(text: string, configuredSecrets: readonly string[], r
 
 // GitLab #2744: the credential words above read `word`, a separator of quotes, spaces, `:` and `=`, then a value. One rule
 // for the other places a value sits: the value side of any key, assignment or argument whose NAME is a credential name
-// (words split at camelCase, `_`, `-` and `.`), whatever the operator (`=>`, `?=`, `+=`, `:=`, a full-width `＝`) and
-// however the key is written (`config['password']`, `X-Api-Key`). Fail-safe: a shape that is not provably harmless is hidden.
-// Only a marker is put in a value's place, so the redaction passes that line text up with its output still do.
+// (words split at camelCase, `_`, `-` and `.`). The operator is read as a class, not a list: any run of up to three
+// operator characters ending in `=` or the full-width `＝` (`??=`, `||=`, `.=`, `<<=`, `=>`), `<-`, or a colon (comparisons
+// `==`, `!=`, `<=`, `>=` are not one), with any Unicode blank around it. A key is read however it is written
+// (`config['password']`, `X-Api-Key`, an escaped JSON `\"password\"`), a value is a quoted literal (a `b`/`r`/`u`/`f`
+// prefix, an escaped quote, an unterminated quote to the line's end) or a bare token. A right side that is plainly code
+// (a call, a property path, a type after a colon) is left readable; the rest is hidden, which is the fail-safe side: a name
+// the rule reads whose right side is neither is an accepted over-redaction (the differential table in
+// `src/secret-redact.test.ts` lists each). Every expression carries its own bound and every start is skipped past the
+// value it read, so the pass is linear (GitLab #2744 round 1). Only a marker is put in a value's place, so the redaction
+// passes that line text up with its output still do.
 const CREDENTIAL_NAME_LAST = new Set(["password", "passwd", "passphrase", "token", "secret", "apikey"]);
 // A name that is a credential only with one of these in front of `key` (`cacheKey` and `sortKey` are not).
 const CREDENTIAL_KEY_QUALIFIER = new Set(["api", "signing", "access", "encryption", "decryption", "master", "private", "secret", "auth", "session", "service", "license", "hmac", "jwt", "crypto", "shared", "client"]);
 const CALL_VERBS = new Set(["set", "with", "add", "use", "update", "init", "from", "configure"]);
 const nameWords = (name: string): string[] =>
   name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-// "strong": any value is hidden. "weak": a name that is also an ordinary word or a plain key (`pass`, `masterKey`), hidden
+// "strong": any literal is hidden. "weak": a name that is also an ordinary word or a plain key (`pass`, `masterKey`), hidden
 // when the value is quoted or holds a digit or symbol.
 function credentialNameStrength(name: string): "strong" | "weak" | undefined {
   const words = nameWords(name);
@@ -1285,43 +1298,132 @@ function credentialNameStrength(name: string): "strong" | "weak" | undefined {
   if ((last === "key" && CREDENTIAL_KEY_QUALIFIER.has(words.at(-2) ?? "")) || last === "pass" || last === "pwd") return "weak";
   return undefined;
 }
-const ASSIGNED_VALUE = /(?<![A-Za-z0-9_])([A-Za-z_][\w.-]*)(["'\]}]*[ \t]*)(=>|\?=|\+=|:=|=(?!=)|:(?![:/])|＝|：)([ \t]*)(?:(["'`])((?:\\.|(?!\5)[^\n\\])+)\5|([^\s"'`,;)\]}]{8,}))/g;
-const CALL_VALUE = /(?<![A-Za-z0-9_])([A-Za-z_]\w*)([ \t]*\([ \t]*)(["'`])((?:\\.|(?!\3)[^\n\\])+)\3/g;
-const LONG_FLAG_VALUE = /(?<![\w-])(--(?:password|passwd|passphrase|token|secret|api-?key|auth-token|access-token|client-secret)[ \t]+)(?!-)(?:(["'])[^\n]*?\2|\S+)/gi;
+const OPERATOR = String.raw`(?:(?:[?|&*/%^+.:-]|<<|>>){0,3}[=＝](?:>|(?!=))|<-(?!-)|[:：](?![:/]))`;
+const ASSIGN_HEAD = new RegExp(String.raw`(?<![\w.-])([A-Za-z_][\w.-]{0,127})((?:\\?["'\]}]){0,4})[^\S\n]{0,16}(${OPERATOR})[^\S\n]{0,16}`, "g");
+const CALL_HEAD = /(?<!\w)([A-Za-z_]\w{0,63})[^\S\n]{0,8}\([^\S\n]{0,8}/g;
+// `config.set("passphrase", "value")`: a credential-named string literal as the first argument, the value second.
+const KEYED_CALL_HEAD = /\([^\S\n]{0,8}(["'])([A-Za-z_][\w.-]{0,63})\1[^\S\n]{0,8},[^\S\n]{0,8}/g;
+const LONG_FLAG_HEAD = /(?<![\w-])--(?:password|passwd|passphrase|token|secret|api-?key|auth-token|access-token|client-secret)[^\S\n]{1,8}/gi;
 // `-p` is a password only where the command's own syntax says so: mysql's takes it attached (`-pVALUE`; `-p db` is a
 // database name), sshpass's attached or after a space.
-const SHORT_FLAG_VALUE = /(?<![\w-])(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]*?[ \t]-p)(?!-)(?:(["'])[^\n]*?\2|[^\s"']+)|(?<![\w-])(\bsshpass\b[^\n|;&]*?[ \t]-p[ \t]?)(?!-)(?:(["'])[^\n]*?\4|[^\s"']+)/g;
-const UNREAD_OPERATOR = new Set(["=>", "?=", "+=", ":=", "＝", "："]);
+const SHORT_FLAG_HEAD = /(?<![\w-])-p([^\S\n]{0,4})(?=[^\s-])/g;
 const CREDENTIAL_WORD_ANYWHERE = /bearer|token|api[_-]?key|password|passwd|pwd|secret/i;
+const PROPERTY_PATH = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
+const BARE_VALUE = /[^\s"'`,;)\]}]{1,4096}/y;
+const CONNECTOR = /[^\S\n]{0,8}(?:\?\?|\|\||\bor\b|\+|\.)[^\S\n]{0,8}/y;
+const VALUE_WINDOW = 2048;
+const STRING_PREFIX = /[bBrRuUfF]/;
+
+// The value that starts at `at`: a quoted literal (its inside) or, when `bare`, a bare token. `end` is where the scan resumes.
+function valueAt(text: string, at: number, bare: boolean, ticks = false): { start: number; end: number; quoted: boolean } | undefined {
+  let p = at;
+  for (let i = 0; i < 2; i++) {
+    if (STRING_PREFIX.test(text[p] ?? "") && /^(?:\\?["'`]|[bBrRuUfF]\\?["'`])/.test(text.slice(p + 1, p + 4))) p++;
+    else break;
+  }
+  const escaped = text[p] === "\\" && /["'`]/.test(text[p + 1] ?? "");
+  const quote = escaped ? text[p + 1]! : text[p];
+  // A backtick quotes a value only after an assignment: in prose it marks code (`passphrase:` and `password (` in a comment).
+  if (quote === '"' || quote === "'" || (quote === "`" && ticks)) {
+    const from = p + (escaped ? 2 : 1);
+    const closer = escaped ? `\\${quote}` : quote;
+    const window = text.slice(from, from + VALUE_WINDOW);
+    const newline = window.indexOf("\n");
+    const limit = newline < 0 ? window.length : newline;
+    let close = window.indexOf(closer);
+    while (!escaped && close > 0 && close < limit && window[close - 1] === "\\") close = window.indexOf(closer, close + 1);
+    if (close >= 0 && close <= limit) return close === 0 ? undefined : { start: from, end: from + close, quoted: true };
+    // No closing quote: the value runs to the line's end.
+    const end = newline >= 0 ? from + newline : window.length < VALUE_WINDOW ? from + window.length : (text.indexOf("\n", from + VALUE_WINDOW) < 0 ? text.length : text.indexOf("\n", from + VALUE_WINDOW));
+    return end > from ? { start: from, end, quoted: true } : undefined;
+  }
+  if (!bare) return undefined;
+  BARE_VALUE.lastIndex = p;
+  const match = BARE_VALUE.exec(text);
+  return match ? { start: p, end: p + match[0].length, quoted: false } : undefined;
+}
+
+// Whether a bare right side is plainly code: a call, a property path with no digit, a keyword.
+const codeLike = (value: string): boolean => value.includes("(") || (PROPERTY_PATH.test(value) && !/\d/.test(value)) || /^(?:true|false|null|nil|none|undefined|this|self|new)$/i.test(value);
+
 // The value ranges of every such shape in `text`. They join quotedValueRanges' ranges, so they are hidden on top of main's
 // redaction wherever the quoted pass is (the decisions made on main's redaction stay main's).
 function assignedValueRanges(text: string): [number, number][] {
-  if (!/[=:＝：(]|-p|--/.test(text)) return [];
+  if (!/[=:＝：(]|<-|-p|--/.test(text)) return [];
   const ranges: [number, number][] = [];
-  const add = (start: number, value: string): void => {
-    if (value.length > 0 && !value.includes("[REDACTED")) ranges.push([start, start + value.length]);
+  const add = (value: { start: number; end: number } | undefined): number => {
+    if (value === undefined) return 0;
+    if (!text.slice(value.start, value.end).includes("[REDACTED")) ranges.push([value.start, value.end]);
+    return value.end;
   };
-  for (const m of text.matchAll(ASSIGNED_VALUE)) {
-    const [, key, closers, op, gap, quote, quoted, bare] = m as unknown as [string, string, string, string, string, string | undefined, string | undefined, string | undefined];
+  // `?? "fallback"`, `|| "fallback"`, `+ "tail"`: a literal that joins the value is part of it.
+  const chained = (from: number): number => {
+    let at = from;
+    // The closing quote of the value just read.
+    if (text[at] === "\\" && /["'`]/.test(text[at + 1] ?? "")) at += 2;
+    else if (/["'`]/.test(text[at] ?? "")) at++;
+    for (let i = 0; i < 4; i++) {
+      CONNECTOR.lastIndex = at;
+      const connector = CONNECTOR.exec(text);
+      const joined = connector ? valueAt(text, at + connector[0].length, false) : undefined;
+      if (joined === undefined) break;
+      at = add(joined);
+    }
+    return at;
+  };
+  // Each head's value is skipped past, so no start is read twice.
+  const each = (head: RegExp, visit: (match: RegExpExecArray, end: number) => number): void => {
+    head.lastIndex = 0;
+    for (let match = head.exec(text); match; match = head.exec(text)) {
+      const end = match.index + match[0].length;
+      head.lastIndex = Math.max(end, visit(match, end));
+    }
+  };
+  each(ASSIGN_HEAD, (match, end) => {
+    const [, key, closers, op] = match as unknown as [string, string, string, string];
     const strength = credentialNameStrength(key);
-    if (strength === undefined) continue;
+    if (strength === undefined) return 0;
+    const colon = /^[:：]$/.test(op);
     // Where the words above already decide (`:` or `=` after a name that holds one of them), they stay the rule: they leave
     // `"newPassword": "New Password"`, `open /etc/passwd: permission denied` and `PWD=/home/app` readable on purpose.
-    if (!UNREAD_OPERATOR.has(op) && !/[\]}]/.test(closers) && CREDENTIAL_WORD_ANYWHERE.test(key)) continue;
-    const value = quoted ?? bare ?? "";
-    if (quoted === undefined && strength === "weak" && !/[^A-Za-z-]/.test(value)) continue;
-    add(m.index + key.length + closers.length + op.length + gap.length + (quote?.length ?? 0), value);
-  }
-  for (const m of text.matchAll(CALL_VALUE)) {
-    const [, fn, open, quote, value] = m as unknown as [string, string, string, string, string];
+    if (/^[:=]{1,2}$/.test(op) && !/[\]}]/.test(closers) && CREDENTIAL_WORD_ANYWHERE.test(key)) return 0;
+    // `{ pass: "semantic" }` and `{ pwd: 1 }` label a field; a name that is also a plain word is read after `=` only.
+    if (colon && (nameWords(key).at(-1) === "pass" || nameWords(key).at(-1) === "pwd")) return 0;
+    const value = valueAt(text, end, true, !colon);
+    if (value === undefined) return 0;
+    if (!value.quoted) {
+      const token = text.slice(value.start, value.end);
+      // `{`, `[`, `<` and `(` open an object, a list, a type or an expression: code, not a value.
+      if (token.startsWith("[REDACTED") || /^[{[<(]/.test(token)) return value.end;
+      if (codeLike(token)) return colon ? value.end : chained(value.end);
+      // After a colon a bare token is as likely a type (`passphrase: Uint8Array`) as a value: only a long mixed run is read.
+      if (colon && !(token.length >= 12 && /\d/.test(token) && /[A-Za-z]/.test(token))) return value.end;
+      if (strength === "weak" && !/[^A-Za-z-]/.test(token)) return value.end;
+    }
+    return chained(add(value));
+  });
+  each(CALL_HEAD, (match, end) => {
+    const fn = match[1]!;
     const words = nameWords(fn);
-    if (credentialNameStrength(fn) !== undefined && (words.length === 1 || CALL_VERBS.has(words[0]!))) add(m.index + fn.length + open.length + quote.length, value);
-  }
-  for (const m of text.matchAll(LONG_FLAG_VALUE)) add(m.index + m[1]!.length, m[0].slice(m[1]!.length));
-  for (const m of text.matchAll(SHORT_FLAG_VALUE)) {
-    const head = m[1] ?? m[3] ?? "";
-    add(m.index + head.length, m[0].slice(head.length));
-  }
+    const last = words.at(-1);
+    // `withRejectedPass(...)` and `t.pass(...)` name a pass or a test, not a password: a call is read for a strong name or a key.
+    const named = credentialNameStrength(fn) !== undefined && last !== "pass" && last !== "pwd" && ((words.length === 1 && last !== "token") || CALL_VERBS.has(words[0]!));
+    return named ? add(valueAt(text, end, false)) : 0;
+  });
+  each(KEYED_CALL_HEAD, (match, end) => (credentialNameStrength(match[2]!) !== undefined ? add(valueAt(text, end, false)) : 0));
+  each(LONG_FLAG_HEAD, (_match, end) => {
+    const value = valueAt(text, end, true);
+    if (value === undefined || text[end] === "-") return 0;
+    return value.quoted || value.end - value.start >= 8 ? add(value) : value.end;
+  });
+  each(SHORT_FLAG_HEAD, (match, end) => {
+    const context = (text.slice(Math.max(0, match.index - 200), match.index).split(/[\n|;&]/).pop() ?? "");
+    const mysql = match[1] === "" && /\b(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)\b/.test(context);
+    if (!mysql && !(match[1] !== "" && /\bsshpass\b/.test(context))) return 0;
+    const value = valueAt(text, end, true);
+    if (value === undefined || /^\d{1,5}:\d{1,5}$/.test(text.slice(value.start, value.end))) return 0;
+    return add(value);
+  });
   return ranges;
 }
 
@@ -1466,7 +1568,10 @@ function quotedValueRanges(text: string): [number, number][] {
 }
 // The pass itself, whatever the switch says: the line redactor runs main's rules and adds these ranges to what it prints.
 function readQuotedValues(text: string): [number, number][] {
-  if (!/["']/.test(text)) return assignedValueRanges(text);
+  return [...readQuotedOnly(text), ...assignedValueRanges(text)];
+}
+function readQuotedOnly(text: string): [number, number][] {
+  if (!/["']/.test(text)) return [];
   const ranges: [number, number][] = [];
   // The first closing point at or after a start, per quote kind, escaped or not, and the next line end: starts only
   // grow, so each is searched forward from where the last search ended and the pass stays linear.
@@ -1502,7 +1607,7 @@ function readQuotedValues(text: string): [number, number][] {
     const named = keyQuote === undefined ? !/[A-Za-z0-9-]/.test(before) : before === keyQuote;
     if (extendsHidden || (assignment && named && CREDENTIAL_NAME.test(key) && decided())) ranges.push([start, end]);
   }
-  return [...ranges, ...assignedValueRanges(text)];
+  return ranges;
 }
 
 // Three passes, and the union of what they hide: main's own pass, so nothing main hid prints; the words main read giving
