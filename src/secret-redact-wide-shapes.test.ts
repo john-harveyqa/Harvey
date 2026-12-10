@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { postFindingsGithub, type GhApi } from "./review-threads-github.js";
 import { parseVerdict } from "./review-threads.js";
 import { redactedLines } from "./scan/source-excerpt.js";
-import { createBoundedLineRedactor, hideQuotedValues, redactSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #2756: credential shapes main's redactor and GitHub egress check left readable (a suffixed name, a wrapped or
 // annotated value, a setter's second argument, a positional credential, a heredoc, a value on the next line, a quoted
@@ -22,6 +22,9 @@ const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-9f33cc921");
 const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 
 let mainRedact: typeof redactSecrets;
+let mainTail: typeof redactSecretsTail;
+let mainLines: typeof createBoundedLineRedactor;
+let mainExcerpt: typeof redactedLines;
 let mainPost: typeof postFindingsGithub;
 let mainDir: string;
 beforeAll(async () => {
@@ -31,7 +34,17 @@ beforeAll(async () => {
     expect(gitBlobId(bytes), `${name}.pinned is not main's ${name} byte for byte`).toBe(blob);
     writeFileSync(join(mainDir, name), bytes.toString("utf8").replace('from "./review-threads.js"', `from "${HERE}/review-threads.js"`));
   }
-  mainRedact = ((await import(join(mainDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets }).redactSecrets;
+  const main = (await import(join(mainDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets; redactSecretsTail: typeof redactSecretsTail; createBoundedLineRedactor: typeof createBoundedLineRedactor };
+  mainRedact = main.redactSecrets;
+  mainTail = main.redactSecretsTail;
+  mainLines = main.createBoundedLineRedactor;
+  // This tree's source excerpt over main's redactor: the file is unchanged on this branch, only its redactor is main's.
+  const excerpt = readFileSync(join(HERE, "scan", "source-excerpt.ts"), "utf8")
+    .replace('from "../secret-redact.js"', `from "${join(mainDir, "secret-redact.ts")}"`)
+    .replace(/from "\.\.\/([^"]+)"/g, (_m, path: string) => `from "${join(HERE, path)}"`)
+    .replace(/from "\.\/([^"]+)"/g, (_m, path: string) => `from "${join(HERE, "scan", path)}"`);
+  writeFileSync(join(mainDir, "source-excerpt.ts"), excerpt);
+  mainExcerpt = ((await import(join(mainDir, "source-excerpt.ts"))) as { redactedLines: typeof redactedLines }).redactedLines;
   mainPost = ((await import(join(mainDir, "review-threads-github.ts"))) as { postFindingsGithub: typeof postFindingsGithub }).postFindingsGithub;
 });
 afterAll(() => {
@@ -95,8 +108,8 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
     ["a positional credential", `connect("db.example", "admin", "${V}")`],
     ["a positional credential of several words", `client.login("svc", "${SPACED}")`],
     ["a heredoc after a credential name", `PASSWORD=$(cat <<EOF\n${V}\nEOF\n)`],
-    ["a Ruby squiggly heredoc", `password = <<~PW\n  ${SPACED}\nPW`],
-    ["a heredoc written to a credential file", `cat > secret.txt <<EOF\n${V}\nEOF`],
+    ["a Ruby squiggly heredoc", `password = <<~PW\n  ${SPACED}\nPW\n`],
+    ["a heredoc written to a credential file", `cat > secret.txt <<EOF\n${V}\nEOF\n`],
     ["a value on the line after its name", `passphrase:\n  ${V}`],
     ["a value on the line after a suffixed name", `password_prod =\n  ${V}`],
     ["several words after dbPassword", `dbPassword = "${SPACED}"`],
@@ -190,6 +203,58 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
     const joined = lines!.join("\n");
     for (const piece of [V, ...SPACED.split(" "), "lettersonly" + "pass"]) expect(joined).not.toContain(piece);
   });
+
+  // 31-R1-1: a shift or an append is not a heredoc, so the lines after it print as main prints them, in a whole text and
+  // in a source excerpt.
+  const shifts: [string, string][] = [
+    ["a Ruby append", "def collect(keys)\n  out = []\n  keys.each do |key|\n    out << key\n  end\n  validate(out)\n  out\nend"],
+    ["an append of a token", "tokens = []\ntokens << token\nputs tokens.size\nreturn tokens"],
+    ["a shift that closes a parenthesis", "uint32_t hash(uint32_t key) {\n  uint32_t h = (key << SHIFT)\n  h ^= h >> 7;\n  return h;\n}"],
+  ];
+  it.each(shifts)("prints the lines after %s as main prints them", (_name, file) => {
+    expect(mainRedact(file)).toBe(file);
+    expect(redactSecrets(file)).toBe(file);
+    expect(redactedLines(file)).toEqual(file.split("\n"));
+  });
+
+  // 31-R1-2: a heredoc opener after a held label, in the line redactor: line breaks kept, the terminator met, the lines
+  // after it printed.
+  const printedBy = (create: typeof createBoundedLineRedactor, text: string): string => {
+    let printed = "";
+    const lines = create({ write: (chunk) => { printed += chunk; } });
+    lines.write(text);
+    lines.end();
+    return printed;
+  };
+  it.each([
+    "+ cat <<'EOF' > ./secret\nEOF\nstep 2 ok\nstep 3 ok\nDone in 4s\n",
+    "<<'F'secret\nF\nafter\n",
+    "export TOKEN=\ncat <<'EOF' > ./token\nEOF\nstep 2 ok\n",
+  ])("keeps the line redactor's lines and the lines after a heredoc's terminator as main prints them: %j", (text) => {
+    expect(printedBy(createBoundedLineRedactor, text)).toBe(printedBy(mainLines, text));
+  });
+});
+
+// 31-S1-1: the rules main has read the original text, and so does this change; its ranges are hidden once on top of
+// their output. A pass that reads text by value after the others (a private-key block that runs to the text's end, a
+// scheme's tail) must still find its run whole, so the characters it hides stay hidden.
+describe("every rule main has reads the original text, and what it hides stays hidden (31-S1-1)", () => {
+  const begin = (label: string): string => "-----" + "BEGIN " + label + "-----";
+  const end = (label: string): string => "-----" + "END " + label + "-----";
+  const body = "b3Blbn" + "NzaC1r" + "ZXktdj" + "EAAAAA" + "BG5vbmU";
+  const run = "Rk7Qp2" + "Lm9Xw4" + "Vb";
+  it.each([
+    ["a mismatched END label and a suffixed name", `${begin("OPENSSH PRIVATE KEY")}\n${body}\n${end("PRIVATE KEY")}\n${run}&password2=${V}`],
+    ["a mismatched END label and an environment suffix", `${begin("OPENSSH PRIVATE KEY")}\n${body}\n${end("PRIVATE KEY")}\n${run}&PASSWORD_PROD=${V}`],
+    ["a mismatched END label and an arrow", `${begin("OPENSSH PRIVATE KEY")}\n${body}\n${end("PRIVATE KEY")}\n${run} secretKey=>${V}`],
+    ["a block cut short by another BEGIN", `${begin("RSA PRIVATE KEY")}\n${body}\n${begin("EC PRIVATE KEY")}\n${run}&password2=${V}`],
+    ["a block with no END", `${begin("PRIVATE KEY")}\n${body}\n${run} db_password_2: ${V}`],
+  ])("keeps hidden every run main hides after %s", (_name, text) => {
+    const out = redactSecrets(text);
+    expect(out).not.toContain(run);
+    expect(out).not.toContain(V);
+    expect(shownInside(out, mainRedact(text))).toBe(true);
+  });
 });
 
 // The superset property over generated bodies: whatever main hides this tree hides, and whatever main's egress check
@@ -199,7 +264,8 @@ function generatedBodies(count: number): string[] {
   let seed = 2_756;
   const rand = (n: number): number => {
     seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
-    return seed % n;
+    // The high bits: an LCG's low bits repeat with a short period, which tied one pick to the next.
+    return Math.floor((seed / 4_294_967_296) * n);
   };
   const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
   const prefixes = ["", "", "const ", "let ", "export ", "  ", "cfg.", "env.", "1.", "$", "@", "{", "[", "(", '"', "'", '\\"', '\\\\"', ":", "-", "this.", "ENV['"];
@@ -211,16 +277,33 @@ function generatedBodies(count: number): string[] {
   const quotes = ["", "", '"', "'", "`", '\\"', '\\\\"'];
   const values = [V, SPACED, "ab cd efgh", "x", "abc12", "letters", "!" + V, "@" + V, "$" + V, "$suffix", "${HOME}", "getValue()", "process.env.X", "None", "true", "/home/app", "3306", "3306:3306", "secret", "a,b", "Zq9" + "!" + "wX7?vB"];
   const tails = ["", "", ")", ";", " and go on", '" + rest', ", other: 1 }", "\nEOF", "'", '"', "\n"];
-  const commands = [`mysql -e "a; b" -p`, "mysql -p", "run -p ", "--secret-key ", "--password ", "sshpass -p ", "mkdir -p ", "docker run -p ", "gcc -p", "curl -H 'X-Api-Key: ", "cat <<EOF\n", "password = <<~PW\n", "cat > secret.txt <<'EOF'\n", "cout << KEY_SIZE; ", "connect(host, ", "client.login(\"svc\", ", ".set(\"passphrase\", ", ".set(\"user\", ", "fn(a, "];
-  const unit = (): string => {
-    if (rand(4) === 0) return `${pick(commands)}${pick(quotes)}${pick(values)}${pick(tails)}`;
+  const commands = [`mysql -e "a; b" -p`, "mysql -p", "run -p ", "--secret-key ", "--password ", "sshpass -p ", "mkdir -p ", "docker run -p ", "gcc -p", "curl -H 'X-Api-Key: ", "cat <<EOF\n", "password = <<~PW\n", "cat > secret.txt <<'EOF'\n", "cout << KEY_SIZE; ", "connect(host, ", "client.login(\"svc\", ", ".set(\"passphrase\", ", ".set(\"user\", ", "fn(a, ", "out << key\n", "h = (key << SHIFT)\n", "cat <<'EOF' > ./secret\nEOF\n", "password <<EOF\n"];
+  // 31-S1-1: the passes main runs by value after the others read a private-key block (closed, under another END label, cut
+  // short by another BEGIN, or open to the end) and a scheme's tail; the runs after them are what main hides by value.
+  const keyLabels = ["RSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "PRIVATE KEY", "EC PRIVATE KEY", "PGP PRIVATE KEY BLOCK"];
+  const keyBody = ["b3Blbn" + "NzaC1r" + "ZXktdj", "MIIEow" + "IBAAKC" + "AQEA", "abc def", "Rk7Qp2" + "Lm9Xw4" + "Vb"];
+  const keyBlock = (): string => {
+    const label = pick(keyLabels);
+    const close = pick(["-----" + "END " + label + "-----", "-----" + "END " + pick(keyLabels) + "-----", "-----" + "BEGIN " + pick(keyLabels) + "-----", ""]);
+    return `${"-----" + "BEGIN " + label + "-----"}\n${pick(keyBody)}\n${close}`;
+  };
+  const schemes = ["authorization: Bearer token ", "Authorization: Basic ", "authorization: Bearer = ", "https://user:", "https://h?x=a@b,token ", "Bearer "];
+  const named = (): string => {
     const quote = pick(quotes);
     return `${pick(prefixes)}${pick(names)}${pick(closers)}${pick(annotations)}${pick(operators)}${pick(wrappers)}${quote}${pick(values)}${quote}${pick(tails)}`;
+  };
+  const unit = (): string => {
+    const kind = rand(8);
+    // A run after the block that holds a shape this change reads, so this change's range falls inside a run main hides whole.
+    if (kind === 0) return `${keyBlock()}\n${pick(keyBody)}${pick(["&", " ", "\n", ""])}${named()}`;
+    if (kind === 1) return `${pick(schemes)}${pick(values)}${pick(["&", " ", ""])}${named()}`;
+    if (kind <= 3) return `${pick(commands)}${pick(quotes)}${pick(values)}${pick(tails)}`;
+    return named();
   };
   const bodies = new Set<string>();
   while (bodies.size < count) {
     const units = Array.from({ length: 1 + rand(3) }, unit);
-    const joiner = pick([" ", "\n", "; ", " && "]);
+    const joiner = pick([" ", "\n", "; ", " && ", "\n\n"]);
     bodies.add(`log: ${units.join(joiner)} end`);
     if (units.length > 1) bodies.add(`log: ${[...units].reverse().join(joiner)} end`);
   }
@@ -241,6 +324,26 @@ describe("this tree hides and refuses a superset of what main hides and refuses 
   it.each([0, 1, 2, 3])("refuses at head every body main's egress check refuses (quarter %i)", (quarter) => {
     const sent = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => refuses(mainPost, body) && !refuses(postFindingsGithub, body));
     expect(sent.slice(0, 5)).toEqual([]);
+  });
+  // The two other ways main's rules print a text: its last lines, and one line at a time (where a line break this change
+  // adds or loses would show as a different line count).
+  it.each([0, 1, 2, 3])("hides in the last lines every character main's last lines hide (quarter %i)", (quarter) => {
+    const shown = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => !shownInside(redactSecretsTail(body, 2), mainTail(body, 2)));
+    expect(shown.slice(0, 5)).toEqual([]);
+  });
+  const printed = (create: typeof createBoundedLineRedactor, text: string): string => {
+    let out = "";
+    const lines = create({ write: (chunk) => { out += chunk; } });
+    lines.write(`${text}\n`);
+    lines.end();
+    return out;
+  };
+  it.each([0, 1, 2, 3])("hides in the line redactor every character main's hides, on as many lines (quarter %i)", (quarter) => {
+    const wrong = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => {
+      const [head, main] = [printed(createBoundedLineRedactor, body), printed(mainLines, body)];
+      return !shownInside(head, main) || head.split("\n").length !== main.split("\n").length;
+    });
+    expect(wrong.slice(0, 5)).toEqual([]);
   });
   // The instrument's own failing direction: an output that shows a piece main hid is caught.
   it("counts a shown piece main hid as a failure (the comparison's own failing direction)", () => {
@@ -323,6 +426,52 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
     ["names and colons that are each other's values", (n: number) => fill("token:", n)],
     ["suffixed names that are each other's values", (n: number) => fill("password2=", n)],
   ])("does work in proportion to the text: %s", (_name, make) => {
+    expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
+  });
+  // 31-R1-3, 31-S1-2: the loops whose work is a character loop or a copied array, which the counter above does not see,
+  // timed. Doubling the input may at most about double the time (growth exponent under 1.5 from 25 kB to 100 kB, the
+  // steadiest of several passes, as src/secret-redact.test.ts times its hostile inputs), and a 100 kB line takes under
+  // 100 ms (GitLab #2756's third criterion) in the redactor and in a source excerpt.
+  const steadiest = (run: () => void): number => {
+    let fastest = Infinity;
+    for (let passes = 0, spent = 0; passes < 3 || (passes < 10 && spent < 200); passes++) {
+      const started = performance.now();
+      run();
+      const took = performance.now() - started;
+      fastest = Math.min(fastest, took);
+      spent += took;
+    }
+    return Math.max(fastest, 0.05);
+  };
+  const loops: [string, (n: number) => string][] = [
+    ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
+    ["a closed login call and a backslash run", (n) => "connect(host, " + "\\".repeat(n) + ")"],
+    ["-p and attached -p runs", (n) => "x -p" + fill(".-p", n)],
+    ["a credential heredoc and identical word-only lines", (n) => "password=$(cat <<EOF\n" + fill("end\n", n) + "EOF\n)"],
+    ["an unterminated credential heredoc and identical word-only lines", (n) => "password <<EOF\n" + fill("x\n", n)],
+    ["long flags that are each other's values", (n) => fill("--secret-key=", n)],
+  ];
+  // A source excerpt of a one-line text; on a text of many lines main's own excerpt grows faster than its text (GitLab
+  // #2791), so there the excerpt is held to main's excerpt (src/scan/source-excerpt.ts over main's pinned redactor).
+  it.each(loops)("does work in proportion to the text, by the clock: %s", (_name, make) => {
+    const sizes = [25_000, 50_000, 100_000];
+    const oneLine = !make(100).includes("\n");
+    if (!oneLine) {
+      const text = make(100_000);
+      const [head, main] = [steadiest(() => void redactedLines(text)), steadiest(() => void mainExcerpt(text))];
+      expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms`).toBeLessThan(2 * main + 10);
+    }
+    for (const run of [(text: string) => void redactSecrets(text), ...(oneLine ? [(text: string) => void redactedLines(text)] : [])]) {
+      const times = sizes.map((n) => {
+        const text = make(n);
+        return steadiest(() => run(text));
+      });
+      const growth = Math.log(times[2]! / times[0]!) / Math.log(4);
+      expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 25, 50 and 100 kB`).toBeLessThan(1.5);
+      expect(times[2], "a 100 kB line").toBeLessThan(100);
+    }
+  });
+  it.each(loops)("does work in proportion to the text, by the counter: %s", (_name, make) => {
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
   });
   it("counts a rule that scans the rest of the text from each start as growing (the instrument's own failing direction)", () => {
