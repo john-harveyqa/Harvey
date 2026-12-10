@@ -38,9 +38,12 @@ const SHAPES = [
   { name: "pw-pkg", shape: "password userinfo", source: "https://deploy:hunter2pw@host.example.com/pw-pkg/-/pw-pkg-1.0.0.tgz", canary: "hunter2pw", printed: "npm:pw-pkg@https://host.example.com/…/pw-pkg-1.0.0.tgz" },
   { name: "user-token-pkg", shape: "username-only token", source: "git+https://lettersonlytokenvalue@github.com/acme/user-token-pkg.git#abc1234", canary: "lettersonlytokenvalue", printed: "npm:user-token-pkg@https://github.com/acme/user-token-pkg.git#abc1234" },
   { name: "query-pkg", shape: "query token", source: "https://host.example.com/query-pkg.tgz?token=querytokencanaryvalue", canary: "querytokencanaryvalue", printed: "npm:query-pkg@https://host.example.com/…/query-pkg.tgz" },
-  { name: "path-pkg", shape: "token in a path segment", source: "https://npm-proxy.fury.io/pathsegmenttokenvalue/acme/path-pkg/-/path-pkg-1.0.0.tgz", canary: "pathsegmenttokenvalue", printed: "npm:path-pkg@https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz" },
+  { name: "path-pkg", shape: "token in a path segment", source: "https://npm-proxy.fury.io/PathSegmentToken0Va1Ue7Zq/acme/path-pkg/-/path-pkg-1.0.0.tgz", canary: "PathSegmentToken0Va1Ue7Zq", printed: "npm:path-pkg@https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz" },
   { name: "ssh-pkg", shape: "ssh user", source: "git+ssh://sshusercanaryvalue@github.com/acme/ssh-pkg.git#0123456789abcdef", canary: "sshusercanaryvalue", printed: "npm:ssh-pkg@ssh://github.com/acme/ssh-pkg.git#0123456789abcdef" },
   { name: "scp-pkg", shape: "scp-like address that does not parse", source: "scpusercanaryvalue@github.com:acme/scp-pkg.git", canary: "scpusercanaryvalue", printed: "npm:scp-pkg@a git source" },
+  // GitLab #2708: the token is the kept part of the source (the last path segment, a host label), so it is masked.
+  { name: "seg-pkg", shape: "token as the last path segment", source: "https://dl.corp.example/download/Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", canary: "Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", printed: "npm:seg-pkg@https://dl.corp.example/…/redacted" },
+  { name: "host-pkg", shape: "token as a host label", source: "https://zq8lm3xv9rt2kp7wd4ns6yh1.pkgs.example.com/host-pkg/-/host-pkg-1.0.0.tgz", canary: "zq8lm3xv9rt2kp7wd4ns6yh1", printed: "npm:host-pkg@https://redacted.pkgs.example.com/…/host-pkg-1.0.0.tgz" },
   // A curated package, so the curated disclosure (DEP-CURATED-00) reads the same entry in the same run.
   { name: "undici", shape: "password userinfo on a curated package", source: "https://deploy:curatedpasswordvalue@host.example.com/undici/-/undici-5.0.0.tgz", canary: "curatedpasswordvalue", printed: "npm:undici@https://host.example.com/…/undici-5.0.0.tgz" },
 ] as const;
@@ -336,7 +339,7 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     { name: "tar-dep", spec: "https://deploy:tarballcanarydd@host.example.com/tar-dep/-/tar-dep-1.0.0.tgz", canary: "tarballcanarydd", printed: "https://host.example.com/…/tar-dep-1.0.0.tgz" },
     { name: "query-dep", spec: "https://host.example.com/query-dep.tgz?token=querycanaryee", canary: "querycanaryee", printed: "https://host.example.com/…/query-dep.tgz" },
     { name: "scp-dep", spec: "scpcanaryff@github.com:acme/scp-dep.git", canary: "scpcanaryff", printed: "a git source" },
-    { name: "path-dep", spec: "https://npm-proxy.fury.io/pathsegmentcanarygg/acme/path-dep/-/path-dep-1.0.0.tgz", canary: "pathsegmentcanarygg", printed: "https://npm-proxy.fury.io/…/path-dep-1.0.0.tgz" },
+    { name: "path-dep", spec: "https://npm-proxy.fury.io/PathSegmentCanary0Gg7Zq/acme/path-dep/-/path-dep-1.0.0.tgz", canary: "PathSegmentCanary0Gg7Zq", printed: "https://npm-proxy.fury.io/…/path-dep-1.0.0.tgz" },
     { name: "alias-dep", spec: "npm:real@https://deploy:aliascanaryhh@host.example.com/real/-/real-1.0.0.tgz", canary: "aliascanaryhh", printed: "npm:real@https://host.example.com/…/real-1.0.0.tgz" },
     // Curated names, so the curated tables read the same declaration in the same run.
     { name: "undici", spec: "https://deploy:curatedcanaryii@host.example.com/undici/-/undici-5.0.0.tgz", canary: "curatedcanaryii", printed: "https://host.example.com/…/undici-5.0.0.tgz" },
@@ -369,13 +372,6 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
       const delivered = Object.entries(surfaces).filter(([surface]) => surface !== "requests");
       for (const shape of SPECS) {
         const rows = findings.filter((f) => JSON.stringify(f).includes(shape.canary)).map((f) => f.id);
-        // GitLab #2709: SUP-NON-REGISTRY redacts a declared range by credential pattern, which keeps a token placed in a
-        // tarball path segment. Until it is fixed, that one shape is checked on every row but those and on the SBOM.
-        if (shape.name === "path-dep") {
-          expect(rows.filter((id) => !id.startsWith("SUP-NON-REGISTRY")), "path-dep canary outside SUP-NON-REGISTRY").toEqual([]);
-          expect(surfaces.sbom!.includes(shape.canary), "path-dep canary in the SBOM").toBe(false);
-          continue;
-        }
         for (const [surface, text] of delivered) {
           expect(text.includes(shape.canary), `${shape.name} canary in ${surface} (rows ${rows.join(", ") || "none"})`).toBe(false);
         }
@@ -419,6 +415,32 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
       expect(requests.some((url) => url.startsWith("https://api.osv.dev/")), "an OSV query was made").toBe(true);
     });
   }
+
+  // GitLab #2708 and #2709: a token that is the last path segment, a host label, a `file:` path segment or a fragment is
+  // masked by the one rule of src/sbom.ts, in every row that prints the declaration. A separate manifest, because the
+  // DEP-OSVQ-00 list shows twelve items and the shapes above fill it.
+  const TOKEN_SPECS = [
+    // `printed` is the lockfile strip's form (the SBOM, the license and metadata rows); `shown` is what SUP-NON-REGISTRY prints.
+    { name: "seg-dep", spec: "https://dl.corp.example/download/Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", canary: "Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", printed: "https://dl.corp.example/…/redacted", shown: "https://dl.corp.example/download/redacted" },
+    { name: "host-dep", spec: "https://zq8lm3xv9rt2kp7wd4ns6yh1.pkgs.example.com/host-dep/-/host-dep-1.0.0.tgz", canary: "zq8lm3xv9rt2kp7wd4ns6yh1", printed: "https://redacted.pkgs.example.com/…/host-dep-1.0.0.tgz", shown: "https://redacted.pkgs.example.com/host-dep/-/host-dep-1.0.0.tgz" },
+    { name: "file-dep", spec: "file:./vendor/Qw7Er5Ty3Ui1Op9As8Df6Gh4", canary: "Qw7Er5Ty3Ui1Op9As8Df6Gh4", printed: "file:./vendor/redacted", shown: "file:./vendor/redacted" },
+  ] as const;
+  it("#2708 and #2709: a token in a last path segment, host label or file: segment is masked in the rows, the document, the page, the SARIF export, the SBOM and the requests", async () => {
+    const declare = (specs: readonly (typeof TOKEN_SPECS)[number][]): string => JSON.stringify({ name: "t", dependencies: { ...Object.fromEntries(specs.map((shape) => [shape.name, shape.spec])), lodash: "^4.17.0" } });
+    writeLayout([["package.json", declare(TOKEN_SPECS)], ["svc/package.json", declare([...TOKEN_SPECS].reverse())]]);
+    const { findings, surfaces } = await scanAndRender();
+    for (const shape of TOKEN_SPECS) {
+      for (const [surface, text] of Object.entries(surfaces)) {
+        const rows = findings.filter((f) => JSON.stringify(f).toLowerCase().includes(shape.canary.toLowerCase())).map((f) => f.id);
+        expect(text.toLowerCase().includes(shape.canary.toLowerCase()), `${shape.name} canary in ${surface} (rows ${rows.join(", ") || "none"})`).toBe(false);
+      }
+    }
+    const nonRegistry = findings.find((f) => f.id === "SUP-NON-REGISTRY")!;
+    for (const shape of TOKEN_SPECS) expect(nonRegistry.evidence, shape.name).toContain(`${shape.name}@${shape.shown}`);
+    const bom = JSON.parse(surfaces.sbom!).bom as { components: { name: string; version: string }[] };
+    // A `file:` declaration is a local path, not a component, so the SBOM lists the others.
+    for (const shape of TOKEN_SPECS.filter((s) => !s.spec.startsWith("file:"))) expect(bom.components.find((c) => c.name === shape.name)?.version, shape.name).toBe(shape.printed);
+  });
 
   // GitLab #2700: the OSV query sends an npm: alias's target name, so text that is not a package name (here a URL whose
   // password sits before the version's `@`) is not read as one; the declaration is reported unassessed instead.

@@ -61,7 +61,7 @@ const HIDDEN_RANGES = [
   { shape: "git range with a password", spec: "git+https://deploy:hiddenrangepw11@example.com/acme/next.git#abc1234", canary: "hiddenrangepw11" },
   { shape: "tarball range with a query token", spec: "https://example.com/next/-/next-16.0.0.tgz?token=hiddenrangequery12", canary: "hiddenrangequery12" },
   { shape: "range with a user name only", spec: "git+https://hiddenrangeuser13@example.com/acme/next.git", canary: "hiddenrangeuser13" },
-  { shape: "token in a path segment", spec: "https://npm.example.com/hiddenrangepath14/next/-/next-16.0.0.tgz", canary: "hiddenrangepath14" },
+  { shape: "token in a path segment", spec: "https://npm.example.com/HiddenRangePath14Zq8Lm3/next/-/next-16.0.0.tgz", canary: "HiddenRangePath14Zq8Lm3" },
 ] as const;
 // Versions the report printed before and must keep printing: a lockfile install below the fix, declared exactly.
 const READABLE = ["14.2.5", "15.1.0", "13.4.0-beta.2"] as const;
@@ -106,10 +106,7 @@ describe("a credential in a next version or range reaches no M1-MWSOLE-01 output
     it(`a package.json next range that is a ${hidden.shape} is stripped in the row, the document, the page and the SARIF export`, async () => {
       const findings = await scan(app("", { next: hidden.spec }));
       expect(findings.some((f) => f.id === "M1-MWSOLE-01"), "the row exists").toBe(true);
-      // A token in a path segment is still printed by SUP-NON-REGISTRY (GitLab#2709, another producer); this test
-      // holds M1-MWSOLE-01's own text for that shape and every surface for the others.
-      if (hidden.shape === "token in a path segment") expect(evidenceOf(findings).includes(hidden.canary), "canary in the M1-MWSOLE-01 row").toBe(false);
-      else expectHidden(findings, hidden.canary, hidden.shape);
+      expectHidden(findings, hidden.canary, hidden.shape);
     });
   }
 

@@ -117,6 +117,135 @@ const safeFragment = (fragment: string): string => (COMMIT_ISH.test(fragment) ||
 const MAX_SOURCE_CHARS = 160;
 const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
 
+/**
+ * GitLab #2708 and #2709 (operator ruling 2026-12-08): the last path segment and every host label of a printed source
+ * are masked when they look like a token. One rule decides, per WHOLE part, never per run inside it: a part is masked
+ * whole (its known archive extension stays, so `<token>.tgz` prints `redacted.tgz`) or printed whole. Main's
+ * redaction (redactSecrets) still runs over the printed text afterwards and sees every part this rule leaves, so the
+ * rule only ever hides more than main did.
+ *
+ * READABLE (printed as they are), each only when the part has 20 or more characters (a shorter part is not judged at all):
+ *  - a host label written in lower case whose hyphen-separated words are letters (24 at most) with up to 12 trailing
+ *    numerals, or numerals only (`contosobuildartifacts01`, `my-domain-123456789012`), at most 63 characters;
+ *  - a last segment that is name-shaped: its stem (the part before a known archive extension) is one camel-case word of
+ *    letters with up to four trailing numerals (one case up to 40 characters; mixed case up to 31 characters with at most
+ *    four lower-to-upper changes and 35 per cent capitals, so `WebGLRenderingPipelineUtilsXYZ` reads), or several words,
+ *    versions and 7 to 64 character hex commits split by `-`, `_`, `.`, `+`, `~` or `@`, where only the first may be camel
+ *    case and a word is lower case letters (24 at most), letters with at most four numerals (16 at most), eight letters
+ *    and numerals, Capitalised, ALL CAPS, or a version; at most 128 characters (N: a package or repository name stays far
+ *    below it and an asset named `<name>-<sha256>.zip` fits, so a longer name is hidden on the fail-safe side);
+ *  - a last segment of 40 to 64 hex characters that follows a commit or archive route or a version (a commit or content
+ *    hash the client needs); `<name>-<hex commit>.tar.gz` style archive names are name-shaped.
+ * HIDDEN: every other part of 20 or more characters, whatever characters it holds (`-`, `_`, `~`, `+`, `=` and
+ * percent-encoded forms are token characters), judged after one percent-decoding, and a UUID. A lower-case word of 20 to
+ * 24 letters stays readable. A single run of 32 or more mixed-case characters, a run with numerals inside it or with a
+ * base64 `=`, a host label with a capital in it and a host label with a word over 24 letters do not. MEASURED 2026-12-10
+ * (src/url-token-mask.test.ts): 2000 random url-safe tokens of 32, 40 and 43 characters in each of the two positions,
+ * none printed whole or in part by any helper, and no part of 382 public sources and this repository's own lockfile
+ * sources hidden.
+ */
+const TOKEN_MASK = "redacted";
+const ARCHIVE_EXTENSION = /(?:\.tar\.gz|\.tar\.bz2|\.tar\.xz|\.tgz|\.tar|\.zip|\.whl|\.jar|\.gem|\.nupkg|\.crate|\.git)$/i;
+const MAX_NAME_CHARS = 128;
+const COMMIT_ROUTES: ReadonlySet<string> = new Set(["tar.gz", "tarball", "zipball", "archive", "commit", "commits", "…", "%e2%80%a6"]);
+// A word of a name: lower case letters up to 24 characters, or letters and at most four digits up to 16, or up to 8 letters and digits; Capitalised and ALL CAPS likewise shorter; a version number.
+const NAME_WORDS: readonly RegExp[] = [/^[a-z]{1,24}$/, /^[a-z][a-z0-9]{0,15}$/, /^[a-z0-9]{1,8}$/, /^[A-Z][a-z]{1,23}$/, /^[A-Z][a-z0-9]{1,8}$/, /^[A-Z0-9]{2,12}$/, /^v?\d{1,12}$/];
+const isNameWord = (token: string): boolean => NAME_WORDS.some((word) => word.test(token)) && (token.match(/\d/g)?.length ?? 0) <= (/^v?\d+$/.test(token) ? 12 : /^[a-z0-9]{1,8}$/.test(token) ? 8 : 4);
+
+function percentDecoded(part: string): string {
+  try { return decodeURIComponent(part); } catch { return part; }
+}
+
+function nameShaped(stem: string, archive: boolean): boolean {
+  const tokens = stem.split(/[-_.+~@]/).filter((token) => token !== "");
+  if (tokens.length === 0) return true;
+  if (!/^[A-Za-z0-9._+~@-]+$/.test(stem)) return false;
+  if (tokens.length === 1) return (archive && /^[0-9a-f]{7,64}$/i.test(tokens[0]!)) || camelName(tokens[0]!);
+  // Only the first word of a name with several may be in camel case; the others are words, versions or commits.
+  return tokens.every((token, index) => /^[0-9a-f]{7,64}$/i.test(token) || isNameWord(token) || (index === 0 && camelName(token)));
+}
+
+// A name written in camel case: letters and at most four trailing digits, one case up to 40 characters, mixed case up to 31 with at most four lower-to-upper changes and at most 35 per cent capitals.
+function camelName(word: string): boolean {
+  if (!/^[A-Za-z]+\d{0,4}$/.test(word)) return false;
+  const letters = word.replace(/\d/g, "");
+  if (letters === letters.toLowerCase() || letters === letters.toUpperCase()) return word.length <= 40;
+  return word.length <= 31 && (letters.match(/[a-z](?=[A-Z])/g)?.length ?? 0) <= 4 && (letters.match(/[A-Z]/g)?.length ?? 0) * 100 <= letters.length * 35;
+}
+
+function segmentTokenLike(part: string, previous: string): boolean {
+  const text = percentDecoded(part);
+  if (text.length < 20) return false;
+  if (/^[0-9a-f]{40,64}$/i.test(text)) {
+    const route = percentDecoded(previous).toLowerCase();
+    return !(COMMIT_ROUTES.has(route) || /^v?\d+(?:\.\d+)*$/.test(route));
+  }
+  const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text.slice(0, text.length - extension.length))) return true;
+  return !(text.length <= MAX_NAME_CHARS && nameShaped(text.slice(0, text.length - extension.length), extension !== "" && extension.toLowerCase() !== ".git"));
+}
+
+// A label is judged as it was written: a host name is written in lower case, so a label with a capital in it is not a name.
+function hostLabelTokenLike(label: string): boolean {
+  return label.length >= 20 && !(label.length <= 63 && label.split("-").every((word) => word === "" || /^(?:[a-z]{1,24}\d{0,12}|\d{1,12})$/.test(word)));
+}
+
+function maskSegments(path: string, which: "last" | "all"): string {
+  const segments = path.split("/");
+  let last = segments.length - 1;
+  while (last >= 0 && segments[last] === "") last--;
+  let previous = "";
+  for (let index = 0; index <= last; index++) {
+    const segment = segments[index]!;
+    if (segment === "") continue;
+    if ((which === "all" || index === last) && segmentTokenLike(segment, previous)) {
+      segments[index] = `${TOKEN_MASK}${ARCHIVE_EXTENSION.exec(percentDecoded(segment))?.[0] ?? ""}`;
+    }
+    previous = segment;
+  }
+  return segments.join("/");
+}
+
+/**
+ * The text of a source with its host labels and last path segment masked by the rule above, and nothing else changed. A
+ * fragment, a query, user-info and the port are left to the caller. `tarball` is how an http(s) tarball URL prints its path:
+ * `strip` is the lockfile strip's host, ellipsis and file name (the middle segments are dropped, so only the last is
+ * judged), and `segments` keeps every segment and judges each one, because a registry that puts a token before the file name
+ * puts it in a middle segment. A repository URL (`git+`, `.git`), a `file:` path and a shorthand judge only their last
+ * segment. Text that holds a space is prose, not a source, and is returned as it is. Applying it to its own result changes
+ * nothing.
+ */
+export function maskSourceTokens(text: string, tarball: "strip" | "segments" = "segments"): string {
+  if (/\s/.test(text)) return text;
+  const hash = text.indexOf("#");
+  const body = hash === -1 ? text : text.slice(0, hash);
+  const fragment = hash === -1 ? "" : text.slice(hash);
+  const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
+  if (url) {
+    const [, prefix = "", authority = "", path = "", query = ""] = url;
+    const at = authority.lastIndexOf("@");
+    const hostPort = authority.slice(at + 1);
+    const port = /:\d*$/.exec(hostPort)?.[0] ?? "";
+    const host = hostPort.slice(0, hostPort.length - port.length);
+    const masked = host.startsWith("[") ? host : host.split(".").map((label) => (hostLabelTokenLike(label) ? TOKEN_MASK : label)).join(".");
+    const isTarball = /^https?:$/i.test(prefix) && !/\.git$/i.test(path);
+    const segments = path.split("/").filter((segment) => segment !== "");
+    const maskedPath = maskSegments(path, isTarball && tarball === "segments" ? "all" : "last");
+    const printedPath = isTarball && tarball === "strip" && segments.length >= 1 ? `/…/${maskedPath.split("/").filter((segment) => segment !== "").at(-1)!}` : maskedPath;
+    return `${prefix}//${authority.slice(0, at + 1)}${masked}${port}${printedPath}${query}${fragment}`;
+  }
+  const local = /^((?:file|link|portal|workspace|github|gitlab|bitbucket|gist):)([\s\S]*)$/i.exec(body);
+  if (local) {
+    const [path = "", ...query] = local[2]!.split("?");
+    return `${local[1]}${maskSegments(path, "last")}${query.length === 0 ? "" : `?${query.join("?")}`}${fragment}`;
+  }
+  return /^[\w.-]+\/[\w.-]+$/.test(body) ? `${maskSegments(body, "last")}${fragment}` : text;
+}
+
+// What the strips print in place of a source's text. Handed exactly one of these, the strip returns it: printing twice changes nothing.
+const STRIP_PHRASES: ReadonlySet<string> = new Set(["no source recorded", "an absolute path outside the project", "a git source", "a URL source", "a source that is not a URL", "a pnpm catalog reference", "a Yarn patch"]);
+const PROTOCOL_PHRASE = /^a specifier with the [a-z+.-]{1,16}: protocol$/;
+
 function localSource(scheme: string, rest: string): string {
   const path = rest.replace(/[?#][\s\S]*$/, "");
   // `file:///abs/path` and `file://host/share` name a place outside the project, as does any rooted or home path.
@@ -141,6 +270,7 @@ function sourceKind(raw: string): string {
  */
 export function lockfileSourceForReport(source: string | undefined): string {
   if (source === undefined || source.trim() === "") return "no source recorded";
+  if (STRIP_PHRASES.has(source.trim()) || PROTOCOL_PHRASE.test(source.trim())) return source.trim();
   const stripped = structurallyStripped(source.trim());
   // The fragment is already known to be a commit hash or a semver range, which redactSecrets would read as a token.
   const hash = stripped.indexOf("#");
@@ -148,18 +278,29 @@ export function lockfileSourceForReport(source: string | undefined): string {
   return `${redactSecrets(head)}${fragment}`.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
 }
 
+// The host as the source wrote it (URL parsing lower-cases it), so that a mixed-case label can be told from a name; the port follows.
+const writtenHost = (raw: string, url: URL): string => {
+  const written = /^(?:git\+)?[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?([^/?#:]*)/i.exec(raw)?.[1];
+  return written !== undefined && written.toLowerCase() === url.hostname ? `${written}${url.port === "" ? "" : `:${url.port}`}` : url.host;
+};
+
+// Masks the written host and the path, then prints the host in lower case, as the strip always did.
+function maskStrippedSource(text: string): string {
+  return maskSourceTokens(text, "strip").replace(/^((?:git\+)*https?:\/\/)([^/?#]*)/i, (_all, prefix: string, host: string) => `${prefix}${host.toLowerCase()}`);
+}
+
 function structurallyStripped(raw: string): string {
   const local = /^(file|link|portal|workspace):([\s\S]*)$/i.exec(raw);
-  if (local) return localSource(local[1]!.toLowerCase(), local[2]!);
+  if (local) return maskSourceTokens(localSource(local[1]!.toLowerCase(), local[2]!), "strip");
   if (ABSOLUTE_PATH.test(raw)) return "an absolute path outside the project";
-  if (/^\.\.?\//.test(raw)) return localSource("file", raw);
+  if (/^\.\.?\//.test(raw)) return maskSourceTokens(localSource("file", raw), "strip");
   const shorthand = /^(github|gitlab|bitbucket|gist):([\w.-]+(?:\/[\w.-]+)?)(?:#([\s\S]*))?$/i.exec(raw);
-  if (shorthand) return `${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`;
+  if (shorthand) return maskSourceTokens(`${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`, "strip");
   const alias = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@([\w.^~<>=*| -]{0,64}))?$/.exec(raw);
-  if (alias) return `npm:${alias[1]}${alias[2] === undefined ? "" : `@${alias[2]}`}`;
+  if (alias) return `npm:${alias[1]}${alias[2] === undefined ? "" : `@${registryRangeForReport(alias[2])}`}`;
   // A manifest's bare `owner/repo` is npm's GitHub shorthand (GitLab #2700); it keeps its fragment on the same terms.
   const bare = /^([\w.-]+\/[\w.-]+)(?:#([\s\S]*))?$/.exec(raw);
-  if (bare) return `${bare[1]}${safeFragment(bare[2] ?? "")}`;
+  if (bare) return maskSourceTokens(`${bare[1]}${safeFragment(bare[2] ?? "")}`, "strip");
   const gitPrefixed = /^git\+/i.test(raw);
   let url: URL;
   try {
@@ -170,9 +311,14 @@ function structurallyStripped(raw: string): string {
   const scheme = url.protocol.toLowerCase();
   if (!["http:", "https:", "ssh:", "git:"].includes(scheme) || url.host === "") return sourceKind(raw);
   const fragment = safeFragment(url.hash.slice(1));
-  if (gitPrefixed || scheme === "ssh:" || scheme === "git:" || /\.git$/i.test(url.pathname)) return `${scheme}//${url.host}${url.pathname}${fragment}`;
-  const file = url.pathname.split("/").filter((segment) => segment !== "").at(-1);
-  return `${scheme}//${url.host}/…/${file ?? ""}${fragment}`;
+  if (gitPrefixed || scheme === "ssh:" || scheme === "git:" || /\.git$/i.test(url.pathname)) {
+    // An http(s) path that does not end in `.git` reads as a tarball when printed again, so such a repository keeps its `git+`.
+    const prefix = gitPrefixed && (scheme === "http:" || scheme === "https:") && !/\.git$/i.test(url.pathname) && url.pathname !== "/" ? "git+" : "";
+    return maskStrippedSource(`${prefix}${scheme}//${writtenHost(raw, url)}${url.pathname}${fragment}`);
+  }
+  // A URL with no path has no file name to keep; an ellipsis would be read as the file name when printed again.
+  if (url.pathname.split("/").every((segment) => segment === "")) return `${scheme}//${url.host}/${fragment}`;
+  return maskStrippedSource(`${scheme}//${writtenHost(raw, url)}${url.pathname}${fragment}`);
 }
 
 /**
@@ -258,7 +404,8 @@ export function aliasRangeForReport(range: string): string {
 export function aliasForReport(declared: string): string {
   const alias = /^npm:((?:@[^/@\s]+\/)?[^/@\s]+)@([\s\S]*)$/.exec(declared);
   if (alias && validPackageName(alias[1]!)) return `npm:${alias[1]}@${aliasRangeForReport(alias[2]!)}`;
-  return /^npm:(?:@[^/@\s]+\/)?[^/@\s]+$/.test(declared) ? declared : lockfileSourceForReport(declared);
+  const bare = /^npm:((?:@[^/@\s]+\/)?[^/@\s]+)$/.exec(declared);
+  return bare && validPackageName(bare[1]!) ? declared : lockfileSourceForReport(declared);
 }
 
 /**
@@ -272,6 +419,11 @@ export function aliasForReport(declared: string): string {
  * package it patches, and any other `<scheme>:` as a specifier with that protocol. A drive letter (`C:`) is a path.
  */
 export function declaredSpecForReport(spec: string): string {
+  // A value that equals one of this function's own wordings exactly is returned as it is, so printing twice changes nothing;
+  // a value that merely starts like one is not. A Yarn patch wording names a package, which must be a valid name whose parts hold no token.
+  if (STRIP_PHRASES.has(spec) || PROTOCOL_PHRASE.test(spec)) return lockfileSourceForReport(spec);
+  const patchWording = /^a Yarn patch of ((?:@[\w.-]+\/)?[\w.-]+)$/.exec(spec)?.[1];
+  if (patchWording !== undefined && validPackageName(patchWording) && patchWording.split("/").every((part) => !segmentTokenLike(part, ""))) return `a Yarn patch of ${patchWording}`;
   if (spec.startsWith("npm:")) return aliasForReport(spec);
   const scheme = /^([a-z][a-z+.-]{1,15}):/i.exec(spec)?.[1]?.toLowerCase();
   const rest = scheme === undefined ? "" : spec.slice(scheme.length + 1);

@@ -1,6 +1,7 @@
 // Findings schema for the audit deliverable. report-template/render.mjs consumes
 // this shape; validate an engagement's findings.json here before rendering.
 
+import { maskSourceTokens } from "./sbom.js";
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
@@ -303,8 +304,22 @@ function redactStandaloneDependencyUrl(range: string): string {
     .replace(/#[\s\S]*[=&][\s\S]*/g, "#[redacted]");
 }
 
-/** URL credentials and query values must not enter prose or the nested range artifact. */
+// A specifier that starts as a source: a scheme the structural strip reads, a protocol-relative URL, or npm's `owner/repo` shorthand.
+const WHOLE_SOURCE_SPEC = /^(?:(?:git\+|git:|git@|ssh:|https?:|file:|link:|portal:|workspace:|github:|gitlab:|bitbucket:|gist:)|[/\\]{2}|[\w.-]+\/[\w.-]+(?:#|$))/i;
+
+/**
+ * URL credentials and query values must not enter prose or the nested range artifact. GitLab #2709: what this prints for a
+ * value that is wholly a source is what it always printed, with the host labels and last path segment masked by the one
+ * rule of src/sbom.ts (maskSourceTokens) and an http(s) tarball URL of two or more path segments printed as host,
+ * ellipsis and file name, as the lockfile strip prints it, so a token in any of its path segments is not printed. A tag or
+ * branch fragment, an scp-style address and a registry range print as before.
+ */
 export function redactDependencyRange(range: string): string {
+  const redacted = redactCredentialsInDependencyRange(range);
+  return WHOLE_SOURCE_SPEC.test(normalizeDependencyUrlInput(range)) ? maskSourceTokens(redacted) : redacted;
+}
+
+function redactCredentialsInDependencyRange(range: string): string {
   const projected = redactStandaloneDependencyUrl(range);
   // Owner metadata may wrap URLs in prose or embed another URL in a path/fragment.
   // Match authority boundaries before applying the standalone URL projection.
