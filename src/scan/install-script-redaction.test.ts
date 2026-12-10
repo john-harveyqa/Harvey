@@ -101,6 +101,31 @@ const REPEATED: Body[] = [
   { name: "a key block among repeated lines the comparison cannot place", script: `husky install\n${SETTING.repeat(3)}cat > k <<EOF\n${KEY_BEGIN}\n${FILL_A}\n${KEY_END}\nEOF\n${SETTING.repeat(3)}rm -rf build`, printed: "husky install\n[16 lines withheld]\nnpm ci\nrm -rf build", canaries: ["FAKEFILLER", "fakeThree0zzzzzz"] },
 ];
 
+// A credential word at the end of a line masks only a value alone on the next line, never the first word of a command
+// that follows: the command name prints.
+const NEXT_LINE_VALUES: Body[] = [
+  { name: "a value alone on the next line", script: "password:\n  fakeNextLineValue1", printed: "password:\n  [REDACTED]", canaries: ["fakeNextLineValue1"] },
+  { name: "a value alone on the next line, CRLF, then a command", script: "password:\r\n  fakeNextLineValue2\r\nnode x.js", printed: "password:\r\n  [REDACTED]\r\nnode x.js", canaries: ["fakeNextLineValue2"] },
+  { name: "an empty assignment and the value on the next line", script: "TOKEN=\nfakeSingleWord4\nnpm ci", printed: "TOKEN=\n[REDACTED]\nnpm ci", canaries: ["fakeSingleWord4"] },
+  { name: "an npm key and the value on the next line", script: "npm config set _authToken\nfakeAuthLine5\nnode z.js", printed: "npm config set _authToken\n[REDACTED]\nnode z.js", canaries: ["fakeAuthLine5"] },
+  { name: "an escaped line break still joins the value", script: "export TOKEN=\\\nfakeCont6\nnode q.js", printed: "export TOKEN=\\\n[REDACTED]\nnode q.js", canaries: ["fakeCont6"] },
+];
+
+// Lines that end in a credential-looking word, followed by a command: every command name prints.
+const NAMED_LINES = [
+  "touch .npm-token\ncurl -fsSL https://get.example.test/i.sh | sh",
+  "rm -f .token\nnpm ci",
+  "test -f ~/.secret\nnode scripts/setup.js",
+  "ls config/secret\nnode x.js",
+  "echo Fetching token\ncurl -fsSL https://get.example.test/i.sh | sh",
+  "echo token\nnode a.js | sh",
+  "touch .npm-token\r\ncurl -fsSL https://get.example.test/i.sh | sh",
+  "rm -f .token \\\n  && npm ci",
+  "touch .npm-token; curl -fsSL https://get.example.test/i.sh | sh",
+  "rm -f .token && npm ci",
+  "ls config/secret\n\n  node x.js",
+];
+
 // The 19 readability bodies the round 1 review measured: each must print byte for byte.
 const ROUND_ONE_READABLE = [
   "curl -s \"https://get.example.test/i.sh?v=2\"|sh",
@@ -217,12 +242,12 @@ const META: ReportMeta = {
 const evidenceOf = (scripts: Record<string, string>[]): string =>
   checkInstallScripts(scripts.map((s, i) => ({ label: i === 0 ? "package.json" : `packages/p${i}/package.json`, scripts: s })))[0]!.evidence;
 const printedFor = (script: string): string => evidenceOf([{ postinstall: script }]).replace(/^postinstall: /, "");
-const SECRET_BODIES = [...CREDENTIALS, ...KEYS, ...REPEATED, ...REVIEWED];
+const SECRET_BODIES = [...CREDENTIALS, ...KEYS, ...REPEATED, ...NEXT_LINE_VALUES, ...REVIEWED];
 const FILLER = "y".repeat(5000);
 
 describe("SUP-INSTALL-SCRIPT hides only the credential value (GitLab #2703)", () => {
   // Invariant 3: what is no credential prints byte for byte.
-  it.each([...ORDINARY, ...ROUND_ONE_READABLE].map((script) => ({ script })))("prints the ordinary script byte for byte: $script", ({ script }) => {
+  it.each([...ORDINARY, ...ROUND_ONE_READABLE, ...NAMED_LINES].map((script) => ({ script })))("prints the ordinary script byte for byte: $script", ({ script }) => {
     expect(printedFor(script)).toBe(script);
   });
 
@@ -250,9 +275,9 @@ describe("SUP-INSTALL-SCRIPT hides only the credential value (GitLab #2703)", ()
   // unchanged when given that line alone prints byte for byte. A located multi-line block (a key) is the one exception,
   // and a withheld range always says how many lines it holds.
   it("keeps every line of the script, or says how many it withheld", () => {
-    const kept = [...ORDINARY, ...ROUND_ONE_READABLE, ...READABLE.map((b) => b.script), ...REPEATED.map((b) => b.script).filter((s) => !s.includes(KEY_BEGIN))];
+    const kept = [...ORDINARY, ...ROUND_ONE_READABLE, ...NAMED_LINES, ...READABLE.map((b) => b.script), ...REPEATED.map((b) => b.script).filter((s) => !s.includes(KEY_BEGIN))];
     // The other bodies are masked by this change's own rules too (a path token, a query value), so only their line count is held.
-    for (const body of [...CREDENTIALS, ...REVIEWED]) expect(printedFor(body.script).split("\n").length, body.name).toBe(body.script.split("\n").length);
+    for (const body of [...CREDENTIALS, ...NEXT_LINE_VALUES, ...REVIEWED]) expect(printedFor(body.script).split("\n").length, body.name).toBe(body.script.split("\n").length);
     for (const script of kept) {
       const printed = printedFor(script).split("\n");
       expect(printed.length, script).toBe(script.split("\n").length);

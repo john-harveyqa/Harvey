@@ -799,6 +799,17 @@ function placedSpans(t: string): { located: [number, number][]; tail?: [number, 
   return { located, hidden };
 }
 
+// Whether a hidden span is a block that needs the whole script: it holds a line break with text on both sides of it (a
+// private key), or it is a line break and a lone word that ends its line (`password:` and then the value on the next
+// line). A span that is only a line break and the first word of the next line (a credential word ending one line, a
+// command starting the next) is left to the statement windows, so the command name prints.
+function isBlock(text: string, a: number, b: number): boolean {
+  const span = text.slice(a, b).replace(/\\\r?\n|\\\r/g, "");
+  if (!/[\n\r]/.test(span)) return false;
+  if (/\S[ \t]*\r?\n\s*\S/.test(span)) return true;
+  return /^\s*\S+$/.test(span) && /^[^\S\n\r]*(?:\r?\n|$)/.test(text.slice(b, b + SCRIPT_KEY_MAX));
+}
+
 // A span the shared redactor hides over the whole script that runs across a line break (a private key written over
 // several lines) is one stretch whatever the statements in it are: it is replaced by one placeholder, and what
 // precedes and follows it stays for the rules below. A span inside one line is left to the statement windows. Where
@@ -807,7 +818,7 @@ function placedSpans(t: string): { located: [number, number][]; tail?: [number, 
 function maskBlocks(text: string): string {
   const { located, tail, hidden } = placedSpans(text);
   const edits: [number, number, string][] = located
-    .filter(([a, b]) => /[\n\r]/.test(text.slice(a, b).replace(/\\\r?\n|\\\r/g, "")))
+    .filter(([a, b]) => isBlock(text, a, b))
     .map(([a, b]): [number, number, string] => {
       const held = text.slice(a, b);
       // A quote mark the span held an odd number of times is put back, so the text after it is read as it was written.
@@ -844,11 +855,23 @@ function maskScript(source: string, depth: number): string {
   let first = 0;
   let out = "";
   let mode: ScriptMode;
-  for (const segment of segments) {
+  let lineMode: ScriptMode;
+  const lineBreak = (s: ScriptSegment | undefined): boolean => s === undefined || (s.kind === "space" && /[\n\r]/.test(s.text.replace(/\\\r?\n|\\\r/g, "")));
+  for (const [index, segment] of segments.entries()) {
     if (segment.kind !== "word") {
       out += segment.text;
-      if (segment.kind === "op") mode = undefined;
+      // A line break (not an escaped one) ends the statement: a credential word at the end of a line masks only a value
+      // alone on the next line (`password:` and then the value), never the first word of a command that follows.
+      if (segment.kind === "op") lineMode = undefined;
+      if (segment.kind === "op" || lineBreak(segment)) {
+        if (segment.kind !== "op" && mode !== undefined) lineMode = mode;
+        mode = undefined;
+      }
       continue;
+    }
+    if (lineMode !== undefined) {
+      if (lineBreak(segments[index + 1])) mode = lineMode;
+      lineMode = undefined;
     }
     let word = segment.text;
     if (word.length <= SCRIPT_WORD_MAX && !PURE_REFERENCE.test(word) && !isScriptQuote(word[0]!)) {
