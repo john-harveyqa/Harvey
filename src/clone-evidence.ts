@@ -360,7 +360,7 @@ const OPS2 = new Set(["=>", "==", "!=", "<=", ">=", ":=", "::", "->", "<-", "&&"
 const LISP_SYMBOL = "-?!*+<>=./&%";
 
 /** The fragment as tokens, or why it has no sure reading as tokens (the quote is then withheld). */
-function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number }): Tokens | Withheld {
+function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number }, cppRaw = true): Tokens | Withheld {
   const k: number[] = [], s: number[] = [], e: number[] = [], p: string[] = [], ind: number[] = [];
   const n = src.length;
   let indent = 0;
@@ -593,7 +593,9 @@ function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number })
           }
         }
       }
-      if ((lang === "c" || lang === "objc") && next === '"' && word.endsWith("R")) {
+      // GitLab #2793: C++ accepts exactly R, LR, uR, UR and u8R before the quote; `DIR"(` is a word and a string. A file
+      // that is plain C or plain Objective-C (`cppRaw` false, from its extension) has no raw strings at all.
+      if (cppRaw && (lang === "c" || lang === "objc") && next === '"' && /^(?:u8|[uUL])?R$/.test(word)) {
         // A C++ raw string: R"delimiter( … )delimiter".
         const head = /"([^\s()\\"]{0,16})\(/y;
         head.lastIndex = j;
@@ -1508,7 +1510,9 @@ function readWholeFile(src: string, format: string, extension: string, meter: { 
     tokens = read.tokens;
     whole = { ends: read.ends, treeOf: read.treeOf };
   } else {
-    const read = lex(text, lang, false, meter);
+    // `.c` is plain C and `.m` plain Objective-C: neither has raw strings. `.h` and the rest can be C++ and keep the rule.
+    const cppRaw = !((format === "objectivec" && extension !== "mm") || (format === "c" && extension === "c"));
+    const read = lex(text, lang, false, meter, cppRaw);
     if (typeof read === "string") return "file-unread";
     tokens = read;
   }

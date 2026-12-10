@@ -2610,9 +2610,55 @@ describe("(w) objectivec, solidity, apex and dart are quoted from their files on
   });
 
   it("reads a C++ raw string and a digit separator in an Objective-C file, and not in a Solidity one", () => {
-    expect(readCodeClone(`x = FOOR"(a "password" c)";`, "objectivec")!.text).toBe(`x = [REDACTED];`);
+    expect(readCodeClone(`x = FOOR"(a "password" c)";`, "objectivec")!.text).toBe(`x = FOOR[REDACTED]password[REDACTED];`);
     expect(readCodeClone(`x = R"(a "password" c)";`, "objectivec")!.text).toBe(`x = [REDACTED];`);
     expect(readCodeClone(`long n = 1'000; NSString *password = @"${V}";`, "objectivec")!.text).toBe(`long n = 1'000; NSString *password = @[REDACTED];`);
     expect(readCodeClone(`x = R"(a "password" c)";`, "solidity")!.text).not.toBe(`x = [REDACTED];`);
+  });
+});
+
+// GitLab #2793, found as 37-R3-1 / 37-S3-1: C++ accepts exactly R, LR, uR, UR and u8R before a raw string's quote, so
+// `DIR"(tmp"` is a word and an ordinary string; and a plain C (`.c`) or plain Objective-C (`.m`) file has no raw strings
+// at all. A word ending in R read as a raw prefix put a later credential value in code, where it printed.
+describe("(x) a raw string opens only after an exact C++ prefix, and only in a file that can be C++ (GitLab #2793)", () => {
+  const SHAPES: Array<[string, (type: string, value: string) => string]> = [
+    ["a macro glued to a string, then a comment holding a quote", (type, value) => `const char *s = DIR"(tmp"; const char *t = (char *)"x"; ${type}password = ${type === "NSString *" ? "@" : ""}"${value}"; log("a"); // "`],
+    ["a macro glued to a format string, then comments holding `)\"` and `/*`", (type, value) => `void f(int code) {\n  printf(ERR"(%d)\\n", code);\n  // see (docs)" ); /* old\n  ${type}apiKey = /* the key */ ${type === "NSString *" ? "@" : ""}"${value}";\n  int a = 1;\n  int b = 2;\n}`],
+  ];
+  const OBJC = (type: string): string => (type === "NSString *" ? type : "const char *");
+  it.each(SHAPES)("Objective-C and Objective-C++ from files, %s", (_label, make) => {
+    for (const extension of ["m", "mm"]) {
+      const evidence = evidenceIn(cloneIn("objectivec", extension, make("NSString *", V), [""]));
+      expect(evidence).not.toContain(V);
+      expect(evidence).not.toMatch(WITHHELD);
+    }
+  });
+  it.each(SHAPES)("C and C++ alone and from files, %s", (_label, make) => {
+    for (const [format, extension] of [["c", "c"], ["cpp", "cpp"]] as const) {
+      const copy = make(OBJC("const char *"), V);
+      expect(evidenceAlone(cloneIn(format, extension, copy, [""]))).not.toContain(V);
+      const evidence = evidenceIn(cloneIn(format, extension, copy, [""]));
+      expect(evidence).not.toContain(V);
+      expect(evidence).not.toMatch(WITHHELD);
+    }
+  });
+
+  it("reads a raw string for the exact prefixes only", () => {
+    for (const prefix of ["R", "LR", "uR", "UR", "u8R"]) expect(readCodeClone(`x = ${prefix}"(a "password" c)"; y = 1;`, "cpp")!.text).toBe(`x = [REDACTED]; y = 1;`);
+    for (const word of ["DIR", "FOOR", "uuR", "u9R", "u8u8R", "R2"]) expect(readCodeClone(`x = ${word}"(a "password" c)";`, "cpp")!.text).not.toBe(`x = [REDACTED];`);
+    expect(readCodeClone(`x = DIR"(a "password" c)";`, "objectivec")!.text).toBe(`x = DIR[REDACTED]password[REDACTED];`);
+  });
+
+  // The controls: a real raw string still hides the value it holds, where the file can be C++.
+  it("still hides the value in a real raw string in a .mm or .cpp file, and alone for C++", () => {
+    for (const [format, extension] of [["objectivec", "mm"], ["cpp", "cpp"]] as const) {
+      for (const literal of [`R"(${V})"`, `u8R"x(${V})x"`, `LR"(${V})"`]) {
+        const copy = `const char *password = ${literal};\nconst char *k = "KEPT";`;
+        const evidence = evidenceIn(cloneIn(format, extension, copy, [""]));
+        expect(evidence).not.toContain(V);
+        expect(evidence).toContain("KEPT");
+      }
+    }
+    expect(evidenceAlone(cloneIn("cpp", "cpp", `const char *password = u8R"x(${V})x";\nconst char *k = "KEPT";`, [""]))).not.toContain(V);
   });
 });
