@@ -1537,15 +1537,14 @@ const SIGIL_VARIABLE = /^[$@!][A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 const PROSE_VALUE = /^[A-Za-z][A-Za-z.,?!'’ -]*$/;
 const TYPE_RUN = /[\w$.<>[\]|? \t&]*/y;
 // A heredoc's opener: a quoted tag, or an upper-case tag, attached to `<<`, `<<-` or `<<~` (group 4) or after a blank
-// (group 5). A shift or an append (`out << key`, `(key << SHIFT)`) has the shape of the last, so a bare tag opens a
-// heredoc only with its terminator line after it.
+// (group 5). A shift or an append (`out << key`, `(key << SHIFT)`, `fields << "password"`, `cerr << "secret" << endl;`)
+// has the same shape, so any tag opens a heredoc only with a clean rest of its line and its terminator line after it.
 const HEREDOC_HEAD = /(?<!<)<<([-~]?)(?:[^\S\n]*(\\?["'])([A-Za-z_][\w-]*)\2|([A-Z_][A-Z0-9_]*)(?![\w(])|[^\S\n]+([A-Z_][A-Z0-9_]*)(?![\w(]))/g;
-// The lines a heredoc with no terminator hides at most.
-const HEREDOC_OPEN_LINES = 64;
 const HEREDOC_LINE_HINT = /pass|pwd|secret|token|credential|auth|key/i;
-// What may follow a heredoc's tag on its line: the line's end, a closing parenthesis, a pipe or a redirection
-// (`cat <<EOF > .env`), not an expression (`cout << KEY_SIZE;`).
-const HEREDOC_LINE_REST = /[^\S\n]*(?:[)|>\n]|$)/y;
+// What may follow a heredoc's tag on its line: the line's end, a closing parenthesis, a shell terminator, a pipe or a
+// redirection (`cat <<EOF > .env`), not an expression (`cout << KEY_SIZE;` is read so only with its terminator line, which
+// an expression does not have).
+const HEREDOC_LINE_REST = /[^\S\n]*(?:[)|>;&\n]|$)/y;
 const KEYED_SETTER_HEAD = /\([^\S\n]*(\\*["'])([A-Za-z_][\w.-]*)\1[^\S\n]*,[^\S\n]*/g;
 const POSITIONAL_CALL_HEAD = /(?<![\w$.])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)[^\S\n]*\(/g;
 const POSITIONAL_CALL_WORDS = new Set(["login", "logon", "signin", "authenticate", "auth", "connect", "connection", "credential", "credentials", "simple"]);
@@ -1762,8 +1761,8 @@ function wideValueRanges(text: string): [number, number][] {
   }
 
   // A heredoc opened on a line that names a credential: its body, line by line, to its terminator line. With no terminator
-  // only a quoted tag opens one, and its body is at most HEREDOC_OPEN_LINES lines. Terminators are found through one index
-  // of the lines.
+  // line, or anything but a clean rest after its tag, it is not read as one, as main reads it. Terminators are found through
+  // one index of the lines.
   let terminators: Map<string, number[]> | undefined;
   const terminatorAfter = (tag: string, after: number): number | undefined => {
     if (terminators === undefined) {
@@ -1801,11 +1800,12 @@ function wideValueRanges(text: string): [number, number][] {
     const headLineEnd = lineEndAt(match.index);
     if (!hinted.has(start)) hinted.set(start, HEREDOC_LINE_HINT.test(text.slice(start, headLineEnd)));
     if (!hinted.get(start)) continue;
+    HEREDOC_LINE_REST.lastIndex = match.index + match[0].length;
+    if (!HEREDOC_LINE_REST.test(text)) continue;
     const terminator = terminatorAfter(match[3] ?? match[4] ?? match[5]!, headLineEnd);
-    if (terminator === undefined && match[2] === undefined) continue;
-    const bodyEnd = terminator ?? text.length + 1;
+    if (terminator === undefined) continue;
     let line = headLineEnd + 1;
-    for (let count = 0; line < bodyEnd && line <= text.length && (terminator !== undefined || count < HEREDOC_OPEN_LINES); count++) {
+    while (line < terminator) {
       const end = Math.min(lineEndAt(line), text.length);
       add(line + indentAt(line, end), end);
       line = end + 1;
@@ -1923,20 +1923,6 @@ function wideValueRanges(text: string): [number, number][] {
     if (mysql || (flag && passwordLike(token))) WIDE_SHORT_FLAG_HEAD.lastIndex = Math.max(match.index + 2, add(start, end));
   }
   return ranges;
-}
-// The tag of the last heredoc a line that names a credential opens, for the line redactor, which reads one line at a time
-// and so hides at most HEREDOC_OPEN_LINES lines of the body until it meets the terminator. With no terminator to look
-// ahead for, it takes a quoted tag, or an upper-case tag attached to `<<` with only a parenthesis, pipe or redirection
-// after it, never a tag after a blank (`(key << SHIFT)`).
-function openedHeredoc(line: string): string | undefined {
-  if (!HEREDOC_LINE_HINT.test(line)) return undefined;
-  let tag: string | undefined;
-  HEREDOC_HEAD.lastIndex = 0;
-  for (let match = HEREDOC_HEAD.exec(line); match; match = HEREDOC_HEAD.exec(line)) {
-    HEREDOC_LINE_REST.lastIndex = match.index + match[0].length;
-    if (match[2] !== undefined || match[4] !== undefined && HEREDOC_LINE_REST.test(line)) tag = match[3] ?? match[4];
-  }
-  return tag;
 }
 // GitLab #2756, 31-S1-1: this change's ranges, read on the original text and hidden once on top of an output the rules
 // before it rendered from that same text, never handed to a pass that reads text (a run a pass hides by value must still
@@ -2827,27 +2813,16 @@ export function createBoundedLineRedactor(options: {
   let longLineHeldRaw = "";
   // 353-R2-2: the raw text of the line that left a label or hideNextValue held, with the blank lines after it.
   let heldRaw = "";
-  // GitLab #2756: the shapes that span lines, read one line at a time: the line printed before this one (a name whose value
-  // is on this line), and the tag of a heredoc opened on a line that names a credential, whose body is hidden to its tag.
-  // Read on the physical line alone, which ends `raw` (a held label can put earlier lines before it), so no range crosses a
-  // line break and a terminator is met on its own line (31-R1-2).
+  // GitLab #2756: the shapes that span lines, read one line at a time with the line printed before it (a name whose value is
+  // on this line). A heredoc is read only with its terminator line, which a stream has not printed yet, so here none is: the
+  // line redactor reads a heredoc body as main does. Read on the physical line alone, which ends `raw` (a held label can put
+  // earlier lines before it), so no range crosses a line break (31-R1-2).
   let wideLineBefore = "";
-  let heredocOpen: string | undefined;
-  let heredocLines = 0;
   const wideLineRanges = (raw: string, line: string): [number, number][] => {
     const offset = raw.length - line.length;
     const content = line.endsWith("\n") ? line.slice(0, -1) : line;
     const before = wideLineBefore;
     wideLineBefore = `${content}\n`;
-    if (heredocOpen !== undefined) {
-      if (content.trim() === heredocOpen || ++heredocLines > HEREDOC_OPEN_LINES) {
-        heredocOpen = undefined;
-        return [];
-      }
-      return content.length > 0 ? [[offset, offset + content.length]] : [];
-    }
-    heredocOpen = openedHeredoc(content);
-    heredocLines = 0;
     return wideValueRanges(before + content)
       .map(([from, to]): [number, number] => [offset + Math.max(0, from - before.length), offset + Math.min(content.length, to - before.length)])
       .filter(([from, to]) => to > from);
