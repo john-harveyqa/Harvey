@@ -1039,9 +1039,12 @@ export function hideQuotedValues(rendered: string, text: string, context = text,
   const wide = quotedPass.read ? wideRangesOf(context) : [];
   return withExtraHidden(rendered, text, [...readQuotedOnly(context), ...assigned, ...wide].map(([from, to]) => [from - at, to - at]));
 }
-let wideRangesRead: { context: string; ranges: [number, number][] } | undefined;
+const wideRangesRead: { context?: string; ranges?: [number, number][] } = {};
 function wideRangesOf(context: string): [number, number][] {
-  if (wideRangesRead?.context !== context) wideRangesRead = { context, ranges: wideValueRanges(context) };
+  if (wideRangesRead.context !== context || wideRangesRead.ranges === undefined) {
+    wideRangesRead.ranges = wideValueRanges(context);
+    wideRangesRead.context = context;
+  }
   return wideRangesRead.ranges;
 }
 
