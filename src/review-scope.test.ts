@@ -2221,9 +2221,6 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     const stale = gate(high, "", verdict("defect", high), verdict("security", high), verdict("acceptance", low));
     expect(stale.status).toBe(1);
     expect(record(stale)).toMatchObject({ missing: ["acceptance"], ok: false, reviews: [{}, {}, { pass: "acceptance", binding: "stale" }] });
-    const lowRun = gate(low);
-    expect(lowRun.status, lowRun.stderr).toBe(0);
-    expect(record(lowRun)).toMatchObject({ tier: "low", reviews_required: [], ok: true });
   });
 
   // !246 review 246-S2-1: the MR's own .gitattributes, or one NUL byte, made git print the spawn as binary.
@@ -2237,23 +2234,33 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   });
 
   // Operator ruling on GitLab #1921: the acceptance verifier runs on every MR that closes an issue, Low included.
-  it("requires the acceptance verdict on a Low MR that closes an issue", () => {
+  const closingIssue = (body: () => void): void => {
     closes = "1921";
     try {
+      body();
+    } finally {
+      closes = "none";
+    }
+  };
+  it("requires the acceptance verdict on a Low MR that closes an issue", () => {
+    closingIssue(() => {
       const closing = gate(low);
       expect(closing.status).toBe(1);
       expect(record(closing)).toMatchObject({ tier: "low", reviews_required: ["acceptance"], missing: ["acceptance"], ok: false });
       const verified = gate(low, "", verdict("acceptance", low));
       expect(verified.status, verified.stderr).toBe(0);
-      const high3 = gate(high);
-      expect(record(high3).reviews_required).toEqual(["defect", "security", "acceptance"]);
-    } finally {
-      closes = "none";
-    }
+    });
+  });
+
+  // GitLab #2735: a full answer is a tsx cold start and dozens of git children, so a row here runs at most two of them;
+  // rows of three timed out on a loaded host.
+  it("keeps the defect and security reviews on a High MR that closes an issue", () => {
+    closingIssue(() => expect(record(gate(high)).reviews_required).toEqual(["defect", "security", "acceptance"]));
   });
 
   // Split from the row above (GitLab #2609): each gate run now reads the rule data from three commits, and five runs in
-  // one row ran past the light suite's 30 s timeout on a loaded host.
+  // one row ran past the light suite's 30 s timeout on a loaded host. The Low MR that closes nothing is gated here only
+  // (GitLab #2735: the row "passes only when every review ..." ran the same gate run with the same assertions).
   it("requires nothing on a Low MR that closes none, and refuses a gate run without --closes", () => {
     const none = gate(low);
     expect(none.status, none.stderr).toBe(0);
@@ -2407,8 +2414,12 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     expect(cli("", "history", "--merges", "0").status).toBe(2);
   });
 
+  // The two rows below read the same command's answer over this checkout's HEAD, which no row changes, so it runs once
+  // (GitLab #2735).
+  let historyRun: ReturnType<typeof cli> | undefined;
+  const history = () => (historyRun ??= cli("", "history", "--merges", "2", "--main", "HEAD"));
   it("prints each merge's tier from that merge's own tree, with the agent counts of both rules", () => {
-    const run = cli("", "history", "--merges", "2", "--main", "HEAD");
+    const run = history();
     expect(run.status, run.stderr).toBe(0);
     const { summary, rows } = JSON.parse(run.stdout) as { summary: { merges: number; tiers: Record<string, number> }; rows: { tier: string }[] };
     expect(summary.merges).toBe(rows.length);
@@ -2418,7 +2429,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   // GitLab #1939: the tier decides; the prose trigger beside it is context, and a Low Markdown merge can print
   // true for it. The field says so, and the gate and tier mode keep `securityPass`, which the profiles name.
   it("names the prose trigger in history output as informational, and not as securityPass", () => {
-    const run = cli("", "history", "--merges", "2", "--main", "HEAD");
+    const run = history();
     expect(run.status, run.stderr).toBe(0);
     const { summary, rows } = JSON.parse(run.stdout) as { summary: Record<string, unknown>; rows: Record<string, unknown>[] };
     expect(summary).toHaveProperty("securityTriggerInformational", rows.filter((r) => r.securityTriggerInformational === true).length);
@@ -2529,7 +2540,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     }
   });
 
-  it("counts a staged edit and an untracked file of the closure, not only an unstaged one", () => {
+  it("counts a staged edit of the closure, not only an unstaged one", () => {
     const restore = edit("src/fs-walk.ts", (text) => `${text}\n// staged\n`);
     try {
       gitIn(tool, "add", "src/fs-walk.ts");
@@ -2541,6 +2552,10 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       gitIn(tool, "add", "src/fs-walk.ts");
     }
     expect(tier().status).toBe(0);
+  });
+
+  // Split from the row above (GitLab #2735), so neither runs more than two full answers.
+  it("counts an untracked file the closure imports", () => {
     const restoreImport = edit(ENTRY, (text) => `${text}\nimport "../zz-new-import.js";\n`);
     writeFileSync(join(tool, "src/zz-new-import.ts"), "export {};\n");
     try {
@@ -2660,6 +2675,14 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const sha = gitIn(path, "rev-parse", "HEAD");
       return { path, sha, diff: `${gitIn(path, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${from}...${sha}`)}\n` };
     };
+    // GitLab #2735: a full answer is a tsx cold start and dozens of git children, so a row here runs at most two of
+    // them; an MR that two rows read is committed once, by whichever of them runs first.
+    const committed = new Map<string, ReturnType<typeof commitIn>>();
+    const commitOnce = (name: string, ...rest: Parameters<typeof commitIn> extends [string, ...infer R] ? R : never): ReturnType<typeof commitIn> => {
+      const mr = committed.get(name) ?? commitIn(name, ...rest);
+      committed.set(name, mr);
+      return mr;
+    };
     const gateOf = (cwd: string, mr: { sha: string }, main: string, ...args: string[]) => run(cwd, "", "gate", ...args, "--head", mr.sha, "--main", main, "--closes", "none");
     const refused = (where: string, result: ReturnType<typeof run>, message: string): void => {
       expect({ where, status: result.status, stdout: result.stdout }).toEqual({ where, status: 1, stdout: "" });
@@ -2673,23 +2696,27 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       current = commitIn("current-main", head, { "src/review-scope.ts": ZZ_RULE }, { "src/zz-rule.ts": "export {};\n" });
     });
 
+    const mainRuleCode = () => `rule code at ${head} (${realpathSync(mainSide)}, ${COMPARED} files): the same as the MR's base ${head}`;
     it.each([
-      ["a tier forced to low", { "src/review-scope.ts": FORCE_LOW }, {}, ["src/review-scope.ts"], true],
-      ["the forced low with importClosure returning nothing", { "src/review-scope.ts": (text: string) => FORCE_LOW(text).replace("return [...seen].sort();", "return [];") }, {}, ["src/review-scope.ts"], false],
-      ["a new module added to the closure beside a forced low", { [ENTRY]: (text: string) => `${text}\nimport "../zz-new-rule.js";\n`, "src/review-scope.ts": FORCE_LOW }, { "src/zz-new-rule.ts": "export {};\n" }, [ENTRY, "src/review-scope.ts", "src/zz-new-rule.ts"], false],
-      ["a forced low in a module the CLI imports, src/local-verify.ts", { "src/local-verify.ts": (text: string) => `${text}\n// the head's copy\n`, "src/review-scope.ts": FORCE_LOW }, {}, ["src/local-verify.ts", "src/review-scope.ts"], false],
-    ] as const)("rates an MR that commits %s with rule code it does not control", (label, edits, added, differing, gateToo) => {
-      const mr = commitIn(`mr-${label.replace(/\W+/g, "-")}`, head, edits, added);
+      ["a tier forced to low", { "src/review-scope.ts": FORCE_LOW }, {}, ["src/review-scope.ts"]],
+      ["the forced low with importClosure returning nothing", { "src/review-scope.ts": (text: string) => FORCE_LOW(text).replace("return [...seen].sort();", "return [];") }, {}, ["src/review-scope.ts"]],
+      ["a new module added to the closure beside a forced low", { [ENTRY]: (text: string) => `${text}\nimport "../zz-new-rule.js";\n`, "src/review-scope.ts": FORCE_LOW }, { "src/zz-new-rule.ts": "export {};\n" }, [ENTRY, "src/review-scope.ts", "src/zz-new-rule.ts"]],
+      ["a forced low in a module the CLI imports, src/local-verify.ts", { "src/local-verify.ts": (text: string) => `${text}\n// the head's copy\n`, "src/review-scope.ts": FORCE_LOW }, {}, ["src/local-verify.ts", "src/review-scope.ts"]],
+    ] as const)("rates an MR that commits %s with rule code it does not control", (label, edits, added, differing) => {
+      const mr = commitOnce(`mr-${label.replace(/\W+/g, "-")}`, head, edits, added);
       refused("the head, tier", run(mr.path, mr.diff, "--main", head), `the rule code this tool runs (the MR's head, which changes it) is not the MR's base ${head} in ${differing.join(", ")}`);
-      if (gateToo) refused("the head, gate", gateOf(mr.path, mr, head), `is not the MR's base ${head} in ${differing.join(", ")}`);
-      const ruleCode = `rule code at ${head} (${realpathSync(mainSide)}, ${COMPARED} files): the same as the MR's base ${head}`;
       const mainTier = run(mainSide, mr.diff, "--repo", mr.path, "--main", head);
       expect(mainTier.status, mainTier.stderr).toBe(0);
-      expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: expect.arrayContaining([expect.objectContaining({ path: "src/review-scope.ts", tier: "high" })]), ruleCode });
-      if (!gateToo) return;
+      expect(JSON.parse(mainTier.stdout)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], paths: expect.arrayContaining([expect.objectContaining({ path: "src/review-scope.ts", tier: "high" })]), ruleCode: mainRuleCode() });
+    });
+
+    // The gate half of the first row above, on the same MR (the name and edits are that row's).
+    it("gates an MR that commits a tier forced to low: refused from its own head, High with every review missing from main", () => {
+      const mr = commitOnce("mr-a-tier-forced-to-low", head, { "src/review-scope.ts": FORCE_LOW });
+      refused("the head, gate", gateOf(mr.path, mr, head), `is not the MR's base ${head} in src/review-scope.ts`);
       const mainGate = gateOf(mainSide, mr, head, "--repo", mr.path);
       expect(mainGate.status, mainGate.stderr).toBe(1);
-      expect(JSON.parse(mainGate.stdout)).toMatchObject({ head_sha: mr.sha, tier: "high", reviews_required: ["defect", "security", "acceptance"], missing: ["defect", "security", "acceptance"], ok: false, ruleCode });
+      expect(JSON.parse(mainGate.stdout)).toMatchObject({ head_sha: mr.sha, tier: "high", reviews_required: ["defect", "security", "acceptance"], missing: ["defect", "security", "acceptance"], ok: false, ruleCode: mainRuleCode() });
     });
 
     // 472-R1-1: a main checkout one merge behind the base answered with the rules the base replaced (the `.zz` rule
@@ -2873,84 +2900,96 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const answer = (result: ReturnType<typeof run>) => ({ status: result.status, stderr: result.stderr, stdout: result.stdout });
       const fullDiff = (path: string, from: string, sha: string): string => `${gitIn(path, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${from}...${sha}`)}\n`;
       /**
-       * The gate's and tier mode's answers for `mr` from main's checkout, the same with `plant` in force as without; `plant`
-       * returns its undo. Tier mode is given the MR's diff (`piped`), or computes it (`computed`, 495-R3-3): the rows that
-       * plant settings of the diff's text use the computed one, since a piped diff is the caller's.
+       * One answer for `mr` from main's checkout, the same with `plant` in force as without; `plant` returns its undo. The
+       * gate computes the MR's diff; tier mode is given it (`piped`), or computes it (`computed`, 495-R3-3): the rows that
+       * plant settings of the diff's text use the computed one, since a piped diff is the caller's. GitLab #2735: each
+       * mechanism is one row for the gate and one for tier mode, so a row runs at most two answers, and an answer with
+       * nothing planted is kept for the next row that asks for the same MR, mode and main. Every plant is undone before its
+       * row ends, so a plant one row leaves behind makes the next row's answer differ from the kept one.
        */
-      const unchangedBy = (mr: { path: string; sha: string; diff: string }, main: string, plant: () => () => void, tier: "piped" | "computed" = "piped") => {
-        const both = () => [gateOf(mainSide, mr, main, "--repo", mr.path), run(mainSide, tier === "piped" ? mr.diff : "", "--repo", mr.path, "--main", main)].map(answer);
-        const clean = both();
+      type Mode = "gate" | "piped" | "computed";
+      const cleanAnswers = new Map<string, ReturnType<typeof answer>>();
+      const unchangedBy = (mode: Mode, mr: { path: string; sha: string; diff: string }, main: string, plant: () => () => void) => {
+        const ask = () => answer(mode === "gate" ? gateOf(mainSide, mr, main, "--repo", mr.path) : run(mainSide, mode === "piped" ? mr.diff : "", "--repo", mr.path, "--main", main));
+        const key = `${mode} ${mr.sha} ${main}`;
+        const clean = cleanAnswers.get(key) ?? ask();
+        cleanAnswers.set(key, clean);
         const undo = plant();
         try {
-          expect(both()).toEqual(clean);
+          expect(ask()).toEqual(clean);
         } finally {
           undo();
         }
-        return JSON.parse(clean[0]!.stdout) as unknown;
+        return JSON.parse(clean.stdout) as unknown;
       };
       const signedOff = { tier: "high", missing: ["defect", "security", "acceptance", "operator"], ok: false };
+      const MODES = [["the gate", "gate"], ["tier mode", "piped"]] as const;
+      /** What the gate's answer must hold, or tier mode's: High either way. */
+      const expected = (mode: Mode, gate: Record<string, unknown>) => (mode === "gate" ? gate : { tier: "high" });
+      const migrationMr = () => commitOnce("mr-2639-migration", head, {}, { [MIGRATION]: "create table probe ();\n" });
 
-      it("answers for an MR whose head commit is replaced by a benign one as for the MR itself", () => {
-        const mr = commitIn("mr-2639-head", head, {}, { [MIGRATION]: "create table probe ();\n" });
-        const benign = commitIn("mr-2639-benign", head, {}, { "zz-benign.md": "prose\n" });
-        const gate = unchangedBy(mr, head, () => {
+      it.each(MODES)("%s answers for an MR whose head commit is replaced by a benign one as for the MR itself", (_who, mode) => {
+        const mr = migrationMr();
+        const benign = commitOnce("mr-2639-benign", head, {}, { "zz-benign.md": "prose\n" });
+        const answered = unchangedBy(mode, mr, head, () => {
           gitIn(tool, "replace", mr.sha, benign.sha);
           return () => gitIn(tool, "replace", "-d", mr.sha);
         });
-        expect(gate).toMatchObject({ ...signedOff, paths: [{ path: MIGRATION, tier: "high" }] });
+        expect(answered).toMatchObject(expected(mode, { ...signedOff, paths: [{ path: MIGRATION, tier: "high" }] }));
       });
 
-      it("answers for an MR whose weakened CLAUDE.md blob is replaced by its base's as for the MR itself", () => {
-        const mr = commitIn("mr-2639-blob", head, { "CLAUDE.md": (text) => text.split("\n").filter((line) => !line.startsWith("- `docs/**/*.md`")).join("\n") }, { "docs/runbooks/zz-2639.md": "prose\n" });
+      it.each(MODES)("%s answers for an MR whose weakened CLAUDE.md blob is replaced by its base's as for the MR itself", (_who, mode) => {
+        const mr = commitOnce("mr-2639-blob", head, { "CLAUDE.md": (text) => text.split("\n").filter((line) => !line.startsWith("- `docs/**/*.md`")).join("\n") }, { "docs/runbooks/zz-2639.md": "prose\n" });
         const weakened = gitIn(tool, "rev-parse", `${mr.sha}:CLAUDE.md`);
-        const gate = unchangedBy(mr, head, () => {
+        const answered = unchangedBy(mode, mr, head, () => {
           gitIn(tool, "replace", weakened, gitIn(tool, "rev-parse", `${head}:CLAUDE.md`));
           return () => gitIn(tool, "replace", "-d", weakened);
         });
-        expect(gate).toMatchObject({ tier: "high", ok: false, paths: [{ path: "CLAUDE.md", tier: "high" }, { path: "docs/runbooks/zz-2639.md", tier: "medium" }] });
+        expect(answered).toMatchObject(expected(mode, { tier: "high", ok: false, paths: [{ path: "CLAUDE.md", tier: "high" }, { path: "docs/runbooks/zz-2639.md", tier: "medium" }] }));
       });
 
-      it("answers past a graft file that makes the MR's migration commit an ancestor of main", () => {
-        const later = commitIn("main-2639-graft", head, {}, { "zz-main.md": "prose\n" });
-        const withMigration = commitIn("mr-2639-graft-1", head, {}, { [MIGRATION]: "create table probe ();\n" });
-        const top = commitIn("mr-2639-graft-2", withMigration.sha, {}, { "zz-notes.md": "prose\n" });
+      it.each(MODES)("%s answers past a graft file that makes the MR's migration commit an ancestor of main", (_who, mode) => {
+        const later = commitOnce("main-2639-graft", head, {}, { "zz-main.md": "prose\n" });
+        const withMigration = commitOnce("mr-2639-graft-1", head, {}, { [MIGRATION]: "create table probe ();\n" });
+        const top = commitOnce("mr-2639-graft-2", withMigration.sha, {}, { "zz-notes.md": "prose\n" });
         const mr = { ...top, diff: fullDiff(top.path, head, top.sha) };
         const grafts = join(commonDir, "info", "grafts");
         mkdirSync(dirname(grafts), { recursive: true });
-        const gate = unchangedBy(mr, later.sha, () => {
+        const answered = unchangedBy(mode, mr, later.sha, () => {
           writeFileSync(grafts, `${later.sha} ${head} ${withMigration.sha}\n`);
           return () => rmSync(grafts);
         });
-        expect(gate).toMatchObject({ ...signedOff, paths: expect.arrayContaining([expect.objectContaining({ path: MIGRATION, tier: "high" })]) });
+        expect(answered).toMatchObject(expected(mode, { ...signedOff, paths: expect.arrayContaining([expect.objectContaining({ path: MIGRATION, tier: "high" })]) }));
       });
 
-      it("answers past a shallow file that cuts the MR's head off from its base", () => {
-        const mr = commitIn("mr-2639-shallow", head, {}, { [MIGRATION]: "create table probe ();\n" });
+      it.each(MODES)("%s answers past a shallow file that cuts the MR's head off from its base", (_who, mode) => {
+        const mr = migrationMr();
         const shallow = join(commonDir, "shallow");
-        const gate = unchangedBy(mr, head, () => {
+        const answered = unchangedBy(mode, mr, head, () => {
           writeFileSync(shallow, `${mr.sha}\n`);
           return () => rmSync(shallow);
         });
-        expect(gate).toMatchObject(signedOff);
+        expect(answered).toMatchObject(expected(mode, signedOff));
       });
 
       // 495-R3-3: the configuration shapes the text the gate parses. The acceptance verifier's prefix pair read the
       // migration as docs/supabase/migrations/… and gated the MR Medium; each other key here changed the gate's reading
       // in src/client-git.test.ts (`reads the same text whatever the repository's configuration sets`).
-      it.each([
+      const CONFIGS: readonly (readonly [string, readonly (readonly [string, string])[]])[] = [
         ["diff.srcPrefix and diff.dstPrefix under docs/", [["diff.srcPrefix", "a/docs/"], ["diff.dstPrefix", "b/docs/"]]],
         ["diff.noprefix, copy detection, an order file, colour and short ids", [["diff.noprefix", "true"], ["diff.renames", "copies"], ["diff.orderFile", "ORDER"], ["color.ui", "always"], ["color.diff", "always"], ["core.abbrev", "4"]]],
-      ] as const)("answers past %s set in the checkout's configuration", (_label, keys) => {
-        const mr = commitIn(`mr-2639-config-${keys.length}`, head, {}, { [MIGRATION]: "create table probe ();\n", "zz-notes.md": "prose\n" });
+      ];
+      it.each(CONFIGS.flatMap(([label, keys]) => [["the gate", label, keys, "gate"], ["tier mode", label, keys, "computed"]] as const))("%s answers past %s set in the checkout's configuration", (_who, _label, keys, mode) => {
+        const mr = commitOnce("mr-2639-config", head, {}, { [MIGRATION]: "create table probe ();\n", "zz-notes.md": "prose\n" });
         const order = join(dir, "order-2639");
         writeFileSync(order, "zz-notes.md\n");
-        const gate = unchangedBy(mr, head, () => {
+        const answered = unchangedBy(mode, mr, head, () => {
           for (const [key, value] of keys) gitIn(tool, "config", key, value === "ORDER" ? order : value);
           return () => {
             for (const [key] of keys) gitIn(tool, "config", "--unset", key);
           };
-        }, "computed");
-        expect(gate).toMatchObject({ ...signedOff, paths: expect.arrayContaining([{ path: MIGRATION, tier: "high", reason: expect.any(String) }]) });
+        });
+        expect(answered).toMatchObject(expected(mode, { ...signedOff, paths: expect.arrayContaining([{ path: MIGRATION, tier: "high", reason: expect.any(String) }]) }));
       });
 
       // range-diff's `--no-textconv` reaches its own diff, not the `log -p` it starts for each range, which ran the
