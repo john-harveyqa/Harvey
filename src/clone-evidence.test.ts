@@ -2538,7 +2538,7 @@ describe("(u) Apex keywords are read in any case (GitLab #2401)", () => {
 // GitLab #2401, round 1 (37-R1-1, 37-S1-2). MEASURED 2026-12-10 with @jscpd/tokenizer 4.2.6: it splits a one-line Dart
 // string that holds a same-quote string in a `${}` hole at every quote, honours a backslash inside a raw `r'...'`
 // string, and ends a nested block comment at its first `*/`. A copy can therefore start inside what Dart reads as one
-// string or comment, and the copied text alone cannot say so: Dart is quoted from the files only, where such a start is
+// string or comment, and the copied text alone does not say so; a Dart copy is read from its files, where such a start is
 // a partial literal. objectivec, solidity and apex were measured against the same tokenizer on 40 strings, comments
 // and escapes and agree with their lexers, apart from the C++ raw string `FOOR"(...)"`, which jscpd does not read for
 // objectivec or solidity and which these two no longer read either.
