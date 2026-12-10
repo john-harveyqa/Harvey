@@ -138,7 +138,7 @@ export function assertKnownFlags(known: readonly string[], argv: string[] = proc
   if (extra.length > 0) {
     const targetFlag = ["--dir", "--target", "--root", "--repo"].find((flag) => known.includes(flag));
     console.error(
-      `Unexpected positional argument${extra.length === 1 ? "" : "s"}: ${extra.map(printable).join(", ")}\n${accepted}\n` +
+      `Unexpected positional argument${extra.length === 1 ? "" : "s"}: ${extra.map(printable).join(", ")}\n` +
         `${targetFlag ? `Pass the target as ${targetFlag} <path>; ` : ""}refusing to run on a default target instead.`,
     );
     process.exit(2);
