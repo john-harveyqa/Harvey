@@ -1537,9 +1537,10 @@ const SIGIL_VARIABLE = /^[$@!][A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 const PROSE_VALUE = /^[A-Za-z][A-Za-z.,?!'’ -]*$/;
 const TYPE_RUN = /[\w$.<>[\]|? \t&]*/y;
 // A heredoc's opener: a quoted tag, or an upper-case tag, attached to `<<`, `<<-` or `<<~` (group 4) or after a blank
-// (group 5). A shift or an append (`out << key`, `(key << SHIFT)`, `fields << "password"`, `cerr << "secret" << endl;`)
-// has the same shape, so any tag opens a heredoc only with a clean rest of its line and its terminator line after it.
-const HEREDOC_HEAD = /(?<!<)<<([-~]?)(?:[^\S\n]*(\\?["'])([A-Za-z_][\w-]*)\2|([A-Z_][A-Z0-9_]*)(?![\w(])|[^\S\n]+([A-Z_][A-Z0-9_]*)(?![\w(]))/g;
+// (group 5); after a blank a quoted tag too must be upper case (`cat << 'EOF'`, not `tokens << 'end'`). A shift or an append
+// (`out << key`, `(key << SHIFT)`, `fields << "password"`, `cerr << "secret" << endl;`) has the same shape, so any tag
+// opens a heredoc only with a clean rest of its line and its terminator line after it.
+const HEREDOC_HEAD = /(?<!<)<<([-~]?)(?:(?:[^\S\n]+(?=\\?["'][A-Z_][A-Z0-9_]*\\?["']))?(\\?["'])([A-Za-z_][\w-]*)\2|([A-Z_][A-Z0-9_]*)(?![\w(])|[^\S\n]+([A-Z_][A-Z0-9_]*)(?![\w(]))/g;
 const HEREDOC_LINE_HINT = /pass|pwd|secret|token|credential|auth|key/i;
 // What may follow a heredoc's tag on its line: the line's end, a closing parenthesis, a shell terminator, a pipe or a
 // redirection (`cat <<EOF > .env`), not an expression (`cout << KEY_SIZE;` is read so only with its terminator line, which
