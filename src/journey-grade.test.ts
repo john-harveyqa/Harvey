@@ -235,7 +235,7 @@ describe("conversion conserves the discovery and run populations (#1160 criterio
     // One observation per discovery reason code on top of a real inventory, in the repository root and
     // in a workspace, so every sentence is exercised. The record makes a new code a compile error here.
     const scopes = {
-      "absent-suite": "packages/web", "dynamic-config": "playwright.config.ts", "generated-config": "generated/playwright.config.ts",
+      "absent-suite": "packages/web", "ambiguous-test-owner": "e2e/checkout.spec.ts (matched by Playwright, Vitest Browser)", "dynamic-config": "playwright.config.ts", "generated-config": "generated/playwright.config.ts",
       "malformed-config": "cypress.config.js", "missing-script": "wdio.conf.js", "package-manager-unresolved": "repository package-manager evidence (conflicting-evidence)",
       "unreadable-config": "vitest.config.ts", "unsupported-framework": "karma.conf.js", "workspace-inventory-incomplete": "packages/*", "zero-tests": "playwright.config.ts",
     } satisfies Record<JourneyNotAssessedReason, string>;

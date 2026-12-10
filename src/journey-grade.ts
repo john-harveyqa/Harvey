@@ -110,6 +110,7 @@ type DiscoveryGap = Extract<JourneyObservation, { status: "not-assessed" }>;
  */
 const DISCOVERY_REASON: Record<JourneyNotAssessedReason, (row: DiscoveryGap, framework: string, where: string) => string> = {
   "absent-suite": (_row, framework, where) => `Discovery looked for a ${framework} end-to-end suite in ${where} and found none.`,
+  "ambiguous-test-owner": (row, _framework, where) => `The test file ${row.scope} in ${where} fits the naming convention of more than one end-to-end framework and no config says which one runs it, so its tests were counted for none of them.`,
   "unsupported-framework": (row, _framework, where) => `Discovery found ${row.scope} in ${where}, a config for a test framework Harvey has no end-to-end adapter for, so no suite was read from it.`,
   "unreadable-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} could not be read as source, so no suite was read from it.`,
   "generated-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} is a generated file, so no suite was read from it.`,

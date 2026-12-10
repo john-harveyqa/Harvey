@@ -967,6 +967,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
   }
 
   for (const workspace of packages) {
+    const fallbacks: { adapter: JourneyAdapterDefinition; family: JourneyConfigFamilyDefinition; evidence: JourneyEvidence[]; shape: ConfigShape; candidates: string[] }[] = [];
     for (const adapter of JOURNEY_ADAPTER_REGISTRY) {
       if (suitePopulation.has(`${workspace.id}\0${adapter.id}`)) continue;
       const dependencyEvidence = adapterDependencyEvidence(root, workspace, adapter);
@@ -983,13 +984,47 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       ]);
       const shape = configShape(family.shape, undefined);
       const candidates = files.filter((file) => matchingProjectNames(file.path, workspace, adapter, workspace.dir, shape).length > 0).map((file) => file.path);
+      fallbacks.push({ adapter, family, evidence, shape, candidates });
+    }
+
+    // Two configless fallbacks can match one file (`e2e/checkout.browser.test.ts` is under Playwright's
+    // directory convention and carries Vitest Browser's suffix). Counting it for both doubles the
+    // conservation denominator. Operator ruling 2026-12-10 (GitLab #1741): the file goes to the one
+    // adapter whose own file-name suffix it carries; with no such single adapter it is counted for none.
+    const yielded = new Map<JourneyAdapterId, Map<string, JourneyAdapterDefinition | undefined>>();
+    for (const path of sorted([...new Set(fallbacks.flatMap((entry) => entry.candidates))])) {
+      if (configOwner.has(path)) continue;
+      const claimants = fallbacks.filter((entry) => entry.candidates.includes(path));
+      if (claimants.length < 2) continue;
+      const bySuffix = claimants.filter((entry) => entry.adapter.testPathPatterns.some((pattern) => !pattern.startsWith("(^|/)") && new RegExp(pattern, "i").test(path)));
+      const owner = bySuffix.length === 1 ? bySuffix[0]!.adapter : undefined;
+      for (const entry of claimants) {
+        if (entry.adapter === owner) continue;
+        if (!yielded.has(entry.adapter.id)) yielded.set(entry.adapter.id, new Map());
+        yielded.get(entry.adapter.id)!.set(path, owner);
+      }
+      if (!owner) observations.push({
+        status: "not-assessed", subject: "tests", workspaceId: workspace.id, reason: "ambiguous-test-owner",
+        populationCount: 1, unitsExamined: 0,
+        scope: `${path} (matched by ${sorted(claimants.map((entry) => entry.adapter.framework)).join(", ")})`,
+        provenance: sortedEvidence(claimants.flatMap((entry) => entry.evidence)),
+        falsifier: "Add a config file for the framework that runs this test file, or give the file that framework's own suffix, then rerun discovery.",
+      });
+    }
+
+    for (const { adapter, family, evidence, shape, candidates } of fallbacks) {
       const owned = new Set(candidates.filter((path) => configOwner.has(path)));
-      if (candidates.length > 0 && owned.size === candidates.length) {
-        const owners = sorted([...owned].map((path) => configOwner.get(path)!.configPath));
+      const given = yielded.get(adapter.id) ?? new Map<string, JourneyAdapterDefinition | undefined>();
+      const excluded = new Set([...owned, ...given.keys()]);
+      if (candidates.length > 0 && excluded.size === candidates.length) {
+        const owners = sorted([...new Set([
+          ...[...owned].map((path) => `the suite configured at ${configOwner.get(path)!.configPath}`),
+          ...[...given.values()].map((owner) => (owner ? `the ${owner.framework} script-only suite, whose file-name suffix it carries` : "no suite, because more than one framework's convention matches it")),
+        ])]);
         observations.push({
           status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
           unitsExamined: candidates.length, provenance: evidence,
-          scope: `${workspace.dir} (no script-only suite: every candidate test file belongs to the suite configured at ${owners.join(", ")})`,
+          scope: `${workspace.dir} (no script-only suite: every candidate test file belongs to ${owners.join("; ")})`,
         });
         continue;
       }
@@ -1003,7 +1038,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       };
       suites.push(suite);
       suitePopulation.add(`${workspace.id}\0${adapter.id}`);
-      populateSuite(suite, workspace, adapter, family, shape, workspace.dir, evidence, owned);
+      populateSuite(suite, workspace, adapter, family, shape, workspace.dir, evidence, excluded);
     }
   }
 
