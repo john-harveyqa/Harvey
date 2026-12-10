@@ -318,7 +318,7 @@ const OPPORTUNITIES: OpportunityProfile[] = [
 // GitLab #1622 (operator ruling 2026-12-10): Google's TTFB guidance, 800 ms Good and 1800 ms Poor. A
 // server-response-time opportunity is raised at 800 ms or more, as Perf from 1800 ms; below 800 ms the
 // page is within Good and nothing is raised, whatever savings Lighthouse's own (stricter) audit lists.
-// A page whose audit carries no numericValue cannot be graded, so it keeps the prior Low.
+// A page whose audit carries no numericValue is not graded on time: it keeps the prior Low.
 const TTFB_GOOD_MAX_MS = 800;
 const TTFB_POOR_MIN_MS = 1800;
 
