@@ -177,6 +177,8 @@ const PREPARE_EXPORTS = ["{", 'echo "CI_PROJECT_DIR=${CI_PROJECT_DIR}"', 'echo "
  * listed here.
  */
 const PREPARE_HOSTED_ONLY_HEAD = ["set -euo pipefail", 'export CI_PROJECT_DIR="$PWD"'];
+/** The one before_script line the action runs ahead of its position on GitLab: the corpus home is exported before `bootstrap-runtime.sh`. */
+const PREPARE_HOISTED = "export COREPACK_HOME=/opt/harvey-corepack";
 
 /** JSON with sorted keys, so two values compare by content and not by the order a file lists them in. */
 function canon(value: unknown): string {
@@ -415,7 +417,7 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
     const wanted = BEFORE_SCRIPT_SUBSTITUTIONS.get(line) ?? line;
     if (!prepared.includes(wanted)) problems.push(`the prepare action lacks GitLab's default before_script line \`${wanted}\``);
   }
-  const pinned = [...PREPARE_HOSTED_ONLY_HEAD, ...base.map((l) => BEFORE_SCRIPT_SUBSTITUTIONS.get(l) ?? l), ...PREPARE_EXPORTS];
+  const pinned = [...PREPARE_HOSTED_ONLY_HEAD, ...(base.includes(PREPARE_HOISTED) ? [PREPARE_HOISTED] : []), ...base.filter((l) => l !== PREPARE_HOISTED).map((l) => BEFORE_SCRIPT_SUBSTITUTIONS.get(l) ?? l), ...PREPARE_EXPORTS];
   if (prepared.join("\n") !== pinned.join("\n")) {
     const extra = prepared.filter((l) => !pinned.includes(l));
     problems.push(`the prepare action's script is not GitLab's before_script (after the documented substitutions) between the reviewed hosted-only lines${extra.length > 0 ? `; unreviewed line(s): ${extra.map((l) => `\`${l}\``).join(", ")}` : "; same lines, other order or count"}`);
