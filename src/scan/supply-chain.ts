@@ -850,12 +850,12 @@ function maskBlocks(text: string): string {
   return out + text.slice(at);
 }
 
-// GitLab #2779: the bodies of the heredocs in a text that hold a file's text rather than commands (a heredoc a shell
-// reads, or one written to a `.sh` file, holds commands), and where each terminator word starts, read line by line:
-// `<<WORD`, `<<-WORD` (tab-indented terminator), a quoted or escaped word; `<<<` is a here-string. A body with no
-// terminator runs to the end.
-function heredocs(text: string): { bodies: [number, number][]; ends: Set<number> } {
-  const bodies: [number, number][] = [];
+// GitLab #2779: the bodies of the heredocs in a text, each marked whether it holds a file's text rather than commands (a
+// heredoc a shell reads, or one written to a `.sh` file, holds commands), and where each terminator word starts, read
+// line by line: `<<WORD`, `<<-WORD` (tab-indented terminator), a quoted or escaped word; `<<<` is a here-string. A body
+// with no terminator runs to the end.
+function heredocs(text: string): { bodies: [number, number, boolean][]; ends: Set<number> } {
+  const bodies: [number, number, boolean][] = [];
   const ends = new Set<number>();
   const open: { word: string; tabs: boolean; data: boolean }[] = [];
   let body = 0;
@@ -866,7 +866,7 @@ function heredocs(text: string): { bodies: [number, number][]; ends: Set<number>
     if (open.length > 0) {
       const lead = open[0]!.tabs ? line.length - line.replace(/^\t+/, "").length : 0;
       if (line.slice(lead) === open[0]!.word) {
-        if (open[0]!.data) bodies.push([body, at]);
+        bodies.push([body, at, open[0]!.data]);
         ends.add(at + lead);
         open.shift();
         body = end + 1;
@@ -879,7 +879,7 @@ function heredocs(text: string): { bodies: [number, number][]; ends: Set<number>
     if (nl < 0) break;
     at = nl + 1;
   }
-  if (open.length > 0 && open[0]!.data && body < text.length) bodies.push([body, text.length]);
+  if (open.length > 0 && body < text.length) bodies.push([body, text.length, open[0]!.data]);
   return { bodies, ends };
 }
 
@@ -902,8 +902,9 @@ function awaitsValue(line: string, body: boolean): boolean {
 }
 
 // GitLab #2780: a credential-looking word that is a path or a flag (`.npm-token`, `~/.secret`, `config/secret`,
-// `--password`) ends a command, so the line after it starts another. Not in a heredoc body that holds a file's text (an
-// arguments file written one value per line): there the line after a flag is its value.
+// `--password`) ends a command, so the line after it starts another. Not in any heredoc body: in a file's text (an
+// arguments file written one value per line) the line after a flag is its value, and reading which bodies a shell runs
+// is not exact (GitLab #2796), so every body keeps the value hidden.
 const isPathOrFlag = (word: string): boolean => {
   const plain = plainKey(word);
   return !/[:=]$/.test(plain) && (/^[-.~]|^\/(?!\/)/.test(plain) || (plain.includes("/") && !plain.includes(":")));
@@ -942,14 +943,15 @@ function maskScript(source: string, depth: number): string {
     }
     // The first word of a line is the value of the line before it when that line awaits a value, whatever follows the
     // word; or when a credential word ends that line and the word is alone on its line or followed only by a comment,
-    // unless the credential word is a path or a flag outside a file's heredoc text. A heredoc terminator, a nested key (`token:`) and the count of a
+    // unless the credential word is a path or a flag outside every heredoc. A heredoc terminator, a nested key (`token:`) and the count of a
     // withheld range (maskBlocks) are never a value.
     if (line !== undefined) {
       const after = segments[index + 1];
       const lone = lineBreak(after) || (after!.kind === "space" && segments[index + 2]?.kind === "word" && segments[index + 2]!.text.startsWith("#"));
       while (body < bodies.length && bodies[body]![1] <= line.at) body++;
-      const data = body < bodies.length && bodies[body]![0] <= line.at;
-      const byLine = lineMode !== undefined && lone && !(lineMode === "value" && !data && isPathOrFlag(lineWord));
+      const inside = body < bodies.length && bodies[body]![0] <= line.at;
+      const data = inside && bodies[body]![2];
+      const byLine = lineMode !== undefined && lone && !(lineMode === "value" && !inside && isPathOrFlag(lineWord));
       const awaited = !/^#|:$/.test(segment.text) && awaitsValue(line.text, data);
       const withheld = /^\[\d+$/.test(segment.text) && text.startsWith(" lines withheld]", segment.start + segment.text.length);
       if ((byLine || awaited) && !ends.has(segment.start) && !withheld) mode = lineMode ?? "value";
