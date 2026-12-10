@@ -323,6 +323,24 @@ describe("a nested lockfile root that OSV did not assess is still examined offli
     });
   }
 
+  it("a folder holding two lockfiles is read from the one the examined unit names, with the lookup available and unavailable", async () => {
+    put("package.json", outer);
+    put("sub/package.json", sub({ workspaces: undefined }));
+    put("sub/package-lock.json", npmLock("sub", { "node_modules/next": "12.3.4" }));
+    put("sub/pnpm-lock.yaml", pnpmLock.replaceAll("12.3.4", "13.0.0"));
+    const seen: string[][] = [];
+    for (const withOsv of [true, false]) {
+      const { all, records } = await fullRun(withOsv);
+      const row = all.findings.find((finding) => finding.id === "DEP-NEXT-EOL#sub/package.json");
+      expect(row?.evidence, `lookup ${withOsv}`).toContain("next@13.0.0 (resolved from sub/pnpm-lock.yaml)");
+      const units = unitList(records, "curated-dependency-cves").filter((identity) => identity.startsWith("sub/"));
+      expect(units, `lookup ${withOsv}`).toContain("sub/pnpm-lock.yaml#npm:next@13.0.0");
+      expect(units.filter((identity) => identity.includes("12.3.4")), `lookup ${withOsv}: a package the named lockfile does not hold`).toEqual([]);
+      seen.push(all.findings.map((finding) => finding.id).filter((id) => id.startsWith("DEP-")).filter((id) => !id.startsWith("DEP-OSV")).sort());
+    }
+    expect(seen[1]).toEqual(seen[0]);
+  });
+
   it("every layout of this file is examined once, with the same rows, when the lookup is unavailable", async () => {
     for (const layout of LAYOUTS) {
       rmSync(dir, { recursive: true, force: true });
