@@ -181,13 +181,15 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
 
   // The two other seams that read these ranges: the line redactor (one line at a time) and hideQuotedValues (a line of a
   // larger context, as a source excerpt asks).
-  it("hides the shapes in the line redactor's output, a value on the next line and a heredoc body included", () => {
+  // A stream has not printed a heredoc's terminator line when it prints the body, so the line redactor reads a heredoc as
+  // main does (31-R1-1, round 2); the other shapes, a value on the next line included, are hidden there.
+  it("hides the shapes in the line redactor's output, a value on the next line included", () => {
     let printed = "";
     const lines = createBoundedLineRedactor({ write: (text) => { printed += text; } });
-    lines.write(`start\nPASSWORD_PROD="${SPACED}"\nmysql -e "a; b" -p${V}\npassphrase:\n  ${V}\ncat > secret.txt <<'EOF'\n${V}\nline two ${V}\nEOF\nmid\n`);
-    lines.write(`cat <<EOF > secret.txt\n${V}\nEOF\ndone\n`);
+    lines.write(`start\nPASSWORD_PROD="${SPACED}"\nmysql -e "a; b" -p${V}\npassphrase:\n  ${V}\nmid\n`);
+    lines.write(`client.login("svc", "${SPACED}")\ndone\n`);
     lines.end();
-    expect(printed).toMatch(/^start\n[\s\S]*\nEOF\nmid\n[\s\S]*\nEOF\ndone\n$/);
+    expect(printed).toMatch(/^start\n[\s\S]*\nmid\n[\s\S]*\ndone\n$/);
     for (const piece of [V, ...SPACED.split(" ")]) expect(printed).not.toContain(piece);
   });
   it("hides a heredoc body line that hideQuotedValues is asked about alone, read in its whole context", () => {
@@ -211,11 +213,28 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
     ["a Ruby append", "def collect(keys)\n  out = []\n  keys.each do |key|\n    out << key\n  end\n  validate(out)\n  out\nend"],
     ["an append of a token", "tokens = []\ntokens << token\nputs tokens.size\nreturn tokens"],
     ["a shift that closes a parenthesis", "uint32_t hash(uint32_t key) {\n  uint32_t h = (key << SHIFT)\n  h ^= h >> 7;\n  return h;\n}"],
+    // Round 2: a quoted string after `<<` is a quoted tag's shape.
+    ["a C++ stream of a quoted string", 'void warn() {\n  std::cerr << "secret" << std::endl;\n  flush(out);\n  return;\n}'],
+    ["a Ruby append of a quoted string", 'fields = []\nfields << "password"\nputs fields.size\nreturn fields'],
   ];
   it.each(shifts)("prints the lines after %s as main prints them", (_name, file) => {
     expect(mainRedact(file)).toBe(file);
     expect(redactSecrets(file)).toBe(file);
     expect(redactedLines(file)).toEqual(file.split("\n"));
+    expect(printedBy(createBoundedLineRedactor, `${file}\n`)).toBe(printedBy(mainLines, `${file}\n`));
+  });
+  // A real quoted heredoc with its terminator still hides its body in a whole text and in a source excerpt; the line
+  // redactor prints it as main does.
+  it.each([
+    ["a quoted tag", `cat > secret.txt <<'EOF'\n${V}\nline two ${V}\nEOF\nafter\n`],
+    ["a quoted tag in a subshell", `PASSWORD=$(cat <<"EOF"\n${V}\nEOF\n)\nafter`],
+  ])("hides the body of a heredoc with %s and its terminator", (_name, file) => {
+    for (const out of [redactSecrets(file), redactedLines(file)!.join("\n")]) {
+      expect(out).not.toContain(V);
+      expect(out).toContain("EOF\n");
+      expect(out).toContain("after");
+    }
+    expect(printedBy(createBoundedLineRedactor, file)).toBe(printedBy(mainLines, file));
   });
 
   // 31-R1-2: a heredoc opener after a held label, in the line redactor: line breaks kept, the terminator met, the lines
