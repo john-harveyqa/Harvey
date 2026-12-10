@@ -284,6 +284,48 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     },
   );
 
+  // Main's own assignment expression, copied here as the oracle: whatever it reads under a credential name, the check refuses.
+  // A seeded generator (names with quotes, dots, dashes, numbers, brackets and prefixes; operators and blanks; values) runs every
+  // body through the oracle and the whole check and asserts oracle-refused is a subset of refused (GitLab #2744, round 4).
+  const MAIN_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+  const CREDENTIAL_ENDINGS = /(?:_KEY|_SECRET|_TOKEN|password|passwd|token|secret)$/i;
+  it("refuses at head every body main's assignment rule refuses (seeded, 4,000 bodies)", () => {
+    let seed = 20_261_210;
+    const rand = (n: number): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return seed % n;
+    };
+    const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
+    const prefixes = ["", "", "env.", "env.", "1.", "10.0.0.5-", "2-", "-", ".", "a.", "a-", "0x1.", "cfg.", "x1.", "..", "--", "$", "@", "env['", 'env["', "[", "{", "_"];
+    const names = ["SIGNING_KEY", "MAPBOX_KEY", "SERVICE_ROLE_KEY", "STRIPE_WEBHOOK_SECRET", "api_token", "token", "password", "Q".repeat(130) + "_SECRET"];
+    const quotes = ["", "", '"', "'"];
+    const operators = ["=", ":", " = ", ": ", "  =  ", "\t=\t", " : "];
+    const tails = ["", "", "]", "']", '"]', "}"];
+    const cases: { body: string; oracle: boolean }[] = [];
+    for (let i = 0; i < 4_000; i++) {
+      const q = pick(quotes);
+      const body = `log: ${pick(prefixes)}${q}${pick(names)}${q}${pick(tails)}${pick(operators)}${pick(['"', "'", "", "`"])}${FAKE}${pick(["", '"', " tail", "'"])} end`;
+      const oracle = [...body.matchAll(MAIN_ASSIGNMENT)].some((m) => CREDENTIAL_ENDINGS.test(m[2]!.replaceAll("-", "_")));
+      cases.push({ body, oracle });
+    }
+    expect(cases.filter((c) => c.oracle).length).toBeGreaterThan(500);
+    const sentThoughRefusedOnMain = cases.filter((c) => c.oracle && send(c.body).error === undefined).map((c) => c.body);
+    expect(sentThoughRefusedOnMain.slice(0, 5)).toEqual([]);
+  });
+  it.each([
+    ["a quoted name after a dot (Jenkinsfile)", `env."MAPBOX_KEY" = "${FAKE}"`],
+    ["a quoted name after a dash", `x-"SIGNING_KEY": '${FAKE}'`],
+  ])("refuses %s", (_name, shape) => {
+    const r = send(`pipeline had ${shape} in a stage`);
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect(r.error).toBeDefined();
+  });
+  it("still sends the neighbours of a quoted name after a dot", () => {
+    expect(send('the stage env."BUILD_ID" = "ok" ran').error).toBeUndefined();
+    expect(send("cfg.'region' = 'eu-west' applied").error).toBeUndefined();
+  });
+
   // Pure hex is sent only at 7 to 31 characters or as exactly 40 lower-case (a git sha); every other length
   // of 32 or more, and an upper-case run of 32 or more, is a key length.
   const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";
