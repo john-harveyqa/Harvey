@@ -850,7 +850,7 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     } else if (declaredFloor(member.specifier) !== undefined) {
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest));
     } else {
-      unassessed.push(`${member.manifest} declares next in ${member.section} as ${specifierKind(member.specifier)}, which names no version${copies.length > 0 ? `, and the lockfile ${resolved!.source} records ${copies.length} copies (${[...copies].sort().join(", ")}) that cannot be attributed to it` : " and no lockfile records a copy"}`);
+      unassessed.push(`${member.manifest} declares next in ${member.section} as ${specifierKind(member.specifier)}, which names no version${copies.length > 0 ? `, and the lockfile records ${copies.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
     }
   }
   if (unassessed.length === 0) return findings;
