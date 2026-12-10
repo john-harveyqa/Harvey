@@ -171,6 +171,26 @@ else if (argv.includes("core.hooksPath") && ${honours}) process.stdout.write("/d
 else if (argv.includes("--get-regexp")) process.exit(1);
 `;
 
+/**
+ * Whether this git reads `diff.srcPrefix` and `diff.dstPrefix`, measured. MEASURED 2026-12-10 (GitLab#2753): git 2.54.0
+ * (the Mac) reads them; the hosted image's git 2.39.5 (run 48550400316) does not (see the probe in the pull request), so a row that
+ * plants them there passes whatever the gate pins.
+ */
+const PREFIX_KEYS_HONOURED = ((): boolean => {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-prefix-keys-"));
+  try {
+    spawnSync("git", ["init", "-q", dir], { env: SETUP_ENV() });
+    writeFileSync(join(dir, "f"), "a\n");
+    spawnSync("git", ["add", "f"], { cwd: dir, env: SETUP_ENV() });
+    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "a"], { cwd: dir, env: SETUP_ENV() });
+    writeFileSync(join(dir, "f"), "b\n");
+    const out = spawnSync("git", ["-c", "diff.srcPrefix=SRC/", "-c", "diff.dstPrefix=DST/", "diff"], { cwd: dir, env: SETUP_ENV(), encoding: "utf8" });
+    return out.stdout.includes("--- SRC/f") && out.stdout.includes("+++ DST/f");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 /** An operator identity in the variables git reads before its configuration (GitLab #2442). */
 const OPERATOR_IDENTITY = { GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" };
 const PATCH = "diff --git a/data/x.pr b/data/x.pr\n--- a/data/x.pr\n+++ b/data/x.pr\n@@ -1 +1 @@\n-process-filtered\n+process-filtered!\n";
@@ -837,7 +857,33 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
       }
     });
 
-    it.each(KEYS)("%s=%s", (key, value) => {
+    // MEASURED 2026-12-10 (GitLab#2753): see PREFIX_KEYS_HONOURED. Where git ignores the pair, these two rows pass whatever
+    // the gate pins, so they are skipped there (counted, visible) and the row below the table, which reads what the gate
+    // hands git, is the guard on every version.
+    const PREFIX_KEYS = KEYS.filter(([key]) => /^diff\.(src|dst)Prefix$/.test(key));
+    it.skipIf(!PREFIX_KEYS_HONOURED).each(PREFIX_KEYS)("%s=%s", (key, value) => {
+      const { repo, order, gate } = build();
+      const unplanted = gate(storedObjectsGit(repo));
+      setup(repo, "config", key, value === "ORDER" ? order : value);
+      expect(gate(storedObjectsGit(repo))).toEqual(unplanted);
+    });
+
+    it("pins diff.srcPrefix and diff.dstPrefix to git's defaults in the configuration the gate hands every git (GitLab#2753)", () => {
+      const root = scratch();
+      const log = join(root, "calls.jsonl");
+      writeFileSync(join(root, "git"), fakeGit(log, "2.54.0", true));
+      chmodSync(join(root, "git"), 0o755);
+      const { repo } = build();
+      withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => {
+        storedObjectsGit(repo)(["diff", "--text", "--unified=0", `${"1".repeat(40)}...${"2".repeat(40)}`]);
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; env: Record<string, string> });
+      const diff = calls.find((call) => call.argv[3] === "diff")!;
+      const config = Object.fromEntries(Array.from({ length: Number(diff.env.GIT_CONFIG_COUNT) }, (_, index) => [diff.env[`GIT_CONFIG_KEY_${index}`], diff.env[`GIT_CONFIG_VALUE_${index}`]]));
+      expect(config).toMatchObject({ "diff.srcPrefix": "a/", "diff.dstPrefix": "b/" });
+    });
+
+    it.each(KEYS.filter((row) => !PREFIX_KEYS.includes(row)))("%s=%s", (key, value) => {
       const { repo, order, gate } = build();
       const unplanted = gate(storedObjectsGit(repo));
       setup(repo, "config", key, value === "ORDER" ? order : value);
