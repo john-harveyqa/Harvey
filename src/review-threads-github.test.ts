@@ -173,6 +173,65 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     expect(r.error).not.toContain(value);
   });
 
+  // GitLab #2744: a credential after `=>`, behind a bracket key, under a camelCase name, after `?=` or `+=`, or as a call
+  // argument. One rule in redactSecrets (the value side of any key or argument whose name is a credential name), so each
+  // shape is refused by the "credential pattern" rule. Obvious placeholders only.
+  const FAKE = "FAKEplaceholder123";
+  const assignedShapes: [string, string][] = [
+    ["a `=>` arrow with a quoted key", `'password' => '${FAKE}'`],
+    ["a symbol key and `=>`", `:api_key => "${FAKE}"`],
+    ["a bracket key", `config['password'] = '${FAKE}'`],
+    ["a bracket key with a header name", `headers["X-Api-Key"] = "${FAKE}"`],
+    ["a hash-style bracket key", `$cfg{'token'} => '${FAKE}'`],
+    ["signingKey", `signingKey = '${FAKE}'`],
+    ["accessKey", `accessKey: '${FAKE}'`],
+    ["encryptionKey", `encryptionKey = ${FAKE}`],
+    ["masterKey", `masterKey = "${FAKE}"`],
+    ["passphrase", `passphrase = '${FAKE}'`],
+    ["pass", `pass = '${FAKE}'`],
+    ["`?=`", `PASSWORD ?= ${FAKE}`],
+    ["`+=`", `password += '${FAKE}'`],
+    ["`:=`", `client_secret := ${FAKE}`],
+    ["a full-width equals sign", `password＝'${FAKE}'`],
+    ["a setter call", `setPassword("${FAKE}")`],
+    ["a builder call", `.withApiKey('${FAKE}')`],
+    ["sshpass -p", `sshpass -p ${FAKE} ssh host`],
+    ["mysql -p attached", `mysql -p${FAKE} db`],
+    ["a long flag", `curl --password ${FAKE} https://example.test`],
+  ];
+  it.each(assignedShapes)("refuses %s, naming the credential pattern, and shows nothing of the value", (_name, shape) => {
+    const r = send(`the log held ${shape} and went on`);
+    expect(r.writes).toEqual([]);
+    expect(rulesOf(r.error, "9-R1-1")).toContain("credential pattern");
+    expect(r.error).not.toContain(FAKE);
+  });
+  // The same shapes in one finding, in both orders: a verdict kept across the shapes would clear a later one.
+  it.each([false, true])("refuses every shape of one finding that holds them all, none shown (reversed: %s)", (reversed) => {
+    const lines = assignedShapes.map(([, shape]) => `see ${shape} here`);
+    const r = send((reversed ? [...lines].reverse() : lines).join("\n"));
+    expect(r.writes).toEqual([]);
+    expect(r.error).not.toContain(FAKE);
+    expect((r.error ?? "").match(/\[hidden: [^\]]+\]/g)?.length).toBeGreaterThanOrEqual(assignedShapes.length);
+  });
+  it.each([
+    "the password field is rotated",
+    "pass the token to the function",
+    "bypass = true",
+    "cacheKey = lookupTable",
+    "masterKey: CryptoKey",
+    "sortKey = ascending",
+    "pass: true",
+    "token: string",
+    "mkdir -p build and mysql -p mydatabase",
+    "getPassword(name) returns the stored hash",
+    "tokenizer = 'whitespace-split'",
+    "compass = 'northwestern'",
+  ])("still sends the neighbour of a credential shape: %s", (why) => {
+    const r = send(why);
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain(why);
+  });
+
   // Pure hex is sent only at 7 to 31 characters or as exactly 40 lower-case (a git sha); every other length
   // of 32 or more, and an upper-case run of 32 or more, is a key length.
   const sha = "9cb1cbfea08c07fc0701790c" + "1c4ad298c03217e7";

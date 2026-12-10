@@ -288,6 +288,42 @@ describe("runAudit derives the ledger from execution (#229/#284)", () => {
     }
   });
 
+  // GitLab #2744: a credential after `=>`, behind a bracket key, under a camelCase name, after `?=` or `+=`, or as a call
+  // argument reached the client report. Each shape is crashed through a runner into the HTML, the document and the SARIF;
+  // the neighbours that are not credentials stay readable. Two crashes in one run, the shapes in both orders.
+  const FAKE_2744 = "FAKEplaceholder123";
+  const assignedShapes2744 = [
+    `'password' => '${FAKE_2744}'`, `:api_key => "${FAKE_2744}"`, `config['password'] = '${FAKE_2744}'`, `headers["X-Api-Key"] = "${FAKE_2744}"`,
+    `signingKey = '${FAKE_2744}'`, `accessKey: '${FAKE_2744}'`, `encryptionKey = ${FAKE_2744}`, `masterKey = "${FAKE_2744}"`, `passphrase = '${FAKE_2744}'`, `pass = '${FAKE_2744}'`,
+    `PASSWORD ?= ${FAKE_2744}`, `password += '${FAKE_2744}'`, `password＝'${FAKE_2744}'`, `setPassword("${FAKE_2744}")`, `sshpass -p ${FAKE_2744} ssh host`, `mysql -p${FAKE_2744} db`,
+  ];
+  const neighbours2744 = ["the password field is rotated", "cacheKey = lookupTable", "masterKey: CryptoKey", "mkdir -p build"];
+  it.each([false, true])("hides a credential in an assignment-like or argument position from the coverage table, the Reason column, the document and the SARIF (reversed: %s)", async (reversed) => {
+    const root = mkdtempSync(join(tmpdir(), "crash-assigned-"));
+    try {
+      const dir = join(root, "target");
+      const engineRoot = join(root, "engine");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      mkdirSync(engineRoot);
+      writeFileSync(join(dir, "src", "db.ts"), "export const db = 1;\n");
+      const lines = [...assignedShapes2744.map((shape) => `log held ${shape} here`), ...neighbours2744];
+      const messages = [lines.join(" | "), [...lines].reverse().join(" | ")];
+      const [m4, m7] = reversed ? [...messages].reverse() : messages;
+      const crash = (message: string) => () => { throw new Error(message); };
+      const runners = allRan().map((runner) => runner.module === "M4" ? { ...runner, run: crash(m4!) } : runner.module === "M7" ? { ...runner, run: crash(m7!) } : runner);
+      const capture = beginFreshAuditContext({ target: dir, configuration: {}, engineRoot });
+      const run = await runAudit(runners, ctx({ targetDir: dir, retainModuleResult: (module, reports) => capture.observeModule(module, reports) }));
+      const context = capture.finish([]);
+      const document = assembleEngagementDocument(run.recorded, { connected: false, dynamic: false, llm: false }, run.findings, m5137Meta, undefined, undefined, undefined, context);
+      const outputs = [buildHtml(document), JSON.stringify(document), JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }))];
+      for (const output of outputs) expect(output).not.toContain(FAKE_2744);
+      for (const neighbour of neighbours2744) for (const output of outputs.slice(0, 2)) expect(output).toContain(neighbour);
+      for (const module of ["M4", "M7"] as const) expect(run.recorded.find((row) => row.module === module)?.reason?.split("[REDACTED]").length).toBeGreaterThanOrEqual(assignedShapes2744.length + 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("keeps running the remaining modules after one crashes, so one bug can't truncate the audit", async () => {
     const runners = [
       ...allRan().filter((r) => r.module !== "M1"),

@@ -1261,7 +1261,54 @@ function redactSecretsWith(text: string, configuredSecrets: readonly string[], r
   // 283-R3-1: main's rules, as main applied them: every userinfo region hidden whole (URL_USERINFO reads main's regions)
   // and main's token patterns only. Main's credential pass reads this text too, for the values main hid.
   const asMain = rewriteBeforeCredentialWords(configured, (scheme) => `${scheme}[REDACTED]@`, MAIN_SECRET_PATTERNS);
-  return redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain, readInside, report, failClosedAll);
+  return hideAssignedCredentials(redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain, readInside, report, failClosedAll));
+}
+
+// GitLab #2744: the credential words above read `word`, a separator of quotes, spaces, `:` and `=`, then a value. One rule
+// for the other places a value sits: the value side of any key, assignment or argument whose NAME is a credential name
+// (words split at camelCase, `_`, `-` and `.`), whatever the operator (`=>`, `?=`, `+=`, `:=`, a full-width `＝`) and
+// however the key is written (`config['password']`, `X-Api-Key`). Fail-safe: a shape that is not provably harmless is hidden.
+// Only a marker is put in a value's place, so the redaction passes that line text up with its output still do.
+const CREDENTIAL_NAME_LAST = new Set(["password", "passwd", "passphrase", "token", "secret", "apikey"]);
+// A name that is a credential only with one of these in front of `key` (`cacheKey` and `sortKey` are not).
+const CREDENTIAL_KEY_QUALIFIER = new Set(["api", "signing", "access", "encryption", "decryption", "master", "private", "secret", "auth", "session", "service", "license", "hmac", "jwt", "crypto", "shared", "client"]);
+const CALL_VERBS = new Set(["set", "with", "add", "use", "update", "init", "from", "configure"]);
+const nameWords = (name: string): string[] =>
+  name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+// "strong": any value is hidden. "weak": a name that is also an ordinary word or a plain key (`pass`, `masterKey`), hidden
+// when the value is quoted or holds a digit or symbol.
+function credentialNameStrength(name: string): "strong" | "weak" | undefined {
+  const words = nameWords(name);
+  const last = words.at(-1);
+  if (last === undefined) return undefined;
+  if (CREDENTIAL_NAME_LAST.has(last) || (last === "key" && words.at(-2) === "api")) return "strong";
+  if ((last === "key" && CREDENTIAL_KEY_QUALIFIER.has(words.at(-2) ?? "")) || last === "pass" || last === "pwd") return "weak";
+  return undefined;
+}
+const ASSIGNED_VALUE = /(?<![A-Za-z0-9_])([A-Za-z_][\w.-]*)(["'\]}]*[ \t]*)(=>|\?=|\+=|:=|=(?!=)|:(?![:/])|＝|：)([ \t]*)(?:(["'`])((?:\\.|(?!\5)[^\n\\])+)\5|([^\s"'`,;)\]}]{8,}))/g;
+const CALL_VALUE = /(?<![A-Za-z0-9_])([A-Za-z_]\w*)([ \t]*\([ \t]*)(["'`])((?:\\.|(?!\3)[^\n\\])+)\3/g;
+const LONG_FLAG_VALUE = /(?<![\w-])(--(?:password|passwd|passphrase|token|secret|api-?key|auth-token|access-token|client-secret)[ \t]+)(?!-)(?:(["'])[^\n]*?\2|\S+)/gi;
+// `-p` is a password only where the command's own syntax says so: mysql's takes it attached (`-pVALUE`; `-p db` is a
+// database name), sshpass's attached or after a space.
+const SHORT_FLAG_VALUE = /(?<![\w-])(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]*?[ \t]-p)(?!-)(?:(["'])[^\n]*?\2|[^\s"']+)|(?<![\w-])(\bsshpass\b[^\n|;&]*?[ \t]-p[ \t]?)(?!-)(?:(["'])[^\n]*?\4|[^\s"']+)/g;
+const HIDDEN = "[REDACTED]";
+function hideAssignedCredentials(text: string): string {
+  if (!/[=:＝：(]|-p|--/.test(text)) return text;
+  return text
+    .replace(ASSIGNED_VALUE, (whole, key: string, closers: string, op: string, gap: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+      const strength = credentialNameStrength(key);
+      const value = quoted ?? bare ?? "";
+      if (strength === undefined || value.includes(HIDDEN) || value.startsWith("[REDACTED")) return whole;
+      if (quoted === undefined && strength === "weak" && !/[^A-Za-z-]/.test(value)) return whole;
+      return `${key}${closers}${op}${gap}${quote === undefined ? HIDDEN : `${quote}${HIDDEN}${quote}`}`;
+    })
+    .replace(CALL_VALUE, (whole, fn: string, open: string, quote: string, value: string) => {
+      const words = nameWords(fn);
+      const named = credentialNameStrength(fn) !== undefined && (words.length === 1 || CALL_VERBS.has(words[0]!));
+      return named && !value.includes(HIDDEN) ? `${fn}${open}${quote}${HIDDEN}${quote}` : whole;
+    })
+    .replace(LONG_FLAG_VALUE, (whole, flag: string) => (whole.includes(HIDDEN) ? whole : `${flag}${HIDDEN}`))
+    .replace(SHORT_FLAG_VALUE, (whole, mysql: string | undefined, _q1, ssh: string | undefined) => (whole.includes(HIDDEN) ? whole : `${mysql ?? ssh}${HIDDEN}`));
 }
 
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
