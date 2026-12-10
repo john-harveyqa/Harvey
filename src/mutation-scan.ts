@@ -14,7 +14,7 @@
 // and did not.
 
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
+import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { stripVTControlCharacters } from "node:util";
 import { safeNativeDiagnostic } from "./secret-redact.js";
@@ -1914,6 +1914,22 @@ export function unreadableFolderName(target: string, root: string, absolute: str
   if (inTarget !== undefined) return { path: `${inTarget}${trail}`, outside: false };
   const inRoot = insideOf(root, absolute);
   return inRoot === undefined || inRoot === "" ? undefined : { path: `${inRoot}${trail}`, outside: true };
+}
+
+/**
+ * The M8 disclosure for folders wider than the per-directory enumeration bound, which the disposable copy left out
+ * (GitLab #1440, operator ruling 2026-12-10): the `M8-WIDE-00` row and the sentence for the module record. The run goes
+ * on over the rest of the copy. Paths are target-relative with a trailing `/`; one beside the target starts with `../`.
+ */
+export function wideDirectoryDisclosure(directories: readonly { path: string; reason: string }[]): { row: Finding; note: string } | undefined {
+  const row = checkWideDirectories(directories, "M8-WIDE-00", {
+    impact: "No source file or test beneath these folders was copied for mutation testing, so none was counted, mutated or checked, and an absence of M8 findings in them is not assessed, not clean. Every other folder was copied and tested.",
+  })[0];
+  if (!row) return undefined;
+  const listed = [...directories].sort((a, b) => a.path.localeCompare(b.path));
+  const names = `${listed.slice(0, 5).map((directory) => encodedTargetPath(directory.path)).join(", ")}${listed.length > 5 ? `, and ${listed.length - 5} more` : ""}`;
+  const note = `Not assessed: ${listed.length} folder${listed.length === 1 ? "" : "s"} wider than the per-directory enumeration bound (${names}) ${listed.length === 1 ? "was" : "were"} left out of the copy, so the source files and tests beneath ${listed.length === 1 ? "it" : "them"} were not examined by mutation testing (M8-WIDE-00).`;
+  return { row, note };
 }
 
 const M8_UNREAD_IMPACT = "No source file or test beneath these folders, and none of these files, was counted, mutated or checked, so an absence of M8 findings in them is not assessed, not clean. mutation-scan read every other folder it could list and file it could read.";

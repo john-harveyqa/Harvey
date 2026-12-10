@@ -4,7 +4,7 @@ import {
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, readEntriesLstatSafe, readNamesBounded } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 export class SourceCopyError extends Error {
@@ -85,6 +85,21 @@ function linksOnLoops(links: readonly { path: string; target: string; directory:
   return looping.sort();
 }
 
+/** The reason a directory wider than the per-directory bound is left out of the copy (GitLab #1440), for a disclosure row. */
+const wideDirectoryReason = (limit: number): string =>
+  `it holds more than ${limit} entries, the per-directory enumeration bound; Harvey stopped reading it at the bound and left it out of the scratch copy, so no file beneath it was examined`;
+
+/** One directory's entries, read no further than `limit` names (GitLab #1440): undefined when it holds more. */
+function boundedEntries(dir: string, limit: number): { name: string; path: string }[] | undefined {
+  const wide = new SourceCopyError("wide directory");
+  try {
+    return readNamesBounded(dir, limit, () => wide).map((name) => ({ name, path: join(dir, name) }));
+  } catch (error) {
+    if (error === wide) return undefined;
+    throw error;
+  }
+}
+
 /** Copy selected source while keeping resolvable source aliases inside the disposable tree. */
 export function copyFilteredSourceTree(
   source: string,
@@ -98,6 +113,13 @@ export function copyFilteredSourceTree(
    * opened: a FIFO would block the copy. Without it they are still left out, unreported.
    */
   onSpecialFile?: (path: string, reason: string) => void,
+  /**
+   * Called for a directory holding more than `maxDirectoryEntries` entries (GitLab #1440, operator ruling 2026-12-10),
+   * named with a trailing `/` (the root as `./`): it is left out of the copy, and the caller discloses it. Without it such
+   * a directory ends the copy with a SourceCopyError, so no caller can leave one out unreported.
+   */
+  onWideDirectory?: (path: string, reason: string) => void,
+  maxDirectoryEntries: number = DIRECTORY_ENTRY_LIMIT,
 ): void {
   // GitLab #2656: native, as the inventory and the folder walker resolve a path, so a link spelled in another letter case
   // on a case-insensitive disk resolves to the folder it names and the cycle check below sees the loop.
@@ -136,6 +158,15 @@ export function copyFilteredSourceTree(
       return false;
     }
   };
+  // GitLab #1440: undefined for a directory wider than the bound, which is left out and named, or refuses the copy.
+  const listed = (dir: string, path: string): { name: string; path: string }[] | undefined => {
+    const entries = boundedEntries(dir, maxDirectoryEntries);
+    if (entries) return entries;
+    const named = path ? `${path}/` : "./";
+    if (!onWideDirectory) throw new SourceCopyError(`Cannot stage source directory ${named}: ${wideDirectoryReason(maxDirectoryEntries)}`);
+    onWideDirectory(named, wideDirectoryReason(maxDirectoryEntries));
+    return undefined;
+  };
   const copyEntry = (src: string, path: string): void => {
     if (!included(path)) return;
     const stat = lstatSync(src);
@@ -147,10 +178,11 @@ export function copyFilteredSourceTree(
       if (!targetStat.isFile() && !targetStat.isDirectory()) onSpecialFile?.(path, "symbolic link to something that is not a regular file");
       else if (included(targetPath)) links.push({ path, target: targetPath, directory: targetStat.isDirectory() });
     } else if (stat.isDirectory()) {
-      mkdirSync(join(dest, path), { recursive: true });
       // A directory the process may not list (mode 000) or search (mode 444) is reported with a trailing `/` (GitLab #2152).
-      let entries: ReturnType<typeof readEntriesLstatSafe> = [];
-      skipUnreadable(`${path}/`, () => { entries = readEntriesLstatSafe(src); });
+      let entries: { name: string; path: string }[] | undefined = [];
+      skipUnreadable(`${path}/`, () => { entries = listed(src, path); });
+      if (!entries) return;
+      mkdirSync(join(dest, path), { recursive: true });
       for (const entry of entries) copyEntry(entry.path, path ? `${path}/${entry.name}` : entry.name);
     } else if (stat.isFile()) {
       mkdirSync(dirname(join(dest, path)), { recursive: true });
@@ -199,8 +231,10 @@ export function copyFilteredSourceTree(
     const stat = lstatSync(real);
     if (stat.isDirectory()) {
       if (ancestors.has(real)) throw loopRefusal(path, [path]);
+      const entries = listed(real, path);
+      if (!entries) return;
       mkdirSync(join(dest, path), { recursive: true });
-      for (const entry of readEntriesLstatSafe(real)) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]));
+      for (const entry of entries) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]));
     } else if (stat.isFile() && (!selected || selected.has(target))) {
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       skipUnreadable(path, () => copyFileSync(real, join(dest, path)));

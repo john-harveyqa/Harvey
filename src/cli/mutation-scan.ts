@@ -196,6 +196,7 @@ import {
   type StrykerReport,
   unreadableDisclosure,
   unreadableFolderName,
+  wideDirectoryDisclosure,
 } from "../mutation-scan.js";
 import { parseJsonObject } from "../workspaces.js";
 
@@ -252,15 +253,28 @@ function readOrNameUnreadable<T>(root: string, absolute: string, read: () => T):
   return value;
 }
 
+// GitLab #1440 (operator ruling 2026-12-10): a folder wider than the per-directory enumeration bound is left out of the
+// disposable copy rather than ending the run, and named here, target-relative with a trailing `/`, for M8-WIDE-00.
+const wideFolders = new Map<string, string>();
+function recordWide(root: string, path: string, reason: string): void {
+  const rel = relative(targetDir, join(root, path)).split(sep).join("/");
+  wideFolders.set(rel === "" ? "./" : `${rel}/`, reason);
+}
+
 function withUnreadable<T extends Record<string, unknown>>(output: T): T {
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
-  if (disclosure === undefined) return output;
-  const { row, note } = disclosure;
+  const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
+  if (disclosure === undefined && wide === undefined) return output;
+  const note = [disclosure?.note, wide?.note].filter(Boolean).join(" ");
   const record = output.moduleRecord as { note?: unknown } | undefined;
   // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
   const moduleRecord = { ...(record ?? {}), noSuite: undefined, status: "partial", note: typeof record?.note === "string" ? `${record.note.replace(/\.?\s*$/, ".")} ${note}` : note };
   const existing = Array.isArray(output.findings) ? output.findings as unknown[] : output.finding ? [output.finding] : [];
-  return { ...output, findings: [...existing, row], moduleRecord, unreadablePaths: [...unreadablePaths].sort(), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort() } : {}) };
+  return {
+    ...output, findings: [...existing, ...(disclosure ? [disclosure.row] : []), ...(wide ? [wide.row] : [])], moduleRecord,
+    ...(disclosure ? { unreadablePaths: [...unreadablePaths].sort(), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort() } : {}) } : {}),
+    ...(wide ? { wideDirectories: [...wideFolders.keys()].sort() } : {}),
+  };
 }
 // GitLab #2449 (438-R5-1, quality-scan's --checkout-root): the client checkout that holds the target when the target is one
 // app of it. --install's copy is of the target's install root, never above this folder, or above the target when it is
@@ -589,7 +603,8 @@ const readRel = (root: string, rel: string): { path: string; text: string } | un
 // files inside a retained mixed source/output directory. Source aliases resolve within the copy.
 const copySource = (root: string, destination: string): void => {
   const inventory = productSourceInventoryForTarget(root);
-  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path), undefined, (path) => { recordUnreadable(root, join(root, path), path.endsWith("/")); });
+  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path), undefined, (path) => { recordUnreadable(root, join(root, path), path.endsWith("/")); },
+    undefined, (path, reason) => recordWide(root, path, reason));
 };
 
 const mirrorSourceDependencies = (root: string, destination: string) => {
@@ -647,7 +662,8 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // GitLab #2521 (item 5), decided: a link out of `dir` among the files Stryker reads (in a build-output folder too) stops
   // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
-  copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); });
+  copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); },
+    undefined, (path, reason) => recordWide(dir, path, reason));
   // The same disclosure every disposable copy makes (mirrorSourceDependencies): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   const unresolved = mirrorEveryNodeModules(dir, copy);

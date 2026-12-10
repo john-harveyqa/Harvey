@@ -54,6 +54,7 @@ import {
   validateMutationRunnerReport,
   withClientSandboxState,
   unreadableDisclosure,
+  wideDirectoryDisclosure,
   unreadableFolderName,
   withOffTreeScratch,
   withTs7TsconfigBypass,
@@ -1908,5 +1909,26 @@ describe("unreadableFolderName and unreadableDisclosure (467-R1-3, 467-R2-1)", (
 
   it("is undefined when nothing was unreadable", () => {
     expect(unreadableDisclosure([], [])).toBeUndefined();
+  });
+});
+
+// GitLab #1440 (operator ruling 2026-12-10): a folder the disposable copy left out for being wider than the
+// per-directory bound is named in M8-WIDE-00 and in the module record's note, with the copy's own reason.
+describe("wideDirectoryDisclosure (GitLab #1440)", () => {
+  const reason = "it holds more than 100000 entries, the per-directory enumeration bound; Harvey stopped reading it at the bound and left it out of the scratch copy, so no file beneath it was examined";
+
+  it("names every wide folder with its reason in the row and in the note, in one run, whatever order they arrive in", () => {
+    for (const order of [["z/", "a b/"], ["a b/", "z/"]]) {
+      const disclosed = wideDirectoryDisclosure(order.map((path) => ({ path, reason })))!;
+      expect(disclosed.row).toMatchObject({ id: "M8-WIDE-00", title: "2 directories wider than the per-directory enumeration bound not assessed", category: "Coverage" });
+      expect(disclosed.row.evidence).toContain(`a%20b/ (${reason}); z/ (${reason})`);
+      expect(disclosed.row.impact).toContain("mutation testing");
+      expect(disclosed.note).toBe("Not assessed: 2 folders wider than the per-directory enumeration bound (a%20b/, z/) were left out of the copy, so the source files and tests beneath them were not examined by mutation testing (M8-WIDE-00).");
+    }
+  });
+
+  it("words one folder as one, and is undefined when none was left out", () => {
+    expect(wideDirectoryDisclosure([{ path: "./", reason }])!.note).toBe("Not assessed: 1 folder wider than the per-directory enumeration bound (./) was left out of the copy, so the source files and tests beneath it were not examined by mutation testing (M8-WIDE-00).");
+    expect(wideDirectoryDisclosure([])).toBeUndefined();
   });
 });

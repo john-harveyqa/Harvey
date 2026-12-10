@@ -52,6 +52,15 @@ interface ScanScope {
   // GitLab #1800: target-relative paths the process could not read (EACCES/EPERM). The copy skips each one
   // instead of aborting, and the configuration phase names them in M1-UNREAD-00.
   unreadablePaths: readonly string[];
+  // GitLab #1440: directories wider than the per-directory enumeration bound, which the copy left out with this reason;
+  // the configuration phase names them in M1-WIDE-00.
+  wideDirectories: readonly WideDirectory[];
+}
+
+export interface WideDirectory {
+  /** Target-relative, with a trailing `/`; the target root is `./`. */
+  readonly path: string;
+  readonly reason: string;
 }
 
 export interface UnassessedAlias {
@@ -101,13 +110,15 @@ export function resolveScanScope(dir: string, options: { readonly skipUnreadable
   const unreadablePaths: string[] = [];
   // GitLab #2180: a FIFO, socket or device never reaches the copy, so the copy names it here or nothing would.
   const specialFiles: UnassessedAlias[] = [];
+  const wideDirectories: WideDirectory[] = [];
   try {
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
-      (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }));
+      (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
+      (path, reason) => wideDirectories.push({ path, reason }));
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
@@ -121,7 +132,8 @@ export function resolveScanScope(dir: string, options: { readonly skipUnreadable
     .concat(specialFiles)
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
-  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
+  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()),
+    wideDirectories: Object.freeze(wideDirectories.map((row) => Object.freeze(row))), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
 export interface VerifiedScanScopePolicy {
