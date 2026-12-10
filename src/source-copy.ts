@@ -93,7 +93,13 @@ const wideDirectoryReason = (limit: number): string =>
 function boundedEntries(dir: string, limit: number): { name: string; path: string }[] | undefined {
   const wide = new SourceCopyError("wide directory");
   try {
-    return readNamesBounded(dir, limit, () => wide).map((name) => ({ name, path: join(dir, name) }));
+    // Each entry is statted here, as readEntriesLstatSafe did: a directory the process may list but not search (mode 644)
+    // fails as a whole and is named with its trailing `/` (GitLab #2152), not through its first child.
+    return readNamesBounded(dir, limit, () => wide).map((name) => {
+      const path = join(dir, name);
+      lstatSync(path);
+      return { name, path };
+    });
   } catch (error) {
     if (error === wide) return undefined;
     throw error;
