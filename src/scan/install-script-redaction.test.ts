@@ -22,7 +22,7 @@ const BODIES: Body[] = [
   { name: "token after a keyword path segment", script: "curl https://dl.example.test/token/abc9/pkg.tgz -o pkg.tgz", hidden: ["abc9"], readable: ["dl.example.test/token/", "pkg.tgz"] },
   { name: "fragment token", script: "curl 'https://dl.example.test/pkg.tgz#access=fakeFragTok0007zz' -o pkg.tgz", hidden: ["fakeFragTok0007zz"], readable: ["dl.example.test/pkg.tgz"] },
   { name: "VAR=value command", script: "DEPLOY_SECRET=fakeEnvVal0008zzzz node scripts/setup.js", hidden: ["fakeEnvVal0008zzzz"], readable: ["DEPLOY_SECRET=", "node scripts/setup.js"] },
-  { name: "$VAR reference after a secret-named key", script: "deploy.sh --secret-file=$HOME/.deploy && node build.js", hidden: [], readable: ["--secret-file=$HOME/.deploy", "node build.js"] },
+  { name: "$VAR reference after a secret-named key", script: "deploy.sh --auth-mode=$MODE && node build.js", hidden: [], readable: ["--auth-mode=$MODE", "node build.js"] },
   { name: "--token value", script: "node setup.js --token fakeFlagTok0009zzz --verbose", hidden: ["fakeFlagTok0009zzz"], readable: ["node setup.js --token", "--verbose"] },
   { name: "--password=value", script: "node setup.js --password=fakeFlagPw0010zzz --verbose", hidden: ["fakeFlagPw0010zzz"], readable: ["node setup.js --password=", "--verbose"] },
   { name: "curl -u user:password", script: "curl -u deploy-bot:fakeBasicPw0011zz https://host.example.test/x -o x", hidden: ["fakeBasicPw0011zz"], readable: ["curl -u deploy-bot:", "host.example.test/x"] },
