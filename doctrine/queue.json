@@ -3848,5 +3848,53 @@
     "approvedAt": "2026-12-10",
     "appliedAt": "2026-12-10",
     "appliedHash": "8e8a5bb3044749d76dfbac1e817a3cd2c940559ea7025d3a2ccee4bc06c48c1b"
+  },
+  {
+    "id": "DD-0244",
+    "file": "CLAUDE.md",
+    "anchor": "Until GitHub PR 3 (GitLab #2726) merges, `escape-rate.ts` lists a `PR #N` line as malformed; from then on it counts it.",
+    "recommended": "`escape-rate.ts` reads a `PR #N` line too and counts it as a traced escape once GitHub reports that pull request merged; one GitHub does not report merged counts as not from a merged change.",
+    "claim": "cutover round 4 C41: CLAUDE.md still describes escape-rate as it was before GitHub PR 3 (GitLab #2726) merged (GitLab #2721)",
+    "provenance": "MEASURED 2026-12-09 — src/escape-rate.ts at 2cf487916 (parseTrace reads PR #N, lines 119-124; prMerged, lines 206 and 311-314; readGithubRuns reads actions/workflows/ci.yml push runs of main, line 253); src/cli/escape-rate.ts --ci auto|gitlab|github (lines 6-14, 62-63)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-10",
+    "status": "applied",
+    "approvedWording": "`escape-rate.ts` reads a `PR #N` line too and counts it as a traced escape once GitHub reports that pull request merged; one GitHub does not report merged counts as not from a merged change.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-10",
+    "appliedAt": "2026-12-10",
+    "appliedHash": "3ecad4b7f8a1d70d2655fc746d81f59e143373c8587329c9d91552e2a19f1584"
+  },
+  {
+    "id": "DD-0245",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "Until GitHub PR 3 (GitLab #2726) merges, `escape-rate.ts` lists a `PR #N` line as malformed; from then on it counts it.",
+    "recommended": "`escape-rate.ts` reads a `PR #N` line too and counts it as a traced escape once GitHub reports that pull request merged; one GitHub does not report merged counts as not from a merged change.",
+    "claim": "cutover round 4 S41: docs/runbooks/sweep-supervisor-checks.md still describes escape-rate as it was before GitHub PR 3 (GitLab #2726) merged (GitLab #2721)",
+    "provenance": "MEASURED 2026-12-09 — src/escape-rate.ts at 2cf487916 (parseTrace reads PR #N, lines 119-124; prMerged, lines 206 and 311-314; readGithubRuns reads actions/workflows/ci.yml push runs of main, line 253); src/cli/escape-rate.ts --ci auto|gitlab|github (lines 6-14, 62-63)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-10",
+    "status": "applied",
+    "approvedWording": "`escape-rate.ts` reads a `PR #N` line too and counts it as a traced escape once GitHub reports that pull request merged; one GitHub does not report merged counts as not from a merged change.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-10",
+    "appliedAt": "2026-12-10",
+    "appliedHash": "8559b85bf13828fffdb58c08d4a1198bbead77b4c0111f35fc62fcce120924a4"
+  },
+  {
+    "id": "DD-0246",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- `tools/harvey-tsx src/cli/escape-rate.ts --days 7` reports the hours `main` spent red on push pipelines, infrastructure-only failures separately, the merges in the window, and the bug issues traced to a merged change (GitLab #1922). Read the figure at sweep start and report it in the sweep summary.",
+    "recommended": "- `tools/harvey-tsx src/cli/escape-rate.ts --days 7` reports the hours `main` spent red, infrastructure-only failures separately, the merges in the window, and the bug issues traced to a merged change (GitLab #1922). It reads the GitHub `ci` workflow's push runs of `main` (needs `gh` logged in) and the GitLab push pipelines before the first GitHub run, and prints how many of each it read; `--ci gitlab` or `--ci github` reads one host (GitLab #2726). Read the figure at sweep start and report it in the sweep summary.",
+    "claim": "cutover round 4 S42: docs/runbooks/sweep-supervisor-checks.md still describes escape-rate as it was before GitHub PR 3 (GitLab #2726) merged (GitLab #2721)",
+    "provenance": "MEASURED 2026-12-09 — src/escape-rate.ts at 2cf487916 (parseTrace reads PR #N, lines 119-124; prMerged, lines 206 and 311-314; readGithubRuns reads actions/workflows/ci.yml push runs of main, line 253); src/cli/escape-rate.ts --ci auto|gitlab|github (lines 6-14, 62-63)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-10",
+    "status": "applied",
+    "approvedWording": "- `tools/harvey-tsx src/cli/escape-rate.ts --days 7` reports the hours `main` spent red, infrastructure-only failures separately, the merges in the window, and the bug issues traced to a merged change (GitLab #1922). It reads the GitHub `ci` workflow's push runs of `main` (needs `gh` logged in) and the GitLab push pipelines before the first GitHub run, and prints how many of each it read; `--ci gitlab` or `--ci github` reads one host (GitLab #2726). Read the figure at sweep start and report it in the sweep summary.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-10",
+    "appliedAt": "2026-12-10",
+    "appliedHash": "c11a3feac4a9088ea0f0a4cbb33a37ef66dcfa9fd30123cb87100fe2d083782e"
   }
 ]
