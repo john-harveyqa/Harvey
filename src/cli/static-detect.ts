@@ -42,7 +42,7 @@ import { detectVitestIntentFindings } from "../detectors/vitest-intent.js";
 import { detectOrm, detectTargetFramework, isViteTooling, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { scanPrismaAppPerf } from "../scan/prisma-app-perf.js";
 import { scanPrismaSchemaPerf } from "../scan/prisma-schema-perf.js";
-import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import { checkUnreadablePaths, checkWideDirectories } from "../scan/path-identity-coverage.js";
 import { resolveScanScope } from "../scan/scan-scope.js";
 import { checkUnreadSourceExtensions } from "../scan/ext-coverage.js";
 import { importGraphNotAssessedRows } from "../scan/import-graph-scope.js";
@@ -72,7 +72,9 @@ const targetDir = resolve(targetArg);
 // GitLab #2152: a file or directory the audit may not read is skipped, not fatal, so M5-M9 still deliver for every
 // readable file. This run names the skip in its own row: the M1 capture (quick-scan) writes M1-UNREAD-00, and the M9
 // collector takes every unowned detect-static row, so reusing that id would deliver the same row twice.
-const { scanDir, cleanup, unreadablePaths } = resolveScanScope(targetDir, { skipUnreadable: true });
+// GitLab #1440 (39-R1-1): a directory wider than the per-directory bound is left out of this copy too, so every detector
+// below misses it; this run names it in M1-WIDE-STATIC-00 and the population receipts count it as left out.
+const { scanDir, cleanup, unreadablePaths, wideDirectories } = resolveScanScope(targetDir, { skipUnreadable: true, leaveOutWideDirectories: true });
 try {
   // The scratch tree has its own compiler inputs; reuse its inventory only across these
   // synchronous readers, after the original-target scope has been copied and filtered.
@@ -98,8 +100,8 @@ try {
     `loaded ${allSources.length} source files (${productSources.length} product source, ${sources.length - productSources.length} config, ${allSources.length - sources.length} test/story) from ${targetDir}`,
   );
   console.log(`identified ${identifiedSources.length} source files across the polyglot inventory`);
-  console.log(formatSourcePopulationReceipt(sourcePopulationReceipt("M5", productSourceInventory)));
-  console.log(formatSourcePopulationReceipt(sourcePopulationReceipt("M6", productSourceInventory)));
+  console.log(formatSourcePopulationReceipt(sourcePopulationReceipt("M5", productSourceInventory, wideDirectories)));
+  console.log(formatSourcePopulationReceipt(sourcePopulationReceipt("M6", productSourceInventory, wideDirectories)));
 
   // M9 assumes a Next.js App Router shape; on a Vite/SPA target it is N/A (see detectAppRouterFindings).
   // M7's client-JS tiers and bundle reader also branch on it (#577).
@@ -171,6 +173,9 @@ try {
     ...detectM8VacuousAssertionFindings(identifiedSources),
     ...detectUnwalkableSourceFindings(unwalkableUnion(unwalkable, inventoryUnwalkable, prismaUnwalkable), "MECH-DEEP-NESTING-STATIC-00"),
     ...checkUnreadablePaths(unreadablePaths, "M1-UNREAD-STATIC-00"),
+    ...checkWideDirectories(wideDirectories, "M1-WIDE-STATIC-00", {
+      impact: "None of the static code-health checks (code quality M5, reinvented utilities M6, performance M7, test intent M8, App Router M9, and the M1 checks that run with them) read anything beneath these directories, so an absence of findings there is not assessed, not clean. Every other directory was copied and read.",
+    }),
     // This entry point invokes the src/detectors owners above, but not the scan-only M1 owners.
     ...pathScopeNotAssessedRows(allSources, { framework, identifiedSourceFiles: identifiedSources, styleSheetFiles: styleSheets },
       PATH_SCOPE_CLASS_GROUPS.filter((group) => group.ownerFile.startsWith("src/detectors/")).flatMap((group) => group.classes)),

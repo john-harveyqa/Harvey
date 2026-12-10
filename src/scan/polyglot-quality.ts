@@ -8,6 +8,7 @@ import {
 import type { Finding } from "../findings.js";
 import { maskLiterals, matchingBrace } from "./brace-scan.js";
 import { mechanicalFinding } from "./common.js";
+import { encodedTargetPath } from "./target-path-identity.js";
 
 export type SourcePopulationModule = "M5" | "M6";
 type SourcePopulationStatus = "examined" | "partial" | "not-assessed" | "not-applicable";
@@ -53,7 +54,31 @@ function supportedLanguages(module: SourcePopulationModule): ReadonlySet<SourceL
     : new Set<SourceLanguage>(["javascript/typescript"]);
 }
 
-export function sourcePopulationReceipt(module: SourcePopulationModule, files: readonly SourceInput[]): SourcePopulationReceipt {
+/**
+ * `leftOut` names the directories the scratch copy left out unread (GitLab #1440, 39-R1-1): the population was counted
+ * from that copy, so no row may read as complete. An `examined` row becomes `partial`, and every row's reason names them.
+ */
+export function sourcePopulationReceipt(
+  module: SourcePopulationModule,
+  files: readonly SourceInput[],
+  leftOut: readonly { readonly path: string }[] = [],
+): SourcePopulationReceipt {
+  const receipt = countedPopulationReceipt(module, files);
+  if (leftOut.length === 0) return receipt;
+  const named = leftOut.map((directory) => encodedTargetPath(directory.path)).sort().join(", ");
+  const note = `${leftOut.length} director${leftOut.length === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${named}) `
+    + `${leftOut.length === 1 ? "was" : "were"} left out of the copy unread, so this count leaves out every file beneath ${leftOut.length === 1 ? "it" : "them"}.`;
+  return {
+    ...receipt,
+    populations: receipt.populations.map((row) => ({
+      ...row,
+      status: row.status === "examined" ? "partial" : row.status,
+      reason: row.reason ? `${row.reason} ${note}` : note,
+    })),
+  };
+}
+
+function countedPopulationReceipt(module: SourcePopulationModule, files: readonly SourceInput[]): SourcePopulationReceipt {
   const supported = supportedLanguages(module);
   return {
     schema: 1,
