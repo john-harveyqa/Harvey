@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import ts from "typescript";
+import { isAlias, isMap, isPair, isScalar, isSeq, parseAllDocuments, visit, type Node as YamlNode } from "yaml";
 import { foldPath } from "./path-fold.js";
 import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 
@@ -32,7 +33,8 @@ const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
 // code runs, or which tests a merge request runs. A change to one takes the security pass by path (operator ruling on
 // GitLab #2613, 2026-12-07). Unlike GUARD_PATHS, their exports are not followed as guard names, and they are outside the
 // GitLab #1929 sign-off set, which names the guards themselves. The lockfile, and a manifest change to dependencies or
-// versions alone, are left out by the same ruling, as ordinary changes (a manifest's other keys: GitLab #2674, below). Both sets are read from each tree rather than listed (498-R1-1): tsconfig.json with
+// versions alone, are left out by the same ruling, as ordinary changes (a manifest's other keys: GitLab #2674; a lockfile
+// entry that is not a plain registry resolution: GitLab #2717; both below). Both sets are read from each tree rather than listed (498-R1-1): tsconfig.json with
 // the files its `extends` chain names (`launchConfigChain`), and the test-selection CLI with every module it imports
 // (`testSelectionModules`). The two names below are the ones the launcher and package.json's `test:select` name.
 const LAUNCH_CONFIG = "tsconfig.json";
@@ -104,6 +106,13 @@ const GITIGNORE_REASON = "a .gitignore: git's file universe, over which the test
 const WORKSPACE_SETTINGS = "pnpm-workspace.yaml";
 const WORKSPACE_SETTINGS_REASON = "pnpm's workspace settings file: its `ignorePnpmfile`, `pnpmfile` and `nodeOptions` settings decide whether the .pnpmfile.mjs launch guard runs and how every `pnpm` command starts Node, and `allowBuilds` which install scripts run (GitLab #2673)";
 
+// GitLab #2717, the design note of the !516 defect review on the issue: a project .npmrc with a `registry=` line points
+// every plain range, and every integrity-only lockfile resolution, at another registry (pnpm 11.1.3 honoured one, measured
+// there). The lockfile rule below reads a resolution's shape only, so a change to an .npmrc is High as a whole, at any
+// depth outside the calibration targets and test fixtures, as pnpm-workspace.yaml is.
+const NPMRC = ".npmrc";
+const NPMRC_REASON = "an .npmrc: its `registry` and scoped registry settings decide where `pnpm install` fetches every plain range and every lockfile resolution that names only an integrity, so a lockfile the rules read as registry-only can install code from another source (GitLab #2717)";
+
 // GitLab #2674 (operator ruling 2026-12-08): a package manifest's `scripts` decide what CI runs (`pnpm verify` runs
 // `verify:steps`, which runs `test:select`; `pnpm install` runs the lifecycle scripts), so a change to them is High with
 // the security pass, while a change to dependencies or versions alone keeps its rating (operator rulings 2026-07-27 and
@@ -157,7 +166,8 @@ const SEMVER_VERSION = new RegExp(`^${SEMVER_PARTIAL}$`);
 const SEMVER_COMPARATOR = new RegExp(`^(?:<=|>=|<|>|=|~>?|\\^)?${SEMVER_PARTIAL}$`);
 // npm-package-arg reads a specifier ending in a tarball extension as a file, before it tries a range (`1.0.0-a.tgz`).
 const TARBALL_NAME = /\.(?:tgz|tar|tar\.gz)$/i;
-const NPM_ALIAS = /^npm:((?:@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*)@(.*)$/;
+const PACKAGE_NAME = "(?:@[A-Za-z0-9~-][A-Za-z0-9._~-]*\\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*";
+const NPM_ALIAS = new RegExp(`^npm:(${PACKAGE_NAME})@(.*)$`);
 
 /** One `||` part of a range: empty, a hyphen range, or comparators, an operator standing alone taking the version after it. */
 function isPlainRangePart(part: string): boolean {
@@ -339,6 +349,8 @@ export function securityNamedFiles(): ReadonlyMap<string, string> {
     [WORKSPACE_SETTINGS, WORKSPACE_SETTINGS_REASON],
     [MANIFEST, `a package manifest, when the change is to anything but ${[...DEPENDENCY_KEYS].map((key) => `\`${key}\``).join(", ")} or a \`${PACKAGE_MANAGER}\` pnpm version within one major, when it changes \`${ENGINES}.${RUNTIME}\`, or when it sets a dependency to a specifier that is not a plain registry version range (GitLab #2674, #2705, #2715)`],
     [GITIGNORE, GITIGNORE_REASON],
+    [LOCKFILE, "a pnpm lockfile, when an entry it adds or changes is not a registry resolution of a package at an exact version: a `link:`, `file:`, directory, git or tarball resolution, a new or retargeted alias, a changed integrity, or a change outside its importers, packages and snapshots (GitLab #2717)"],
+    [NPMRC, NPMRC_REASON],
   ]);
 }
 
@@ -483,6 +495,227 @@ function manifestChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked"
   const specifiers = nonRegistrySpecifiers(was, now);
   const reasons = [...(changed.length > 0 ? [manifestReason(`changes ${changed.map((key) => `\`${key}\``).join(", ")}`)] : []), ...(specifiers.length > 0 ? [specifierReason(specifiers)] : [])];
   return reasons.length > 0 ? reasons.join("; and ") : undefined;
+}
+
+// GitLab #2717 (operator ruling 2026-12-09): a pnpm-lock.yaml line that points a dependency at a local or other
+// non-registry source is High, which narrows the ruling on GitLab #2613 that the lockfile is an ordinary change; a
+// registry version change stays ordinary. MEASURED on the issue with pnpm 11.1.3: package.json untouched, one importer
+// line changed to `version: link:vendor/tsx`, and `CI=true pnpm install --frozen-lockfile` linked the MR's vendor/tsx,
+// which tools/harvey-tsx then ran. Fail closed rather than one pattern per known form: the lockfile is parsed at the MR's
+// base and its head, and a change keeps its rating only when every entry it adds or changes is read as a registry
+// resolution of lockfile version 9.0 (lockfileFindings). Anything else is High: a `link:`, `file:`, directory, git or
+// tarball resolution in any section, a new or retargeted alias, a changed integrity of a version the base already
+// resolved, any change outside importers, packages and snapshots, another lockfile version, and a file added, deleted,
+// renamed, linked, or one that is not one plain YAML document (an anchor, alias, tag, merge key or repeated key, which
+// pnpm's own YAML reader may read otherwise).
+const LOCKFILE = "pnpm-lock.yaml";
+const LOCKFILE_VERSION = "9.0";
+const LOCKFILE_UNCOMPARED = "the change was not compared with the lockfile at the MR's base";
+const LOCKFILE_SECTIONS: ReadonlySet<string> = new Set(["importers", "packages", "snapshots"]);
+const IMPORTER_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
+// The fields pnpm 11 writes beside a registry package's `resolution`: what its own manifest declares, none of which says
+// where the package is fetched from. Any other field (`version`, `name`, `dependencies`, a new one) fails closed.
+const PACKAGE_FIELDS: ReadonlySet<string> = new Set(["resolution", "engines", "cpu", "os", "libc", "hasBin", "peerDependencies", "peerDependenciesMeta", "deprecated", "bundledDependencies", "bundleDependencies"]);
+const SNAPSHOT_FIELDS: ReadonlySet<string> = new Set(["dependencies", "optionalDependencies", "transitivePeerDependencies", "optional", "dev"]);
+const SNAPSHOT_DEPENDENCIES = ["dependencies", "optionalDependencies"] as const;
+// Linear by construction, as the specifier check is (516-S1-1): each optional part starts with a literal `.`, `-` or `+`.
+const SEMVER_EXACT = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// A package name holds no `@` after its scope, so the `@` before the version is the first one after the name.
+const NAME_AT_VERSION = new RegExp(`^(${PACKAGE_NAME})@([^@]+)$`);
+const INTEGRITY = /^(?:sha512|sha384|sha256|sha1)-[A-Za-z0-9+/]+={0,2}$/;
+const PEER_CHARACTER = /^[0-9A-Za-z@._/+~-]$/;
+const RESOLUTION_LIMIT = 256;
+
+/** Whether `suffix` is a peer suffix: one or more balanced `(...)` groups of registry names and versions, nothing that names a protocol, path, hash or patch. */
+function plainPeerSuffix(suffix: string): boolean {
+  if (!suffix.startsWith("(") || suffix.length > 16 * RESOLUTION_LIMIT) return false;
+  let depth = 0;
+  for (const character of suffix) {
+    if (character === "(") depth++;
+    else if (character === ")") depth--;
+    else if (depth === 0 || !PEER_CHARACTER.test(character)) return false;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/** A resolved version as the lockfile writes it, with its peer suffix split off when `peers` allows one; undefined when the suffix is not plain. */
+function withoutPeers(value: string, peers: boolean): string | undefined {
+  const open = value.indexOf("(");
+  if (open < 0) return value.length <= RESOLUTION_LIMIT ? value : undefined;
+  return peers && open <= RESOLUTION_LIMIT && plainPeerSuffix(value.slice(open)) ? value.slice(0, open) : undefined;
+}
+
+/**
+ * The registry package a dependency's resolved version installs: `name` itself for an exact version (`4.23.15`, with a
+ * peer suffix), the target of an alias (`string-width@4.2.3`), or undefined for anything else (`link:`, `file:`, a git
+ * or tarball URL, a range, a tag).
+ */
+function registryResolution(value: unknown, name: string): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const version = withoutPeers(value, true);
+  if (version === undefined) return undefined;
+  if (SEMVER_EXACT.test(version)) return name;
+  const alias = NAME_AT_VERSION.exec(version);
+  return alias && SEMVER_EXACT.test(alias[2]!) ? alias[1] : undefined;
+}
+
+/** Whether a `packages` (no peer suffix) or `snapshots` key names one registry package at one exact version. */
+function registryKey(key: string, peers: boolean): boolean {
+  const version = withoutPeers(key, peers);
+  const named = version === undefined ? null : NAME_AT_VERSION.exec(version);
+  return named !== null && SEMVER_EXACT.test(named[2]!);
+}
+
+/** A registry resolution: one integrity and nothing else (no `tarball`, `directory`, `repo`, `commit`, `path` or `type`). */
+const integrityOnly = (resolution: unknown): boolean => isObject(resolution) && Object.keys(resolution).length === 1 && typeof resolution.integrity === "string" && resolution.integrity.length <= 1024 && INTEGRITY.test(resolution.integrity);
+
+/** Every `name -> target` alias the base lockfile already resolves, in its importers and its snapshots. */
+function lockfileAliases(lock: Record<string, unknown>): Set<string> {
+  const pairs = new Set<string>();
+  const add = (name: string, value: unknown): void => {
+    const target = registryResolution(value, name);
+    if (target !== undefined && target !== name) pairs.add(`${name}\0${target}`);
+  };
+  for (const importer of isObject(lock.importers) ? Object.values(lock.importers) : []) {
+    for (const section of IMPORTER_SECTIONS) {
+      const deps = isObject(importer) ? importer[section] : undefined;
+      for (const [name, dep] of isObject(deps) ? Object.entries(deps) : []) add(name, isObject(dep) ? dep.version : undefined);
+    }
+  }
+  for (const snapshot of isObject(lock.snapshots) ? Object.values(lock.snapshots) : []) {
+    for (const section of SNAPSHOT_DEPENDENCIES) {
+      const deps = isObject(snapshot) ? snapshot[section] : undefined;
+      for (const [name, value] of isObject(deps) ? Object.entries(deps) : []) add(name, value);
+    }
+  }
+  return pairs;
+}
+
+/**
+ * GitLab #2717: each entry the head lockfile adds or changes that is not read as a registry resolution, named with its
+ * section. An entry the head no longer holds is a removed dependency and keeps its rating; an entry equal to the base's is
+ * not read, so a link the base already holds (a workspace importer's) does not make every later bump High.
+ */
+function lockfileFindings(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
+  if (was.lockfileVersion !== LOCKFILE_VERSION || now.lockfileVersion !== LOCKFILE_VERSION) return [`lockfile version ${JSON.stringify(was.lockfileVersion)} at the base and ${JSON.stringify(now.lockfileVersion)} at the head, where the rule reads only ${JSON.stringify(LOCKFILE_VERSION)}`];
+  const found = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !LOCKFILE_SECTIONS.has(key) && sortedJson(was[key]) !== sortedJson(now[key])).sort().map((key) => `changes \`${key}\``);
+  const odd = [...LOCKFILE_SECTIONS].filter((section) => [was[section], now[section]].some((value) => value !== undefined && !isObject(value)));
+  if (odd.length > 0) return [...found, ...odd.map((section) => `\`${section}\` is not one map at the base or the head`)];
+  const section = (lock: Record<string, unknown>, name: string): Record<string, unknown> => (isObject(lock[name]) ? lock[name] : {});
+  const aliases = lockfileAliases(was);
+  // An alias is a registry resolution of another package; a lockfile-only change may not introduce or retarget one.
+  const installs = (name: string, value: unknown): boolean => {
+    const target = registryResolution(value, name);
+    return target === name || (target !== undefined && aliases.has(`${name}\0${target}`));
+  };
+  const changed = (base: Record<string, unknown>, head: Record<string, unknown>): [string, unknown][] => Object.entries(head).filter(([key, value]) => !Object.hasOwn(base, key) || sortedJson(base[key]) !== sortedJson(value));
+  for (const [path, importer] of changed(section(was, "importers"), section(now, "importers"))) {
+    const baseImporter = section(was, "importers")[path];
+    const before = isObject(baseImporter) ? baseImporter : {};
+    if (!isObject(importer)) {
+      found.push(`\`importers[${JSON.stringify(path)}]\` is not one map`);
+      continue;
+    }
+    const other = [...new Set([...Object.keys(before), ...Object.keys(importer)])].filter((key) => !(IMPORTER_SECTIONS as readonly string[]).includes(key) && sortedJson(before[key]) !== sortedJson(importer[key]));
+    for (const key of other.sort()) found.push(`changes \`importers[${JSON.stringify(path)}].${key}\``);
+    for (const name of IMPORTER_SECTIONS) {
+      const [deps, baseDeps] = [importer[name], before[name]];
+      if (deps !== undefined && !isObject(deps)) {
+        found.push(`\`importers[${JSON.stringify(path)}].${name}\` is not one map`);
+        continue;
+      }
+      for (const [dep, entry] of changed(isObject(baseDeps) ? baseDeps : {}, deps ?? {})) {
+        const fields = isObject(entry) ? Object.keys(entry).sort().join(",") : "";
+        // The specifier is read as the manifest rule reads it (GitLab #2705), and the version must install the package it names.
+        const target = isObject(entry) ? registryTarget(entry.specifier) : undefined;
+        const plain = fields === "specifier,version" && target !== undefined && registryResolution((entry as Record<string, unknown>).version, dep) === (target === "" ? dep : target) && installs(dep, (entry as Record<string, unknown>).version);
+        if (!plain) found.push(`\`importers[${JSON.stringify(path)}].${name}.${dep}\`: ${JSON.stringify(entry)}`);
+      }
+    }
+  }
+  const basePackages = section(was, "packages");
+  for (const [key, entry] of changed(basePackages, section(now, "packages"))) {
+    const known = isObject(basePackages[key]) ? (basePackages[key] as Record<string, unknown>).resolution : undefined;
+    const plain = registryKey(key, false) && isObject(entry) && Object.keys(entry).every((field) => PACKAGE_FIELDS.has(field)) && integrityOnly(entry.resolution) && (known === undefined || sortedJson(known) === sortedJson(entry.resolution));
+    if (!plain) found.push(`\`packages.${key}\`: ${JSON.stringify(isObject(entry) && Object.keys(entry).every((field) => PACKAGE_FIELDS.has(field)) ? { resolution: entry.resolution, ...(known === undefined ? {} : { baseResolution: known }) } : entry)}`);
+  }
+  for (const [key, entry] of changed(section(was, "snapshots"), section(now, "snapshots"))) {
+    const plain = registryKey(key, true) && isObject(entry) && Object.keys(entry).every((field) => SNAPSHOT_FIELDS.has(field))
+      && SNAPSHOT_DEPENDENCIES.every((name) => entry[name] === undefined || (isObject(entry[name]) && Object.entries(entry[name]).every(([dep, value]) => installs(dep, value))))
+      && (entry.transitivePeerDependencies === undefined || (Array.isArray(entry.transitivePeerDependencies) && entry.transitivePeerDependencies.every((name) => typeof name === "string")))
+      && ["optional", "dev"].every((flag) => entry[flag] === undefined || typeof entry[flag] === "boolean");
+    if (!plain) found.push(`\`snapshots.${key}\`: ${JSON.stringify(entry)}`);
+  }
+  return found;
+}
+
+/** A YAML node as plain data, every map an object with no prototype; called only on a document lockfileFields accepted. */
+function plainYaml(node: unknown): unknown {
+  if (isMap(node)) {
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    for (const pair of node.items) out[(pair.key as { value: string }).value] = plainYaml(pair.value);
+    return out;
+  }
+  if (isSeq(node)) return node.items.map(plainYaml);
+  return isScalar(node) ? node.value : null;
+}
+
+// The last few lockfile texts read: a history run and a rule-data comparison read the same lockfile many times.
+const lockfileCache = new Map<string, Record<string, unknown> | string>();
+
+/** A lockfile's top-level fields, or why it is not read: not one YAML document, or one that uses YAML pnpm may read otherwise. */
+function lockfileFields(text: string): Record<string, unknown> | string {
+  const key = createHash("sha256").update(text).digest("hex");
+  const cached = lockfileCache.get(key);
+  if (cached !== undefined) return cached;
+  const result = parseLockfile(text);
+  if (lockfileCache.size >= 8) lockfileCache.delete(lockfileCache.keys().next().value!);
+  lockfileCache.set(key, result);
+  return result;
+}
+
+function parseLockfile(text: string): Record<string, unknown> | string {
+  const docs = parseAllDocuments(text, { uniqueKeys: true, merge: false });
+  if (!Array.isArray(docs) || docs.length !== 1) return "is not one YAML document";
+  const [doc] = docs;
+  const problem = [...doc!.errors, ...doc!.warnings][0];
+  if (problem) return `does not parse as plain YAML (${problem.code})`;
+  if (doc!.directives?.yaml.explicit) return "names a YAML version";
+  let odd: string | undefined;
+  visit(doc!, {
+    Node(_key, node: YamlNode) {
+      odd = isAlias(node) ? "an alias" : node.anchor ? "an anchor" : node.tag ? "an explicit tag" : undefined;
+      return odd === undefined ? undefined : visit.BREAK;
+    },
+    Pair(_key, pair) {
+      const name = isPair(pair) && isScalar(pair.key) ? pair.key.value : undefined;
+      odd = typeof name !== "string" ? "a key that is not a string" : name === "<<" ? "a merge key" : name === "__proto__" ? "a `__proto__` key" : undefined;
+      return odd === undefined ? undefined : visit.BREAK;
+    },
+  });
+  if (odd !== undefined) return `uses ${odd}, which pnpm's YAML reader may read otherwise`;
+  const fields = plainYaml(doc!.contents);
+  return isObject(fields) ? fields : "is not one YAML map";
+}
+
+const lockfileReason = (detail: string): string => `a pnpm lockfile change not shown to resolve every dependency it adds or changes from the registry by name and exact version (${detail}): a \`link:\`, \`file:\`, directory, git or tarball resolution, a new or retargeted alias, or a changed integrity can hand the guarded launch and CI's test step code from the MR itself or from another source (GitLab #2717)`;
+const LOCKFILE_FINDINGS_SHOWN = 5;
+
+/** GitLab #2717: why a changed pnpm-lock.yaml is High, or undefined when every entry it adds or changes is a registry resolution. Read from the base and the head trees. */
+function lockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked">, head: Pick<TreeReader, "read" | "linked">): string | undefined {
+  if (file.oldPath !== undefined) return lockfileReason(`renamed from \`${file.oldPath}\``);
+  if (base.linked(file.path) || head.linked(file.path)) return lockfileReason("a symbolic link, or under one, at the base or the head");
+  const before = base.read(file.path);
+  const after = head.read(file.path);
+  if (before === undefined) return lockfileReason("added");
+  if (after === undefined) return lockfileReason("deleted");
+  const [was, now] = [lockfileFields(before), lockfileFields(after)];
+  if (typeof was === "string" || typeof now === "string") return lockfileReason(`${typeof was === "string" ? `at the base it ${was}` : `at the head it ${now as string}`}, so what changed is not known`);
+  const found = lockfileFindings(was, now);
+  if (found.length === 0) return undefined;
+  const more = found.length - LOCKFILE_FINDINGS_SHOWN;
+  return lockfileReason(`${found.slice(0, LOCKFILE_FINDINGS_SHOWN).join("; ")}${more > 0 ? `; and ${more} more` : ""}`);
 }
 
 /**
@@ -739,6 +972,12 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   const manifest = paths.find((p) => namedFile(MANIFEST, p));
   const manifestWhy = manifest === undefined ? undefined : manifests === undefined || !manifests.has(file.path) ? manifestReason(MANIFEST_UNCOMPARED) : manifests.get(file.path);
   if (manifest && manifestWhy !== undefined) reasons.push({ kind: "guard", path: manifest, reason: `${manifestWhy}${variantOf(posix.basename(manifest), MANIFEST)}` });
+  // GitLab #2717: the lockfile the same way, compared with its base by reviewAnswer.
+  const lockfile = paths.find((p) => namedFile(LOCKFILE, p));
+  const lockfileWhy = lockfile === undefined ? undefined : manifests === undefined || !manifests.has(file.path) ? lockfileReason(LOCKFILE_UNCOMPARED) : manifests.get(file.path);
+  if (lockfile && lockfileWhy !== undefined) reasons.push({ kind: "guard", path: lockfile, reason: `${lockfileWhy}${variantOf(posix.basename(lockfile), LOCKFILE)}` });
+  const npmrc = paths.find((p) => namedFile(NPMRC, p));
+  if (npmrc) reasons.push({ kind: "guard", path: npmrc, reason: `${NPMRC_REASON}${variantOf(posix.basename(npmrc), NPMRC)}` });
   // Every segment, the last one too: a link named node_modules is the directory the launch resolves through (502-S1-2).
   const ignored = paths.flatMap((p) => p.split("/").map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
@@ -979,8 +1218,9 @@ type TierInputs = {
 };
 
 /**
- * GitLab #2674: each changed package manifest's path mapped to why it is High (`manifestChange`), or to undefined when
- * only dependencies or versions changed. A manifest path that is not a key is High as not compared.
+ * GitLab #2674, #2717: each changed package manifest's or lockfile's path mapped to why it is High (`manifestChange`,
+ * `lockfileChange`), or to undefined when only dependencies or versions changed, by registry. A path that is not a key is
+ * High as not compared.
  */
 type ManifestVerdicts = ReadonlyMap<string, string | undefined>;
 
@@ -1503,8 +1743,10 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
   // 502-S2-1: which changed paths are symbolic links in the head tree (mode 120000), whatever the diff's header printed; a
   // path the head does not hold (a deletion) is none.
   const headLinks = new Set(files.map((file) => file.path).filter((path) => head.reader.linked(path) && head.reader.read(path) !== undefined));
-  // GitLab #2674: each changed package manifest compared between the MR's base and its head, once for every tree's answer.
-  const manifests: ManifestVerdicts = new Map(files.filter((file) => [file.path, file.oldPath].some((p) => p !== undefined && namedFile(MANIFEST, p))).map((file) => [file.path, manifestChange(file, trusted[0].reader, head.reader)]));
+  // GitLab #2674, #2717: each changed package manifest or lockfile compared between the MR's base and its head, once for
+  // every tree's answer. A path that carries both names (a rename between them) is read as a lockfile, High as renamed.
+  const named = (file: FileDiff, name: string): boolean => [file.path, file.oldPath].some((p) => p !== undefined && namedFile(name, p));
+  const manifests: ManifestVerdicts = new Map(files.filter((file) => named(file, MANIFEST) || named(file, LOCKFILE)).map((file) => [file.path, (named(file, LOCKFILE) ? lockfileChange : manifestChange)(file, trusted[0].reader, head.reader)]));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
     return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests)) };

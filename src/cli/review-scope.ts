@@ -62,7 +62,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //
 // `--list` prints the fixed paths that take the security pass: the guards, the files that decide what a guarded
 // launch loads or which tests an MR runs (GitLab #2613, #2662, #2674), and the file names matched at any depth: pnpm's
-// workspace settings, and a package manifest changed beyond its dependencies and versions (GitLab #2673, #2674). Exit 1 when the MR's diff is empty (a base equal to the head) or
+// workspace settings, a package manifest changed beyond its dependencies and versions (GitLab #2673, #2674), a pnpm lockfile
+// whose added or changed entries are not all registry resolutions, and an .npmrc (GitLab #2717). Exit 1 when the MR's diff is empty (a base equal to the head) or
 // a changed file in this checkout is not the diff's head version: neither may read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
 const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list", "--repo", "--main"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
