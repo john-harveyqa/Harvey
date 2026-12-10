@@ -51,6 +51,7 @@ import {
   detectM6PolyglotCoverageFindings,
   formatSourcePopulationReceipt,
   sourcePopulationReceipt,
+  withLeftOutDirectories,
 } from "../scan/polyglot-quality.js";
 import { checkUnassessedSfcFiles } from "../scan/sfc-coverage.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -100,8 +101,8 @@ try {
     `loaded ${allSources.length} source files (${productSources.length} product source, ${sources.length - productSources.length} config, ${allSources.length - sources.length} test/story) from ${targetDir}`,
   );
   console.log(`identified ${identifiedSources.length} source files across the polyglot inventory`);
-  console.log(formatSourcePopulationReceipt(sourcePopulationReceipt("M5", productSourceInventory, wideDirectories)));
-  console.log(formatSourcePopulationReceipt(sourcePopulationReceipt("M6", productSourceInventory, wideDirectories)));
+  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M5", productSourceInventory), wideDirectories)));
+  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M6", productSourceInventory), wideDirectories)));
 
   // M9 assumes a Next.js App Router shape; on a Vite/SPA target it is N/A (see detectAppRouterFindings).
   // M7's client-JS tiers and bundle reader also branch on it (#577).

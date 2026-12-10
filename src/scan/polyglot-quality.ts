@@ -55,15 +55,12 @@ function supportedLanguages(module: SourcePopulationModule): ReadonlySet<SourceL
 }
 
 /**
- * `leftOut` names the directories the scratch copy left out unread (GitLab #1440, 39-R1-1): the population was counted
- * from that copy, so no row may read as complete. An `examined` row becomes `partial`, and every row's reason names them.
+ * The receipt of a population counted from a scratch copy that left `leftOut` directories out unread (GitLab #1440,
+ * 39-R1-1), so no row may read as complete: an `examined` row becomes `partial`, and every row's reason names them.
+ * Kept apart from sourcePopulationReceipt so the disclosure findings built from that receipt never carry these paths;
+ * the directories reach the client through the caller's own wide-directory row.
  */
-export function sourcePopulationReceipt(
-  module: SourcePopulationModule,
-  files: readonly SourceInput[],
-  leftOut: readonly { readonly path: string }[] = [],
-): SourcePopulationReceipt {
-  const receipt = countedPopulationReceipt(module, files);
+export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut: readonly { readonly path: string }[]): SourcePopulationReceipt {
   if (leftOut.length === 0) return receipt;
   const named = leftOut.map((directory) => encodedTargetPath(directory.path)).sort().join(", ");
   const note = `${leftOut.length} director${leftOut.length === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${named}) `
@@ -78,7 +75,7 @@ export function sourcePopulationReceipt(
   };
 }
 
-function countedPopulationReceipt(module: SourcePopulationModule, files: readonly SourceInput[]): SourcePopulationReceipt {
+export function sourcePopulationReceipt(module: SourcePopulationModule, files: readonly SourceInput[]): SourcePopulationReceipt {
   const supported = supportedLanguages(module);
   return {
     schema: 1,
