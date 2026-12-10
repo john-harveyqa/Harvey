@@ -14,7 +14,7 @@ export type Resolution = (typeof RESOLUTIONS)[number];
 
 // `files` are the finding's instance files: a GitHub review thread hangs on a file of the diff, and
 // one of these is the honest place for it when the pull request changes it (GitLab #2723). `severity`
-// is what a public GitHub thread carries of a security finding in place of its text (519-S1-1).
+// is the reviewer's own rating.
 export interface ReviewFinding { id: string; source: string; title: string; body: string; files?: string[]; severity?: string }
 
 export interface GlabApi {

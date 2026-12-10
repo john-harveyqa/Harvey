@@ -563,21 +563,43 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     expect(send(`value was ${held} here`).sent).toContain(held);
   });
 
-  it("publishes a security-pass finding as id, severity and files only, whether it is known by `pass` or by its -S id", () => {
-    const prose = { class: "guard bypass via symlink", why: "an attacker reaches the sandbox root", fix: "check realpath first", confirmation: "ran the exploit" };
-    for (const v of [
-      { mr: 9, pass: "security", findings: [{ id: "9-S1-1", severity: "important", instances: [{ file: "src/a.ts", line: 2 }], ...prose }] },
-      { mr: 9, findings: [{ id: "9-S1-1", severity: "important", instances: [{ file: "src/a.ts", line: 2 }], ...prose }] },
-    ]) {
+  const prose = { class: "guard bypass via symlink", why: "an attacker reaches the sandbox root", fix: "check realpath first", confirmation: "ran the exploit" };
+  const securityVerdicts = (why = prose.why): unknown[] => [
+    { mr: 9, pass: "security", findings: [{ id: "9-S1-1", severity: "important", instances: [{ file: "src/a.ts", line: 2 }], ...prose, why }] },
+    { mr: 9, findings: [{ id: "9-S1-1", severity: "important", instances: [{ file: "src/a.ts", line: 2 }], ...prose, why }] },
+  ];
+
+  it("publishes a security-pass finding in full, as a defect finding is, whether it is known by `pass` or by its -S id (GitLab#2742)", () => {
+    for (const v of securityVerdicts()) {
       const g = fakeGh({ files: ["src/a.ts"] });
       expect(postFindingsGithub(g.api, REPO, 9, parseVerdict(v), false, NO_SECRETS).posted).toEqual(["9-S1-1"]);
       const body = g.calls.find((c) => c.document === "addThread")!.variables.body as string;
-      for (const text of Object.values(prose)) expect(body).not.toContain(text);
+      for (const text of Object.values(prose)) expect(body).toContain(text);
       expect(body).toContain("<!-- harvey-review-finding: 9-S1-1 -->");
-      expect(body).toContain("Severity: important");
-      expect(body).toContain("Files: src/a.ts");
-      expect(body).toContain("held privately by the supervisor");
+      expect(body).not.toContain("held privately");
     }
+  });
+
+  it("refuses a security-pass finding the egress check refuses, naming it, before any write, on a dry run and a real post (GitLab#2742)", () => {
+    const token = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+    for (const v of securityVerdicts(`the child printed ${token}`)) {
+      for (const dry of [true, false]) {
+        const g = fakeGh({ files: ["src/a.ts"] });
+        let message = "";
+        try { postFindingsGithub(g.api, REPO, 9, parseVerdict(v), dry, NO_SECRETS); } catch (e) { message = (e as Error).message; }
+        expect(message).toMatch(/refusing to publish to GitHub; nothing was sent/);
+        expect(message).toMatch(/9-S1-1: vendor key prefix/);
+        expect(message).not.toContain(token);
+        expect(writes(g.calls)).toEqual([]);
+      }
+    }
+  });
+
+  it("replaces a local path in a security-pass finding and counts it, as for a defect finding (GitLab#2742)", () => {
+    const g = fakeGh({ files: ["src/a.ts"] });
+    const r = postFindingsGithub(g.api, REPO, 9, parseVerdict(securityVerdicts("seen at /home/runner/work/x/y.ts")[0]), false, NO_SECRETS);
+    expect(r.rewritten).toEqual(["9-S1-1: 1 local path replaced with [local path]"]);
+    expect(g.calls.find((c) => c.document === "addThread")!.variables.body as string).toContain("seen at [local path]");
   });
 
   it("gives a resolve reply the same treatment: a credential refuses before any call, a path is replaced in the reply sent", () => {
