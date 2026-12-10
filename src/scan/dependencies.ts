@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
+import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -796,6 +796,76 @@ export function nextEolSourceDisclosure(gaps: readonly CuratedSourceGap[]): Find
     impact: `The end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches; a copy whose version is unknown was not compared, so the absence of an end-of-life row for it is not a finding that it is supported.`,
     fix: `Install a registry release of next so the lockfile records its version, or confirm by hand that the named source is on major ${EOL_BELOW_MAJOR} or later.`,
   });
+}
+
+/** GitLab #2689: a workspace member (or a library root) that declares next in a section the root's own check does not read. */
+interface WorkspaceNextDeclaration {
+  manifest: string;
+  specifier: string;
+  section: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
+}
+
+const NEXT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
+
+export function workspaceNextDeclarations(manifests: readonly { label: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> }[]): WorkspaceNextDeclaration[] {
+  // The scanned root's next in dependencies or devDependencies is judged by the root's own row; one only in
+  // optionalDependencies or peerDependencies (a library root) is not, so it is a declaration here.
+  const rootJudged = (manifest: { label: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }): boolean => manifest.label === "package.json" && (manifest.dependencies?.next ?? manifest.devDependencies?.next) !== undefined;
+  return manifests.filter((manifest) => !rootJudged(manifest)).flatMap((manifest) => {
+    const section = NEXT_SECTIONS.find((name) => typeof manifest[name]?.next === "string");
+    return section ? [{ manifest: manifest.label, specifier: manifest[section]!.next!, section }] : [];
+  });
+}
+
+// The lockfile copies of next a member's own specifier can resolve to. A caret, tilde or exact specifier
+// stays inside one major, so a copy of that major is the member's; any other shape (a tag, `*`, a range
+// across majors, a git URL, `workspace:`) names no major, so only a lockfile recording a single copy
+// attributes one to it.
+function memberCopies(specifier: string, copies: readonly string[]): string[] {
+  const floor = declaredFloor(specifier);
+  if (floor === undefined) return copies.length === 1 ? [...copies] : [];
+  return copies.filter((copy) => parseVersion(copy)[0] === parseVersion(floor)[0]);
+}
+
+/**
+ * GitLab #2689: the end-of-life check for next declared by a workspace member rather than the scanned root.
+ * A row is located at the member's manifest; a member whose version no row can be drawn for (its specifier
+ * names no version, and the lockfile has no copy attributable to it) is named in one disclosure row instead,
+ * never dropped. `rootJudgedCopies` is true when the root's own declaration already judged every lockfile copy.
+ */
+export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration[], resolved: ResolvedTree | undefined, rootJudgedCopies: boolean): Finding[] {
+  const copies = resolved?.candidates.get("next") ?? [];
+  const findings: Finding[] = [];
+  const unassessed: string[] = [];
+  for (const member of members) {
+    const mine = memberCopies(member.specifier, copies);
+    if (mine.length > 0) {
+      if (rootJudgedCopies) continue;
+      findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...resolved!, candidates: new Map([["next", mine]]) }));
+    } else if (declaredFloor(member.specifier) !== undefined) {
+      findings.push(...checkNextVersionCVEs(member.specifier, member.manifest));
+    } else {
+      unassessed.push(`${member.manifest} declares next in ${member.section} as "${declaredSpecForReport(member.specifier)}", which names no version${copies.length > 0 ? `, and the lockfile records ${copies.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
+    }
+  }
+  if (unassessed.length === 0) return findings;
+  return [...findings, {
+    id: "DEP-NEXT-EOL-01",
+    title: `Next.js end-of-life check did not assess ${unassessed.length} workspace member${unassessed.length === 1 ? "" : "s"} declaring next: no version can be determined`,
+    severity: "Info",
+    precisionTier: "high",
+    confidence: "N/A",
+    category: "Dependency CVE",
+    taxonomy: "Known-vulnerable dependency — coverage not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Not assessed: the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches, and ${unassessed.join("; ")}. MEASURED by reading each workspace member's package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named member, or commit a lockfile that records one copy per member, and re-run this scan; this row disappears when every member's next version can be determined.`,
+    impact: "A workspace member whose next version is unknown was not compared with the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
+    fix: `Declare an exact or caret next version in each named member, or confirm by hand that each is on major ${EOL_BELOW_MAJOR} or later.`,
+    value: 1,
+    ease: 3,
+    safety: 5,
+  }];
 }
 
 // OSV-Scanner --format json shape (subset used here). Verified against a captured
