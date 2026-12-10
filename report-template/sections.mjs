@@ -769,9 +769,20 @@ export function notAssessedCweLine(x) {
   return `<div class="na-cwe" data-not-assessed-cwe="true">${NOT_ASSESSED_CWE_LABEL}: ${ids.map(esc).join(" · ")}</div>`;
 }
 
+// GitLab #2175 (operator ruling 2026-12-10): a row's `impact` is where it states the limit a client must
+// read (M1-UNREAD-00: no module read these paths, so their silence is not clean), and this section printed
+// only the reason, so that sentence reached findings.json and never the HTML or PDF. It renders on every
+// row of the section, the applicability-gated ones included, because a gated row writes its own "only
+// applies when ... is enabled" reason in its impact (gateOnAuthMethod, src/scan/supabase-config.ts). It
+// sits before the CWE line, which stays last in the row.
+function notAssessedImpactLine(x) {
+  if (typeof x.impact !== "string" || !x.impact.trim()) return "";
+  return `<div class="na-impact" data-not-assessed-impact="true"><b>Impact</b> ${esc(x.impact)}</div>`;
+}
+
 export function notApplicableSection(na) {
   if (!na.length) return "";
-  const rows = na.map((x) => `<div class="na" id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"><span class="fid">${esc(x.id)}</span> <b>${esc(x.title)}</b> — ${esc(x.note ?? x.evidence ?? "Not applicable in context.")}${notAssessedCweLine(x)}</div>`).join("");
+  const rows = na.map((x) => `<div class="na" id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"><span class="fid">${esc(x.id)}</span> <b>${esc(x.title)}</b> — ${esc(x.note ?? x.evidence ?? "Not applicable in context.")}${notAssessedImpactLine(x)}${notAssessedCweLine(x)}</div>`).join("");
   return `<h2>Checked &amp; ruled out (not applicable)</h2>
     <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Items a checklist would flag, suppressed by the applicability gate (relevant to this app's auth model / architecture), plus every row a module recorded as NOT assessed. Shown for transparency — an item here was not cleared, it was not reached.</div>
     ${rows}`;

@@ -412,6 +412,14 @@ describe('§"Checked & ruled out" — a not-assessed row keeps its reason (#1262
     expect(html).not.toContain("THREE sub-shapes");
   });
 
+  // GitLab #2175 (operator ruling 2026-12-10): the impact carries the client-visible limit, so it renders beside the reason.
+  it("renders the row's impact after its reason, and no empty Impact line for a row without one", () => {
+    const html = notApplicableSection([row({ impact: "The <b>retry</b> shapes counted here are not assessed, not clean." })]);
+    expect(html).toContain('<div class="na-impact" data-not-assessed-impact="true"><b>Impact</b> The &lt;b&gt;retry&lt;/b&gt; shapes counted here are not assessed, not clean.</div>');
+    expect(html.indexOf("THREE sub-shapes")).toBeLessThan(html.indexOf("na-impact"));
+    expect(notApplicableSection([row({ impact: " " })])).not.toContain("na-impact");
+  });
+
   it("renders nothing at all when there are no N/A rows", () => {
     expect(notApplicableSection([])).toBe("");
   });

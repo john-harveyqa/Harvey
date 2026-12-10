@@ -25,7 +25,8 @@
 //
 //   1. N/A rows        (notApplicableSection) — the reason must appear: `note` when a hand-authored
 //                       applicability finding sets one, `evidence` otherwise, which is where every
-//                       disclosure row states its scope.
+//                       disclosure row states its scope. Its `impact`, where it has one, must appear too:
+//                       that is where the row states the limit a client must read (GitLab #2175).
 //   2. live findings   (findingCard) — the Evidence line, including `Info` rows in the main body.
 //                       An Info row is the easiest thing in the report to compress away, and it is
 //                       the severity most of the disclosure family carries.
@@ -53,7 +54,7 @@ import { assessmentFor, ledgerWithinBudget, populationSummary, prepareFindings }
 
 interface FidelityBreach {
   id: string;
-  kind: "reason-dropped" | "undisclosed-omission" | "miscounted-rollup" | "fix-diff-dropped" | "coverage-text-dropped" | "population-misclassified" | "not-assessed-cwe-unmarked";
+  kind: "reason-dropped" | "undisclosed-omission" | "miscounted-rollup" | "fix-diff-dropped" | "coverage-text-dropped" | "population-misclassified" | "not-assessed-cwe-unmarked" | "not-assessed-impact-dropped";
   detail: string;
 }
 
@@ -173,6 +174,13 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
         id: f.id,
         kind: "reason-dropped",
         detail: `not-assessed row rendered without its own reason. The report says WHAT was not assessed and not WHY, which reads as a clean bill of health for the thing it could not reach. Expected in report.html: "${reason.slice(0, 120)}"`,
+      });
+    }
+    if (typeof f.impact === "string" && f.impact.trim() && !rendered(region(f), f.impact)) {
+      breaches.push({
+        id: f.id,
+        kind: "not-assessed-impact-dropped",
+        detail: `not-assessed row rendered without its impact, the sentence that states the limit a client must read (GitLab #2175). Expected in report.html: "${f.impact.slice(0, 120)}"`,
       });
     }
     // #1417 (ruling b): the CWE stays, in a form that does not read to a client as an assessed weakness.

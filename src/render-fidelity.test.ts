@@ -37,6 +37,7 @@ import {
 import { osvUnavailableFinding } from "./scan/dependencies.js";
 import { truffleHogUnavailableFinding } from "./scan/secrets.js";
 import { checkUnreadSourceExtensions } from "./scan/ext-coverage.js";
+import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { crossFilePathBuilderUncheckedFinding, parseSemgrepFindings, runCrossFilePathBuilderPass, semgrepPinnedRuleExclusionFindings, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { toSarif } from "./sarif.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
@@ -1332,5 +1333,42 @@ describe("#2483 a refused cross-file open-redirect re-check reaches the rendered
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// GitLab #2175 (operator ruling 2026-12-10): a not-assessed row renders its `impact` in the HTML and PDF, because that
+// is where the row states the limit a client must read. M1-UNREAD-00 comes from its real producer through the real
+// assembler and renderer. The gated auth row is the section's other population: its "only applies when ... is
+// enabled" reason is written in its impact, so the section renders impact on every row it holds.
+describe("GitLab #2175 a not-assessed row's impact reaches the rendered document", () => {
+  const unread = checkUnreadablePaths(["db/schema.sql", "locked/"]);
+  const gated = checkAuthConfig({ password_hibp_enabled: false, external_email_enabled: false }, { email: false, phone: false }).filter((f) => f.id === "SB-AUTH-HIBP");
+  const doc = assembleEngagementDocument(RECORDED, ENV, [...unread, ...gated], META);
+  const html = buildHtml(doc);
+  const naSection = html.slice(html.indexOf("Checked &amp; ruled out"));
+  const ownRow = (id: string): string => naSection.slice(naSection.indexOf(`data-finding-id="${id}"`)).split('<div class="na" ')[0]!;
+
+  it("renders M1-UNREAD-00's limit sentence in that row of the not-assessed section", () => {
+    expect(unread.map((f) => [f.id, f.confidence])).toEqual([["M1-UNREAD-00", "N/A"]]);
+    const limit = "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean.";
+    expect(unread[0]!.impact).toContain(limit);
+    expect(html).toContain(limit);
+    expect(ownRow("M1-UNREAD-00")).toContain(`<b>Impact</b> ${esc(unread[0]!.impact)}`);
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+  });
+
+  it("renders an applicability-gated row's impact, which is where its gate reason is written", () => {
+    expect(gated.map((f) => f.confidence)).toEqual(["N/A"]);
+    expect(gated[0]!.impact).toContain("so this is not currently applicable");
+    expect(ownRow("SB-AUTH-HIBP")).toContain(esc(gated[0]!.impact));
+  });
+
+  it("CONTROL: the gate goes red, naming each row, when the impact lines are dropped from the page", () => {
+    const dropped = html.replace(/<div class="na-impact"[^>]*><b>Impact<\/b>[^<]*<\/div>/g, "");
+    expect(dropped).not.toBe(html);
+    // The assembler adds its own not-assessed rows (M10-ESCALATION-00), and each of them is named too.
+    const withImpact = doc.findings.filter((f) => f.confidence === "N/A" && f.impact.trim()).map((f) => f.id).sort();
+    expect(withImpact).toEqual(expect.arrayContaining(["M1-UNREAD-00", "SB-AUTH-HIBP"]));
+    expect(renderFidelityBreaches(doc, dropped).filter((b) => b.kind === "not-assessed-impact-dropped").map((b) => b.id).sort()).toEqual(withImpact);
   });
 });
