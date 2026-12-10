@@ -17,7 +17,7 @@ const policy = JSON.parse(read(".gitlab/renovate.json")) as {
 
 // GitLab #2727 — the same policy opened on GitHub by Dependabot (.github/dependabot.yml). The checked rules are
 // the ones the issue names: grouped minor and patch updates, a seven-day cooldown at every semver level, majors
-// not opened, no automerge. Rules Dependabot cannot express are listed in the config's header comment.
+// not opened, no automerge. The rules with only a nearest Dependabot setting are listed in the config's header.
 const dependabot = parseYaml(read(".github/dependabot.yml")) as {
   version?: number;
   updates: Array<{
