@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
+import { reportVersions } from "../sbom.js";
 import { detectMiddlewareSoleAuthzFindings } from "./mw-sole-authz.js";
 
 // GitLab #2701: M1-MWSOLE-01 says why a confirmed middleware gate is not proven, and that reason names the next
@@ -172,15 +173,43 @@ describe("the lockfile fallback and a list of unattributed versions strip what t
     }
   });
 
-  it("several versions the lockfile records without an entry for the app's own install print stripped, each in its own position", () => {
-    const sources = [HIDDEN_VERSIONS[1].source, "15.1.0", HIDDEN_VERSIONS[3].source];
-    for (const order of [sources, [...sources].reverse()]) {
-      const findings = run(app("", { next: "^16.2.10" }), new Map([["", new Map([["next", order]])]]));
-      const evidence = evidenceOf(findings);
-      expect(evidence).toContain("15.1.0");
-      for (const canary of [HIDDEN_VERSIONS[1].canary, HIDDEN_VERSIONS[3].canary]) {
-        for (const [surface, text] of Object.entries(surfacesOf(findings))) expect(text.includes(canary), `${canary} in ${surface}`).toBe(false);
-      }
+  // 18-R1-1: a version the scan context hands over was stripped when the lockfile was parsed (GitLab#2688); this pass
+  // prints it as it is and strips only what it reads raw itself. The wordings are discovered from the shared step, by
+  // running it over raw slots, never listed by hand, so a wording it gains later is covered.
+  const RAW_SLOTS = [
+    ...HIDDEN_VERSIONS.map((hidden) => hidden.source),
+    "ftp://example.com/next.tgz", "git@github.com:acme/next.git", "file:/abs/next", "file:../next", "workspace:*", "github:acme/next#abc1234",
+    "16.2.10+https://u:p@example.com/x.tgz", "", "a-word-that-is-twenty-chars-long",
+  ];
+  const printedByTheStep = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
+  const WORDINGS = [...new Set(RAW_SLOTS.map(printedByTheStep))];
+
+  it("the wordings the shared step can emit are found, and include the kind phrases that read as a source", () => {
+    expect(WORDINGS.length).toBeGreaterThan(5);
+    expect(WORDINGS).toEqual(expect.arrayContaining(["a URL source", "a git source", "an absolute path outside the project"]));
+  });
+
+  it("each already-stripped wording handed over by the scan context prints unchanged, alone and in a list, in both orders", () => {
+    for (const wording of WORDINGS) {
+      expect(evidenceOf(run(app("", { next: "^16.2.10" }), new Map([["", new Map([["next", wording]])]]))), wording).toContain(` ${wording}`);
+    }
+    for (const order of [WORDINGS, [...WORDINGS].reverse()]) {
+      expect(evidenceOf(run(app("", { next: "^16.2.10" }), new Map([["", new Map([["next", order]])]]))).includes(`records next at ${order.join(", ")} without`)).toBe(true);
+    }
+  });
+
+  it("a raw slot read from the fallback lockfile prints exactly what the shared step makes of it, once, and no canary", () => {
+    for (const raw of RAW_SLOTS.filter((slot) => slot !== "")) {
+      const findings = run(app("", { next: "^16.2.10" }, v3Lock(raw)));
+      expect(evidenceOf(findings), raw).toContain(` ${printedByTheStep(raw)}`);
+    }
+  });
+
+  it("dist-tags, partial versions and ranges that are not sources print as written, as main printed them", () => {
+    for (const value of ["latest", "canary", "next", "15", "15.1", "15.1.0.1", "15.1.0-beta_1", "v15.1.0", "15.1.0+build.5"]) {
+      const evidence = evidenceOf(run(app("", { next: "^16.2.10" }, v3Lock(value))));
+      expect(evidence, value).toContain(` ${value}`);
+      expect(evidence, value).not.toContain("a source that is not a URL");
     }
   });
 

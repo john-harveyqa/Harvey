@@ -91,7 +91,7 @@ import { mechanicalFinding } from "./common.js";
 import { redactedSourceText } from "./evidence-label.js";
 import type { ResolvedTree } from "./dependencies.js";
 import { parseJsonObject } from "../workspaces.js";
-import { declaredSpecForReport, lockfileSourceForReport } from "../sbom.js";
+import { declaredSpecForReport, reportVersions } from "../sbom.js";
 import { leftOutOfQueryScan } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
@@ -1130,9 +1130,10 @@ const registrySpec = (spec: unknown) => typeof spec === "string" && spec.trim() 
 // source can carry a credential. A value that is not a string is not a specifier and is printed as its kind.
 const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.stringify(declaredSpecForReport(spec)) : typeof spec === "object" && spec !== null ? "a value that is not a string" : JSON.stringify(spec);
 
-// GitLab #2701: the installed version is judged raw and printed only when it is a plain semver; any other value (the
-// install source a package-lock v1 entry holds, which can carry a credential) goes through the structural strip.
-const printedVersion = (version: string): string => parseSemver(version) !== undefined ? version : lockfileSourceForReport(version);
+// GitLab #2701: the version slot of a lockfile this pass reads itself is raw (package-lock v1 holds an install source
+// there). It is stripped once, where it is read, by the step the scan context's tree used at parse time (reportVersions
+// with its default, lockfileVersionForReport), so what packageProblem prints is never stripped a second time.
+const strippedLockVersion = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
 
 // CVE-2025-29927: a request carrying `x-middleware-subrequest` skipped middleware entirely, so a
 // middleware.* is a gate only on a Next provably at or above the fix for its release line
@@ -1289,7 +1290,7 @@ function lockedNext(dir: string, files: ReadonlyMap<string, SourceInput>, locked
   try {
     const json = JSON.parse(lock.text) as { packages?: Record<string, { version?: string }>; dependencies?: Record<string, { version?: string }> };
     const version = json.packages?.["node_modules/next"]?.version ?? json.dependencies?.next?.version;
-    return typeof version === "string" ? version : [];
+    return typeof version === "string" ? strippedLockVersion(version) : [];
   } catch {
     return [];
   }
@@ -1350,15 +1351,15 @@ function packageProblem(projectRoot: string, imported: readonly string[], files:
   const pre = (v: string) => (/\d-/.test(v) ? " (a prerelease before 16 is not proven to carry the fix)" : "");
   // Several next versions in the root lockfile, none attributed to the app's own importer (probes LK5, LK6).
   const lockAt = dir === "" ? "the lockfile at the repository root" : `the lockfile in ${dir}`;
-  if (typeof installed === "object") return `${advisory}, and ${lockAt} records ${installed.length ? `next at ${installed.map(printedVersion).join(", ")}` : "no next"} without an entry this pass proves is the app's own install`;
+  if (typeof installed === "object") return `${advisory}, and ${lockAt} records ${installed.length ? `next at ${installed.join(", ")}` : "no next"} without an entry this pass proves is the app's own install`;
   // Round 12 (verifier probe X5): a lockfile whose next falls outside what package.json declares is
   // stale, and an install resolves the declaration, not the lockfile.
   if (installed !== undefined) {
     const sat = typeof spec === "string" ? satisfiesSpec(installed, spec) : undefined;
-    if (sat === undefined) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, a form this pass does not check against the next ${printedVersion(installed)} that ${lockAt} records`;
-    if (!sat) return `${advisory}, and the lockfile's next does not match what package.json declares: ${dir}package.json declares next ${printedSpec(spec)} and ${lockAt} records ${printedVersion(installed)}`;
+    if (sat === undefined) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, a form this pass does not check against the next ${installed} that ${lockAt} records`;
+    if (!sat) return `${advisory}, and the lockfile's next does not match what package.json declares: ${dir}package.json declares next ${printedSpec(spec)} and ${lockAt} records ${installed}`;
   }
-  if (installed !== undefined && !patchedRange29927(installed)) return `${advisory}, and ${lockAt} installs next ${printedVersion(installed)}${pre(installed)}`;
+  if (installed !== undefined && !patchedRange29927(installed)) return `${advisory}, and ${lockAt} installs next ${installed}${pre(installed)}`;
   if (installed === undefined && !(typeof spec === "string" && patchedRange29927(spec))) return `${advisory}, and ${dir}package.json declares next ${printedSpec(spec)}, whose lowest admitted version is not provably patched${typeof spec === "string" ? pre(spec) : ""}`;
   // Operator ruling 2026-11-03: a gate library the middleware imports must be LISTED in a
   // package.json at or above the app; an unlisted one may resolve to anything on the module path
