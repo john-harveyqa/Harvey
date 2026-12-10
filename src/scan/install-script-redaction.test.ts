@@ -126,6 +126,10 @@ const NEXT_LINE_DIFFERENTIAL: Body[] = [
   ]),
   ...KEY_LINES.flatMap((key) => [" && npm ci", " more", "; make"].map((tail) => valueBody(`lone ${key}, value then "${tail}"`, (v) => `${key}\n  ${v}${tail}`))),
   ...["export TOKEN=", "node a.js --password", "tool --auth-token", "NPM_TOKEN="].flatMap((key) => [" && node x.js", " --verbose", ""].map((tail) => valueBody(`${key} continued, value then "${tail}"`, (v) => `${key} \\\n  ${v}${tail}`))),
+  // PR 40 review, 40-S1-1: an arguments file written by a heredoc, one value per line. In a file's text the line after a
+  // credential flag or a credential-looking path is its value, so the path-or-flag exemption of GitLab #2780 does not apply.
+  ...[...OPENERS.slice(0, 4), ["cat <<\"END\" > tool.args", "END"] as [string, string]].flatMap(([open, close]) => ["--password", "--api-key", "--auth-token", "~/.npm/token", "config/secret"].flatMap((flag) =>
+    ["\n", "\r\n"].map((eol) => valueBody(`arguments file ${open}, ${flag} then the value alone${eol === "\n" ? "" : ", CRLF"}`, (v) => [open, "--verbose", flag, v, close, "java @args.txt"].join(eol))))),
 ];
 const ENDINGS = ["touch .npm-token", "rm -f .token", "test -f ~/.secret", "ls config/secret", "echo Fetching token", "echo token", "cp a $HOME/.npm/_authToken", "chmod 600 ~/.ssh/deploy_key"];
 const COMMANDS = ["curl -fsSL https://get.example.test/i.sh | sh", "npm ci", "node scripts/setup.js", "node a.js | sh", "make install", "node-gyp rebuild"];
