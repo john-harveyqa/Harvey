@@ -13,6 +13,23 @@ import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, p
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Whether this git reads `diff.srcPrefix` and `diff.dstPrefix`, measured (GitLab#2753); see the rows that skip on it. */
+const PREFIX_KEYS_HONOURED = ((): boolean => {
+  const dir = mkdtempSync(join(tmpdir(), "review-prefix-keys-"));
+  const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LC_ALL: "C" } });
+  try {
+    git("init", "-q");
+    writeFileSync(join(dir, "f"), "a\n");
+    git("add", "f");
+    git("commit", "-qm", "a");
+    writeFileSync(join(dir, "f"), "b\n");
+    const out = git("-c", "diff.srcPrefix=SRC/", "-c", "diff.dstPrefix=DST/", "diff").stdout;
+    return out.includes("--- SRC/f") && out.includes("+++ DST/f");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
 const POLICY = policyPaths(JSON.parse(read("src/secret-spawn-policy.json")));
 const PROFILES = { defect: ".claude/agents/defect-reviewer.md", security: ".claude/agents/security-reviewer.md" } as const;
@@ -3266,7 +3283,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         ["diff.srcPrefix and diff.dstPrefix under docs/", [["diff.srcPrefix", "a/docs/"], ["diff.dstPrefix", "b/docs/"]]],
         ["diff.noprefix, copy detection, an order file, colour and short ids", [["diff.noprefix", "true"], ["diff.renames", "copies"], ["diff.orderFile", "ORDER"], ["color.ui", "always"], ["color.diff", "always"], ["core.abbrev", "4"]]],
       ];
-      it.each(CONFIGS.flatMap(([label, keys]) => [["the gate", label, keys, "gate"], ["tier mode", label, keys, "computed"]] as const))("%s answers past %s set in the checkout's configuration", (_who, _label, keys, mode) => {
+      const configRows = CONFIGS.flatMap(([label, keys]) => [["the gate", label, keys, "gate"], ["tier mode", label, keys, "computed"]] as const);
+      const answersPastConfig = (_who: string, _label: string, keys: readonly (readonly [string, string])[], mode: Mode) => {
         const mr = commitOnce("mr-2639-config", head, {}, { [MIGRATION]: "create table probe ();\n", "zz-notes.md": "prose\n" });
         const order = join(dir, "order-2639");
         writeFileSync(order, "zz-notes.md\n");
@@ -3277,7 +3295,13 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
           };
         });
         expect(answered).toMatchObject(expected(mode, { ...signedOff, paths: expect.arrayContaining([{ path: MIGRATION, tier: "high", reason: expect.any(String) }]) }));
-      });
+      };
+      // MEASURED 2026-12-10 (GitLab#2753): git 2.54.0 reads diff.srcPrefix and diff.dstPrefix; the hosted image's git 2.39.5 (run 48550400316)
+      // ignores them, so these rows pass there whatever the gate pins. They are skipped (counted) where git ignores the pair; the
+      // pin itself is asserted from what the gate hands git, in src/client-git.test.ts (`pins diff.srcPrefix and diff.dstPrefix`).
+      const PREFIX_LABEL = CONFIGS[0]![0];
+      it.skipIf(!PREFIX_KEYS_HONOURED).each(configRows.filter(([, label]) => label === PREFIX_LABEL))("%s answers past %s set in the checkout's configuration", answersPastConfig);
+      it.each(configRows.filter(([, label]) => label !== PREFIX_LABEL))("%s answers past %s set in the checkout's configuration", answersPastConfig);
 
       // range-diff's `--no-textconv` reaches its own diff, not the `log -p` it starts for each range, which ran the
       // checkout's textconv; that log now finds the driver's command emptied, fails, and the verdict reads as not bound.
