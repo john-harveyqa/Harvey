@@ -159,6 +159,8 @@ interface DependencyDetectorDefinition {
   cadence: MechanicalEngineEvidence;
   enabled?: (state: DependencyState) => boolean;
   invoke: (state: DependencyState) => Finding[] | Promise<Finding[]>;
+  /** The disclosure the runner delivers in place of this producer's rows when its examined population repeats a unit (GitLab #2770). */
+  unassessedRows: (repeatedCount: number) => Finding[];
 }
 
 // GitLab #1719: lockfile-sync lives in supply-chain.ts, but its fixtures are in src/scan/lockfile-sync.test.ts.
@@ -171,6 +173,7 @@ function definition(input: Pick<DependencyDetectorDefinition, "id" | "order" | "
     countExaminedUnits: (_state, selected) => selected.length,
     examinedUnitIdentities: (_state: DependencyState, selected: readonly unknown[]) => dependencyExaminedUnits(input.id, selected),
     prerequisites: Object.freeze([]), fallback: "An unavailable external source emits a named disclosure; manifest-only and lockfile-only bounds remain explicit.",
+    unassessedRows: (repeatedCount: number): Finding[] => [duplicateUnitDisclosure(input.id, repeatedCount)],
     ...producerAssurance(input.id, input.implementation, fixtureFor(input.implementation.file, input.id)),
     ...input,
   } as DependencyDetectorDefinition);
@@ -523,9 +526,9 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
     if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const repeated = repeatedUnits(examinedUnitIdentities);
     if (repeated.length > 0) {
-      const disclosure = duplicateUnitDisclosure(detector.id, repeated.length);
-      findingsByDetector[detector.id] = [disclosure];
-      findings.push(disclosure);
+      const disclosure = detector.unassessedRows(repeated.length);
+      findingsByDetector[detector.id] = disclosure;
+      findings.push(...disclosure);
       records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 1, durationMs: 0, status: "not-assessed",
         notAssessed: {
           reason: `The producer's examined population named ${repeated.length} unit${repeated.length === 1 ? "" : "s"} more than once (${repeated.slice(0, 3).join("; ")}), so no exact examined population can be stated.`,

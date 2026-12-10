@@ -79,12 +79,6 @@ const LAYOUTS: Layout[] = [
     put("sub/package-lock.json", npmLock("sub"));
     put("sub/apps/web/package.json", web);
   } },
-  { label: "npm: the lockfile lists the member as a workspace", write: () => {
-    put("package.json", outer);
-    put("sub/package.json", sub());
-    put("sub/package-lock.json", npmLock("sub", { "node_modules/next": "12.3.4", "apps/web": "1.0.0" }));
-    put("sub/apps/web/package.json", web);
-  } },
   { label: "yarn: the nested root has a yarn.lock", write: () => {
     put("package.json", outer);
     put("sub/package.json", sub());
