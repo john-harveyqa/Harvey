@@ -86,9 +86,12 @@ goes ahead of older merge-request runs. The two ordered modes were measured to s
 and oldest_first each wait on the head of the list even when that job belongs to a pipeline whose
 ci:ready was never played. Locally, `pnpm verify` goes through tools/local-yield.mjs, which waits
 (with a printed reason and deadline) while this project has a light:verify, heavy:* or
-schedule:coverage-light job running or queued (pending, preparing, waiting_for_resource, or created
-in a pipeline with no unplayed blocking manual job, so a merge request waiting for ci:ready holds
-nothing), and runs local tests at macOS background priority; under CI it runs the command unchanged.
+schedule:coverage-light job running or preparing, or queued (pending, waiting_for_resource, or
+created in a pipeline with no unplayed blocking manual job) where an online, unpaused runner
+carries all of its tags; a queued job that no such runner serves is named in a printed line and
+does not hold the run. It runs local tests at macOS background priority; under CI it runs the
+command unchanged. Since GitLab #2721 no Harvey test runs on this Mac (CLAUDE.md,
+"Verification"), so the wait guards a local run started outside that rule.
 
 Push-time gates (GitLab #2595, operator ruling 2026-12-06). Two more cheap jobs start with every
 merge-request pipeline (needs: [], merge requests only, interruptible like the other cheap jobs, no new
