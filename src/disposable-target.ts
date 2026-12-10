@@ -764,7 +764,7 @@ export async function createDisposableTarget(source: string, options: { tempPare
         let resolved: string | undefined;
         try { resolved = await realpath(from); } catch (error) {
           // Only a link that resolves to nothing is left out: it reaches nothing outside the copy. Any other failure
-          // (EACCES on the way to its target) is still an unverified filesystem and refuses the tier.
+          // (EACCES on the way to its target) leaves the boundary unchecked and refuses the tier.
           const code = (error as NodeJS.ErrnoException).code ?? "";
           if (!Object.hasOwn(UNRESOLVED_LINK_CAUSES, code)) throw error;
           copy.excluded.push(unresolvableLink(rel, code));

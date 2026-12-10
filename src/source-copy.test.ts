@@ -292,7 +292,7 @@ describe("filtered source copies", () => {
 // bound the verified boundaries use. A wider directory is left out and handed to the caller to disclose, or, for a caller
 // that passes no handler, refuses the copy. The bound is injected, so WIDTH only has to exceed it (3x, as in
 // src/fs-walk.test.ts #1531). Two wide directories share one copy with narrow ones between them, in both orders, so one
-// verdict cannot leak into a sibling.
+// a verdict that leaked into a sibling would show.
 describe("the legacy copy's per-directory bound (GitLab #1440)", () => {
   const LIMIT = 20;
   const WIDTH = LIMIT * 3;
