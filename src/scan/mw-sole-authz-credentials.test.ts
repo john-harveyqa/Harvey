@@ -130,6 +130,28 @@ describe("a credential in a next version or range reaches no M1-MWSOLE-01 output
     });
   }
 
+  // 18-S2-1: the scan context's tree is the production source of the version, and the pnpm reader does not strip what it
+  // reads (GitLab#2712), so each lockfile format below is read by the real tree. A pnpm lockfile also reaches other rows
+  // (GitLab#2712 owns those); for it this holds the M1-MWSOLE rows on every surface, and for npm every surface.
+  const LOCKFILES: { shape: string; file: string; canary: string; text: string; everySurface: boolean }[] = [
+    { shape: "pnpm v6 digit-led key", file: "pnpm-lock.yaml", canary: "hiddenpnpmsix31", everySurface: false, text: "lockfileVersion: '6.0'\n\ndependencies:\n  next:\n    specifier: ^16.2.10\n    version: /next/2024/next.tgz?token=hiddenpnpmsix31\n\npackages:\n\n  /next/2024/next.tgz?token=hiddenpnpmsix31:\n    resolution: {integrity: sha512-AAAA}\n    dev: false\n" },
+    { shape: "pnpm v5 digit-led key", file: "pnpm-lock.yaml", canary: "hiddenpnpmfive32", everySurface: false, text: "lockfileVersion: 5.4\n\nspecifiers:\n  next: ^16.2.10\n\ndependencies:\n  next: /next/2024/next.tgz?token=hiddenpnpmfive32\n\npackages:\n\n  /next/2024/next.tgz?token=hiddenpnpmfive32:\n    resolution: {integrity: sha512-AAAA}\n    dev: false\n" },
+    { shape: "pnpm v9 source entry", file: "pnpm-lock.yaml", canary: "hiddenpnpmnine33", everySurface: false, text: "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      next:\n        specifier: https://h.example.com/next.tgz\n        version: https://h.example.com/next.tgz\n\npackages:\n\n  next@https://h.example.com/next.tgz:\n    resolution: {tarball: https://h.example.com/next.tgz}\n    version: 16.0.0+https://u:hiddenpnpmnine33@h.example.com/x.tgz\n" },
+    { shape: "npm v1", file: "package-lock.json", canary: "hiddennpmone34", everySurface: true, text: JSON.stringify(v1Lock("git+https://u:hiddennpmone34@h.example.com/next.git#abc1234")) },
+    { shape: "npm v3", file: "package-lock.json", canary: "hiddennpmthree35", everySurface: true, text: JSON.stringify(v3Lock("https://h.example.com/hiddennpmthree35/next/-/next-16.0.0.tgz")) },
+    { shape: "yarn classic", file: "yarn.lock", canary: "hiddenyarn36", everySurface: false, text: `# yarn lockfile v1\n\n\nnext@https://u:hiddenyarn36@h.example.com/next.tgz:\n  version "16.0.0"\n  resolved "https://u:hiddenyarn36@h.example.com/next.tgz"\n` },
+  ];
+  for (const lockfile of LOCKFILES) {
+    it(`a ${lockfile.shape} lockfile with a credential in its next version is hidden through a real scan`, async () => {
+      const files = app("", { next: "^16.2.10" });
+      files[lockfile.file] = lockfile.text;
+      const findings = await scan(files);
+      const rows = findings.filter((f) => f.id.startsWith("M1-MWSOLE") || f.id.startsWith("AUTH-mw-sole-authz"));
+      expect(rows.length, "the middleware rows exist").toBeGreaterThan(0);
+      expectHidden(lockfile.everySurface ? findings : rows, lockfile.canary, lockfile.shape);
+    });
+  }
+
   it("the declared range of a readable manifest is still printed as written beside a hidden one in another app, in either order", () => {
     const readable = app("apps/ok/", { next: "^14.2.5" });
     const hidden = app("apps/bad/", { next: HIDDEN_RANGES[0].spec });
@@ -217,6 +239,58 @@ describe("the lockfile fallback and a list of unattributed versions strip what t
     for (const version of READABLE) {
       expect(evidenceOf(run(app("", { next: version }, v1Lock(version))))).toContain(`installs next ${version}`);
     }
+  });
+
+  // 18-S2-1 and 18-S2-2: every version this pass prints passes through one function, whichever route it came by.
+  const ORDINARY = ["15.1.0", "v15.1.0", "15.0.0-canary.123", "14.3.0-canary.87", "15.1.0+build.5", "14.2.5", "13.5.8", "16.2.10", "16.0.0-beta.1", "12.3.4", "latest", "canary", "next", "15", "15.1", "15.1.0.1", "15.1.0-beta_1", "workspace:*", "file:../next", "github:acme/next#abc1234"];
+  const SHAPED = [
+    ...HIDDEN_VERSIONS.map((hidden) => hidden.source), "2024/next.tgz?token=hiddenkey41", "16.0.0+https://u:hiddenline42@h.example.com/x.tgz",
+    "ftp://example.com/next.tgz", "git@github.com:acme/next.git", "file:/abs/next", "", "16.x",
+  ];
+  const TOKENS = ["hiddenword43", "16.2.10+ghp_hiddenbuild44abcdef0123456789", "hiddenword45_x"];
+  // What a list prints for one value: the list route reaches the same function as the single-version routes.
+  const listed = (values: readonly string[]): string => /records next at (.*?) without an entry/s.exec(evidenceOf(run(app("", { next: "^16.2.10" }), new Map([["", new Map([["next", values]])]]))))?.[1] ?? "<not printed>";
+
+  it("the print function is idempotent: printing what it printed gives the same text, for every body in the table", () => {
+    for (const value of [...ORDINARY, ...SHAPED, ...TOKENS]) {
+      const once = listed([printedByTheStep(value)]);
+      expect(listed([once]), `${JSON.stringify(value)} printed ${JSON.stringify(once)}`).toBe(once);
+      const raw = listed([value]);
+      expect(listed([raw]), `raw ${JSON.stringify(value)} printed ${JSON.stringify(raw)}`).toBe(raw);
+    }
+  });
+
+  it("an ordinary value prints as main printed it on the path real scans use: as the tree hands it over", () => {
+    for (const value of [...ORDINARY, ...SHAPED]) expect(listed([printedByTheStep(value)]), JSON.stringify(value)).toBe(printedByTheStep(value));
+  });
+
+  it("a value from the tree that the pnpm reader did not strip is hidden on every route, single and listed, in both orders", () => {
+    const rawFromTree = ["2024/next.tgz?token=hiddenkey41", "16.0.0+https://u:hiddenline42@h.example.com/x.tgz", ...TOKENS];
+    for (const order of [rawFromTree, [...rawFromTree].reverse()]) {
+      const text = listed(order);
+      for (const canary of ["hiddenkey41", "hiddenline42", "hiddenword43", "hiddenbuild44", "hiddenword45"]) expect(text.includes(canary), `${canary} in ${text}`).toBe(false);
+      for (const value of order) {
+        const findings = run(app("", { next: "^16.2.10" }), new Map([["", new Map([["next", value]])]]));
+        for (const text of Object.values(surfacesOf(findings))) for (const canary of ["hiddenkey41", "hiddenline42", "hiddenword43", "hiddenbuild44", "hiddenword45"]) expect(text.includes(canary), `${canary} for ${value}`).toBe(false);
+      }
+    }
+  });
+
+  it("a short word and a token after `+` are hidden from the fallback lockfile, and a plain release beside them is kept", () => {
+    for (const token of TOKENS) {
+      for (const lock of [v1Lock, v3Lock]) {
+        const findings = run(app("", { next: "^16.2.10" }, lock(token)));
+        for (const text of Object.values(surfacesOf(findings))) expect(text).not.toMatch(/hidden(?:word|build)4[45]/);
+      }
+    }
+    expect(listed(["15.1.0", TOKENS[0]!])).toBe("15.1.0, a source that is not a URL");
+  });
+
+  it("a decision is made on the raw lockfile value: a version padded with spaces is judged as it was before the strip", () => {
+    const padded = run(app("", { next: "^16.0.0" }, v3Lock(" 16.2.10 ")));
+    const plain = run(app("", { next: "^16.0.0" }, v3Lock("16.2.10")));
+    expect(padded.map((f) => f.id)).toEqual(plain.map((f) => f.id));
+    expect(plain.some((f) => f.id.startsWith("AUTH-mw-sole-authz"))).toBe(true);
   });
 
   it("a lockfile next version that is not a string is treated as no entry, not printed", () => {
