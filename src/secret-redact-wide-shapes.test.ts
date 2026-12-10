@@ -120,6 +120,7 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
     ["a bare value after !", `passphrase = !${V}`],
     ["a bare value after @", `passphrase = @${V}`],
     ["a bare value after $", `passphrase = $${V}`],
+    ["a shell ANSI-C quote, hidden with its sigil", `export TOKEN=$'${V}'`],
     ["a value after @ behind a colon", `signingKey: @${V}`],
     ["await and a quoted value", `passphrase = await '${V}'`],
     ["await and several words", `password = await '${SPACED}'`],
@@ -458,8 +459,10 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
     const oneLine = !make(100).includes("\n");
     if (!oneLine) {
       const text = make(100_000);
-      const [head, main] = [steadiest(() => void redactedLines(text)), steadiest(() => void mainExcerpt(text))];
-      expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms`).toBeLessThan(2 * main + 10);
+      for (const [mine, theirs] of [[() => void redactedLines(text), () => void mainExcerpt(text)], [() => void redactSecrets(text), () => void mainRedact(text)]]) {
+        const [head, main] = [steadiest(mine!), steadiest(theirs!)];
+        expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms`).toBeLessThan(2 * main + 10);
+      }
     }
     for (const run of [(text: string) => void redactSecrets(text), ...(oneLine ? [(text: string) => void redactedLines(text)] : [])]) {
       const times = sizes.map((n) => {
@@ -468,7 +471,8 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
       });
       const growth = Math.log(times[2]! / times[0]!) / Math.log(4);
       expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 25, 50 and 100 kB`).toBeLessThan(1.5);
-      expect(times[2], "a 100 kB line").toBeLessThan(100);
+      // The third criterion's bound is on a line; a text of many lines is held to main's time above.
+      if (oneLine) expect(times[2], "a 100 kB line").toBeLessThan(100);
     }
   });
   it.each(loops)("does work in proportion to the text, by the counter: %s", (_name, make) => {

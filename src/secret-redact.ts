@@ -1701,7 +1701,14 @@ function wideValueRanges(text: string): [number, number][] {
     const colon = /^[:：]$/.test(op);
     const arrow = op.endsWith(">") && closers === "" && text[match.index - 1] !== ":";
     const { at: valueStart, wrapped } = pastWrappers(at);
-    const quoted = quotedAt(valueStart);
+    // A shell's `$'...'` or `$"..."` and a C# `@"..."`: the value is the quoted string with its sigil and quotes, hidden whole.
+    const sigilled = /[$@]/.test(text[valueStart] ?? "") && /["']/.test(text[valueStart + 1] ?? "");
+    const quoted = quotedAt(valueStart + (sigilled ? 1 : 0));
+    if (quoted !== undefined && sigilled) {
+      add(valueStart, Math.min(quoted.resume, lineEndAt(valueStart)));
+      WIDE_HEAD.lastIndex = Math.max(headEnd, chained(quoted.resume));
+      continue;
+    }
     if (quoted !== undefined) {
       const value = text.slice(quoted.start, quoted.end);
       // What follows a quote that closes a string (`"token=" + tok`, `'token:', link.token`): no value starts so.
@@ -1908,7 +1915,8 @@ function wideValueRanges(text: string): [number, number][] {
     const start = quoted?.start ?? at;
     const end = quoted?.end ?? bareRunEndAt(at) ?? at;
     const token = text.slice(start, end);
-    if (token === "" || /^\d{1,5}(?::\d{1,5})*$/.test(token)) continue;
+    // A port or a port mapping (`-p 3306:3306`), read only on a token that short, so a long run is not read from each head in it.
+    if (token === "" || token.length <= 64 && /^\d{1,5}(?::\d{1,5})*$/.test(token)) continue;
     const mysql = attached && mysqlSeen;
     // Whatever the command, only a flag of its own (a blank or the line's start before it), not `-p` inside a path.
     const flag = match.index === 0 || /\s/.test(text[match.index - 1]!);
