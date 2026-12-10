@@ -234,8 +234,8 @@ function titleFor(claim: VersionClaim, pkg: string, rest: string): string {
 // Parses the target's lockfile into a name → resolved-version map. Returns undefined when there is
 // no lockfile: collectDependencies falls back to the MANIFEST in that case, whose "versions" are
 // declared ranges, and treating those as resolved is the exact defect #1471 reports.
-export function resolvedTree(dir: string): ResolvedTree | undefined {
-  const deps = collectDependencies(dir);
+export function resolvedTree(dir: string, only?: string): ResolvedTree | undefined {
+  const deps = collectDependencies(dir, only);
   if (deps.source === "package.json") return undefined;
   const versions = new Map<string, string>();
   const candidates = new Map<string, string[]>();
