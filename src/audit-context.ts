@@ -115,10 +115,13 @@ export function beginFreshAuditContext(options: {
   // here. A text whose root did not come out whole is not trusted: the plain redactor reads the original, as before.
   // GitLab #2538, #2303: every text the context quotes (a probe's reason or scope, a limitation) is client text, as the
   // coverage rows are (clientText in audit-runner.ts): the target and the checkout are written `<target>` and `<checkout>`.
-  const clientPaths = (value: string): string => relativizeRunPaths(value, target, options.checkoutRoot);
+  const withClientPaths = (report: ProbeReport): ProbeReport => {
+    const written: Record<string, unknown> = { ...report };
+    for (const key of ["reason", "scope"]) if (typeof written[key] === "string") written[key] = relativizeRunPaths(written[key], target, options.checkoutRoot);
+    return written as unknown as ProbeReport;
+  };
   const keepingNames = (value: string): string => redactHeldKeepingNamesMarked(value, target) ?? safe(value);
-  const safeKeepingNames = (value: string): string => clientPaths(redactedKeepingNames(value));
-  const redactedKeepingNames = (value: string): string => {
+  const safeKeepingNames = (value: string): string => {
     const held = new Set(heldCredentials());
     const extra = secretValues.filter((secret) => !held.has(secret));
     // GitLab #2495: asked of main's redaction (the quoted-value pass off), so a value that pass hides inside a quoted
@@ -130,7 +133,8 @@ export function beginFreshAuditContext(options: {
     engagementId,
     retainedBindingSha256,
     observeModule(module: AuditModule, reports: readonly ProbeReport[]): void {
-      for (const report of reports) {
+      for (const given of reports) {
+        const report = withClientPaths(given);
         observedScopes.push([module, report.instance ?? "."]);
         const typed = "kind" in report;
         observations.push({ module, instance: safeKeepingNames(report.instance ?? "."), status: typed ? report.kind : "legacy", unitsExamined: typed && report.kind === "examined" ? report.unitsExamined : 0, scope: typed && report.kind === "examined" ? safeKeepingNames(report.scope) : "No measured population", ...("reason" in report && report.reason ? { reason: safeKeepingNames(report.reason) } : !typed ? { reason: "Legacy probe lacks measured population evidence." } : {}) });

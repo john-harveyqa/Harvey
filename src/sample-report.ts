@@ -136,7 +136,7 @@ export function captureSample(
   const context = engagement.auditContext;
   const ledger = engagement.conservation;
   if (!context || !engagement.coverage || !ledger || !engagement.journeyCoverage) throw new Error("not a run-audit --findings-out document: it carries no auditContext, coverage ledger, conservation ledger or Journey Coverage record");
-  if (context.target.id !== auditTargetId(source.targetDir) && context.target.id !== source.targetDir) problems.push(`the run audited ${context.target.id}, not ${auditTargetId(source.targetDir)} (${source.targetDir})`);
+  if (context.target.id !== auditTargetId(source.targetDir) && context.target.id !== source.targetDir) problems.push(`the run audited ${context.target.id}, not ${source.targetDir}`);
   const rows = manifest.selection.flatMap((selector): CapturedRow[] => {
     const finding = selectRow(selector, engagement.findings);
     if (typeof finding === "string") { problems.push(finding); return []; }
