@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, reportVersions } from "../sbom.js";
+import { collectDependencies, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -897,23 +897,25 @@ function normalizePnpmV6ForOsv(text: string): NormalizedPnpmInput {
     if (line === "packages:") { inPackages = true; continue; }
     if (inPackages && /^\S/.test(line)) { inPackages = false; continue; }
     if (!inPackages || !/^\s{2}\S.*:\s*$/.test(line)) continue;
-    const key = /^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)[@/]([0-9][^'\s:(]*)'?(?:\([^)]*\))*'?:\s*$/.exec(line);
+    // GitLab #2712: a tarball key (`'@host/v1/2024/pkg.tgz?token=…(@types/ms@2.1.0)'`) is not a registry key; pnpm states
+    // its name and version under it, and the old pattern put its path and query into this error's message.
+    const key = pnpmRegistryKey(line, Number(version));
     const peerContext = line.slice(line.indexOf("(") + 1);
-    if (!key?.[1] || !key[2] || !line.includes("(") || !peerContext.includes("/")) continue;
+    if (!key || !line.includes("(") || !peerContext.includes("/")) continue;
     let end = index + 1;
     while (end < lines.length && !/^\s{0,2}\S/.test(lines[end]!)) end++;
     const block = lines.slice(index + 1, end);
     const existingName = block.find((entry) => /^\s{4}name:\s*/.test(entry));
     const existingVersion = block.find((entry) => /^\s{4}version:\s*/.test(entry));
     if (existingName || existingVersion) {
-      const quotedName = JSON.stringify(key[1]);
-      const quotedVersion = JSON.stringify(key[2]);
+      const quotedName = JSON.stringify(key.name);
+      const quotedVersion = JSON.stringify(key.version);
       if (existingName !== `    name: ${quotedName}` || existingVersion !== `    version: ${quotedVersion}`) {
-        throw new Error(`pnpm v6 peer-context entry ${key[1]}@${key[2]} carries conflicting explicit provider metadata`);
+        throw new Error(`pnpm v6 peer-context entry ${key.name}@${key.version} carries conflicting explicit provider metadata`);
       }
       continue;
     }
-    lines.splice(index + 1, 0, `    name: ${JSON.stringify(key[1])}`, `    version: ${JSON.stringify(key[2])}`);
+    lines.splice(index + 1, 0, `    name: ${JSON.stringify(key.name)}`, `    version: ${JSON.stringify(key.version)}`);
     normalizedEntries++;
     index += 2;
   }
