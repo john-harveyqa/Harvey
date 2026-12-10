@@ -248,6 +248,95 @@ describe("parseLighthouseFindings — opportunity findings name Lighthouse's own
   });
 });
 
+// GitLab #1622 (operator ruling 2026-12-10): Google's TTFB thresholds. 1800 ms or more is Perf, 800 to
+// 1800 ms is Low, below 800 ms raises nothing. The slow fixture is the real 4.5 s capture and the fast one
+// the real 1 ms control; the middle values are the same slow audit with its measured time replaced.
+describe("parseLighthouseFindings — TTFB graded on Google's thresholds (#1622)", () => {
+  const load = (name: string): LighthouseResult => JSON.parse(readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), "utf8")) as LighthouseResult;
+  const slow = load("lighthouse-report-slow-server.json");
+  const fast = load("lighthouse-report-fast-page.json");
+  const withTtfb = (ms: number | undefined): LighthouseResult => {
+    const audit = { ...slow.audits!["server-response-time"]!, numericValue: ms };
+    return { ...slow, audits: { "server-response-time": audit } };
+  };
+  const ttfb = (pages: Parameters<typeof parseLighthouseFindings>[0]) => parseLighthouseFindings(pages).find((f) => f.taxonomy.includes("Server response time"));
+
+  it("the real 4.5 s capture is Perf and names the measured time and Google's thresholds", () => {
+    const f = ttfb([{ route: "/slow", result: slow }]);
+    expect(f?.severity).toBe("Perf");
+    expect(f?.evidence).toContain("/slow (4502 ms)");
+    expect(f?.evidence).toContain("Good under 800 ms, Poor from 1800 ms");
+  });
+
+  it("the real fast control raises no TTFB finding", () => {
+    expect(ttfb([{ route: "/fast", result: fast }])).toBeUndefined();
+  });
+
+  it.each([
+    [799, undefined],
+    [800, "Low"],
+    [1799, "Low"],
+    [1800, "Perf"],
+  ] as const)("a %i ms server response is %s", (ms, severity) => {
+    expect(ttfb([{ route: "/p", result: withTtfb(ms) }])?.severity).toBe(severity);
+  });
+
+  it("a response with no measured time cannot be graded, so it keeps the prior Low", () => {
+    expect(ttfb([{ route: "/p", result: withTtfb(undefined) }])?.severity).toBe("Low");
+  });
+
+  // The grade is per finding, taken over every page the finding lists, in either order.
+  it("several pages in one run: the worst page sets the grade, a page under 800 ms is not listed, whatever the order", () => {
+    const pages = [
+      { route: "/mid", result: withTtfb(1000) },
+      { route: "/ok", result: withTtfb(500) },
+      { route: "/bad", result: withTtfb(2500) },
+    ];
+    for (const ordered of [pages, [...pages].reverse()]) {
+      const f = ttfb(ordered);
+      expect(f?.severity).toBe("Perf");
+      expect(f?.title).toContain("2 pages");
+      expect(f?.evidence).toContain("/bad (2500 ms), /mid (1000 ms)");
+      expect(f?.evidence).not.toContain("/ok");
+    }
+    const f = ttfb([pages[0]!, pages[1]!]);
+    expect(f?.severity).toBe("Low");
+    expect(f?.title).toContain("1 page");
+  });
+
+  it("other opportunities keep the fixed Low", () => {
+    const page: LighthouseResult = { audits: { "unused-css-rules": opportunityAudit } };
+    expect(parseLighthouseFindings([{ route: "/", result: page }]).find((f) => f.taxonomy.includes("Unused CSS"))?.severity).toBe("Low");
+  });
+});
+
+// GitLab #1622 (operator ruling 2026-12-10): the audit host's load is shown beside each finding whose timing
+// was measured on it, and nothing is withheld on load.
+describe("parseLighthouseFindings — audit host load shown with the finding (#1622)", () => {
+  const slow = JSON.parse(readFileSync(new URL("./__fixtures__/lighthouse-report-slow-server.json", import.meta.url), "utf8")) as LighthouseResult;
+  const found = (hostLoad?: { load1: number; cpus: number }) => parseLighthouseFindings([{ route: "/slow", result: slow, ...(hostLoad ? { hostLoad } : {}) }]);
+
+  it("the LCP, score and TTFB findings each carry the load reading and CPU count", () => {
+    // The slow capture scores 0.94, so the score row is read from the poor capture (0.32).
+    const findings = [...found({ load1: 9.93, cpus: 4 }), ...parseLighthouseFindings([{ route: "/slow", result: poor, hostLoad: { load1: 9.93, cpus: 4 } }])];
+    for (const tax of ["M7 — LCP over", "M7 — Lighthouse performance score", "M7 — Lighthouse opportunity: Server response time"]) {
+      const f = findings.find((x) => x.taxonomy.startsWith(tax));
+      expect(f, tax).toBeDefined();
+      expect(f?.evidence, tax).toContain("Audit host load (1-minute average) when each page was measured — /slow: 9.93 on 4 CPUs.");
+    }
+  });
+
+  it("a heavily loaded host withholds nothing: the same findings and severities as an idle one", () => {
+    const strip = (fs: ReturnType<typeof found>) => fs.map((f) => ({ id: f.id, severity: f.severity, title: f.title }));
+    expect(strip(found({ load1: 400, cpus: 1 }))).toEqual(strip(found({ load1: 0.1, cpus: 64 })));
+    expect(found({ load1: 400, cpus: 1 }).find((f) => f.taxonomy.includes("LCP"))?.evidence).toContain("/slow: 400.00 on 1 CPU.");
+  });
+
+  it("says nothing about load when no reading was taken", () => {
+    for (const f of found()) expect(f.evidence).not.toContain("Audit host load");
+  });
+});
+
 describe("lighthouseScopeDisclosureFinding (#1074 point 4 — onlyCategories: [\"performance\"] is undisclosed)", () => {
   it("names the three unassessed categories and is schema-valid", () => {
     const f = lighthouseScopeDisclosureFinding();

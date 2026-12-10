@@ -58,7 +58,7 @@ import "./sync-stdio.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { availableParallelism, homedir, loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { Browser, detectBrowserPlatform, install as installBrowser, resolveBuildId } from "@puppeteer/browsers";
 import { launch, type LaunchedChrome, type Options as LaunchOptions } from "chrome-launcher";
@@ -442,6 +442,8 @@ async function auditRoute(base: string, route: string, chromePort: number): Prom
   const runnerResult = fakeLhrFiles ? fakeLighthouse(url) : await runLighthouse(url, { port: chromePort, output: "json", logLevel: "error", onlyCategories: ["performance"] });
   if (!runnerResult) throw new Error(`Lighthouse returned no result for ${redactUrl(base, route)}`);
   const lhr = runnerResult.lhr as unknown as LighthouseResult;
+  // GitLab #1622: observed timings are this host's own, so the load it carried is recorded with the result.
+  const hostLoad = { load1: loadavg()[0] ?? 0, cpus: availableParallelism() };
   // Persist the RAW LHR before the error check: a NO_FCP run's LHR is exactly the evidence a
   // reader needs to tell "unmeasured" from "clean" (#274).
   if (lhrDir) {
@@ -459,7 +461,7 @@ async function auditRoute(base: string, route: string, chromePort: number): Prom
       const attempt = savedLhrs.filter((s) => s.route === savedRoute).length + 1;
       const file = lhrFileName(savedRoute, attempt);
       writeFileSync(join(lhrDir, file), body);
-      savedLhrs.push({ route: savedRoute, attempt, file, sha256: createHash("sha256").update(body).digest("hex"), runtimeError: lhr.runtimeError?.code, lighthouseVersion: lhr.lighthouseVersion, hostUserAgent: lhr.environment?.hostUserAgent });
+      savedLhrs.push({ route: savedRoute, attempt, file, sha256: createHash("sha256").update(body).digest("hex"), runtimeError: lhr.runtimeError?.code, lighthouseVersion: lhr.lighthouseVersion, hostUserAgent: lhr.environment?.hostUserAgent, hostLoad });
     } catch (err) {
       console.error(`--lhr-dir: could not save the raw LHR for ${route}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -468,7 +470,7 @@ async function auditRoute(base: string, route: string, chromePort: number): Prom
   // would read its absent metrics as a clean pass. Surface it so the caller records the disclosure.
   const errReason = lighthouseRunErrorReason(lhr);
   if (errReason) throw new Error(`Lighthouse could not measure ${redactUrl(base, route)}: ${errReason}`);
-  return { route, result: lhr };
+  return { route, result: lhr, hostLoad };
 }
 
 function writeRunManifest(base: string, failure?: string): void {

@@ -20,6 +20,8 @@ export interface SavedLhr {
   sha256: string;
   lighthouseVersion?: string;
   hostUserAgent?: string;
+  // GitLab #1622: the audit host's load when this page was measured; observed timings are its own.
+  hostLoad?: { load1: number; cpus: number };
 }
 
 interface TargetIdentity {
@@ -185,6 +187,13 @@ function beforeInlineComment(v: string): string {
 // the next URL the text quotes, and costs prose, never a secret.
 // GitLab #1643: a special scheme starts a URL without `//` too (`http:u:/S#@h`), as WHATWG skips any
 // run of / and \ after it, and it may hold the tab, LF or CR WHATWG deletes (`ht\ttp:`).
+// GitLab #1778 (operator ruling 2026-12-10): this text layer does NOT join a URL across a line break
+// when the first line already looks complete (`foo://u:1\n ZQXTOKEN@h`: a password holding LF after a
+// digit-looking port survives), because joining would redact prose such as a URL followed by a line
+// that quotes an e-mail address. Callers MUST therefore apply the value layer as well
+// (credentialSecretsFromUrl plus spilledBaseSecrets, src/secret-redact.ts), as src/cli/lighthouse-scan.ts
+// does through its stream wrapper and scrubJson. The production files allowed to call it are pinned in
+// src/lighthouse-provenance.test.ts.
 const DELETED = String.raw`[\t\n\r]*`;
 const SPECIAL_START = ["https", "http", "wss", "ws", "ftp"].map((s) => [...s].join(DELETED)).join("|");
 const URL_START = new RegExp(String.raw`[a-z][a-z0-9+.-]*:\/\/|(?<![a-z0-9+.-])(?:${SPECIAL_START})${DELETED}:[/\\\t\n\r]*(?=[^\s'"<>)/\\])`, "gi");

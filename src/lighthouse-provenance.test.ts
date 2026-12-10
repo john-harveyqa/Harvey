@@ -1,7 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readRecursiveSafe } from "./fs-walk.js";
 import { buildLhrProvenance, lhrFileName, readTargetIdentity, redactUrl, redactUrlsInText } from "./lighthouse-provenance.js";
 import { credentialSecretsFromUrl, redactConfiguredSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
@@ -418,5 +421,76 @@ describe("lighthouse provenance (#274)", () => {
     expect(lhrFileName("/a/b", 1)).toMatch(/^lhr\.a_b\.[0-9a-f]{8}\.try1\.json$/);
     expect(lhrFileName("/a/b", 1)).not.toBe(lhrFileName("/a_b", 1)); // same slug, different route
     expect(lhrFileName("/", 1)).not.toBe(lhrFileName("/", 2)); // a retried route must not overwrite its first LHR
+  });
+});
+
+// GitLab #1778 (operator ruling 2026-12-10): redactUrlsInText does not join a URL across a line break, so
+// a password holding LF after a digit-looking port survives it. Every output of src/cli/lighthouse-scan.ts
+// also goes through the value layer, which is what removes it. A production caller outside that CLI would
+// have the text layer alone, so the callers are pinned: the function and the two functions that call it for
+// the CLI (buildLhrProvenance, lighthouseUnavailableFinding) may be named only in the files below.
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const TEXT_LAYER_CALLERS: Readonly<Record<string, readonly string[]>> = {
+  redactUrlsInText: ["src/lighthouse-provenance.ts", "src/lighthouse.ts", "src/cli/lighthouse-scan.ts"],
+  buildLhrProvenance: ["src/lighthouse-provenance.ts", "src/cli/lighthouse-scan.ts"],
+  lighthouseUnavailableFinding: ["src/lighthouse.ts", "src/cli/lighthouse-scan.ts"],
+};
+
+/** Identifier nodes only: a comment or a string that quotes the name (a registry row) is not a use. */
+function identifiersIn(source: string): Set<string> {
+  const names = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) names.add(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
+  return names;
+}
+
+function strayTextLayerCallers(sources: Readonly<Record<string, string>>, allowed: Readonly<Record<string, readonly string[]>>): string[] {
+  const out: string[] = [];
+  for (const [file, source] of Object.entries(sources)) {
+    const names = identifiersIn(source);
+    for (const [name, files] of Object.entries(allowed)) if (names.has(name) && !files.includes(file)) out.push(`${file} uses ${name}`);
+  }
+  return out.sort();
+}
+
+function productionSources(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rel of readRecursiveSafe(join(ROOT, "src"))) {
+    if (!rel.endsWith(".ts") || rel.endsWith(".test.ts") || rel.includes("__fixtures__/")) continue;
+    out[`src/${rel}`] = readFileSync(join(ROOT, "src", rel), "utf8");
+  }
+  return out;
+}
+
+describe("redactUrlsInText callers must apply the value layer (#1778)", () => {
+  it("no production file outside lighthouse-scan's value-scrubbed outputs uses the text layer", () => {
+    expect(strayTextLayerCallers(productionSources(), TEXT_LAYER_CALLERS)).toEqual([]);
+  });
+
+  it("the CLI the callers feed still applies the value layer to its outputs", () => {
+    const names = identifiersIn(readFileSync(join(ROOT, "src/cli/lighthouse-scan.ts"), "utf8"));
+    for (const fn of ["credentialSecretsFromUrl", "spilledBaseSecrets", "redactJsonStrings", "redactConfiguredSecrets"]) expect(names.has(fn), fn).toBe(true);
+  });
+
+  it("the discovery is not vacuous: the real tree is flagged under an allowlist that omits a real caller", () => {
+    const narrowed = { ...TEXT_LAYER_CALLERS, redactUrlsInText: ["src/lighthouse-provenance.ts"] };
+    expect(strayTextLayerCallers(productionSources(), narrowed)).toEqual(["src/cli/lighthouse-scan.ts uses redactUrlsInText", "src/lighthouse.ts uses redactUrlsInText"]);
+  });
+
+  // Several units in one run, in both orders: the verdict for one file must not clear or taint another.
+  const clean = "export const a = 1; // redactUrlsInText is only named in a comment\nconst row = 'lighthouseUnavailableFinding';";
+  const text = "import { redactUrlsInText } from './lighthouse-provenance.js';\nexport const f = (s: string) => redactUrlsInText(s);";
+  const viaFinding = "import { lighthouseUnavailableFinding } from './lighthouse.js';\nexport const g = lighthouseUnavailableFinding;";
+  const aliased = "import { redactUrlsInText as r } from './lighthouse-provenance.js';\nexport const h = [].map(r);";
+  const units: [string, string][] = [["src/cli/lighthouse-scan.ts", text], ["src/clean.ts", clean], ["src/other.ts", text], ["src/third.ts", viaFinding], ["src/fourth.ts", aliased]];
+  const expected = ["src/fourth.ts uses redactUrlsInText", "src/other.ts uses redactUrlsInText", "src/third.ts uses lighthouseUnavailableFinding"];
+
+  it("flags a stray caller (direct, through a wrapper, or aliased) whatever the file order, and not a comment or a string", () => {
+    expect(strayTextLayerCallers(Object.fromEntries(units), TEXT_LAYER_CALLERS)).toEqual(expected);
+    expect(strayTextLayerCallers(Object.fromEntries([...units].reverse()), TEXT_LAYER_CALLERS)).toEqual(expected);
+    expect(strayTextLayerCallers({ "src/clean.ts": clean }, TEXT_LAYER_CALLERS)).toEqual([]);
   });
 });

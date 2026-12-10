@@ -74,9 +74,18 @@ export interface LighthouseResult {
   runWarnings?: string[];
 }
 
+// GitLab #1622: the audit host's 1-minute load average and CPU count, sampled right after a page's run.
+// Observed timings are this host's own wall-clock, so a loaded host inflates them; the figure is
+// shown beside the findings that rest on them and nothing is refused on it.
+export interface HostLoad {
+  load1: number;
+  cpus: number;
+}
+
 export interface LighthousePageResult {
   route: string;
   result: LighthouseResult;
+  hostLoad?: HostLoad;
 }
 
 interface MetricProfile {
@@ -166,6 +175,15 @@ function runWarningsNote(pages: LighthousePageResult[], labels: string[]): strin
   return ` Lighthouse's own run warnings for this page — ${notes}.`;
 }
 
+// GitLab #1622: shows the audit host's load beside a finding whose timings were measured on it.
+// Silent when no page carries a reading (a hand-built result, an older caller).
+function hostLoadNote(pages: LighthousePageResult[], labels: string[]): string {
+  const loaded = pages.filter((p) => labels.includes(pageLabel(p)) && p.hostLoad !== undefined);
+  if (loaded.length === 0) return "";
+  const readings = loaded.map((p) => `${pageLabel(p)}: ${p.hostLoad!.load1.toFixed(2)} on ${p.hostLoad!.cpus} CPU${p.hostLoad!.cpus === 1 ? "" : "s"}`).join(" | ");
+  return ` Audit host load (1-minute average) when each page was measured — ${readings}. A load near or above the CPU count inflates timings; the findings are not withheld on load.`;
+}
+
 // GitLab #1466: Lighthouse's default simulated throttling (Lantern) models the network and CPU but
 // not the server's own think time, so a page whose server takes 4.5 s to answer was graded on a
 // simulated LCP of 0.9-1.8 s while the trace observed 4.5 s (MEASURED: two real captures, see
@@ -226,6 +244,7 @@ function metricFinding(profile: MetricProfile, pages: LighthousePageResult[]): F
       (anyObserved
         ? ` Where marked observed, the grade used the unthrottled trace's own ${profile.label} because it was worse than the simulation, which does not model server response time; the observed value is this audit host's timing, so heavy host load inflates it.`
         : "") +
+      hostLoadNote(pages, failing.map((p) => p.label)) +
       runWarningsNote(pages, failing.map((p) => p.label)),
     impact: profile.impact,
     fix: profile.fix,
@@ -296,16 +315,26 @@ const OPPORTUNITIES: OpportunityProfile[] = [
   { auditId: "duplicated-javascript", label: "Duplicated JavaScript modules", impact: "The same module bundled more than once wastes bytes and parse time." },
 ];
 
+// GitLab #1622 (operator ruling 2026-12-10): Google's TTFB guidance, 800 ms Good and 1800 ms Poor. A
+// server-response-time opportunity is raised at 800 ms or more, as Perf from 1800 ms; below 800 ms the
+// page is within Good and nothing is raised, whatever savings Lighthouse's own (stricter) audit lists.
+// A page whose audit carries no numericValue cannot be graded, so it keeps the prior Low.
+const TTFB_GOOD_MAX_MS = 800;
+const TTFB_POOR_MIN_MS = 1800;
+
 function opportunitySavings(details: LighthouseAuditDetails): number {
   return details.overallSavingsBytes ?? details.overallSavingsMs ?? 0;
 }
 
 function opportunityFinding(profile: OpportunityProfile, pages: LighthousePageResult[]): Finding | undefined {
+  const isTtfb = profile.auditId === "server-response-time";
   const hits = pages
-    .map((p) => ({ label: pageLabel(p), details: p.result.audits?.[profile.auditId]?.details }))
+    .map((p) => ({ label: pageLabel(p), details: p.result.audits?.[profile.auditId]?.details, ttfb: isTtfb ? p.result.audits?.[profile.auditId]?.numericValue : undefined }))
     .filter(
-      (p): p is { label: string; details: LighthouseAuditDetails } =>
-        !!p.details?.items?.length && ((p.details.overallSavingsMs ?? 0) > 0 || (p.details.overallSavingsBytes ?? 0) > 0),
+      (p): p is { label: string; details: LighthouseAuditDetails; ttfb: number | undefined } =>
+        !!p.details?.items?.length &&
+        ((p.details.overallSavingsMs ?? 0) > 0 || (p.details.overallSavingsBytes ?? 0) > 0) &&
+        (p.ttfb === undefined || p.ttfb >= TTFB_GOOD_MAX_MS),
     )
     .sort((a, b) => opportunitySavings(b.details) - opportunitySavings(a.details));
   if (hits.length === 0) return undefined;
@@ -324,17 +353,23 @@ function opportunityFinding(profile: OpportunityProfile, pages: LighthousePageRe
       ? `${Math.round(worst.details.overallSavingsMs)} ms`
       : "unspecified";
   const n = hits.length;
+  const severity: Severity = hits.some((p) => p.ttfb !== undefined && p.ttfb >= TTFB_POOR_MIN_MS) ? "Perf" : "Low";
+  const timed = hits.filter((p) => p.ttfb !== undefined).sort((a, b) => b.ttfb! - a.ttfb!);
+  const ttfbNote =
+    timed.length > 0
+      ? ` Server response time, worst-first: ${pageList(timed.map((p) => ({ label: p.label, text: `${Math.round(p.ttfb!)} ms` })))} (Google: Good under ${TTFB_GOOD_MAX_MS} ms, Poor from ${TTFB_POOR_MIN_MS} ms).`
+      : "";
 
   return {
     id: "M7L-00",
     status: "Open",
     category: "Performance",
     title: `${profile.label}: ${n} page${n === 1 ? "" : "s"} (worst: ${worst.label}, ~${savings} potential savings)`,
-    severity: "Low",
+    severity,
     confidence: "Confirmed",
     taxonomy: `M7 — Lighthouse opportunity: ${profile.label}`,
     location: worst.label,
-    evidence: `Lighthouse's ${profile.auditId} audit on ${worst.label} named the specific offending resource(s): ${resources}.`,
+    evidence: `Lighthouse's ${profile.auditId} audit on ${worst.label} named the specific offending resource(s): ${resources}.${ttfbNote}${hostLoadNote(pages, hits.map((p) => p.label))}`,
     impact: profile.impact,
     fix: `Address the specific resource(s) Lighthouse named above (${resources}) — not generic "${profile.label.toLowerCase()}" guidance.`,
     value: 3,
@@ -367,6 +402,7 @@ function perfScoreFinding(pages: LighthousePageResult[]): Finding | undefined {
       `Lighthouse performance score (0–1), worst-first: ` +
       pageList(failing.map((p) => ({ label: p.label, text: p.score.toFixed(2) }))) +
       `. A weighted roll-up of the lab metrics; measured this run under simulated throttling.` +
+      hostLoadNote(pages, failing.map((p) => p.label)) +
       runWarningsNote(pages, failing.map((p) => p.label)),
     impact: "The overall Lighthouse performance score is a weighted roll-up of the lab metrics (LCP/TBT/CLS/FCP/SI). Below 0.9 is 'needs improvement'; below 0.5 is 'poor'.",
     fix: "Address the individual metric findings (LCP/TBT/CLS) that drive the score — the score has no separate fix of its own.",
