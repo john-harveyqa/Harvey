@@ -902,7 +902,8 @@ function awaitsValue(line: string, body: boolean): boolean {
 }
 
 // GitLab #2780: a credential-looking word that is a path or a flag (`.npm-token`, `~/.secret`, `config/secret`,
-// `--password`) ends a command, so the line after it starts another.
+// `--password`) ends a command, so the line after it starts another. Not in a heredoc body that holds a file's text (an
+// arguments file written one value per line): there the line after a flag is its value.
 const isPathOrFlag = (word: string): boolean => {
   const plain = plainKey(word);
   return !/[:=]$/.test(plain) && (/^[-.~]|^\/(?!\/)/.test(plain) || (plain.includes("/") && !plain.includes(":")));
@@ -941,14 +942,15 @@ function maskScript(source: string, depth: number): string {
     }
     // The first word of a line is the value of the line before it when that line awaits a value, whatever follows the
     // word; or when a credential word ends that line and the word is alone on its line or followed only by a comment,
-    // unless the credential word is a path or a flag. A heredoc terminator, a nested key (`token:`) and the count of a
+    // unless the credential word is a path or a flag outside a file's heredoc text. A heredoc terminator, a nested key (`token:`) and the count of a
     // withheld range (maskBlocks) are never a value.
     if (line !== undefined) {
       const after = segments[index + 1];
       const lone = lineBreak(after) || (after!.kind === "space" && segments[index + 2]?.kind === "word" && segments[index + 2]!.text.startsWith("#"));
-      const byLine = lineMode !== undefined && lone && !(lineMode === "value" && isPathOrFlag(lineWord));
       while (body < bodies.length && bodies[body]![1] <= line.at) body++;
-      const awaited = !/^#|:$/.test(segment.text) && awaitsValue(line.text, body < bodies.length && bodies[body]![0] <= line.at);
+      const data = body < bodies.length && bodies[body]![0] <= line.at;
+      const byLine = lineMode !== undefined && lone && !(lineMode === "value" && !data && isPathOrFlag(lineWord));
+      const awaited = !/^#|:$/.test(segment.text) && awaitsValue(line.text, data);
       const withheld = /^\[\d+$/.test(segment.text) && text.startsWith(" lines withheld]", segment.start + segment.text.length);
       if ((byLine || awaited) && !ends.has(segment.start) && !withheld) mode = lineMode ?? "value";
       lineMode = undefined;
