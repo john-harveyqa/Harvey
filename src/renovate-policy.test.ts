@@ -17,18 +17,9 @@ const policy = JSON.parse(read(".gitlab/renovate.json")) as {
 
 // GitLab #2727 — the same policy opened on GitHub by Dependabot (.github/dependabot.yml). The checked rules are
 // the ones the issue names: grouped minor and patch updates, a seven-day cooldown at every semver level, majors
-// not opened, no automerge. The rules with only a nearest Dependabot setting are listed in the config's header.
-const dependabot = parseYaml(read(".github/dependabot.yml")) as {
-  version?: number;
-  updates: Array<{
-    "package-ecosystem": string;
-    directories?: string[];
-    cooldown?: Record<string, number>;
-    groups?: Record<string, { patterns?: string[]; "update-types"?: string[] }>;
-    ignore?: Array<{ "dependency-name": string; "update-types"?: string[] }>;
-    [key: string]: unknown;
-  }>;
-};
+// in a group of their own, no automerge. The rules with only a nearest Dependabot setting are listed in the config's header.
+type DependabotUpdate = Record<string, unknown> & { "package-ecosystem": string; directories?: string[]; groups?: Record<string, unknown>; cooldown?: unknown };
+const dependabot = parseYaml(read(".github/dependabot.yml")) as { version?: number; updates: DependabotUpdate[] };
 
 describe("Dependabot policy (GitLab #2727)", () => {
   const npm = dependabot.updates.filter((u) => u["package-ecosystem"] === "npm");
@@ -38,29 +29,34 @@ describe("Dependabot policy (GitLab #2727)", () => {
     expect(dependabot.updates.map((u) => u["package-ecosystem"])).toEqual(["npm"]);
   });
 
-  it("scans the root, every workspace member and the separate epic-builder-web project, each holding a package.json", () => {
+  // site/ is a member of the root pnpm workspace, so the root lockfile covers it; epic-builder-web declares its own
+  // workspace root (its pnpm-workspace.yaml) and lockfile, so it needs its own directory.
+  it("scans the root and the separate epic-builder-web workspace, and not a member the root already covers", () => {
     const members = (parseYaml(read("pnpm-workspace.yaml")) as { packages: string[] }).packages;
-    const wanted = ["/", ...members.map((m) => `/${m}`), "/epic-builder-web"].sort();
-    const dirs = [...(npm[0]?.directories ?? [])].sort();
-    expect(dirs).toEqual(wanted);
-    for (const dir of dirs) expect(() => read(`${dir === "/" ? "" : `${dir.slice(1)}/`}package.json`)).not.toThrow();
+    expect(members).not.toContain("epic-builder-web");
+    expect(read("epic-builder-web/pnpm-workspace.yaml")).toContain("allowBuilds");
+    expect(npm[0]?.directories).toEqual(["/", "/epic-builder-web"]);
+    for (const dir of npm[0]?.directories ?? []) expect(() => read(`${dir === "/" ? "" : `${dir.slice(1)}/`}package.json`)).not.toThrow();
   });
 
   it("waits seven days at every semver level", () => {
     expect(npm[0]?.cooldown).toEqual({ "default-days": 7, "semver-major-days": 7, "semver-minor-days": 7, "semver-patch-days": 7 });
   });
 
-  it("groups every minor and patch update, and no major, into one group", () => {
-    const groups = Object.values(npm[0]?.groups ?? {});
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.patterns).toEqual(["*"]);
-    expect([...(groups[0]?.["update-types"] ?? [])].sort()).toEqual(["minor", "patch"]);
+  it("holds each group exactly: ajv alone first, then minor and patch, then major, each for version updates", () => {
+    const groups = npm[0]?.groups ?? {};
+    expect(Object.keys(groups)).toEqual(["ajv-sarif-validator-pin", "npm-minor-and-patch", "npm-major"]);
+    expect(groups).toEqual({
+      "ajv-sarif-validator-pin": { "applies-to": "version-updates", patterns: ["ajv"] },
+      "npm-minor-and-patch": { "applies-to": "version-updates", patterns: ["*"], "update-types": ["minor", "patch"] },
+      "npm-major": { "applies-to": "version-updates", patterns: ["*"], "update-types": ["major"] },
+    });
   });
 
-  it("opens no major update and no update of the ajv receipt pin", () => {
-    const ignore = npm[0]?.ignore ?? [];
-    expect(ignore.some((i) => i["dependency-name"] === "*" && i["update-types"]?.includes("version-update:semver-major"))).toBe(true);
-    expect(ignore.some((i) => i["dependency-name"] === "ajv" && i["update-types"] === undefined)).toBe(true);
+  it("narrows nothing: no ignore, allow or other filtering key, so every update is opened", () => {
+    expect(npm[0]?.ignore).toBeUndefined();
+    expect(npm[0]?.allow).toBeUndefined();
+    expect(Object.keys(npm[0] ?? {}).sort()).toEqual(["commit-message", "cooldown", "directories", "groups", "open-pull-requests-limit", "package-ecosystem", "schedule", "versioning-strategy"]);
   });
 
   it("never merges by itself: no automerge key and no workflow merging a pull request", () => {

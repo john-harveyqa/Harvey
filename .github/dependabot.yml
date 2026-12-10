@@ -1,25 +1,26 @@
 # Dependency updates on GitHub (GitLab#2727), the Dependabot counterpart of .gitlab/renovate.json.
 # src/renovate-policy.test.ts pins every rule below, so a drift fails the hosted verify job.
 #
-# Rules Dependabot cannot express exactly, with the nearest setting used here:
-#   - Majors gated on a dashboard approval: Dependabot has no dashboard, so majors are ignored
-#     (never opened); a deliberate major bump is a manual change.
-#   - 0.x packages gated and grouped apart: no match on the current version exists, so 0.x
-#     minors travel in the minor/patch group like any other minor.
-#   - ajv (exact pin tied to src/sarif.test.ts's receipt): ignored for every update type.
+# Rules with only a nearest Dependabot setting:
+#   - Majors gated on a dashboard approval: Dependabot has no dashboard. Majors open as their own
+#     grouped pull request, never in the minor/patch group; nothing automerges, so review is the gate.
+#   - 0.x packages gated and grouped apart: groups cannot match on the current version, so a 0.x
+#     minor travels in the minor/patch group like any other minor.
+#   - ajv (exact pin tied to src/sarif.test.ts's receipt): its own group, first in order so no other
+#     group takes it; it opens, and must not merge unless the SARIF receipt test passes.
 #   - The bump range strategy for packages the root and site/ declare with different ranges:
 #     versioning-strategy "increase" edits the declared ranges for every package instead.
 #   - Never bump the packageManager field: Dependabot has no switch for it; the first update
 #     pull request must be read to see whether it touches that field (not measured here).
-#   - Dependency dashboard, node/pnpm constraints, autodiscovery of ignorePaths: no equivalent;
-#     only the three directories below are scanned.
+#   - Dependency dashboard, node/pnpm constraints, ignorePaths: no equivalent; only the two
+#     directories below are scanned. site/ is a member of the root pnpm workspace, so "/" covers it;
+#     epic-builder-web is its own workspace root with its own lockfile.
 # No automerge: Dependabot never merges on its own and no workflow here enables it.
 version: 2
 updates:
   - package-ecosystem: "npm"
     directories:
       - "/"
-      - "/site"
       - "/epic-builder-web"
     schedule:
       interval: "weekly"
@@ -34,6 +35,10 @@ updates:
       prefix: "deps"
       include: "scope"
     groups:
+      ajv-sarif-validator-pin:
+        applies-to: "version-updates"
+        patterns:
+          - "ajv"
       npm-minor-and-patch:
         applies-to: "version-updates"
         patterns:
@@ -41,7 +46,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "ajv"
+      npm-major:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        update-types:
+          - "major"
