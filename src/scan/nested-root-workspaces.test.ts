@@ -249,7 +249,7 @@ describe("next declared by a nested manifest with a specifier that names no vers
       const { all } = await fullRun(withOsv);
       const disclosure = all.findings.find((finding) => finding.id === "DEP-NEXT-EOL-01");
       expect(disclosure?.evidence, `lookup ${withOsv}`).toContain('sub/apps/web/package.json declares next as "latest", which names no version and no lockfile records a copy');
-      expect(all.findings.some((finding) => finding.id === "DEP-NEXT-EOL#sub/package.json"), `the nested root's own row, lookup ${withOsv}`).toBe(withOsv);
+      expect(all.findings.some((finding) => finding.id === "DEP-NEXT-EOL#sub/package.json"), `the nested root's own row, lookup ${withOsv}`).toBe(true);
     }
   });
 
@@ -264,5 +264,130 @@ describe("next declared by a nested manifest with a specifier that names no vers
     expect(document.findings.some((finding) => finding.id === row.id)).toBe(true);
     expect(html).toContain(esc(row.evidence));
     expect(html).toContain("svc/package.json");
+  });
+});
+
+// GitLab #2776: a nested lockfile root that OSV did not assess (the lookup is unavailable, or Harvey's own pre-check keeps
+// an npm workspaces lockfile that lists a member without a version from osv-scanner) was examined by no offline check.
+const memberListedLock = JSON.stringify({
+  name: "sub", lockfileVersion: 3, requires: true,
+  packages: { "": { name: "sub", workspaces: ["apps/*"] }, "node_modules/next": { version: "12.3.4" }, "node_modules/web": { resolved: "apps/web", link: true }, "apps/web": { name: "web", dependencies: { lodash: "^4.17.20" } } },
+});
+const unitList = (records: Awaited<ReturnType<typeof fullRun>>["records"], detector: string): string[] =>
+  records.find((record) => record.detector === detector)!.examinedUnitIdentities.map((unit) => unit.identity).sort();
+const OFFLINE_ROWS = ["SUP-UNPINNED#sub/package.json", "SUP-INSTALL-SCRIPT#sub/package.json", "DEP-NEXT-EOL#sub/package.json"];
+const OFFLINE_PRODUCERS = ["manifest-install-scripts", "dependency-pinning", "non-registry-dependency"];
+
+describe("a nested lockfile root that OSV did not assess is still examined offline (GitLab #2776)", () => {
+  const triggers: { label: string; withOsv: boolean; lock: string }[] = [
+    { label: "the vulnerability lookup is unavailable", withOsv: false, lock: npmLock("sub") },
+    { label: "the lockfile lists a member with no version, so the pre-check keeps it from osv-scanner", withOsv: true, lock: memberListedLock },
+  ];
+  const write = (lock: string): void => {
+    put("package.json", outer);
+    put("sub/package.json", sub());
+    put("sub/package-lock.json", lock);
+    put("sub/apps/web/package.json", web);
+  };
+
+  for (const trigger of triggers) {
+    it(`${trigger.label}: the root and its member are examined once, and the rows reach the page`, async () => {
+      // The same layout with a lockfile OSV does assess is the reference for what is examined.
+      write(npmLock("sub"));
+      const reference = await fullRun(true);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      write(trigger.lock);
+      const { all, records } = await fullRun(trigger.withOsv);
+      const osvRecord = records.find((record) => record.detector === "osv-advisories")!;
+      expect(osvRecord.status, "the trigger is real: OSV assessed nothing").toBe("not-assessed");
+      for (const record of records) {
+        const units = record.examinedUnitIdentities.map((unit) => JSON.stringify(unit));
+        expect(units.filter((unit, i) => units.indexOf(unit) !== i), `${record.detector}: repeated examined units`).toEqual([]);
+        if (record.detector !== "osv-advisories") expect(record.status, `${record.detector} is assessed`).not.toBe("not-assessed");
+        expect(() => createMechanicalProducerRecord(receiptInput(record)), record.detector).not.toThrow();
+      }
+      const ids = all.findings.map((finding) => finding.id);
+      expect(ids.filter((id, i) => ids.indexOf(id) !== i), "repeated finding ids").toEqual([]);
+      // Nothing is dropped or counted twice against the assessed run of the same manifests.
+      for (const producer of OFFLINE_PRODUCERS) expect(unitList(records, producer), producer).toEqual(unitList(reference.records, producer));
+      expect(unitList(records, "manifest-install-scripts")).toEqual(["package.json", "sub/apps/web/package.json", "sub/package.json"]);
+      for (const id of OFFLINE_ROWS) expect(ids, `${id} is delivered`).toContain(id);
+      const { document, html } = deliver(all.findings);
+      expect(conservationLedger(all.findings, document.findings).ok).toBe(true);
+      expect(renderFidelityBreaches(document, html)).toEqual([]);
+      for (const id of OFFLINE_ROWS) {
+        expect(document.findings.some((finding) => finding.id === id), `${id} in the document`).toBe(true);
+        expect(html, `${id} on the page`).toContain(esc(all.findings.find((finding) => finding.id === id)!.evidence));
+      }
+    });
+  }
+
+  it("every layout of this file is examined once, with the same rows, when the lookup is unavailable", async () => {
+    for (const layout of LAYOUTS) {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      layout.write();
+      const assessed = await fullRun(true);
+      const offline = await fullRun(false);
+      for (const record of offline.records) {
+        const units = record.examinedUnitIdentities.map((unit) => JSON.stringify(unit));
+        expect(units.filter((unit, i) => units.indexOf(unit) !== i), `${layout.label}: ${record.detector} repeats a unit`).toEqual([]);
+      }
+      for (const producer of OFFLINE_PRODUCERS) expect(unitList(offline.records, producer), `${layout.label}: ${producer}`).toEqual(unitList(assessed.records, producer));
+      const offlineIds = offline.all.findings.map((finding) => finding.id);
+      expect(offlineIds.filter((id, i) => offlineIds.indexOf(id) !== i), `${layout.label}: repeated finding ids`).toEqual([]);
+      for (const row of assessed.all.findings.filter((finding) => /^(SUP-UNPINNED|SUP-INSTALL-SCRIPT|DEP-NEXT-EOL)#/.test(finding.id))) expect(offlineIds, `${layout.label}: ${row.id}`).toContain(row.id);
+    }
+  });
+});
+
+// GitLab #2777: a nested lockfile root whose own next names no version drew no row and no disclosure when the lookup
+// was unavailable or its lockfile recorded no copy of next.
+describe("a nested lockfile root declaring next as a tag (GitLab #2777)", () => {
+  for (const withOsv of [true, false]) {
+    for (const records of [true, false]) {
+      it(`lookup ${withOsv ? "available" : "unavailable"}, lockfile ${records ? "records" : "does not record"} next: judged by its copy or disclosed by name`, async () => {
+        put("package.json", { name: "outer", private: true });
+        put("sub/package.json", { name: "sub", dependencies: { next: "latest" } });
+        put("sub/package-lock.json", npmLock("sub", records ? { "node_modules/next": "12.3.4" } : { "node_modules/lodash": "4.17.21" }));
+        const { all, records: receipts } = await fullRun(withOsv);
+        const disclosure = all.findings.find((finding) => finding.id === "DEP-NEXT-EOL-01");
+        if (records) {
+          expect(all.findings.some((finding) => finding.id === "DEP-NEXT-EOL#sub/package.json"), "the lockfile's copy is judged").toBe(true);
+          expect(disclosure, "nothing left to disclose").toBeUndefined();
+        } else {
+          expect(all.findings.some((finding) => finding.id === "DEP-NEXT-EOL#sub/package.json")).toBe(false);
+          expect(disclosure?.evidence).toContain('sub/package.json declares next as "latest", which names no version and no lockfile records a copy');
+          expect(disclosure?.evidence).not.toMatch(/\bmember/);
+          expect(disclosure?.fix).not.toMatch(/\bmember/);
+          const { document, html } = deliver(all.findings);
+          expect(conservationLedger(all.findings, document.findings).ok).toBe(true);
+          expect(renderFidelityBreaches(document, html)).toEqual([]);
+          expect(document.findings.some((finding) => finding.id === "DEP-NEXT-EOL-01")).toBe(true);
+          expect(html).toContain(esc(disclosure!.evidence));
+        }
+        const units = receipts.find((record) => record.detector === "next-curated-cves")!.examinedUnitIdentities.map((unit) => unit.identity).filter((identity) => identity.endsWith("#next"));
+        expect(units).toEqual(["sub/package.json#next"]);
+      });
+    }
+  }
+
+  it("three nested lockfile roots, a tag with no recorded copy, a floor and a tag with a recorded copy, each get their own row or disclosure in one run", async () => {
+    put("package.json", { name: "outer", private: true });
+    put("a/package.json", { name: "a", dependencies: { next: "latest" } });
+    put("a/package-lock.json", npmLock("a", { "node_modules/lodash": "4.17.21" }));
+    put("b/package.json", { name: "b", dependencies: { next: "^12.3.4" } });
+    put("b/package-lock.json", npmLock("b", { "node_modules/lodash": "4.17.21" }));
+    put("c/package.json", { name: "c", dependencies: { next: "latest" } });
+    put("c/package-lock.json", npmLock("c", { "node_modules/next": "12.3.4" }));
+    for (const withOsv of [true, false]) {
+      const { all } = await fullRun(withOsv);
+      const ids = all.findings.map((finding) => finding.id).filter((id) => id.startsWith("DEP-NEXT-EOL")).sort();
+      expect(ids, `lookup ${withOsv}`).toEqual(["DEP-NEXT-EOL#b/package.json", "DEP-NEXT-EOL#c/package.json", "DEP-NEXT-EOL-01"]);
+      const evidence = all.findings.find((finding) => finding.id === "DEP-NEXT-EOL-01")!.evidence;
+      expect(evidence).toContain("a/package.json declares next");
+      expect(evidence).not.toContain("c/package.json declares");
+    }
   });
 });
