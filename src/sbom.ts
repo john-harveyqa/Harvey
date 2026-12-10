@@ -795,6 +795,53 @@ export function parsePackageLock(text: string): ParsedLock {
   return { components: [...out.values()], installations: [...installations.values()], licenseOrigins, unresolvedLockAliases, unmatched, ranges: packageLockRanges(raw), uncomparable, sourceComponents: 0 };
 }
 
+// A registry key: an optional leading `/`, a name of one segment or a `@scope/name` pair, `/` or `@`, then a release
+// with, in lockfile 5, an optional peer suffix after `_` (`7.0.2_@types+react@17.0.0` or a hash), and lockfile 6's
+// peer groups in brackets. The version carries no `/`, `:`, `?`, `%`, `#` or `=`.
+const PNPM_KEY = /^\s{2}'?(\/?)((?:@[^'@\s/]+\/)?[^'@\s/]+)([@/])(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?(?:_[\w.+@-]+)?)'?(?:\([^)]*\))*'?:\s*$/;
+
+/**
+ * The leading number of the `lockfileVersion` a pnpm lockfile states (`5.4-inlineSpecifiers`, which pnpm 7 writes with
+ * `use-inline-specifiers-lockfile-format=true`, reads as 5.4), or undefined when it states none with a number in it.
+ * `parsed` is the lockfile's YAML document, which reads a byte-order mark, a quoted key or value, a comment and CRLF
+ * line ends as pnpm does; a line scan is the fallback only when the YAML does not parse.
+ */
+function pnpmLockfileVersion(parsed: unknown, text: string): number | undefined {
+  const stated = parsed === undefined
+    ? /^\uFEFF?['"]?lockfileVersion['"]?:\s*['"]?(\d+(?:\.\d+)?)/m.exec(text)?.[1]
+    : isRecord(parsed) && (typeof parsed.lockfileVersion === "string" || typeof parsed.lockfileVersion === "number")
+      ? /^\s*(\d+(?:\.\d+)?)/.exec(String(parsed.lockfileVersion))?.[1]
+      : undefined;
+  return stated === undefined ? undefined : Number(stated);
+}
+
+/**
+ * GitLab #2712: the release a pnpm `packages:` key line names, or undefined when the key is not one pnpm writes for a
+ * registry release. pnpm writes those as `/braces/2.3.2` (lockfile 5), `/braces@2.3.2(peer@1.0.0)` (6) and
+ * `braces@2.3.2` (9). Lockfiles 5 and 6 key a tarball source as `@<host>[+<port>]/<path>[?<query>]` with no leading
+ * slash, the user name and password kept before the host (`@user+password@host:port/…`); MEASURED 2026-12-09 with
+ * pnpm 7.33.7 (lockfile 5.4) and 8.15.9 (6.0), and pnpm 6.35.1's tarball resolver builds the same id. A path segment
+ * that starts with a digit made the pattern this replaces read `<path>?token=…` as the version. So every key, whatever
+ * the lockfile's version, is taken as a registry release only when its name is a package name (validPackageName: one
+ * segment or `@scope/name`, no `:`, `?`, `=`, `%` or `+`) and its version a release. On top of that, a key without a
+ * leading `/` must be the `name@version` form, and is refused in a lockfile that states a version below 9, where pnpm
+ * writes every registry key with a `/`. parsePnpmLock passes the version a lockfile states, read from its YAML (17-R2-1:
+ * a byte-order mark or a quoted key keeps a lockfile 9's entries), and for one that states none passes 9 when the
+ * document has a top-level `snapshots:`, which pnpm 9 writes and pnpm 7 and 8 do not, else a version below 9 (17-S3-1);
+ * undefined here reads each key by its shape. Any other key is a source
+ * entry, whose name and version come from the lines under it and are printed only through the strips
+ * (lockfileVersionForReport, reportVersions, lockfileSourceForReport).
+ */
+export function pnpmRegistryKey(line: string, lockfileVersion: number | undefined): { name: string; version: string } | undefined {
+  const key = PNPM_KEY.exec(line);
+  if (!key) return undefined;
+  const [, slash, name, separator, version] = key;
+  if (!validPackageName(name!)) return undefined;
+  // Lockfile 5's `/name/version` always starts with `/`; without it the `/` before the digits is a URL path's.
+  if (slash !== "/" && (separator === "/" || (lockfileVersion !== undefined && lockfileVersion < 9))) return undefined;
+  return { name: name!, version: version! };
+}
+
 // pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
 //   v5: /braces/2.3.2:      v6: /braces@2.3.2:      v9: 'braces@2.3.2':
 // Parsed by line rather than with a YAML dependency (adding one is an operator decision, and the
@@ -807,8 +854,11 @@ export function parsePnpmLock(text: string): ParsedLock {
   // An importer selection with no string version names no package, so it is counted rather than skipped (#1363).
   let unresolvedSelections = 0;
   const uncomparable: UncomparableCopy[] = [];
+  // The parsed document, or undefined when the YAML does not parse (pnpmLockfileVersion then scans the lines).
+  let document: unknown;
   try {
     const lock: unknown = parseYaml(text);
+    document = lock;
     if (isRecord(lock)) {
       const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
       for (const [importerPath, rawImporter] of Object.entries(importers)) {
@@ -856,24 +906,37 @@ export function parsePnpmLock(text: string): ParsedLock {
   // component, judged the way package-lock and Yarn judge a source copy that records one (GitLab #2672), and
   // it is counted in `sourceComponents`, not in `unmatched`: nothing is missing from the BOM, but the lockfile
   // still holds a copy osv-scanner is not run on. Otherwise the entry is a missing one and is uncomparable.
-  let sourceEntry: { name?: string; spec?: string; key: string; version?: string; source?: string } | undefined;
+  let sourceEntry: { name?: string; spec?: string; key: string; line: number; version?: string; source?: string } | undefined;
   let sourceComponents = 0;
   const sourceComponentKeys = new Set<string>();
+  // GitLab #2712: a source entry's `version:` line is its own text, so a hand-made one can hold a credentialed URL
+  // (`1.0.0+https://u:<password>@host/x.tgz`). It is matched raw and printed through reportVersions, as package-lock's
+  // and Yarn's version slots are; a registry key's version is a release by construction (pnpmRegistryKey).
+  const copies: { component: SbomComponent; name: string; raw: string; where: string }[] = [];
   const closeSourceEntry = (): void => {
     const entry = sourceEntry;
     sourceEntry = undefined;
     if (!entry) return;
     if (entry.name && entry.version !== undefined && isComparableVersion(entry.version)) {
-      out.set(`${entry.name}@${entry.version}`, { name: entry.name, version: entry.version });
+      const component = { name: entry.name, version: lockfileVersionForReport(entry.version) };
+      out.set(`${entry.name}@${entry.version}`, component);
+      copies.push({ component, name: entry.name, raw: entry.version, where: `pnpm-lock.yaml line ${entry.line}` });
       sourceComponents++;
       // Lockfiles 5 and 6 key a git entry `github.com/<owner>/<repo>/<commit>`, with no `name@`, and an importer selects it by that text.
       sourceComponentKeys.add(`${entry.name}@${entry.spec ?? entry.key}`);
+      // They key a tarball entry `@<host>/<path>`, which holds an `@` before the host when the URL has a user
+      // (`@user+password@host/…`), and an importer selects it by that text without its peer suffix.
+      sourceComponentKeys.add(`${entry.name}@${stripTrailingComment(entry.key, "(")}`);
       return;
     }
     unmatched++;
     if (entry.name) uncomparable.push({ name: entry.name, ...((entry.source ?? entry.spec) === undefined ? {} : { source: (entry.source ?? entry.spec)! }), why: WHY_PNPM_KEY });
   };
-  for (const line of text.split("\n")) {
+  // 17-S3-1: with no stated version, the document's shape decides. pnpm 9 always writes `snapshots:` and pnpm 7 and 8
+  // never do (MEASURED 2026-12-09 on lockfiles pnpm 7.33.7, 8.15.9 and 9.15.9 wrote); YAML that does not parse has no
+  // shape and is read as below 9, so a pnpm 5 or 6 tarball key whose path is one segment is not read as `@scope/name`.
+  const lockfileVersion = pnpmLockfileVersion(document, text) ?? (isRecord(document) && Object.hasOwn(document, "snapshots") ? 9 : 0);
+  for (const [index, line] of text.split("\n").entries()) {
     if (/^packages:\s*$/.test(line)) {
       inPackages = true;
       continue;
@@ -884,7 +947,9 @@ export function parsePnpmLock(text: string): ParsedLock {
 
     if (sourceEntry && /^\s{4}\S/.test(line)) {
       sourceEntry.version = /^\s{4}version:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1] ?? sourceEntry.version;
-      sourceEntry.name = /^\s{4}name:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1] ?? sourceEntry.name;
+      const named = /^\s{4}name:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1];
+      // A name is printed, so only a package name is taken as one.
+      if (named !== undefined) sourceEntry.name = validPackageName(named) ? named : undefined;
       sourceEntry.source = /^\s{4}resolution:\s*\{[^}]*?(?:tarball|repo|directory):\s*['"]?([^,}'"\s]+)/.exec(line)?.[1] ?? sourceEntry.source;
       continue;
     }
@@ -899,14 +964,16 @@ export function parsePnpmLock(text: string): ParsedLock {
     // regex cannot resolve is a package this parser did not recover — counted, not ignored.
     if (!/^\s{2}\S.*:\s*$/.test(line)) continue;
     closeSourceEntry();
-    const key = /^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)[@/]([0-9][^'\s:(]*)'?(?:\([^)]*\))*'?:\s*$/.exec(line);
-    if (key?.[1] && key[2]) {
-      current = { name: key[1], version: key[2] };
-      out.set(`${key[1]}@${key[2]}`, current);
+    const key = pnpmRegistryKey(line, lockfileVersion);
+    if (key) {
+      current = { name: key.name, version: key.version };
+      out.set(`${key.name}@${key.version}`, current);
     } else {
       current = undefined;
       const loose = /^\s{2}'?\/?(@?[^'@\s]+(?:\/[^'@\s]+)?)@(.+?)'?:\s*$/.exec(line);
-      sourceEntry = { name: loose?.[1], spec: loose?.[2] === undefined ? undefined : stripTrailingComment(loose[2], "("), key: line.trim().replace(/:$/, "").replace(/^'|'$/g, "").replace(/^\//, "") };
+      // A tarball key's text before its first `@` is a user name or password (`@user+password@host/…`), not a package.
+      const looseName = loose?.[1] !== undefined && validPackageName(loose[1]) ? loose[1] : undefined;
+      sourceEntry = { name: looseName, spec: loose?.[2] === undefined ? undefined : stripTrailingComment(loose[2], "("), key: line.trim().replace(/:$/, "").replace(/^'|'$/g, "").replace(/^\//, ""), line: index + 1 };
     }
   }
   closeSourceEntry();
@@ -923,6 +990,8 @@ export function parsePnpmLock(text: string): ParsedLock {
     if (malformedAlias || (alias && declaredAliasName && alias.name !== declaredAliasName)
       || !version || !out.has(`${selectedName}@${version}`)) unmatched++;
   }
+  const printed = reportVersions(copies);
+  for (const copy of copies) copy.component.version = printed(copy.name, copy.raw);
   return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text), uncomparable, sourceComponents };
 }
 

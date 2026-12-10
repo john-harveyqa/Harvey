@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inventoryOsvInputs } from "./dependencies.js";
-import { buildSbom, declaredSpecForReport, licenseScope, reportVersions } from "../sbom.js";
+import { buildSbom, declaredSpecForReport, licenseScope, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { validateFindings } from "../findings.js";
 
 // GitLab #2688: a package-lock v1 entry records its source in the version slot. The OSV preflight listed each such
@@ -566,4 +566,361 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     expect(findings.find((f) => f.id === "DEP-OSVQ-00")?.evidence ?? "", "DEP-OSVQ-00").toContain('apps/web/package.json#next: "catalog:" is a package-manager protocol specifier, not an npm registry version range');
     expect(surfaces.html).not.toContain("a URL source");
   });
+
+  // GitLab #2712: pnpm 7 and 8 (lockfiles 5.4 and 6.0) key a tarball dependency `'@<host>[+<port>]/<path>[?<query>]'`, the
+  // URL without its scheme and with its first `:` turned into `+` (MEASURED 2026-12-09 by installing tarball dependencies
+  // with pnpm 7.33.7 and 8.15.9; pnpm 6.35.1's resolver builds the same id). The key pattern read a path segment that
+  // starts with a digit as the start of a version, so `2024/pkg.tgz?token=…` became the component's version and was
+  // printed in DEP-OSV-00, SUP-SCOPE-00, SUP-LICENSE-00, SUP-METADATA-00, the document, the page, the SARIF export and the
+  // SBOM. pnpm 9 keys the same dependency `name@<url>`, which never matched.
+  const pnpmTarballKey = (url: string): string => `@${url.replace(/^.*:\/\/(git@)?/, "").replace(":", "+")}`;
+  const TARBALLS = [
+    { name: "q-pkg", url: "https://h.example.com/v1/2024/q-pkg.tgz?token=querycanary2712", canary: "querycanary2712", declared: true },
+    { name: "u-pkg", url: "https://deploy:userinfocanary2712@h.example.com/x/u-pkg-1.0.0.tgz", canary: "userinfocanary2712", declared: true },
+    { name: "p-pkg", url: "https://h.example.com:8443/2024/p-pkg.tgz?token=portcanary2712", canary: "portcanary2712", declared: true },
+    // A curated package, so the curated checks read the same entry in the same run.
+    { name: "undici", url: "https://h.example.com/v2/2024/undici.tgz?token=curatedcanary2712", canary: "curatedcanary2712", declared: true },
+    // A token in a path segment of the key. The manifest does not declare these: a declared specifier with a path token is
+    // GitLab #2709 (SUP-NON-REGISTRY), a separate defect; here only the lockfile key carries the token.
+    { name: "h-pkg", url: "https://npm.example.com/0a1b2c3dpathcanary2712/h-pkg/-/h-pkg-1.0.0.tgz", canary: "pathcanary2712", declared: false },
+    { name: "l-pkg", url: "https://h.example.com/dl/9f8e7dlastsegcanary2712", canary: "lastsegcanary2712", declared: false },
+    { name: "e-pkg", url: "https://h.example.com/2024/%2Fencodedcanary2712%3D/e-pkg.tgz", canary: "encodedcanary2712", declared: false },
+  ] as const;
+  type Tarball = (typeof TARBALLS)[number];
+  const tarballEntry = (key: string, tarball: Tarball, nameLine: boolean): string[] => [`  '${key}':`, `    resolution: {tarball: ${tarball.url}}`, ...(nameLine ? [`    name: ${tarball.name}`] : []), "    version: 1.0.0", "    dev: false", ""];
+  // The shapes pnpm 7 writes (lockfile 5.4), with a registry release beside them.
+  const pnpmLock5 = (tarballs: readonly Tarball[]): string => ["lockfileVersion: 5.4", "", "specifiers:", "  ms: 2.1.3",
+    ...tarballs.filter((t) => t.declared).map((t) => `  ${t.name}: ${t.url}`), "", "dependencies:", "  ms: 2.1.3",
+    ...tarballs.filter((t) => t.declared).map((t) => `  ${t.name}: '${pnpmTarballKey(t.url)}'`), "", "packages:", "",
+    "  /ms/2.1.3:", "    resolution: {integrity: sha512-AAAA}", "    dev: false", "", ...tarballs.flatMap((t) => tarballEntry(pnpmTarballKey(t.url), t, true))].join("\n");
+  // The shapes pnpm 8 writes (lockfile 6.0).
+  const pnpmLock6 = (tarballs: readonly Tarball[]): string => ["lockfileVersion: '6.0'", "", "dependencies:", "  ms:", "    specifier: 2.1.3", "    version: 2.1.3",
+    ...tarballs.filter((t) => t.declared).flatMap((t) => [`  ${t.name}:`, `    specifier: ${t.url}`, `    version: '${pnpmTarballKey(t.url)}'`]), "", "packages:", "",
+    "  /ms@2.1.3:", "    resolution: {integrity: sha512-AAAA}", "    dev: false", "", ...tarballs.flatMap((t) => tarballEntry(pnpmTarballKey(t.url), t, true))].join("\n");
+  // The shapes pnpm 9 writes (lockfile 9.0): the key is `name@<url>` and the entry has no `name:` line.
+  const pnpmLock9 = (tarballs: readonly Tarball[]): string => ["lockfileVersion: '9.0'", "", "importers:", "", "  .:", "    dependencies:", "      ms:", "        specifier: 2.1.3", "        version: 2.1.3",
+    ...tarballs.filter((t) => t.declared).flatMap((t) => [`      ${t.name}:`, `        specifier: ${t.url}`, `        version: ${t.url}`]), "", "packages:", "",
+    "  ms@2.1.3:", "    resolution: {integrity: sha512-AAAA}", "", ...tarballs.flatMap((t) => tarballEntry(`${t.name}@${t.url}`, t, false)), "snapshots:", "", "  ms@2.1.3: {}", ""].join("\n");
+  const pnpmManifest = (tarballs: readonly Tarball[]): string => JSON.stringify({ name: "t", dependencies: { ms: "2.1.3", ...Object.fromEntries(tarballs.filter((t) => t.declared).map((t) => [t.name, t.url])) } });
+  const reversed = [...TARBALLS].reverse();
+  // Several lockfiles in one run, each holding every shape, in both orders and across lockfile versions.
+  const PNPM_LAYOUTS: { label: string; files: [string, string, readonly Tarball[]][] }[] = [
+    { label: "a pnpm 7 lockfile (5.4) holding every shape", files: [["pnpm-lock.yaml", pnpmLock5(TARBALLS), TARBALLS]] },
+    { label: "a pnpm 8 root lockfile (6.0) and a nested pnpm 7 lockfile with the shapes in the other order", files: [["pnpm-lock.yaml", pnpmLock6(TARBALLS), TARBALLS], ["svc/pnpm-lock.yaml", pnpmLock5(reversed), reversed]] },
+    { label: "a nested pnpm 8 lockfile in the other order beside a root pnpm 9 lockfile", files: [["pnpm-lock.yaml", pnpmLock9(TARBALLS), TARBALLS], ["svc/pnpm-lock.yaml", pnpmLock6(reversed), reversed]] },
+  ];
+  for (const layout of PNPM_LAYOUTS) {
+    it(`#2712, ${layout.label}: no canary is in any row, the document, the page, the SARIF export, the SBOM or a request, and the SBOM lists each package at the version under its key`, async () => {
+      for (const [file, text, tarballs] of layout.files) writeLayout([[join(file, "..", "package.json"), pnpmManifest(tarballs)], [file, text]]);
+      const { findings, surfaces } = await scanAndRender();
+      for (const tarball of TARBALLS) {
+        const rows = findings.filter((f) => JSON.stringify(f).includes(tarball.canary)).map((f) => f.id);
+        for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(tarball.canary), `${tarball.name} canary in ${surface} (rows ${rows.join(", ") || "none"})`).toBe(false);
+      }
+      const bom = JSON.parse(surfaces.sbom!).bom as { components: { name: string; version: string }[] };
+      const listed = bom.components.map((c) => `${c.name}@${c.version}`);
+      for (const tarball of TARBALLS) expect(listed, tarball.name).toContain(`${tarball.name}@1.0.0`);
+      expect(listed).toContain("ms@2.1.3");
+    });
+  }
+
+  // GitLab #2712, second measurement: a source entry's `version:` line was kept whole when it started like a version, so a
+  // hand-made `1.0.0+https://u:<password>@host/x.tgz` became the component's version. It prints as its release part.
+  it("#2712: a pnpm source entry whose version line carries a credentialed URL, in lockfiles 6.0 and 9.0, reaches no output", async () => {
+    const versionLine = "1.0.0+https://u:versionlinecanary2712@h.example.com/x.tgz";
+    writeLayout([
+      ["package.json", JSON.stringify({ name: "t", dependencies: { ms: "2.1.3" } })],
+      ["pnpm-lock.yaml", ["lockfileVersion: '6.0'", "", "packages:", "", "  /ms@2.1.3:", "    resolution: {integrity: sha512-AAAA}", "", "  '@h.example.com/files/v-pkg.tgz':", "    resolution: {tarball: https://h.example.com/files/v-pkg.tgz}", "    name: v-pkg", `    version: ${versionLine}`, ""].join("\n")],
+      ["svc/package.json", JSON.stringify({ name: "svc" })],
+      ["svc/pnpm-lock.yaml", ["lockfileVersion: '9.0'", "", "packages:", "", "  w-pkg@https://h.example.com/w-pkg.tgz:", "    resolution: {tarball: https://h.example.com/w-pkg.tgz}", `    version: ${versionLine}`, ""].join("\n")],
+    ]);
+    const { findings, surfaces } = await scanAndRender();
+    for (const [surface, text] of Object.entries(surfaces)) expect(text.includes("versionlinecanary2712"), `canary in ${surface} (rows ${findings.filter((f) => JSON.stringify(f).includes("versionlinecanary2712")).map((f) => f.id).join(", ") || "none"})`).toBe(false);
+    const bom = JSON.parse(surfaces.sbom!).bom as { components: { name: string; version: string }[] };
+    expect(bom.components.find((c) => c.name === "v-pkg")?.version).toBe("1.0.0…");
+  });
+
+  // GitLab #2712: pnpm 8 adds a peer suffix to a tarball key whose package has peers (MEASURED 2026-12-09 with 8.15.9:
+  // `'@host/v1/2024/pkg.tgz?token=…(@types/ms@2.1.0)'`). The OSV provider copy's peer-context normalization read that key
+  // with the same pattern and named its path and query in the error it raised on the entry's own `name:` line.
+  it("#2712: a pnpm 8 tarball key with a scoped peer suffix is scanned, and its token reaches no output", async () => {
+    const url = "https://h.example.com/v1/2024/s-pkg.tgz?token=peercanary2712";
+    writeLayout([
+      ["package.json", JSON.stringify({ name: "t", dependencies: { "s-pkg": url } })],
+      ["pnpm-lock.yaml", ["lockfileVersion: '6.0'", "", "dependencies:", "  s-pkg:", `    specifier: ${url}`, `    version: '${pnpmTarballKey(url)}(@types/ms@2.1.0)'`, "", "packages:", "",
+        "  /@types/ms@2.1.0:", "    resolution: {integrity: sha512-AAAA}", "    dev: false", "", `  '${pnpmTarballKey(url)}(@types/ms@2.1.0)':`, `    resolution: {tarball: ${url}}`, `    id: '${pnpmTarballKey(url)}'`,
+        "    name: s-pkg", "    version: 1.0.0", "    peerDependencies:", "      '@types/ms': '*'", "    dependencies:", "      '@types/ms': 2.1.0", "    dev: false", ""].join("\n")],
+    ]);
+    expect(JSON.stringify(inventoryOsvInputs(dir))).not.toContain("peercanary2712");
+    const { surfaces } = await scanAndRender();
+    for (const [surface, text] of Object.entries(surfaces)) expect(text.includes("peercanary2712"), `canary in ${surface}`).toBe(false);
+    expect(surfaces.sbom).toContain('"name":"s-pkg","version":"1.0.0"');
+  });
+
+  // GitLab #2712: a differential table of distinct key bodies, one lockfile each. `main` is what main e3ddd3c0a printed for
+  // it in the SBOM (MEASURED 2026-12-09 with the same lockfile): `readable` when the canary was in it, `hidden` when not,
+  // and for a row with no canary the components it listed. Every canary row is hidden now, so nothing main hid becomes
+  // readable; an ordinary registry key lists what main listed.
+  const tarballBody = (key: string, name: string, url: string, version = "1.0.0"): string[] => [`  ${key}:`, `    resolution: {tarball: ${url}}`, `    name: ${name}`, `    version: ${version}`];
+  // `lock` is what the `lockfileVersion` line says, or "none" for a lockfile with no such line.
+  const lockHeader = (lock: string): string[] => (lock === "none" ? [] : [`lockfileVersion: ${lock}`, ""]);
+  // `differsFromMain` names why an ordinary row lists something other than main's listing.
+  const DIFFERENTIAL: { body: string; lock: string; entry: string[]; canary?: string; main: "readable" | "hidden" | string[]; now: string[]; differsFromMain?: string }[] = [
+    { body: "a digit-led path segment and a query token, lockfile 5.4", lock: "5.4", entry: tarballBody("'@h.example.com/v1/2024/q-pkg.tgz?token=dq2712canary'", "q-pkg", "https://h.example.com/v1/2024/q-pkg.tgz?token=dq2712canary"), canary: "dq2712canary", main: "readable", now: ["q-pkg@1.0.0"] },
+    { body: "a digit-led path segment and a query token, lockfile 6.0", lock: "'6.0'", entry: tarballBody("'@h.example.com/v1/2024/q-pkg.tgz?token=dq2712canary'", "q-pkg", "https://h.example.com/v1/2024/q-pkg.tgz?token=dq2712canary"), canary: "dq2712canary", main: "readable", now: ["q-pkg@1.0.0"] },
+    { body: "a token in a digit-led registry path segment, lockfile 5.4", lock: "5.4", entry: tarballBody("'@npm.example.com/0a1b2c3ddp2712canary/h-pkg/-/h-pkg-1.0.0.tgz'", "h-pkg", "https://npm.example.com/0a1b2c3ddp2712canary/h-pkg/-/h-pkg-1.0.0.tgz"), canary: "dp2712canary", main: "readable", now: ["h-pkg@1.0.0"] },
+    { body: "a token in a digit-led registry path segment, lockfile 6.0", lock: "'6.0'", entry: tarballBody("'@npm.example.com/0a1b2c3ddp2712canary/h-pkg/-/h-pkg-1.0.0.tgz'", "h-pkg", "https://npm.example.com/0a1b2c3ddp2712canary/h-pkg/-/h-pkg-1.0.0.tgz"), canary: "dp2712canary", main: "readable", now: ["h-pkg@1.0.0"] },
+    { body: "a user name and password before the host", lock: "'6.0'", entry: tarballBody("'@deploy+du2712canary@h.example.com/x/u-pkg-1.0.0.tgz'", "u-pkg", "https://deploy:du2712canary@h.example.com/x/u-pkg-1.0.0.tgz"), canary: "du2712canary", main: "hidden", now: ["u-pkg@1.0.0"] },
+    { body: "a port and a query token", lock: "'6.0'", entry: tarballBody("'@h.example.com+8443/2024/p-pkg.tgz?token=dport2712canary'", "p-pkg", "https://h.example.com:8443/2024/p-pkg.tgz?token=dport2712canary"), canary: "dport2712canary", main: "readable", now: ["p-pkg@1.0.0"] },
+    { body: "a query token and a scoped peer suffix", lock: "'6.0'", entry: tarballBody("'@h.example.com/v1/2024/s-pkg.tgz?token=dpeer2712canary(@types/ms@2.1.0)'", "s-pkg", "https://h.example.com/v1/2024/s-pkg.tgz?token=dpeer2712canary"), canary: "dpeer2712canary", main: "readable", now: ["s-pkg@1.0.0"] },
+    { body: "a token as the digit-led last segment", lock: "'6.0'", entry: tarballBody("'@h.example.com/dl/9f8e7ddl2712canary'", "l-pkg", "https://h.example.com/dl/9f8e7ddl2712canary"), canary: "dl2712canary", main: "readable", now: ["l-pkg@1.0.0"] },
+    { body: "a token in a path whose last segment reads as name@version", lock: "5.4", entry: tarballBody("'@h.example.com/da2712canary/a-pkg@1.0.0'", "a-pkg", "https://h.example.com/da2712canary/a-pkg@1.0.0"), canary: "da2712canary", main: "readable", now: ["a-pkg@1.0.0"] },
+    { body: "a percent-encoded token in a path segment", lock: "'6.0'", entry: tarballBody("'@h.example.com/2024/%2Fde2712canary%3D/e-pkg.tgz'", "e-pkg", "https://h.example.com/2024/%2Fde2712canary%3D/e-pkg.tgz"), canary: "de2712canary", main: "readable", now: ["e-pkg@1.0.0"] },
+    { body: "a credentialed URL on the version line, lockfile 6.0", lock: "'6.0'", entry: tarballBody("'@h.example.com/files/v-pkg.tgz'", "v-pkg", "https://h.example.com/files/v-pkg.tgz", "1.0.0+https://u:dv2712canary@h.example.com/x.tgz"), canary: "dv2712canary", main: "readable", now: ["v-pkg@1.0.0…"] },
+    { body: "a query token, lockfile 9.0", lock: "'9.0'", entry: ["  q-pkg@https://h.example.com/v1/2024/q-pkg.tgz?token=dn2712canary:", "    resolution: {tarball: https://h.example.com/v1/2024/q-pkg.tgz?token=dn2712canary}", "    version: 1.0.0"], canary: "dn2712canary", main: "hidden", now: ["q-pkg@1.0.0"] },
+    { body: "a scoped name and a query token, lockfile 9.0", lock: "'9.0'", entry: ["  '@scope/pkg@https://h.example.com/2024/scoped.tgz?token=dns2712canary':", "    resolution: {tarball: https://h.example.com/2024/scoped.tgz?token=dns2712canary}", "    version: 1.0.0"], canary: "dns2712canary", main: "hidden", now: ["@scope/pkg@1.0.0"] },
+    { body: "a credentialed URL on the version line, lockfile 9.0", lock: "'9.0'", entry: ["  v-pkg@https://h.example.com/v-pkg.tgz:", "    resolution: {tarball: https://h.example.com/v-pkg.tgz}", "    version: 1.0.0+https://u:dnv2712canary@h.example.com/x.tgz"], canary: "dnv2712canary", main: "readable", now: ["v-pkg@1.0.0…"] },
+    { body: "a registry key, lockfile 5.4", lock: "5.4", entry: ["  /lodash/4.17.21:", "    resolution: {integrity: sha512-AAAA}"], main: ["lodash@4.17.21"], now: ["lodash@4.17.21"] },
+    { body: "a scoped registry key, lockfile 5.4", lock: "5.4", entry: ["  /@babel/core/7.29.0:", "    resolution: {integrity: sha512-AAAA}"], main: ["@babel/core@7.29.0"], now: ["@babel/core@7.29.0"] },
+    { body: "a registry key with a peer suffix, lockfile 5.4", lock: "5.4", entry: ["  /react-dom/17.0.2_react@17.0.2:", "    resolution: {integrity: sha512-AAAA}"], main: ["react-dom/17.0.2_react@17.0.2"], now: ["react-dom@17.0.2_react@17.0.2"], differsFromMain: "a key name is one segment or a @scope/name pair, so the peer suffix stays in the version, as main already read a scoped key's (GitLab #2690 is the rest)" },
+    { body: "a scoped registry key with scoped peers, lockfile 5.4", lock: "5.4", entry: ["  /@testing-library/react/12.1.5_@types+react@17.0.0+react@17.0.2:", "    resolution: {integrity: sha512-AAAA}"], main: ["@testing-library/react@12.1.5_@types+react@17.0.0+react@17.0.2"], now: ["@testing-library/react@12.1.5_@types+react@17.0.0+react@17.0.2"] },
+    { body: "a scoped registry key with a hashed peer suffix, lockfile 5.4", lock: "5.4", entry: ["  /@testing-library/react-hooks/7.0.2_ufohbrkq6rrfrjb5gq5u6pl5xm:", "    resolution: {integrity: sha512-AAAA}"], main: ["@testing-library/react-hooks@7.0.2_ufohbrkq6rrfrjb5gq5u6pl5xm"], now: ["@testing-library/react-hooks@7.0.2_ufohbrkq6rrfrjb5gq5u6pl5xm"] },
+    { body: "a scoped registry key with peers, lockfile 6.0", lock: "'6.0'", entry: ["  /@scope/pkg@1.0.0(react@18.2.0)(@types/react@18.2.0):", "    resolution: {integrity: sha512-AAAA}"], main: ["@scope/pkg@1.0.0"], now: ["@scope/pkg@1.0.0"] },
+    { body: "a registry key with a prerelease and build, lockfile 6.0", lock: "'6.0'", entry: ["  /plain@2.0.0-rc.1+build.5:", "    resolution: {integrity: sha512-AAAA}"], main: ["plain@2.0.0-rc.1+build.5"], now: ["plain@2.0.0-rc.1+build.5"] },
+    { body: "a scoped registry key, lockfile 9.0", lock: "'9.0'", entry: ["  '@scope/pkg@1.0.0':", "    resolution: {integrity: sha512-AAAA}"], main: ["@scope/pkg@1.0.0"], now: ["@scope/pkg@1.0.0"] },
+    { body: "a git key whose commit starts with a letter, lockfile 6.0", lock: "'6.0'", entry: tarballBody("github.com/acme/left-pad/abcdef0123456789abcdef0123456789abcdef01", "left-pad", "https://codeload.github.com/acme/left-pad/tar.gz/abcdef0123456789abcdef0123456789abcdef01", "1.3.0"), main: ["left-pad@1.3.0"], now: ["left-pad@1.3.0"] },
+    // Main read a commit that starts with a digit as a version under the name `github.com/acme/left-pad`; it is the
+    // source entry it is, as a commit that starts with a letter was.
+    { body: "a git key whose commit starts with a digit, lockfile 6.0", lock: "'6.0'", entry: tarballBody("github.com/acme/left-pad/0123456789abcdef0123456789abcdef01234567", "left-pad", "https://codeload.github.com/acme/left-pad/tar.gz/0123456789abcdef0123456789abcdef01234567", "1.3.0"), main: ["github.com/acme/left-pad@0123456789abcdef0123456789abcdef01234567"], now: ["left-pad@1.3.0"], differsFromMain: "a git key is a source entry, named by its own lines" },
+  ];
+  // 17-R1-1 / 17-S1-1: a lockfile whose version line pnpm 7 writes with `use-inline-specifiers-lockfile-format=true`
+  // (`5.4-inlineSpecifiers`, MEASURED 2026-12-10 with pnpm 7.33.7), one with no version line and one with a version line
+  // that holds no number are read as below 9; and a key whose name is not a package name is a source entry whatever the
+  // version line says. Each body below was readable on main (MEASURED with main e3ddd3c0a's src/sbom.ts, same lockfiles),
+  // with and without a peer suffix.
+  const HAND_EDITED = (canary: string): { body: string; key: string; name: string }[] => [
+    { body: "a tarball path ending in name@release", key: `'@h.example.com/0a1b2c${canary}t/a-pkg@1.0.0'`, name: "a-pkg" },
+    { body: "a tarball path ending in name@release, with a peer suffix", key: `'@h.example.com/0a1b2c${canary}p/b-pkg@1.0.0(@types/ms@2.1.0)'`, name: "b-pkg" },
+    { body: "a query tarball key with a lockfile 5 peer suffix", key: `'@h.example.com/files/c.tgz?token=${canary}v_react@17.0.2'`, name: "c-pkg" },
+    { body: "a hand-edited absolute registry key", key: `npm.fury.io/${canary}a/acme/f-pkg@1.0.0`, name: "f-pkg" },
+    { body: "a hand-edited key starting with / whose name holds a URL", key: `'/h.example.com/x?token=${canary}s@1.0.0'`, name: "s-pkg" },
+    { body: "a hand-edited key starting with / whose name holds a URL, with a peer suffix", key: `'/h.example.com/y?token=${canary}u@1.0.0(@types/ms@2.1.0)'`, name: "t-pkg" },
+  ];
+  for (const [lock, canary] of [["5.4-inlineSpecifiers", "dil2712"], ["none", "dno2712"], ["banana", "dgv2712"], ["'6.0'", "dhe2712"], ["'9.0'", "dni2712"]] as const) {
+    for (const hand of HAND_EDITED(canary)) {
+      DIFFERENTIAL.push({ body: `${hand.body}, lockfile ${lock}`, lock, entry: tarballBody(hand.key, hand.name, `https://h.example.com/${hand.name}.tgz`), canary, main: "readable", now: [`${hand.name}@1.0.0`] });
+    }
+  }
+  for (const lock of ["5.4-inlineSpecifiers", "none", "banana"]) {
+    DIFFERENTIAL.push({ body: `a lockfile 5 registry key, lockfile ${lock}`, lock, entry: ["  /lodash/4.17.21:", "    resolution: {integrity: sha512-AAAA}"], main: ["lodash@4.17.21"], now: ["lodash@4.17.21"] });
+    DIFFERENTIAL.push({ body: `a lockfile 6 registry key, lockfile ${lock}`, lock, entry: ["  /ms@2.1.3:", "    resolution: {integrity: sha512-AAAA}"], main: ["ms@2.1.3"], now: ["ms@2.1.3"] });
+    // A lockfile that states a version below 9, or states none and has no `snapshots:` (17-S3-1), takes a key without /
+    // as a source, missing here with no name: line. The same key in a lockfile 9 shape keeps its entry (17-R2-1 rows below).
+    DIFFERENTIAL.push({ body: `a lockfile 9 key, lockfile ${lock}`, lock, entry: ["  semver@7.6.0:", "    resolution: {integrity: sha512-AAAA}"], main: ["semver@7.6.0"], now: [], differsFromMain: "a lockfile read as below 9 takes a key without / as a source; with no name: or version: line it is a missing entry" });
+  }
+  const listedIn = (): { listed: string[]; printed: string } => {
+    const sbom = buildSbom(dir, { timestamp: "2026-12-09T00:00:00.000Z" });
+    const text = [JSON.stringify(sbom), JSON.stringify(inventoryOsvInputs(dir))].join("\n");
+    return { listed: (sbom.bom as { components: { name: string; version: string }[] }).components.map((c) => `${c.name}@${c.version}`), printed: `${text}\n${decodeURIComponent(text)}` };
+  };
+  for (const row of DIFFERENTIAL) {
+    it(`#2712 differential, ${row.body}: ${row.canary ? `${String(row.main)} on main, hidden now` : row.differsFromMain ? "differs from main on purpose" : "lists what main listed"}`, () => {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t" }));
+      writeFileSync(join(dir, "pnpm-lock.yaml"), [...lockHeader(row.lock), "packages:", "", ...row.entry, ""].join("\n"));
+      const { listed, printed } = listedIn();
+      expect(listed).toEqual(row.now);
+      if (row.canary !== undefined) expect(printed.includes(row.canary), "canary in the SBOM or the OSV inventory").toBe(false);
+      else if (row.differsFromMain === undefined) expect(listed, "an ordinary key lists what main listed").toEqual(row.main);
+    });
+  }
+  // The same bodies sharing one lockfile per version line, in both orders: nothing main hid is readable, no body that
+  // was readable on main is, and every ordinary key is listed as main listed it.
+  for (const order of ["forward", "reverse"] as const) {
+    for (const lock of [...new Set(DIFFERENTIAL.map((row) => row.lock))]) {
+      it(`#2712 differential, every lockfile ${lock} body in one lockfile, ${order}: no canary is printed and every ordinary key lists what main listed`, () => {
+        const rows = DIFFERENTIAL.filter((row) => row.lock === lock);
+        const ordered = order === "forward" ? rows : [...rows].reverse();
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t" }));
+        writeFileSync(join(dir, "pnpm-lock.yaml"), [...lockHeader(lock), "packages:", "", ...ordered.flatMap((row) => [...row.entry, ""])].join("\n"));
+        const { listed, printed } = listedIn();
+        for (const row of ordered) {
+          if (row.canary !== undefined) expect(printed.includes(row.canary), `${row.body} (${String(row.main)} on main)`).toBe(false);
+          for (const identity of row.now) expect(listed, row.body).toContain(identity);
+          if (Array.isArray(row.main) && row.differsFromMain === undefined) for (const identity of row.main) expect(listed, `${row.body} as on main`).toContain(identity);
+        }
+      });
+    }
+  }
+
+  // 17-R2-1: the version is read from the YAML document, so a lockfile pnpm reads lists the same components however its
+  // version line is spelled or placed, and with none at all each key is judged by its own shape. Each base lockfile holds
+  // ordinary registry keys of its version, the tarball keys pnpm writes for it and the hand-edited bodies of 17-R1-1; each
+  // variant must list exactly what the base lists, and print none of their canaries.
+  const variantEntries = (form: "9" | "6" | "5.4", canary: string): string[][] => {
+    const tarballs = TARBALLS.map((t) => ({ ...t, url: t.url.replace(t.canary, `${canary}${t.name}`) }));
+    const ordinary = form === "9" ? [["  ms@2.1.3:"], ["  '@scope/pkg@1.0.0':"], ["  react@18.2.0:"]]
+      : form === "6" ? [["  /ms@2.1.3:"], ["  /@scope/pkg@1.0.0(react@18.2.0):"], ["  /react@18.2.0:"]]
+        : [["  /ms/2.1.3:"], ["  /@babel/core/7.29.0:"], ["  /react-dom/17.0.2_react@17.0.2:"]];
+    return [
+      ...ordinary.map(([key]) => [key!, "    resolution: {integrity: sha512-AAAA}"]),
+      ...tarballs.map((t) => form === "9" ? [`  ${t.name}@${t.url}:`, `    resolution: {tarball: ${t.url}}`, "    version: 1.0.0"] : tarballBody(`'${pnpmTarballKey(t.url)}'`, t.name, t.url)),
+      ...HAND_EDITED(canary).map((hand) => tarballBody(hand.key, hand.name, `https://h.example.com/${hand.name}.tgz`)),
+    ];
+  };
+  const ORDINARY_LISTED: Record<"9" | "6" | "5.4", string[]> = { "9": ["ms@2.1.3", "@scope/pkg@1.0.0", "react@18.2.0"], "6": ["ms@2.1.3", "@scope/pkg@1.0.0", "react@18.2.0"], "5.4": ["ms@2.1.3", "@babel/core@7.29.0", "react-dom@17.0.2_react@17.0.2"] };
+  const STATED: Record<"9" | "6" | "5.4", string> = { "9": "'9.0'", "6": "'6.0'", "5.4": "5.4" };
+  // A lockfile 9 has a top-level `snapshots:`, as every lockfile pnpm 9 writes does (17-S3-1).
+  const variantLock = (form: "9" | "6" | "5.4", header: string[], entries: string[][], trailer: string[] = []): string => [...header, "packages:", "", ...entries.flatMap((entry) => [...entry, ""]), ...trailer, ...(form === "9" ? ["snapshots: {}", ""] : [])].join("\n");
+  const VERSION_VARIANTS: { label: string; forms: ("9" | "6" | "5.4")[]; write: (form: "9" | "6" | "5.4", entries: string[][]) => string }[] = [
+    { label: "a byte-order mark", forms: ["9", "6", "5.4"], write: (form, entries) => `\uFEFF${variantLock(form, [`lockfileVersion: ${STATED[form]}`, ""], entries)}` },
+    { label: "a double-quoted version", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock(form, [`lockfileVersion: "${STATED[form].replace(/'/g, "")}"`, ""], entries) },
+    { label: "a version written as a YAML number", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock(form, [`lockfileVersion: ${STATED[form].replace(/'/g, "")}`, ""], entries) },
+    { label: "a quoted key", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock(form, [`'lockfileVersion': ${STATED[form]}`, ""], entries) },
+    { label: "the version line after the packages", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock(form, [], entries, [`lockfileVersion: ${STATED[form]}`, ""]) },
+    { label: "a comment after the version", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock(form, [`lockfileVersion: ${STATED[form]} # written by hand`, ""], entries) },
+    { label: "CRLF line ends", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock(form, [`lockfileVersion: ${STATED[form]}`, ""], entries).replace(/\n/g, "\r\n") },
+    { label: "no version line", forms: ["9", "6", "5.4"], write: (form, entries) => variantLock(form, [], entries) },
+    { label: "a later major version (10.0)", forms: ["9"], write: (form, entries) => variantLock(form, ["lockfileVersion: '10.0'", ""], entries) },
+  ];
+  for (const variant of VERSION_VARIANTS) {
+    for (const form of variant.forms) {
+      for (const order of ["forward", "reverse"] as const) {
+        it(`17-R2-1, lockfile ${form} with ${variant.label}, ${order}: lists what the plain lockfile lists, and no canary is printed`, () => {
+          const canary = `vr${form.replace(".", "")}2712`;
+          const entries = order === "forward" ? variantEntries(form, canary) : [...variantEntries(form, canary)].reverse();
+          writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t" }));
+          writeFileSync(join(dir, "pnpm-lock.yaml"), variantLock(form, [`lockfileVersion: ${STATED[form]}`, ""], entries));
+          const plain = listedIn().listed.sort();
+          for (const identity of ORDINARY_LISTED[form]) expect(plain, "the plain lockfile").toContain(identity);
+          writeFileSync(join(dir, "pnpm-lock.yaml"), variant.write(form, entries));
+          const { listed, printed } = listedIn();
+          expect(listed.sort()).toEqual(plain);
+          expect(printed.includes(canary), "canary in the SBOM or the OSV inventory").toBe(false);
+        });
+      }
+    }
+  }
+
+  // 17-S3-1: a pnpm 5 or 6 tarball key whose URL path is one segment has the shape of a scoped name (`@<host>/<segment>`).
+  // A lockfile that states no usable version (no line, no number in it, or YAML that does not parse) and has no top-level
+  // `snapshots:` is read as below 9, so such a key is a source. One whose YAML parses and holds `snapshots:` is read as 9,
+  // where the key is a scoped registry key: it lists exactly what the same file stating `lockfileVersion: '9.0'` lists.
+  const ONE_SEGMENT = (canary: string): { body: string; key: string; name: string }[] => [
+    { body: "one segment at a release", key: `'@h.example.com/${canary}g@1.0.0'`, name: "g-pkg" },
+    { body: "one segment with a lockfile 5 peer suffix", key: `'@h.example.com/${canary}h_react@17.0.2'`, name: "h-pkg" },
+    { body: "one segment at a release with a peer group", key: `'@h.example.com/${canary}i@1.0.0(@types/ms@2.1.0)'`, name: "i-pkg" },
+    { body: "a host at a release", key: `'${canary}j.example.com@1.0.0'`, name: "j-pkg" },
+  ];
+  const NO_VERSION: { label: string; header: string[] }[] = [
+    { label: "no version line", header: [] },
+    { label: "a version line with no number", header: ["lockfileVersion: banana", ""] },
+    { label: "YAML that does not parse", header: ["importers: {unclosed", ""] },
+  ];
+  const oneSegmentLock = (header: string[], canary: string, order: "forward" | "reverse", snapshots: boolean): string => {
+    const bodies = order === "forward" ? ONE_SEGMENT(canary) : [...ONE_SEGMENT(canary)].reverse();
+    return [...header, "packages:", "", "  /ms/2.1.3:", "    resolution: {integrity: sha512-AAAA}", "",
+      ...bodies.flatMap((one) => [...tarballBody(one.key, one.name, `https://h.example.com/${one.name}.tgz`), ""]), ...(snapshots ? ["snapshots: {}", ""] : [])].join("\n");
+  };
+  for (const { label, header } of NO_VERSION) {
+    for (const order of ["forward", "reverse"] as const) {
+      it(`17-S3-1, ${label} and no snapshots:, ${order}: a one-segment tarball key is a source and its canary is not printed`, () => {
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t" }));
+        writeFileSync(join(dir, "pnpm-lock.yaml"), oneSegmentLock(header, "dsthree2712", order, false));
+        const { listed, printed } = listedIn();
+        expect(printed.includes("dsthree2712"), "canary in the SBOM or the OSV inventory").toBe(false);
+        expect(listed.sort()).toEqual(["g-pkg@1.0.0", "h-pkg@1.0.0", "i-pkg@1.0.0", "j-pkg@1.0.0", "ms@2.1.3"]);
+      });
+      it(`17-S3-1, ${label} with snapshots:, ${order}: ${header[0]?.startsWith("importers") ? "YAML that does not parse is read as below 9" : "read as lockfile 9, listing what lockfileVersion '9.0' lists"}`, () => {
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t" }));
+        writeFileSync(join(dir, "pnpm-lock.yaml"), oneSegmentLock(header, "dsthree2712", order, true));
+        const { listed, printed } = listedIn();
+        if (header[0]?.startsWith("importers")) {
+          expect(printed.includes("dsthree2712"), "canary in the SBOM or the OSV inventory").toBe(false);
+          expect(listed.sort()).toEqual(["g-pkg@1.0.0", "h-pkg@1.0.0", "i-pkg@1.0.0", "j-pkg@1.0.0", "ms@2.1.3"]);
+          return;
+        }
+        writeFileSync(join(dir, "pnpm-lock.yaml"), oneSegmentLock(["lockfileVersion: '9.0'", ""], "dsthree2712", order, true));
+        expect(listed.sort()).toEqual(listedIn().listed.sort());
+      });
+    }
+  }
+  // The same shapes in real scans: several lockfiles a run, both orders, every surface and every outgoing request.
+  const ONE_SEGMENT_LAYOUTS: { label: string; files: { file: string; header: string[]; canary: string; order: "forward" | "reverse" }[] }[] = [
+    { label: "a root lockfile with no version line and a nested one whose version line holds no number, in the other order", files: [{ file: "pnpm-lock.yaml", header: [], canary: "snathree2712", order: "forward" }, { file: "svc/pnpm-lock.yaml", header: ["lockfileVersion: banana", ""], canary: "snbthree2712", order: "reverse" }] },
+    { label: "a root lockfile whose YAML does not parse, in reverse, and a nested one with no version line", files: [{ file: "pnpm-lock.yaml", header: ["importers: {unclosed", ""], canary: "sncthree2712", order: "reverse" }, { file: "svc/pnpm-lock.yaml", header: [], canary: "sndthree2712", order: "forward" }] },
+  ];
+  for (const layout of ONE_SEGMENT_LAYOUTS) {
+    it(`17-S3-1, ${layout.label}: no canary is in any row, the document, the page, the SARIF export, the SBOM or a request`, async () => {
+      for (const { file, header, canary, order } of layout.files) writeLayout([[join(file, "..", "package.json"), JSON.stringify({ name: "t", dependencies: { ms: "2.1.3" } })], [file, oneSegmentLock(header, canary, order, false)]]);
+      const { findings, surfaces } = await scanAndRender();
+      for (const { canary } of layout.files) {
+        const rows = findings.filter((f) => JSON.stringify(f).includes(canary)).map((f) => f.id);
+        for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface} (rows ${rows.join(", ") || "none"})`).toBe(false);
+      }
+    });
+  }
+
+  // 17-R1-1 at the seam: the hand-edited and version-line bodies above in real scans, several lockfiles a run, both orders.
+  const handLock = (lock: string, canary: string, order: "forward" | "reverse"): string => {
+    const bodies = order === "forward" ? HAND_EDITED(canary) : [...HAND_EDITED(canary)].reverse();
+    return [...lockHeader(lock), "packages:", "", "  /ms/2.1.3:", "    resolution: {integrity: sha512-AAAA}", "",
+      ...bodies.flatMap((hand) => [...tarballBody(hand.key, hand.name, `https://h.example.com/${hand.name}.tgz`), ""])].join("\n");
+  };
+  const HAND_LAYOUTS: { label: string; files: { file: string; lock: string; canary: string; order: "forward" | "reverse" }[] }[] = [
+    { label: "a 5.4-inlineSpecifiers root lockfile and a nested one with no version line, in the other order", files: [{ file: "pnpm-lock.yaml", lock: "5.4-inlineSpecifiers", canary: "sil2712", order: "forward" }, { file: "svc/pnpm-lock.yaml", lock: "none", canary: "sno2712", order: "reverse" }] },
+    { label: "a root lockfile whose version line holds no number and a nested 5.4-inlineSpecifiers one, in the other order", files: [{ file: "pnpm-lock.yaml", lock: "banana", canary: "sgv2712", order: "forward" }, { file: "svc/pnpm-lock.yaml", lock: "5.4-inlineSpecifiers", canary: "sir2712", order: "reverse" }] },
+    { label: "a root lockfile with no version line in reverse order and a nested 6.0 one", files: [{ file: "pnpm-lock.yaml", lock: "none", canary: "snr2712", order: "reverse" }, { file: "svc/pnpm-lock.yaml", lock: "'6.0'", canary: "she2712", order: "forward" }] },
+  ];
+  for (const layout of HAND_LAYOUTS) {
+    it(`17-R1-1, ${layout.label}: no canary is in any row, the document, the page, the SARIF export, the SBOM or a request`, async () => {
+      for (const { file, lock, canary, order } of layout.files) writeLayout([[join(file, "..", "package.json"), JSON.stringify({ name: "t", dependencies: { ms: "2.1.3" } })], [file, handLock(lock, canary, order)]]);
+      const { findings, surfaces } = await scanAndRender();
+      for (const { canary } of layout.files) {
+        const rows = findings.filter((f) => JSON.stringify(f).includes(canary)).map((f) => f.id);
+        for (const [surface, text] of Object.entries(surfaces)) expect(text.includes(canary), `${canary} in ${surface} (rows ${rows.join(", ") || "none"})`).toBe(false);
+      }
+      const listed = (JSON.parse(surfaces.sbom!).bom as { components: { name: string; version: string }[] }).components.map((c) => `${c.name}@${c.version}`);
+      for (const hand of HAND_EDITED("x")) expect(listed, hand.body).toContain(`${hand.name}@1.0.0`);
+      expect(listed).toContain("ms@2.1.3");
+    });
+  }
+
+  // pnpmRegistryKey itself, across lockfile versions: a registry key in the shape each version writes is read as main read
+  // it; a tarball key is not a registry key in a lockfile below 9 or of unknown version, whatever its path holds, and a
+  // key whose name is not a package name is not one in any version.
+  const KEYS: [string, number | undefined, { name: string; version: string } | undefined][] = [
+    ["  /lodash/4.17.21:", 5.4, { name: "lodash", version: "4.17.21" }],
+    ["  /@babel/core/7.29.0:", 5.4, { name: "@babel/core", version: "7.29.0" }],
+    ["  /react-dom/17.0.2_react@17.0.2:", 5.4, { name: "react-dom", version: "17.0.2_react@17.0.2" }],
+    ["  /@scope/pkg@1.0.0(react@18.2.0):", 6, { name: "@scope/pkg", version: "1.0.0" }],
+    ["  '/@scope/pkg@1.0.0(react@18.2.0)':", 6, { name: "@scope/pkg", version: "1.0.0" }],
+    ["  '@scope/pkg@1.0.0':", 9, { name: "@scope/pkg", version: "1.0.0" }],
+    ["  ms@2.1.3:", 9, { name: "ms", version: "2.1.3" }],
+    ["  ms@2.1.3:", undefined, { name: "ms", version: "2.1.3" }],
+    ["  ms@2.1.3:", 6, undefined],
+    ["  ms@2.1.3:", 10, { name: "ms", version: "2.1.3" }],
+    ["  /ms@2.1.3:", undefined, { name: "ms", version: "2.1.3" }],
+    ["  'ms/2.1.3':", undefined, undefined],
+    ["  'npm_tok+en@1.0.0':", undefined, undefined],
+    ["  '@h.example.com/x/a-pkg@1.0.0':", undefined, undefined],
+    ["  '@h.example.com/x/a-pkg@1.0.0':", 9, undefined],
+    ["  '@h.example.com/x/a-pkg@1.0.0(@types/ms@2.1.0)':", 9, undefined],
+    ["  '/h.example.com/x?token=x@1.0.0':", 6, undefined],
+    ["  'reg.example.com:x?y=z@1.2.3':", 9, undefined],
+    ["  npm.fury.io/x/acme/foo@1.0.0:", 9, undefined],
+    ["  '@h.example.com/v1/2024/pkg.tgz?token=x':", 5.4, undefined],
+    ["  '@h.example.com/v1/2024/pkg.tgz?token=x':", 6, undefined],
+    ["  '@h.example.com/v1/2024/pkg.tgz?token=x':", undefined, undefined],
+    ["  '@h.example.com/dl/1.0.0':", 6, undefined],
+    ["  '@h.example.com/dl/1.0.0':", undefined, undefined],
+    ["  '@h.example.com/x/a-pkg@1.0.0':", 6, undefined],
+    ["  '@h.example.com/dl/9f8e7d0123':", 6, undefined],
+    ["  /pkg/2024:", 5.4, undefined],
+    ["  pkg@https://h.example.com/2024/pkg.tgz:", 9, undefined],
+  ];
+  for (const [line, version, expected] of KEYS) {
+    it(`pnpmRegistryKey(${JSON.stringify(line.trim())}, lockfile ${version ?? "unstated"}) is ${expected ? `${expected.name}@${expected.version}` : "not a registry key"}`, () => {
+      expect(pnpmRegistryKey(line, version)).toEqual(expected);
+    });
+  }
 });
