@@ -11,6 +11,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
+import { redactSecrets } from "../secret-redact.js";
 import { mechanicalFinding } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
@@ -479,6 +480,43 @@ export function checkNonRegistryDependencies(deps: readonly DeclaredDependency[]
 // not proof of malice (many legit packages build native addons here) → always "review" tier.
 const INSTALL_SCRIPT_HOOKS = ["preinstall", "install", "postinstall"];
 
+// GitLab #2703: a lifecycle script is the client's own shell text, and it may carry a registry token, an
+// Authorization header, URL userinfo or a query token. The shared credential patterns run first; what they do not
+// read (a path token, `curl -u user:password`, a header whose name is not a known credential, a `_auth=` value, any
+// `secret`/`token`/`password`/`auth` assignment) is masked at the value, so the rest of the command stays readable.
+// A value that starts with `$` is a variable reference, not a value, and the passes below leave it.
+const BENIGN_HEADER = /^(accept|accept-encoding|accept-language|cache-control|content-length|content-type|host|user-agent)$/i;
+const SCRIPT_MASK = "[REDACTED]";
+const SCRIPT_NOT_A_VALUE = /^(?:\[REDACTED\]|\$)/;
+const PATH_KEYWORD = /^(?:tokens?|keys?|secrets?|auth|password|apikey|api-key|credentials?)$/i;
+function maskUrlPath(url: string): string {
+  const head = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(url)?.[0];
+  if (head === undefined) return url;
+  const rest = url.slice(head.length);
+  const cut = rest.search(/[?#]/);
+  const path = cut < 0 ? rest : rest.slice(0, cut);
+  const tail = cut < 0 ? "" : rest.slice(cut).replace(/#\S*[=&]\S*/, `#${SCRIPT_MASK}`);
+  const segments = path.split("/");
+  const masked = segments.map((seg, i) => {
+    if (seg === "" || seg.startsWith("[")) return seg;
+    const long = seg.length >= 16 && /^[A-Za-z0-9_~+=-]+$/.test(seg) && /\d/.test(seg) && /[A-Za-z]/.test(seg);
+    return long || PATH_KEYWORD.test(segments[i - 1] ?? "") ? SCRIPT_MASK : seg;
+  });
+  return `${head}${masked.join("/")}${tail}`;
+}
+function installScriptForReport(command: string): string {
+  return redactSecrets(command)
+    .replace(/(-H|--header)(\s+|=)(?:(["'])([^"'\n]*)\3|(\S+))/g, (whole, flag: string, gap: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+      const header = quoted ?? bare ?? "";
+      const colon = header.indexOf(":");
+      if (colon < 0 || BENIGN_HEADER.test(header.slice(0, colon).trim()) || header.slice(colon + 1).trim().startsWith(SCRIPT_MASK)) return whole;
+      return `${flag}${gap}${quote ?? ""}${header.slice(0, colon)}: ${SCRIPT_MASK}${quote ?? ""}`;
+    })
+    .replace(/(\s(?:-u|--user|--proxy-user)(?:\s+|=)["']?)([^\s:"']*):([^\s"']+)/g, (whole, lead: string, user: string, secret: string) => (SCRIPT_NOT_A_VALUE.test(secret) ? whole : `${lead}${user}:${SCRIPT_MASK}`))
+    .replace(/([\w.-]*(?:pass(?:word|wd)?|secret|token|api[-_]?key|auth|credential)[\w.-]*\s*[=:]\s*)(["']?)(?!\/\/)([^\s"';&|]+)/gi, (whole, lead: string, quote: string, value: string) => (SCRIPT_NOT_A_VALUE.test(value) ? whole : `${lead}${quote}${SCRIPT_MASK}`))
+    .replace(/https?:\/\/[^\s"'<>`)]+/gi, maskUrlPath);
+}
+
 // #1231: a lifecycle script only ever exists in a manifest, so there is no tree to widen to — but a
 // workspace member's postinstall runs on the same `pnpm install` as the root's, and the root-only
 // read never saw it. Aggregated into the one row because the id is fixed.
@@ -495,7 +533,7 @@ export function checkInstallScripts(manifests: readonly { label: string; scripts
       category: "Supply chain",
       taxonomy: "Install lifecycle script",
       location: declaring.length === 1 ? `${declaring[0]} (scripts)` : `${declaring.length} workspace manifests (scripts)`,
-      evidence: present.map((p) => (p.manifest === "package.json" ? `${p.hook}: ${p.cmd}` : `${p.manifest} → ${p.hook}: ${p.cmd}`)).join("; "),
+      evidence: present.map((p) => (p.manifest === "package.json" ? `${p.hook}: ${installScriptForReport(p.cmd)}` : `${p.manifest} → ${p.hook}: ${installScriptForReport(p.cmd)}`)).join("; "),
       impact: "Install-time scripts run on every `npm install` before any code review — the standard execution foothold for supply-chain worms (Shai-Hulud). Confirm each is expected.",
       fix: "Confirm the script is intentional; install with --ignore-scripts in CI where the build doesn't need it.",
       precisionTier: "review",
