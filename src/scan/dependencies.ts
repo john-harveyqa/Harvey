@@ -799,7 +799,7 @@ export function nextEolSourceDisclosure(gaps: readonly CuratedSourceGap[]): Find
 }
 
 /** GitLab #2689: a workspace member (or a library root) that declares next in a section the root's own check does not read. */
-export interface WorkspaceNextDeclaration {
+interface WorkspaceNextDeclaration {
   manifest: string;
   specifier: string;
   section: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
