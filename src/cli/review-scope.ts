@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, securityNamedFiles, underLink, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, readBlobs, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, securityNamedFiles, underLink, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -144,7 +144,7 @@ function runningRuleCode(): RuleCode {
   // (or any import) to another file is a difference, not a silent substitution. Its chain is read from HEAD, where every
   // file it names must be tracked at that exact path (498-S1-1), and `--ignored` makes an ignored copy on disk a
   // difference too.
-  const launch = [...launchConfigChain(commitReader(git, sha)).keys()];
+  const launch = [...batched(() => launchConfigChain(commitReader(git, sha))).keys()];
   const files = [...new Set([ENTRY, "src/review-scope.ts", ...importClosure(ENTRY, readHere), ...launch])].sort();
   const status = git(["status", "--porcelain", "--untracked-files=all", "--ignored", "--", ...files]);
   if (status === undefined) throw new Error("review-scope: git status of the tool's own rule code failed, so it is not known to match HEAD");
@@ -180,7 +180,8 @@ function trustedBaseGit(repoGit: Git, base: string): Git {
  */
 function ruleCodeFor(head: string, base: string, repoGit: Git, repoRoot: string, code: RuleCode): string {
   const baseGit = trustedBaseGit(repoGit, base);
-  const baseClosure = importClosure(ENTRY, (path) => baseGit(["cat-file", "blob", `${base}:${path}`]));
+  const baseTree = commitReader(baseGit, base);
+  const baseClosure = batched(() => importClosure(ENTRY, (path) => baseTree.read(path)));
   const files = [...new Set([...code.files, ...baseClosure])].sort();
   const blob = (gitFn: Git, sha: string, path: string): string | undefined => gitFn(["rev-parse", "--verify", `${sha}:${path}`])?.trim();
   // The running checkout's tsconfig chain is enough: every file it names is tracked at that exact path, neither a link
@@ -226,28 +227,82 @@ function checkoutAnswer(piped: string) {
 
 // A blob's content by its id, kept per repository (480-S1-2): bytes one repository's git returned are never served as
 // another's. The rule data is read from up to three commits, which share most files, so a shared file is read once.
-const blobs = new WeakMap<Git, Map<string, string | undefined>>();
+// `wanted` holds the ids a pass of `batched` asked for and had not read; `trees` each commit's listing, by the sha given.
+type Listing = { tree: Map<string, string>; links: Set<string>; longest: number };
+type BlobStore = { blobs: Map<string, string | undefined>; wanted: Set<string>; trees: Map<string, Listing> };
+const stores = new WeakMap<Git, BlobStore>();
+const storeOf = (gitFn: Git): BlobStore => {
+  const known = stores.get(gitFn);
+  if (known) return known;
+  const store: BlobStore = { blobs: new Map(), wanted: new Set(), trees: new Map() };
+  stores.set(gitFn, store);
+  return store;
+};
+/** The repositories whose blobs the running pass of `batched` wants; undefined outside one, when a read runs at once. */
+let wanting: Set<Git> | undefined;
+
+/**
+ * GitLab #2750: `compute`'s result, from a pass that read every blob it asked for. A pass that asks for a blob not yet
+ * read gets undefined for it, as for an absent file, and is thrown away, together with anything it returned or threw;
+ * the blobs it wanted are then read in one `git cat-file --batch` per repository (readBlobs, each checked against its id),
+ * any the batch does not answer read alone as before, and `compute` runs again. Each pass reads every blob the last one
+ * wanted, so the passes end, and git starts once per repository per step of the deepest walk the answer makes (an import
+ * closure's depth), not once per file. `compute` reads trees and nothing else, so a pass thrown away leaves no trace.
+ */
+function batched<T>(compute: () => T): T {
+  if (wanting) return compute();
+  for (;;) {
+    const wants = new Set<Git>();
+    wanting = wants;
+    let outcome: { value: T } | { error: unknown };
+    try {
+      outcome = { value: compute() };
+    } catch (error) {
+      outcome = { error };
+    } finally {
+      wanting = undefined;
+    }
+    if (wants.size === 0) {
+      if ("error" in outcome) throw outcome.error;
+      return outcome.value;
+    }
+    for (const gitFn of wants) {
+      const store = storeOf(gitFn);
+      const ids = [...store.wanted];
+      store.wanted.clear();
+      const served = readBlobs(gitFn, ids);
+      for (const id of ids) store.blobs.set(id, served.has(id) ? served.get(id) : gitFn(["cat-file", "blob", id]));
+    }
+  }
+}
 
 /** Read files of one commit, not of a working tree that may differ from it; gitIn reads past a `git replace` (GitLab #2639). */
 function commitReader(gitFn: Git, sha: string): TreeReader {
-  let tree: Map<string, string> | undefined;
-  const cache = blobs.get(gitFn) ?? new Map<string, string | undefined>();
-  blobs.set(gitFn, cache);
-  const links = new Set<string>();
-  let longest = 0;
+  const store = storeOf(gitFn);
+  let listed = store.trees.get(sha);
   const files = (): Map<string, string> => {
-    if (tree) return tree;
+    if (listed) return listed.tree;
     const listing = gitFn(["ls-tree", "-r", "--full-tree", "-z", sha]);
     if (listing === undefined) throw new Error(`review-scope: git ls-tree of ${sha} failed, so its files are unreadable`);
-    tree = parseTreeListing(listing, links);
-    for (const link of links) longest = Math.max(longest, link.length);
+    const links = new Set<string>();
+    const tree = parseTreeListing(listing, links);
+    listed = { tree, links, longest: [...links].reduce((most, link) => Math.max(most, link.length), 0) };
+    store.trees.set(sha, listed);
     return tree;
   };
   return {
     read: (path) => {
       const id = files().get(path);
-      if (id !== undefined && !cache.has(id)) cache.set(id, gitFn(["cat-file", "blob", id]));
-      return id === undefined ? undefined : cache.get(id);
+      if (id === undefined) return undefined;
+      if (!store.blobs.has(id)) {
+        if (wanting) {
+          store.wanted.add(id);
+          wanting.add(gitFn);
+          return undefined;
+        }
+        store.blobs.set(id, gitFn(["cat-file", "blob", id]));
+      }
+      return store.blobs.get(id);
     },
     list: (dir) => {
       const prefix = dir === "" ? "" : `${dir}/`;
@@ -256,7 +311,7 @@ function commitReader(gitFn: Git, sha: string): TreeReader {
     // 498-S1-1, 516-S2-2: the path itself or any directory above it is a symbolic link in the tree.
     linked: (path) => {
       files();
-      return underLink(path, links, longest);
+      return underLink(path, listed!.links, listed!.longest);
     },
   };
 }
@@ -273,7 +328,9 @@ function commitAnswer(diff: string, repo: { gitFn: Git; root: string }, base: st
   const store = (where: string): string => `read from the repository at ${where}`;
   const trusted: [TierSource, ...TierSource[]] = [{ label: `the MR's base ${base} (${store(baseGit === git ? resolve(ROOT) : repo.root)})`, reader: commitReader(baseGit, base) }];
   if (running && running.sha !== base && running.sha !== head) trusted.push({ label: `${resolve(ROOT)} at ${running.sha}, the checkout the tool runs from (${store(resolve(ROOT))})`, reader: commitReader(git, running.sha) });
-  return reviewAnswer(parseUnifiedDiff(diff), trusted, { label: `the MR's head ${head} (${store(repo.root)})`, reader: commitReader(repo.gitFn, head) }, isFocusedLocalVerificationPath);
+  const files = parseUnifiedDiff(diff);
+  const headTree = commitReader(repo.gitFn, head);
+  return batched(() => reviewAnswer(files, trusted, { label: `the MR's head ${head} (${store(repo.root)})`, reader: headTree }, isFocusedLocalVerificationPath));
 }
 
 function verdictValues(): string[] {

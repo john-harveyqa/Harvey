@@ -430,7 +430,7 @@ function configNamedFiles(config: string, text: string, reader: Pick<TreeReader,
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) place(node.text);
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(config, text, ts.ScriptTarget.Latest, true));
+  visit(parsedSource(config, text));
   return [...found].sort();
 }
 
@@ -892,6 +892,21 @@ export function importClosure(entry: string, read: (path: string) => string | un
   return [...seen].sort();
 }
 
+// GitLab #2750: a file's syntax tree, parsed once per path, kind and text. An answer reads mostly the same files from the
+// base, main and the head, and the CLI computes it again after each batch of reads; every caller only reads the tree.
+// The oldest entry goes first past the limit, so a long `history` run holds no more than PARSED_LIMIT trees.
+const PARSED_LIMIT = 512;
+const parsed = new Map<string, ts.SourceFile>();
+function parsedSource(path: string, text: string, kind?: ts.ScriptKind): ts.SourceFile {
+  const key = `${kind ?? ""}\0${path}\0${text}`;
+  const known = parsed.get(key);
+  if (known) return known;
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind);
+  parsed.set(key, file);
+  if (parsed.size > PARSED_LIMIT) parsed.delete(parsed.keys().next().value!);
+  return file;
+}
+
 /** The modules one file names through a relative import, export-from, dynamic `import()` or type `import()`, as `resolve` maps them (`src/` ones by default). */
 /** Maps an importing file and a specifier to the tree paths it may name. */
 type Resolver = (from: string, specifier: string) => string | readonly string[] | undefined;
@@ -909,7 +924,7 @@ function moduleImports(path: string, source: string, resolve: Resolver = resolve
     else if (target) targets.push(...target);
     ts.forEachChild(n, visit);
   };
-  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
+  visit(parsedSource(path, source));
   return targets;
 }
 
@@ -1058,7 +1073,7 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
   const key = `${path}\0${createHash("sha1").update(source).digest("hex")}`;
   const cached = cache.get(key);
   if (cached) return cached;
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const file = parsedSource(path, source);
   const modules = new Set<string>();
   const bindings: { name: string; node: ts.Node }[] = [];
   const collect = (n: ts.Node): void => {
@@ -1294,7 +1309,7 @@ function resolveSpecifier(from: string, specifier: string): string | undefined {
 const isExported = (node: ts.Node): boolean => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
 
 function moduleShape(path: string, source: string): ModuleShape {
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const file = parsedSource(path, source);
   const shape: ModuleShape = { declarations: new Map(), imports: new Map(), exports: new Map(), starExports: [], sideEffects: [] };
   const declare = (name: string, node: ts.Node): void => {
     shape.declarations.set(name, [...(shape.declarations.get(name) ?? []), node]);
@@ -1385,7 +1400,7 @@ function rendererSeeds(path: string, source: string): Wanted[] {
     }
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+  visit(parsedSource(path, source, ts.ScriptKind.JS));
   return seeds;
 }
 
@@ -1473,7 +1488,7 @@ function guardNames(reader: TreeReader): { guardExports: Map<string, string>; gu
       if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) guardMethods.set(name.text, (guardMethods.get(name.text) ?? new Set()).add(guard));
     };
     const hidden = (m: ts.ClassElement): boolean => (ts.getModifiers(m as ts.HasModifiers) ?? []).some((x) => x.kind === ts.SyntaxKind.StaticKeyword || x.kind === ts.SyntaxKind.PrivateKeyword || x.kind === ts.SyntaxKind.ProtectedKeyword);
-    for (const statement of ts.createSourceFile(guard, source, ts.ScriptTarget.Latest, true).statements) {
+    for (const statement of parsedSource(guard, source).statements) {
       if (!isExported(statement)) continue;
       if (ts.isClassDeclaration(statement)) for (const member of statement.members) if (ts.isMethodDeclaration(member) && !hidden(member)) add(member.name);
       if (ts.isVariableStatement(statement)) {
@@ -1790,10 +1805,52 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
 
 /**
  * Runs a read-only git query in the repository under review; undefined when git exits non-zero. `latin1` returns each
- * byte of stdout as one character instead of decoding it as UTF-8.
+ * byte of stdout as one character instead of decoding it as UTF-8. `input` is written to the command's stdin.
  */
-export type Git = (args: readonly string[], read?: { encoding: "latin1" }) => string | undefined;
+export type Git = (args: readonly string[], read?: { encoding?: "latin1"; input?: string }) => string | undefined;
 export type Binding = { binding: "exact" | "rebase-identical" | "stale"; detail: string };
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * GitLab #2750: the blobs `ids` name, read in one `git cat-file --batch` of the repository `git` runs in (one repository's
+ * bytes are never another's, 480-S1-2), mapped to their text as a `git cat-file blob <id>` read decodes it (UTF-8). Only
+ * an answer that is exactly `<id> blob <size>`, then that many bytes and a newline, is kept. An id the batch reports
+ * missing, or answers as another type (a submodule entry's commit, a tree), is left out, and the first answer of any
+ * other shape (a short or unexpected line, another id) ends the reading; every id not in the map is read alone by the
+ * caller, as before. Each kept blob's bytes are hashed against its id, so a forged object is refused, not read (GitLab #2661).
+ */
+export function readBlobs(git: Git, ids: readonly string[]): Map<string, string> {
+  const served = new Map<string, string>();
+  const wanted = [...new Set(ids)];
+  const bad = wanted.find((id) => !OBJECT_ID.test(id));
+  if (bad !== undefined) throw new Error(`review-scope: ${JSON.stringify(bad)} is not an object id; a batch read names full ids only`);
+  if (wanted.length === 0) return served;
+  const out = git(["cat-file", "--batch"], { encoding: "latin1", input: `${wanted.join("\n")}\n` });
+  if (out === undefined) return served;
+  let at = 0;
+  for (const id of wanted) {
+    const eol = out.indexOf("\n", at);
+    if (eol < 0) break;
+    const line = out.slice(at, eol);
+    if (line === `${id} missing`) {
+      at = eol + 1;
+      continue;
+    }
+    const header = /^([0-9a-f]+) ([a-z]+) (0|[1-9]\d{0,11})$/.exec(line);
+    if (!header || header[1] !== id) break;
+    const size = Number(header[3]);
+    const end = eol + 1 + size;
+    if (out.charAt(end) !== "\n") break;
+    at = end + 1;
+    if (header[2] !== "blob") continue;
+    const bytes = Buffer.from(out.slice(eol + 1, end), "latin1");
+    const digest = createHash(id.length === 40 ? "sha1" : "sha256").update(`blob ${size}\0`).update(bytes).digest("hex");
+    if (digest !== id) throw new Error(`review-scope: the object store holds bytes for blob ${id} that do not hash to that id; the repository's objects are damaged or forged, so nothing read from it is trusted`);
+    served.set(id, bytes.toString("utf8"));
+  }
+  return served;
+}
 
 /**
  * The two shas of each pair, as range-diff printed them, when its output pairs at least one commit and pairs every
