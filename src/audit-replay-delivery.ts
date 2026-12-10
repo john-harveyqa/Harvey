@@ -43,8 +43,8 @@ export async function deliverAuditReplay(options: {
   });
   const { result, evidence } = replay;
   // GitLab #2538: every spelling of the target and the checkout the retained run recorded, then the ones this assembly can
-  // derive (a bundle retained before the record holds none: its checkout is not known, and terminal-text withholds a path it
-  // cannot bound). The record is not part of the delivered document.
+  // derive (a bundle retained before the record holds none: its checkout is not known, and terminal-text withholds the text
+  // after a checkout argument). The record is not part of the delivered document.
   const recordedPaths = (evidence.binding.effectiveConfig as { clientPaths?: { target?: string[]; checkout?: string[] } }).clientPaths;
   const targetPaths = [...new Set([...(recordedPaths?.target ?? []), ...pathSpellings(evidence.binding.target.path), ...pathSpellings(options.target)])];
   const checkoutPaths = recordedPaths?.checkout ?? [];
