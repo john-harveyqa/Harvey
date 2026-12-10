@@ -227,10 +227,13 @@ describe("a read that fails stops the run (GitLab #1385, criterion carried from 
 // !478 review round 1. Each row names the finding it holds.
 describe("only the pinned project is read (478-S1-1, 478-S1-2)", () => {
   /** A stub that fails the test on any path outside projects/:id and the pinned project. */
+  // GitLab #2716: an issue's rendered page is read over GraphQL, by a query that names the pinned project only.
+  const pinnedPage = (path: string): boolean => path.startsWith("../graphql?query=")
+    && /^\{project\(fullPath:"acme\/widgets"\)\{issue\(iid:"\d+"\)\{description descriptionHtml\}\}\}$/.test(decodeURIComponent(path.slice("../graphql?query=".length)));
   const pinnedOnly = (inner: GlabApi): { api: GlabApi; strays: string[] } => {
     const strays: string[] = [];
     return { strays, api: (path) => {
-      if (path !== "projects/:id" && !path.startsWith(`projects/${PROJECT.id}/`)) strays.push(path);
+      if (path !== "projects/:id" && !path.startsWith(`projects/${PROJECT.id}/`) && !pinnedPage(path)) strays.push(path);
       return inner(path);
     } };
   };

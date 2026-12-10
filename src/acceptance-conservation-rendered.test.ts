@@ -392,18 +392,21 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
   });
 
   // The production seam: checkIssue grades the record's page. One disposition fewer than the page shows never closes
-  // the issue, and as many as the reader lists do; several issues in one gate run are each graded by their own page.
+  // the issue; exactly main's criteria plus the page's items main does not name close it, and one fewer does not.
+  // Several issues in one gate run are each graded by their own page.
   const record = (number: number, body: string, bodyHtml?: string): IssueRecord => ({ number, state: "OPEN", body, bodyHtml, comments: [] });
   const dispositions = (n: number, count: number): string[] => Array.from({ length: count }, (_, i) => `ACCEPTANCE #${n}.${i + 1} met: \`pnpm verify\` green`);
   const aRows = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names));
   aRows.forEach((row, k) => {
-    it(`#${200 + k} (${row.name}): one disposition fewer than the page's criteria does not close it; the reader's count does`, () => {
+    it(`#${200 + k} (${row.name}): one disposition fewer than the page's criteria does not close it; main's and the page's together do`, () => {
       const n = 200 + k;
       const r = record(n, row.body, row.html);
       const lookup = (i: number) => (i === n ? r : undefined);
-      const shown = pageCriteria(row.html).length;
-      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, shown - 1)].join("\n"), lookup).ok).toBe(false);
-      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, withPage(row.body, row.html).length)].join("\n"), lookup).ok).toBe(true);
+      const page = pageCriteria(row.html);
+      const union = row.main.length + page.filter((p) => !row.main.some((m) => names(p, m))).length;
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, page.length - 1)].join("\n"), lookup).ok).toBe(false);
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, union - 1)].join("\n"), lookup).ok).toBe(false);
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, union)].join("\n"), lookup).ok).toBe(true);
     });
   });
 
