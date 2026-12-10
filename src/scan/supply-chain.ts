@@ -480,42 +480,196 @@ export function checkNonRegistryDependencies(deps: readonly DeclaredDependency[]
 // not proof of malice (many legit packages build native addons here) → always "review" tier.
 const INSTALL_SCRIPT_HOOKS = ["preinstall", "install", "postinstall"];
 
-// GitLab #2703: a lifecycle script is the client's own shell text, and it may carry a registry token, an
-// Authorization header, URL userinfo or a query token. The shared credential patterns run first; what they do not
-// read (a path token, `curl -u user:password`, a header whose name is not a known credential, a `_auth=` value, any
-// `secret`/`token`/`password`/`auth` assignment) is masked at the value, so the rest of the command stays readable.
-// A value that starts with `$` is a variable reference, not a value, and the passes below leave it.
-const BENIGN_HEADER = /^(accept|accept-encoding|accept-language|cache-control|content-length|content-type|host|user-agent)$/i;
+// GitLab #2703: a lifecycle script is the client's own shell text (untrusted, and of any length), and it may carry a
+// registry token, an Authorization header, URL userinfo or a query token. The row prints the script with ONLY the
+// credential value masked: the text is read once, left to right, as shell words (quotes, whitespace and the
+// operators `| & ; < > ( )` delimit them), so nothing a rule hides can reach past the word it belongs to, and the
+// command, its flags, hosts, pipes and everything after a value stay readable. The shared redactSecrets reads each
+// word alone. A `$VAR` reference and a boolean or numeric setting are not credentials and print. Where a value is
+// ambiguous, that value alone is hidden. Every pass is a single scan or a fixed-structure pattern, input is cut at
+// SCRIPT_READ_MAX and a word over SCRIPT_WORD_MAX is replaced whole, so the work is linear and bounded.
 const SCRIPT_MASK = "[REDACTED]";
-const SCRIPT_NOT_A_VALUE = /^(?:\[REDACTED\]|\$)/;
-const PATH_KEYWORD = /^(?:tokens?|keys?|secrets?|auth|password|apikey|api-key|credentials?)$/i;
-function maskUrlPath(url: string): string {
-  const head = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(url)?.[0];
-  if (head === undefined) return url;
-  const rest = url.slice(head.length);
-  const cut = rest.search(/[?#]/);
-  const path = cut < 0 ? rest : rest.slice(0, cut);
-  const tail = cut < 0 ? "" : rest.slice(cut).replace(/#\S*[=&]\S*/, `#${SCRIPT_MASK}`);
+const SCRIPT_READ_MAX = 16384;
+const SCRIPT_PRINT_MAX = 4000;
+const SCRIPT_WORD_MAX = 4096;
+const SCRIPT_KEY_MAX = 128;
+const SCRIPT_DEPTH_MAX = 3;
+const CREDENTIAL_KEY = /(?:pass(?:word|wd)?|secret|token|api[-_]?key|auth|credential)/i;
+const NON_CREDENTIAL_KEY_TAIL = /(?:file|path|dir|enabled|disabled|mode|type|provider|url|name|timeout|reset)$/i;
+const BENIGN_VALUE = /^(?:true|false|yes|no|on|off|null|none|\d+)$/i;
+const BENIGN_HEADER = /^(?:accept|accept-charset|accept-encoding|accept-language|cache-control|connection|content-length|content-type|host|origin|pragma|range|referer|user-agent|x-github-api-version|x-request-id|x-requested-with)$/i;
+const AUTH_SCHEME = /^(?:bearer|basic|token|digest|negotiate)$/i;
+const PATH_KEYWORD = /^(?:tokens?|secrets?|apikeys?|api-keys?)$/i;
+const KEBAB_CASE = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+type ScriptMode = "header" | "user" | "value" | "colon" | undefined;
+interface ScriptSegment { kind: "space" | "op" | "word"; text: string }
+
+const isScriptSpace = (c: string): boolean => /\s/.test(c);
+const isScriptOperator = (c: string): boolean => c === "|" || c === ";" || c === "<" || c === ">" || c === "(" || c === ")";
+const isScriptQuote = (c: string): boolean => c === "'" || c === '"';
+const isReference = (v: string): boolean => v.startsWith("$") || v.startsWith("[REDACTED");
+const isCredentialKey = (key: string): boolean => key.length <= SCRIPT_KEY_MAX && CREDENTIAL_KEY.test(key) && !NON_CREDENTIAL_KEY_TAIL.test(key);
+const isBenignValue = (v: string): boolean => v === "" || isReference(v) || BENIGN_VALUE.test(v);
+const isTokenLike = (v: string): boolean => v.length >= 16 && /^[A-Za-z0-9_+=~-]+$/.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v) && !KEBAB_CASE.test(v);
+
+function shellSegments(text: string): ScriptSegment[] {
+  const out: ScriptSegment[] = [];
+  const n = text.length;
+  const continuation = (i: number): boolean => text[i] === "\\" && (text[i + 1] === "\n" || text[i + 1] === "\r");
+  let i = 0;
+  while (i < n) {
+    const c = text[i]!;
+    let j = i;
+    if (isScriptSpace(c) || continuation(i)) {
+      while (j < n && (isScriptSpace(text[j]!) || continuation(j))) j += continuation(j) ? 2 : 1;
+      out.push({ kind: "space", text: text.slice(i, j) });
+    } else if (isScriptOperator(c) || (c === "&")) {
+      while (j < n && (isScriptOperator(text[j]!) || text[j] === "&")) j++;
+      out.push({ kind: "op", text: text.slice(i, j) });
+    } else {
+      let url = false;
+      while (j < n) {
+        const ch = text[j]!;
+        if (isScriptSpace(ch) || isScriptOperator(ch) || continuation(j)) break;
+        if (ch === "&" && !(url && text[j + 1] !== "&")) break;
+        if (isScriptQuote(ch)) {
+          let k = j + 1;
+          while (k < n && text[k] !== ch) k += ch === '"' && text[k] === "\\" ? 2 : 1;
+          j = Math.min(k + 1, n);
+          continue;
+        }
+        if (ch === ":" && text[j + 1] === "/" && text[j + 2] === "/") url = true;
+        j += ch === "\\" ? 2 : 1;
+      }
+      out.push({ kind: "word", text: text.slice(i, Math.min(j, n)) });
+      j = Math.min(j, n);
+    }
+    i = j > i ? j : i + 1;
+  }
+  return out;
+}
+
+const hideValue = (value: string): string => (isBenignValue(value) ? value : SCRIPT_MASK);
+
+function maskHeader(header: string): string {
+  const colon = header.indexOf(":");
+  if (colon < 0 || BENIGN_HEADER.test(header.slice(0, colon).trim())) return header;
+  const rest = header.slice(colon + 1);
+  const value = rest.trimStart();
+  if (value === "") return header;
+  const lead = header.slice(0, colon + 1) + rest.slice(0, rest.length - value.length);
+  const space = value.search(/\s/);
+  if (space > 0 && AUTH_SCHEME.test(value.slice(0, space))) {
+    const secret = value.slice(space).trimStart();
+    return `${lead}${value.slice(0, space)}${value.slice(space, value.length - secret.length)}${hideValue(secret)}`;
+  }
+  return `${lead}${hideValue(value)}`;
+}
+
+function maskPairs(text: string): string {
+  return text.split("&").map((pair) => {
+    const eq = pair.indexOf("=");
+    if (eq < 0) return isTokenLike(pair) ? SCRIPT_MASK : pair;
+    const key = pair.slice(0, eq);
+    const value = pair.slice(eq + 1);
+    return !isBenignValue(value) && (isCredentialKey(key) || isTokenLike(value) || redactSecrets(value) !== value) ? `${key}=${SCRIPT_MASK}` : pair;
+  }).join("&");
+}
+
+function maskUrlWord(word: string): string {
+  const scheme = /[A-Za-z][A-Za-z0-9+.-]{0,30}:\/\//.exec(word);
+  if (scheme === null) return word;
+  const start = scheme.index + scheme[0].length;
+  let end = word.length;
+  while (end > start && (word[end - 1] === '"' || word[end - 1] === "'" || word[end - 1] === "`")) end--;
+  const tail = word.slice(end);
+  const body = word.slice(start, end);
+  const authorityEnd = body.search(/[/?#]/);
+  const authority = authorityEnd < 0 ? body : body.slice(0, authorityEnd);
+  const at = authority.lastIndexOf("@");
+  const host = at < 0 ? authority : `${SCRIPT_MASK}@${authority.slice(at + 1)}`;
+  const after = authorityEnd < 0 ? "" : body.slice(authorityEnd);
+  const mark = after.search(/[?#]/);
+  const path = mark < 0 ? after : after.slice(0, mark);
+  const suffix = mark < 0 ? "" : after.slice(mark);
   const segments = path.split("/");
-  const masked = segments.map((seg, i) => {
-    if (seg === "" || seg.startsWith("[")) return seg;
-    const long = seg.length >= 16 && /^[A-Za-z0-9_~+=-]+$/.test(seg) && /\d/.test(seg) && /[A-Za-z]/.test(seg);
-    return long || PATH_KEYWORD.test(segments[i - 1] ?? "") ? SCRIPT_MASK : seg;
-  });
-  return `${head}${masked.join("/")}${tail}`;
+  const maskedPath = segments.map((seg, i) => (seg !== "" && (isTokenLike(seg) || PATH_KEYWORD.test(segments[i - 1] ?? "") || redactSecrets(seg) !== seg) ? SCRIPT_MASK : seg)).join("/");
+  let maskedSuffix = "";
+  if (suffix !== "") {
+    const hash = suffix.indexOf("#");
+    const query = hash < 0 ? suffix : suffix.slice(0, hash);
+    const fragment = hash < 0 ? "" : suffix.slice(hash);
+    maskedSuffix = (query === "" ? "" : `?${maskPairs(query.slice(1))}`) + (fragment === "" ? "" : `#${maskPairs(fragment.slice(1))}`);
+  }
+  return `${word.slice(0, scheme.index)}${scheme[0]}${host}${maskedPath}${maskedSuffix}${tail}`;
 }
+
+function unquoteWord(raw: string): { open: string; inner: string; close: string } {
+  if (raw.length >= 2 && isScriptQuote(raw[0]!) && raw[raw.length - 1] === raw[0]) return { open: raw[0]!, inner: raw.slice(1, -1), close: raw[0]! };
+  return { open: "", inner: raw, close: "" };
+}
+
+function maskWord(raw: string, mode: ScriptMode, depth: number): [string, ScriptMode] {
+  if (raw === "\\") return [raw, mode];
+  if (raw.length > SCRIPT_WORD_MAX) return [`[REDACTED: ${raw.length}-character word]`, undefined];
+  const { open, inner, close } = unquoteWord(raw);
+  const wrap = (text: string): string => `${open}${text}${close}`;
+  if (mode === "header") return [wrap(maskHeader(inner)), undefined];
+  if (mode === "user") {
+    const colon = inner.indexOf(":");
+    return [colon >= 0 && !isReference(inner.slice(colon + 1)) ? wrap(`${inner.slice(0, colon + 1)}${SCRIPT_MASK}`) : raw, undefined];
+  }
+  if (mode === "colon" && AUTH_SCHEME.test(inner)) return [raw, "value"];
+  if ((mode === "value" || mode === "colon") && !inner.startsWith("-")) return [wrap(hideValue(inner)), undefined];
+  if (inner === "-H" || inner === "--header") return [raw, "header"];
+  if (inner === "-u" || inner === "--user" || inner === "--proxy-user") return [raw, "user"];
+  if (/^(?:bearer|basic)$/i.test(inner)) return [raw, "value"];
+  if (inner.startsWith("--header=")) {
+    const header = unquoteWord(inner.slice("--header=".length));
+    return [wrap(`--header=${header.open}${maskHeader(header.inner)}${header.close}`), undefined];
+  }
+  if (inner.includes("://")) return [wrap(maskUrlWord(inner)), undefined];
+  if (open !== "" && /[\s|&;<>()]/.test(inner)) return [depth >= SCRIPT_DEPTH_MAX ? wrap(SCRIPT_MASK) : wrap(maskScript(inner, depth + 1)), undefined];
+  const eq = inner.indexOf("=");
+  if (eq > 0 && eq <= SCRIPT_KEY_MAX) {
+    const key = inner.slice(0, eq);
+    const quoted = unquoteWord(inner.slice(eq + 1));
+    if (isCredentialKey(key)) return [isBenignValue(quoted.inner) ? raw : wrap(`${key}=${quoted.open}${SCRIPT_MASK}${quoted.close}`), undefined];
+    if (quoted.open !== "" && /[\s|&;<>()]/.test(quoted.inner)) return [wrap(`${key}=${quoted.open}${depth >= SCRIPT_DEPTH_MAX ? SCRIPT_MASK : maskScript(quoted.inner, depth + 1)}${quoted.close}`), undefined];
+  } else if (inner.endsWith(":") && inner.length <= SCRIPT_KEY_MAX + 1 && isCredentialKey(inner.slice(0, -1))) {
+    return [raw, "colon"];
+  } else if (eq < 0 && inner.startsWith("-") && isCredentialKey(inner)) {
+    return [raw, "value"];
+  } else if (eq < 0) {
+    const colon = inner.indexOf(":");
+    if (colon > 0 && colon <= SCRIPT_KEY_MAX && isCredentialKey(inner.slice(0, colon))) return [wrap(`${inner.slice(0, colon + 1)}${hideValue(inner.slice(colon + 1))}`), undefined];
+  }
+  const shared = redactSecrets(inner);
+  return [shared === inner ? raw : wrap(shared), undefined];
+}
+
+function maskScript(text: string, depth: number): string {
+  let out = "";
+  let mode: ScriptMode;
+  for (const segment of shellSegments(text)) {
+    if (segment.kind !== "word") {
+      out += segment.text;
+      if (segment.kind === "op") mode = undefined;
+      continue;
+    }
+    const [printed, next] = maskWord(segment.text, mode, depth);
+    out += printed;
+    mode = next;
+  }
+  return out;
+}
+
 function installScriptForReport(command: string): string {
-  return redactSecrets(command)
-    .replace(/(-H|--header)(\s+|=)(?:(["'])([^"'\n]*)\3|(\S+))/g, (whole, flag: string, gap: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
-      const header = quoted ?? bare ?? "";
-      const colon = header.indexOf(":");
-      if (colon < 0 || BENIGN_HEADER.test(header.slice(0, colon).trim()) || header.slice(colon + 1).trim().startsWith(SCRIPT_MASK)) return whole;
-      return `${flag}${gap}${quote ?? ""}${header.slice(0, colon)}: ${SCRIPT_MASK}${quote ?? ""}`;
-    })
-    .replace(/(\s(?:-u|--user|--proxy-user)(?:\s+|=)["']?)([^\s:"']*):([^\s"']+)/g, (whole, lead: string, user: string, secret: string) => (SCRIPT_NOT_A_VALUE.test(secret) ? whole : `${lead}${user}:${SCRIPT_MASK}`))
-    .replace(/([\w.-]*(?:pass(?:word|wd)?|secret|token|api[-_]?key|auth|credential)[\w.-]*\s*[=:]\s*)(["']?)(?!\/\/)([^\s"';&|]+)/gi, (whole, lead: string, quote: string, value: string) => (SCRIPT_NOT_A_VALUE.test(value) ? whole : `${lead}${quote}${SCRIPT_MASK}`))
-    .replace(/https?:\/\/[^\s"'<>`)]+/gi, maskUrlPath);
+  const masked = maskScript(command.length > SCRIPT_READ_MAX ? command.slice(0, SCRIPT_READ_MAX) : command, 0);
+  if (masked.length <= SCRIPT_PRINT_MAX && command.length <= SCRIPT_READ_MAX) return masked;
+  return `${masked.slice(0, SCRIPT_PRINT_MAX)} … [script truncated: first ${Math.min(masked.length, SCRIPT_PRINT_MAX)} of ${command.length} characters shown]`;
 }
+
 
 // #1231: a lifecycle script only ever exists in a manifest, so there is no tree to widen to — but a
 // workspace member's postinstall runs on the same `pnpm install` as the root's, and the root-only
