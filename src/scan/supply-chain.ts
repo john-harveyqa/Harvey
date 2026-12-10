@@ -565,7 +565,7 @@ function shellSegments(text: string): ScriptSegment[] {
 // The spans of `t` the shared redactor hides. It rewrites a text only by putting a marker in place of a stretch of it
 // (an http query's `#` is written `?`, the same length), so the pieces between markers locate the stretches; when a
 // piece is not found exactly once, the one span from the first marker to the last is returned.
-function hiddenSpans(t: string, whole = false): [number, number][] {
+function hiddenSpans(t: string): [number, number][] {
   const redacted = redactSecrets(t);
   if (redacted === t) return [];
   const same = (s: string): string => s.replaceAll("#", "?");
@@ -573,7 +573,7 @@ function hiddenSpans(t: string, whole = false): [number, number][] {
   const plain = same(t);
   const first = pieces[0]!;
   const last = pieces[pieces.length - 1]!;
-  if (pieces.length < 2 || !plain.startsWith(first) || !plain.endsWith(last) || first.length + last.length > t.length) return whole && pieces.length < 2 ? [] : [[0, t.length]];
+  if (pieces.length < 2 || !plain.startsWith(first) || !plain.endsWith(last) || first.length + last.length > t.length) return [[0, t.length]];
   const coarse: [number, number][] = [[first.length, t.length - last.length]];
   if (pieces.length > SCRIPT_PIECE_MAX) return coarse;
   const spans: [number, number][] = [];
@@ -593,24 +593,30 @@ function hiddenSpans(t: string, whole = false): [number, number][] {
   return spans;
 }
 
+
 // Statement windows: the runs of words between operators and unescaped newlines.
-function floorSpans(text: string, segments: readonly ScriptSegment[]): [number, number][] {
-  const spans: [number, number][] = [];
+function statementWindows(segments: readonly ScriptSegment[]): [number, number][] {
+  const windows: [number, number][] = [];
   let from = -1;
   let to = 0;
   const flush = (): void => {
-    if (from >= 0) for (const [a, b] of hiddenSpans(text.slice(from, to))) spans.push([from + a, from + b]);
+    if (from >= 0) windows.push([from, to]);
     from = -1;
   };
   for (const segment of segments) {
-    const end = segment.start + segment.text.length;
     if (segment.kind === "op" || (segment.kind === "space" && /\n|\r/.test(segment.text.replace(/\\\r?\n|\\\r/g, "")))) flush();
     else if (segment.kind === "word") {
       if (from < 0) from = segment.start;
-      to = end;
+      to = segment.start + segment.text.length;
     }
   }
   flush();
+  return windows;
+}
+
+function floorSpans(text: string, segments: readonly ScriptSegment[]): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const [from, to] of statementWindows(segments)) for (const [a, b] of hiddenSpans(text.slice(from, to))) spans.push([from + a, from + b]);
   return spans;
 }
 
@@ -762,22 +768,73 @@ function maskWord(raw: string, mode: ScriptMode, depth: number): [string, Script
   return [/["']/.test(inner) ? maskPieces(inner, depth) : inner.replace(URL_SPAN, maskUrl), undefined];
 }
 
+// The spans the shared redactor hides over a whole text, placed only where every piece between its markers is found
+// exactly once. `tail` is the stretch after the last span placed, when a piece could not be placed; `hidden` is the
+// number of characters the redactor hid, which needs no placing.
+function placedSpans(t: string): { located: [number, number][]; tail?: [number, number]; hidden: number } {
+  const redacted = redactSecrets(t);
+  if (redacted === t) return { located: [], hidden: 0 };
+  const same = (s: string): string => s.replaceAll("#", "?");
+  const pieces = redacted.split(SCRIPT_MASK).map(same);
+  const hidden = t.length - pieces.reduce((sum, piece) => sum + piece.length, 0);
+  const plain = same(t);
+  const first = pieces[0]!;
+  const last = pieces[pieces.length - 1]!;
+  if (pieces.length < 2) return { located: [], hidden: 0 };
+  if (!plain.startsWith(first) || !plain.endsWith(last) || first.length + last.length > t.length) return { located: [], tail: [0, t.length], hidden };
+  const located: [number, number][] = [];
+  let from = first.length;
+  for (let i = 1; i < pieces.length; i++) {
+    const piece = pieces[i]!;
+    if (i === pieces.length - 1) {
+      located.push([from, t.length - piece.length]);
+      break;
+    }
+    if (piece === "") continue;
+    const at = i > SCRIPT_PIECE_MAX ? -1 : plain.indexOf(piece, from);
+    if (at < 0 || at !== plain.lastIndexOf(piece)) return { located, tail: [from, t.length - last.length], hidden };
+    located.push([from, at]);
+    from = at + piece.length;
+  }
+  return { located, hidden };
+}
+
 // A span the shared redactor hides over the whole script that runs across a line break (a private key written over
 // several lines) is one stretch whatever the statements in it are: it is replaced by one placeholder, and what
-// precedes and follows it stays for the rules below. A span inside one line is left to the statement windows.
+// precedes and follows it stays for the rules below. A span inside one line is left to the statement windows. Where
+// the whole script hides more than its statements do and a span cannot be placed, the whole lines that could hold it
+// are withheld behind a visible count, so no line is dropped silently.
 function maskBlocks(text: string): string {
-  const blocks = hiddenSpans(text, true).filter(([a, b]) => /[\n\r]/.test(text.slice(a, b).replace(/\\\r?\n|\\\r/g, "")));
+  const { located, tail, hidden } = placedSpans(text);
+  const edits: [number, number, string][] = located
+    .filter(([a, b]) => /[\n\r]/.test(text.slice(a, b).replace(/\\\r?\n|\\\r/g, "")))
+    .map(([a, b]): [number, number, string] => {
+      const held = text.slice(a, b);
+      // A quote mark the span held an odd number of times is put back, so the text after it is read as it was written.
+      const odd = (quote: string): string => (held.split(quote).length % 2 === 0 ? quote : "");
+      return [a, b, SCRIPT_MASK + odd("'") + odd('"')];
+    });
+  if (tail !== undefined) {
+    let statements = 0;
+    for (const [from, to] of statementWindows(shellSegments(text))) statements += placedSpans(text.slice(from, to)).hidden;
+    if (hidden > statements) {
+      const a = text.lastIndexOf("\n", tail[0] - 1) + 1;
+      const next = text.indexOf("\n", Math.max(tail[1], a));
+      const b = next < 0 ? text.length : next;
+      const lines = text.slice(a, b).split("\n").length;
+      for (let i = edits.length - 1; i >= 0; i--) if (edits[i]![1] > a) edits.splice(i, 1);
+      edits.push([a, b, `[${lines} lines withheld]`]);
+    }
+  }
+  if (edits.length === 0) return text;
   let out = "";
   let at = 0;
-  for (const [a, b] of blocks) {
+  for (const [a, b, replacement] of edits) {
     if (a < at) continue;
-    const hidden = text.slice(a, b);
-    // A quote mark the span held an odd number of times is put back, so the text after it is read as it was written.
-    const odd = (quote: string): string => (hidden.split(quote).length % 2 === 0 ? quote : "");
-    out += text.slice(at, a) + SCRIPT_MASK + odd("'") + odd('"');
+    out += text.slice(at, a) + replacement;
     at = b;
   }
-  return at === 0 ? text : out + text.slice(at);
+  return out + text.slice(at);
 }
 
 function maskScript(source: string, depth: number): string {
