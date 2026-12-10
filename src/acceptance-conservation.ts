@@ -321,7 +321,7 @@ interface ParsedCriteria {
   source: "acceptance-section" | "checklist" | "none";
   /** GitLab #2716: criteria only the rendered page shows, numbered after the body's own (set only when a page was read). */
   pageOnly?: number;
-  /** GitLab #2716: Acceptance items on the page with no source position, left ungraded because they cannot be told apart from the body's criteria. */
+  /** GitLab #2716: Acceptance items on the page with no source position, left ungraded because no source line ties them to one of the body's criteria or away from it. */
   pageUnplaced?: number;
 }
 
@@ -523,7 +523,7 @@ function sourceCriteria(body: string): { parsed: ParsedCriteria; lines: number[]
  * written against the body alone points at the same criterion however GitLab renders it; the page's other items follow,
  * in page order, each named by its source bullet text where its line holds one (as main names it), else by the text
  * the page shows. An item with no source position (a raw HTML `<li>`, or every item if GitLab stopped writing
- * `data-sourcepos`) cannot be told apart from a main criterion, so it is added only when main lists none; otherwise
+ * `data-sourcepos`) has no line to match a main criterion by, so it is added only when main lists none; otherwise
  * it is counted in `pageUnplaced`, which the gate reports, and never listed twice.
  */
 function withPageCriteria(body: string, main: { parsed: ParsedCriteria; lines: number[] }, page: PageAcceptance): ParsedCriteria {

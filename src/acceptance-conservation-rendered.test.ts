@@ -370,7 +370,7 @@ describe("the reader departs from main only where GitLab's page does (!514 round
 //
 // The issue page writes every line break as `&#x000A;`, the Markdown API as a raw LF (19-R1-1). Every page here is
 // read in the issue page's serialisation (`issuePage`), acceptance-page.json is stored in it, and each reading must
-// equal the reading of the same page with raw LFs, so a rule that looks at a raw newline cannot pass here and do
+// equal the reading of the same page with raw LFs: a rule that looks at a raw newline fails here instead of doing
 // nothing in production.
 interface PageRow { name: string; body: string; endpoint: string; html: string; main: string[] }
 const pageFixture = JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-page.json", import.meta.url), "utf8")) as { command: string; endpoints: Record<string, string>; rows: PageRow[] };
@@ -508,7 +508,10 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
   // Several issues in one gate run are each graded by their own page.
   const record = (number: number, body: string, bodyHtml?: string): IssueRecord => ({ number, state: "OPEN", body, bodyHtml: bodyHtml === undefined ? undefined : issuePage(bodyHtml), comments: [] });
   const dispositions = (n: number, count: number): string[] => Array.from({ length: count }, (_, i) => `ACCEPTANCE #${n}.${i + 1} met: \`pnpm verify\` green`);
-  const aRows = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names) && !parseAcceptanceCriteria(r.body, r.html).pageUnplaced);
+  // Rows where main lists criteria and the page holds a list item with no source position (R1, R2) are reported, not
+  // graded, and are held above; the test reads the html here, not the reader, so collecting runs no production code.
+  const positionless = (r: PageRow): boolean => r.main.length > 0 && /<li(?![^>]*\bdata-sourcepos)/i.test(r.html);
+  const aRows = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names) && !positionless(r));
   aRows.forEach((row, k) => {
     it(`#${200 + k} (${row.name}): one disposition fewer than the page's criteria does not close it; main's and the page's together do`, () => {
       const n = 200 + k;
