@@ -798,7 +798,7 @@ export function nextEolSourceDisclosure(gaps: readonly CuratedSourceGap[]): Find
   });
 }
 
-/** GitLab #2689: a workspace member of the scanned root that declares next, in any dependency section. */
+/** GitLab #2689: a workspace member (or a library root) that declares next in a section the root's own check does not read. */
 export interface WorkspaceNextDeclaration {
   manifest: string;
   specifier: string;
@@ -808,7 +808,10 @@ export interface WorkspaceNextDeclaration {
 const NEXT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 
 export function workspaceNextDeclarations(manifests: readonly { label: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> }[]): WorkspaceNextDeclaration[] {
-  return manifests.filter((manifest) => manifest.label !== "package.json").flatMap((manifest) => {
+  // The scanned root's next in dependencies or devDependencies is judged by the root's own row; one only in
+  // optionalDependencies or peerDependencies (a library root) is not, so it is a declaration here.
+  const rootJudged = (manifest: { label: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }): boolean => manifest.label === "package.json" && (manifest.dependencies?.next ?? manifest.devDependencies?.next) !== undefined;
+  return manifests.filter((manifest) => !rootJudged(manifest)).flatMap((manifest) => {
     const section = NEXT_SECTIONS.find((name) => typeof manifest[name]?.next === "string");
     return section ? [{ manifest: manifest.label, specifier: manifest[section]!.next!, section }] : [];
   });

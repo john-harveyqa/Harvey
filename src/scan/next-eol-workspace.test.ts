@@ -58,6 +58,11 @@ const LAYOUTS: Layout[] = [
     put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
     put("apps/web/package.json", section("dependencies", "^12.3.4"));
   } },
+  ...(["peerDependencies", "optionalDependencies"] as const).map((name): Layout => ({
+    label: `a library root declaring next only in ${name}`,
+    member: "package.json",
+    write: () => put("package.json", { name: "lib", [name]: { next: "^12.3.4" } }),
+  })),
   { label: "nested member under a ** glob", member: "apps/group/deep/package.json", write: () => {
     put("package.json", { name: "root", private: true, workspaces: ["apps/**"] });
     put("apps/group/deep/package.json", section("dependencies", "13.5.0"));
@@ -75,7 +80,7 @@ describe("next declared only by a workspace member (GitLab #2689)", () => {
     it(`${layout.label}: an end-of-life row names the member and the producer is not not-applicable`, async () => {
       layout.write();
       const { rows, record } = await earlyRun();
-      expect(rows).toEqual([{ id: `DEP-NEXT-EOL#${layout.member}`, location: `${layout.member} (next)` }]);
+      expect(rows).toEqual([{ id: layout.member === "package.json" ? "DEP-NEXT-EOL" : `DEP-NEXT-EOL#${layout.member}`, location: `${layout.member} (next)` }]);
       expect(record.status).toBe("ran");
       expect(JSON.stringify(record.examinedUnitIdentities)).toContain(`${layout.member}#next`);
     });
