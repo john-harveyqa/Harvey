@@ -18,8 +18,8 @@
 // The repository is public (519-S1-1, 519-S2-1, 519-R2-1). Every body is checked before anything is
 // sent: a home, scratch or temp path is replaced by a placeholder and counted, and a credential shape
 // refuses the whole run, naming per finding the rule and the text around the match with the match
-// hidden, so the verdict is fixed rather than published redacted. A security-pass finding is published
-// as its id, severity and files only; its text stays with the supervisor.
+// hidden, so the verdict is fixed rather than published redacted. A security-pass finding goes through the
+// same check and is published in full; one the check refuses fails the run before any write.
 //
 // Anyone can comment on a public pull request (519-S1-2). A marker thread counts only when the caller
 // wrote its first comment, and a Resolution reply only from the caller or an OWNER, MEMBER or
@@ -286,15 +286,6 @@ function publishable(bodies: { id: string; body: string }[], secrets: readonly s
   return { sent, rewritten };
 }
 
-const SECURITY_HELD = "The full text of this security finding is held privately by the supervisor and is not published on this public repository.";
-
-// A security-pass finding is known by its source or by its `-S` id, so a verdict that drops `pass` still
-// keeps its text off the public thread.
-function publicFinding(f: ReviewFinding): ReviewFinding {
-  if (f.source !== "security-reviewer" && !/-S\d+-\d+$/.test(f.id)) return f;
-  return { ...f, body: `Severity: ${f.severity ?? "unstated"}\nFiles: ${(f.files ?? []).join(", ") || "none named"}\n\n${SECURITY_HELD}` };
-}
-
 interface CommentNode { body: string; createdAt: string; viewerDidAuthor: boolean; authorAssociation: string; pullRequestReview: { state: string } | null }
 interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: number; nodes: CommentNode[] } }
 interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[] }
@@ -343,7 +334,7 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
   const threads = listThreads(api, repo, pr);
   const foreign = foreignOf(threads, pr);
   const { post, skipped } = planPosts(findings, threads.filter((t) => t.ours && !t.pending).map((t) => t.d));
-  const { sent, rewritten } = publishable(post.map((f) => ({ id: f.id, body: threadBody(publicFinding(f)) })), secrets);
+  const { sent, rewritten } = publishable(post.map((f) => ({ id: f.id, body: threadBody(f) })), secrets);
   const bodies = post.map((f, i) => ({ f, body: sent[i]! }));
   if (dryRun || post.length === 0) return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
   let id = "";

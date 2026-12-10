@@ -116,6 +116,28 @@ describe("review-threads CLI", () => {
     }
   });
 
+  it("with --forge github, plan and post carry a security finding in full, and one carrying a token exits 1 naming it before any write (GitLab#2742)", () => {
+    const inputs = join(scratch, "gh-inputs.log");
+    const secure = (why: string): string => { const f = join(scratch, "secure.json"); writeFileSync(f, JSON.stringify({ mr: 77, pass: "security", findings: [{ id: "77-S1-1", class: "guard bypass", severity: "important", why }] })); return f; };
+    const ok = secure("reaches the sandbox root");
+    const plan = cli(["plan", "--forge", "github", "--pr", "77", "--verdict", ok]);
+    expect({ code: plan.code, out: plan.stdout.includes("would post 1: 77-S1-1") }).toEqual({ code: 0, out: true });
+    writeFileSync(inputs, "");
+    const post = cli(["post", "--forge", "github", "--pr", "77", "--verdict", ok]);
+    expect({ code: post.code, out: post.stdout.includes("posted 1: 77-S1-1") }).toEqual({ code: 0, out: true });
+    const sentFull = readFileSync(inputs, "utf8");
+    expect(sentFull).toContain("reaches the sandbox root");
+    expect(sentFull).not.toContain("held privately");
+    const leak = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    for (const cmd of ["plan", "post"]) {
+      writeFileSync(inputs, "");
+      const r = cli([cmd, "--forge", "github", "--pr", "77", "--verdict", secure(`printed ${leak}`)]);
+      expect({ cmd, code: r.code, writes: r.gh.filter((op) => !["reviewThreads", "files", "pullRequests"].includes(op)) }).toEqual({ cmd, code: 1, writes: [] });
+      expect(r.stderr).toMatch(/77-S1-1: vendor key prefix/);
+      expect(readFileSync(inputs, "utf8") + r.stderr + r.stdout).not.toContain(leak);
+    }
+  });
+
   it("with --forge github, a home or scratch path is sent as a placeholder and counted on a rewritten: line (519-R2-1)", () => {
     const inputs = join(scratch, "gh-inputs.log");
     const pathy = join(scratch, "pathy.json");

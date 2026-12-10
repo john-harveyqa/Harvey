@@ -12,7 +12,7 @@ import "./sync-stdio.js";
 // which, naming the command for the other. The GitHub repository is public: a home, scratch or temp path in a body is
 // replaced by a placeholder and counted on a `rewritten:` line; a credential shape refuses the run (exit
 // 1, nothing sent) and stderr names each finding, the rule and the text around the match with the match
-// hidden; a security-pass finding is published as id, severity and files only, and marker threads or Resolution replies from other authors are
+// hidden, a security-pass finding included, and marker threads or Resolution replies from other authors are
 // printed as `foreign:` and not used (src/review-threads-github.ts).
 //
 // post: one resolvable thread per blocking finding; a finding already carrying a thread (its id
