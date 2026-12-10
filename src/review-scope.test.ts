@@ -4,6 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { spawn as spawnHog } from "node:child_process";
+// Throwaway (GitLab #2735): three CPU-bound children for the whole file, the same in the before and after variants,
+// standing in for the concurrent CLI children of src/cli/args-positional-ratchet.test.ts on a 4-core runner.
+const hogs = [1, 2, 3].map(() => spawnHog(process.execPath, ["-e", "const end = Date.now() + 1500000; while (Date.now() < end) {}"], { detached: true, stdio: "ignore" }));
+afterAll(() => {
+  for (const hog of hogs) hog.kill("SIGKILL");
+});
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
