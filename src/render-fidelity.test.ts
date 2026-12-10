@@ -455,7 +455,7 @@ describe("dependency URL delivery (#1774)", () => {
     ["hosted quoted shorthand", '"git+github:canary-user:canary-password@example.invalid/repo"', false],
     ["hosted shorthand in URL path", "https://safe.invalid/path/git+github:canary-user:canary-password@example.invalid/repo"],
     ["hosted shorthand in URL fragment", "https://safe.invalid/repo#git+github:canary-user:canary-password@example.invalid/repo"],
-    ["credential-free URL-in-path", "https://safe.invalid/path/https://example.invalid/repo", true, false],
+    ["credential-free URL-in-path", "https://safe.invalid/path/https://example.invalid/repo"],
     ["credential-free URL-in-fragment", "https://safe.invalid/repo#https://example.invalid/repo", true, false],
     ["credential-free text-prefixed URL", "repository https://example.invalid/repo", false, false],
     ["credential-free quoted URL", '"https://example.invalid/repo"', false, false],

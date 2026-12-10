@@ -118597,7 +118597,7 @@
       "taxonomy": "Non-registry dependency source",
       "location": "fixtures/b30-lock-url-tarball/package.json",
       "status": "Open",
-      "evidence": "Non-registry: minimist@https://example.com/forks/minimist-1.2.5-patched.tgz (fixtures/b30-lock-url-tarball/package.json). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "evidence": "Non-registry: minimist@https://example.com/…/minimist-1.2.5-patched.tgz (fixtures/b30-lock-url-tarball/package.json). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
       "impact": "A git/url/file dependency bypasses the npm registry's auditing and integrity checks and is unpinned by default — a compromised or rewritten upstream lands in installs without review.",
       "fix": "Prefer a registry-published, version-pinned dependency; if a git source is required, pin it to a commit SHA and vendor-review it.",
       "value": 3,
@@ -118620,10 +118620,10 @@
             "ownerPath": "fixtures/b30-lock-url-tarball/package.json",
             "ownerName": "b30-lock-url-tarball-fixture",
             "name": "minimist",
-            "range": "https://example.com/forks/minimist-1.2.5-patched.tgz",
+            "range": "https://example.com/…/minimist-1.2.5-patched.tgz",
             "section": "dependencies",
             "direct": true,
-            "redacted": false
+            "redacted": true
           }
         ]
       }
@@ -151228,7 +151228,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "a6a260a8d45f4ce14bc92cd969782097a0548002e7fedf33e217afc6c9cbe915",
+    "rawSha256": "9b7692344396a74f1d6e0b2b1b84f3a13be55dae735425a4d68baaa0d213ef8c",
     "targetTree": "d1626579ab842e5ccfeb13a5dd63a3b1a1f0e388",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

@@ -134,11 +134,11 @@ describe("INVARIANT 1: what main hid, this change still hides (GitLab #2709, 22-
   it("prints a value that merely starts like a helper's own wording as main did (22-S1-3)", () => {
     const bodies = [`a Yarn patch of FAKE${T1}FAKE`, `a Yarn patch of @${T1}/x`, `a specifier with the ${T1}: protocol`, `a pnpm catalog reference ${T1}`, `a git source ${T1}`, `no source recorded ${T1}`, `a Yarn patch of lodash`];
     for (const body of bodies) expect(lockfileSourceForReport(body), body).toBe(mainLockfileSource(body));
-    for (const phrase of ["no source recorded", "an absolute path outside the project", "a git source", "a URL source", "a source that is not a URL", "a pnpm catalog reference", "a Yarn patch", "a specifier with the foo: protocol"]) {
+    for (const phrase of ["no source recorded", "an absolute path outside the project", "a git source", "a URL source", "a source that is not a URL", "a pnpm catalog reference", "a Yarn patch", "a specifier with the yarn: protocol", "a specifier with another protocol"]) {
       expect(lockfileSourceForReport(phrase), phrase).toBe(phrase);
       expect(declaredSpecForReport(phrase), phrase).toBe(phrase);
     }
-    expect(declaredSpecForReport("a Yarn patch of @scope/name")).toBe("a Yarn patch of @scope/name");
+    expect(declaredSpecForReport("a Yarn patch of @scope/name")).toBe("a URL source");
     expect(declaredSpecForReport(`a Yarn patch of @${T1}/x`)).not.toContain(T1);
   });
 });
@@ -257,16 +257,22 @@ describe("what a client needs prints as on main: a name, a commit, a tag, a host
     expect(different).toEqual([]);
   });
 
-  it("prints a public source in the range as main does: the same text, with only a query value hidden, in every public row", () => {
-    // Main's credential projection hides a user name (`git@`) and a query value; nothing else of these rows changes.
-    for (const body of PUBLIC) expect(redactDependencyRange(body), body).toBe(body.replace(/\?[^#]*/, "?[redacted]").replace("//git@", "//[redacted]@"));
+  it("prints a public source in the range as main does, with an http(s) tarball address in the strip's form (host, ellipsis, file name), in every public row", () => {
+    for (const body of PUBLIC) {
+      // Main's credential projection hides a user name (`git@`) and a query value; a tarball of two or more segments drops its middle.
+      const projected = body.replace(/\?[^#]*/, "?[redacted]").replace("//git@", "//[redacted]@");
+      const tarball = /^(https?:\/\/[^/?#]+)(\/[^?#]*)(.*)$/.exec(projected);
+      const segments = tarball?.[2]!.split("/").filter((segment) => segment !== "") ?? [];
+      const expected = tarball && !/\.git(?:[#?]|$)/.test(projected) && segments.length >= 2 ? `${tarball[1]}/…/${segments.at(-1)}${tarball[3]}` : projected;
+      expect(redactDependencyRange(body), body).toBe(expected);
+    }
   });
 
   it("keeps a commit inside an archive name, hex asset names, a storage host with a digit, a camel-case repository, a GitLab archive and a GitHub Packages hash", () => {
     const rows: [string, string][] = [
       [`https://gitlab.com/acme/lib/-/archive/${SHA}/lib-${SHA}.tar.gz`, `https://gitlab.com/…/lib-${SHA}.tar.gz`],
       [`https://cdn.example.com/dist/app.${SHA}.tgz`, `https://cdn.example.com/…/app.${SHA}.tgz`],
-      [`https://cdn.example.com/dist/${SHA}.tar.gz`, `https://cdn.example.com/…/${SHA}.tar.gz`],
+      [`https://github.com/acme/lib/archive/${SHA}.tar.gz`, `https://github.com/…/${SHA}.tar.gz`],
       [`https://npm.pkg.github.com/download/@acme/lib/1.0.0/${SHA}`, `https://npm.pkg.github.com/…/${SHA}`],
       ["https://contosobuildartifacts01.blob.core.windows.net/npm/lib-1.0.0.tgz", "https://contosobuildartifacts01.blob.core.windows.net/…/lib-1.0.0.tgz"],
       ["https://my-domain-123456789012.d.codeartifact.us-east-1.amazonaws.com/npm/x/lib-1.0.0.tgz", "https://my-domain-123456789012.d.codeartifact.us-east-1.amazonaws.com/…/lib-1.0.0.tgz"],
@@ -283,6 +289,63 @@ describe("what a client needs prints as on main: a name, a commit, a tag, a host
     expect(lockfileSourceForReport(`https://reg.example/dl/${SHA}`)).toBe("https://reg.example/…/redacted");
     expect(lockfileSourceForReport(`https://reg.example/dl/${"abcdefghij".repeat(5)}`)).toBe("https://reg.example/…/redacted");
     expect(lockfileSourceForReport(`https://reg.example/dl/${"aBcDeFgHiJ".repeat(3)}xy`)).toBe("https://reg.example/…/redacted");
+  });
+});
+
+describe("round 2: the tarball address prints in the strip's form, a helper's wording passes only by equality, token formats read as names are hidden", () => {
+  it("prints the issue's own canaries, 19, 21 and 17 characters and a lower-case one, as host, ellipsis and file name in the range, because of where they sit", () => {
+    const rows = ["pathsegmentcanarygg", "pathsegmenttokenvalue", "hiddenrangepath14", "Ab3dE6gH9jK2mN5pQ8", "ab12cd34ef56gh78", "abcdefghij"];
+    for (const token of rows) {
+      const body = `https://npm-proxy.fury.io/${token}/acme/path-dep/-/path-dep-1.0.0.tgz`;
+      expect(redactDependencyRange(body), token).toBe("https://npm-proxy.fury.io/…/path-dep-1.0.0.tgz");
+      expect(redactDependencyRange(body), token).toBe(lockfileSourceForReport(body));
+    }
+  });
+
+  it("returns a helper's own wording only when the whole value equals one, and main's reduced answer otherwise (22-S2-2)", () => {
+    const next = randomness(2742);
+    const fake = draw(next, 12, "abcdefghijklmnopqrstuvwxyz");
+    expect(declaredSpecForReport(`a Yarn patch of @${fake}/x`)).toBe("a URL source");
+    expect(lockfileSourceForReport(`a specifier with the ${fake}: protocol`)).toBe("a source that is not a URL");
+    expect(lockfileSourceForReport("a specifier with the yarn: protocol")).toBe("a specifier with the yarn: protocol");
+    expect(declaredSpecForReport("patch:@scope/name@npm%3A1.0.0#./p.patch")).toBe("a Yarn patch");
+    expect(declaredSpecForReport("patch:name@npm%3A1.0.0#./p.patch")).toBe("a Yarn patch of name");
+    expect(declaredSpecForReport(`${fake}:something`)).toBe("a specifier with another protocol");
+    for (const body of ["patch:@scope/name@npm%3A1.0.0#./p.patch", "patch:name@npm%3A1.0.0", "yarn:thing", `${fake}:thing`, "catalog:", "jsr:@std/path"]) {
+      const once = declaredSpecForReport(body);
+      expect(declaredSpecForReport(once), body).toBe(once);
+    }
+  });
+
+  it("hides a hex stem of 32 or more characters or a digit stem of 20 or more in an archive name, outside a commit route or a version folder, and grouped keys", () => {
+    const next = randomness(2743);
+    const hex = (length: number): string => draw(next, length, "0123456789abcdef");
+    for (const length of [32, 40, 64]) {
+      expect(lockfileSourceForReport(`https://reg.example/dl/${hex(length)}.tgz`)).toBe("https://reg.example/…/redacted.tgz");
+      expect(lockfileSourceForReport(`https://reg.example/dl/${hex(length)}.tar.gz`)).toBe("https://reg.example/…/redacted.tar.gz");
+    }
+    expect(lockfileSourceForReport(`https://reg.example/dl/${draw(next, 24, "0123456789")}.tgz`)).toBe("https://reg.example/…/redacted.tgz");
+    const caps = (): string => draw(next, 5, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789");
+    for (let i = 0; i < 200; i++) {
+      expect(lockfileSourceForReport(`https://reg.example/dl/${hex(8)}-${hex(8)}-${hex(8)}-${hex(8)}`)).toBe("https://reg.example/…/redacted");
+      expect(lockfileSourceForReport(`https://reg.example/dl/${caps()}-${caps()}-${caps()}-${caps()}-${caps()}`)).toBe("https://reg.example/…/redacted");
+    }
+    // After a commit route or a version folder a hex archive stem is a hash the client needs.
+    expect(lockfileSourceForReport(`https://github.com/acme/lib/archive/${SHA}.tar.gz`)).toBe(`https://github.com/…/${SHA}.tar.gz`);
+    expect(lockfileSourceForReport(`https://reg.example/lib/1.2.3/${SHA64}.tgz`)).toBe(`https://reg.example/…/${SHA64}.tgz`);
+  });
+
+  it("prints as main does what GitLab#2773 leaves to the operator: 40 or 64 hex after a commit route or a version folder, and a run of 20 to 40 lower-case letters", () => {
+    expect(lockfileSourceForReport(`https://codeload.github.com/acme/lib/tar.gz/${SHA}`)).toBe(`https://codeload.github.com/…/${SHA}`);
+    expect(lockfileSourceForReport(`https://npm.pkg.github.com/download/@acme/lib/1.0.0/${SHA64}`)).toBe(`https://npm.pkg.github.com/…/${SHA64}`);
+    expect(lockfileSourceForReport(`https://reg.example/dl/${"abcdefghij".repeat(3)}`)).toBe(`https://reg.example/…/${"abcdefghij".repeat(3)}`);
+  });
+
+  it("keeps readable an encoded scoped tag as a last segment, and lists the bodies that stay hidden: known over-hiding past the thresholds", () => {
+    expect(lockfileSourceForReport("https://github.com/acme/ds/releases/download/%40acme%2Fdesign-system%401.2.3")).toBe("https://github.com/…/%40acme%2Fdesign-system%401.2.3");
+    const hidden = ["ReactNativeBackgroundGeolocation.git", "OpenTelemetryInstrumentationAWSLambda.git", "webpack5ModuleFederationPlugin.git", "LibraryWithAVeryLongCamelCaseNameForTesting-1.0.0.tgz", "typescript-5.4.0-dev.20240115T120000Z.tgz"];
+    for (const name of hidden) expect(lockfileSourceForReport(`https://reg.example/dl/${name}`), name).toBe(name.endsWith(".git") ? `https://reg.example/dl/${name.replace(/^.*(?=\.git$)/, "redacted")}` : `https://reg.example/…/redacted${/\.tgz$/.exec(name)![0]}`);
+    expect(lockfileSourceForReport("https://acmecorpproductionstorage.blob.core.windows.net/x/lib-1.0.0.tgz")).toBe("https://redacted.blob.core.windows.net/…/lib-1.0.0.tgz");
   });
 });
 
@@ -339,6 +402,6 @@ describe("the strip is idempotent, and the three changes to main's own outputs a
         }
       }
     }
-    expect(maskSourceTokens(`https://h.example/${"a/".repeat(50_000)}`, "segments").length).toBeGreaterThan(100_000);
+    expect(maskSourceTokens(`https://h.example/${"a/".repeat(50_000)}`, "multi")).toBe("https://h.example/…/a");
   });
 });

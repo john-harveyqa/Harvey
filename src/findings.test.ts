@@ -134,12 +134,15 @@ describe("validateFindings — mechanical scan fields", () => {
 
   it("preserves credential-free ranges and URL provenance while producing idempotent credential projections", () => {
     for (const range of ["1.2.3", " ^1.2.3 ", "~2.0.0", "*", "workspace:*", "npm:@scope/package@^1.0.0", "file:../local-pkg", "github:owner/repo#abcdef", "git+https://example.invalid/repo.git#abcdef", "//example.invalid/repo.tgz",
-      "repository https://example.invalid", '"https://example.invalid"', "https://safe.invalid/path/https://example.invalid/repo", "https://safe.invalid/repo#https://example.invalid/repo",
+      "repository https://example.invalid", '"https://example.invalid"', "https://safe.invalid/repo#https://example.invalid/repo",
       "https://example.invalid/one and https://other.invalid/two", "gitlab:owner/repo", "bitbucket:owner/repo",
       "npm:package@^1.0.0", "git+github:owner/repo", "GIT+gitlab:owner/repo", "git+git+bitbucket:owner/repo",
     ]) {
       expect(redactDependencyRange(range)).toBe(range);
     }
+    // GitLab#2709: an http(s) tarball address of two or more path segments prints as host, ellipsis and file name, and that is a fixed point.
+    expect(redactDependencyRange("https://safe.invalid/path/https://example.invalid/repo")).toBe("https://safe.invalid/…/repo");
+    expect(redactDependencyRange("https://safe.invalid/…/repo")).toBe("https://safe.invalid/…/repo");
     for (const range of ["\u0000https://fixture-user:fixture-password@example.invalid/repo\u001f", "ht\ttps://fixture-user:fixture-password@example.invalid/repo", "https://example.invalid/repo#token=fixture-token with spaces"]) {
       const projected = redactDependencyRange(range);
       expect(projected).not.toMatch(/fixture-(?:user|password|token)|with spaces/);
