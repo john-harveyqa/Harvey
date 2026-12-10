@@ -337,3 +337,88 @@ describe("the reader departs from main only where GitLab's page does (!514 round
     expect(isSubsequence(pageCriteria(row!.html), n.main)).toBe(true);
   });
 });
+
+// GitLab #2716: the reader with GitLab's rendered page, as the closing gate reads an issue (`IssueRecord.bodyHtml`,
+// GraphQL `descriptionHtml`). Its criteria are main's plus every item the page shows that main does not list, so on
+// every rendered body (this file's rows, the differential's departures, and the distinct bodies of
+// acceptance-page.json) it lists every criterion main lists and every criterion the page shows, and nothing beyond
+// the two. The page names an item by its rendered text and the reader by its source text, so a reader criterion
+// names a page item when it starts with it (a trailing comment) or reads as it with a footnote reference removed.
+const pageFixture = JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-page.json", import.meta.url), "utf8")) as { command: string; rows: { name: string; body: string; html: string; main: string[] }[] };
+const names = (page: string, reader: string): boolean => matches(page, reader) || reader.startsWith(page) || page.startsWith(reader.replace(/\[\^[^\]]*\]/g, ""));
+const within = (small: string[], big: string[], eq: (a: string, b: string) => boolean): boolean => {
+  let k = 0;
+  for (const x of big) if (k < small.length && eq(small[k]!, x)) k++;
+  return k === small.length;
+};
+const withPage = (body: string, html: string): string[] => parseAcceptanceCriteria(body, html).criteria.map((c) => c.text);
+
+describe("with GitLab's rendered page, the reader lists every criterion main lists and every one the page shows (#2716)", () => {
+  it("holds distinct bodies rendered by GitLab, and main misses a criterion the page shows in the A rows and the new shapes", () => {
+    expect(pageFixture.command).toContain("glab api -X POST markdown");
+    expect(new Set(pageFixture.rows.map((r) => r.body)).size).toBe(pageFixture.rows.length);
+    // The reader without a page is main's, unchanged.
+    for (const r of pageFixture.rows) expect(readerCriteria(r.body), r.name).toEqual(r.main);
+    const missed = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names)).map((r) => r.name.split(" ")[0]);
+    expect(missed).toEqual(["A1", "A2", "A3", "A4", "A5", "A6", "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15", "A16", "A17", "A18", "A19", "A20", "B9", "N1", "N3", "N4", "N7", "N20", "N21", "N31", "N39", "N40"]);
+  });
+
+  const collections = {
+    "acceptance-page.json": pageFixture.rows.map((r) => ({ name: r.name, body: r.body, html: r.html })),
+    "acceptance-rendered.json": fixture.rows.map((r) => ({ name: r.name, body: r.body, html: r.html })),
+    "the differential's departures": differential.departures.map((d, k) => ({ name: `departure ${k}`, body: d.body, html: d.html })),
+  };
+  for (const [from, rows] of Object.entries(collections)) {
+    it(`${from}: ${rows.length} bodies, never fewer than main or the page, never more than both`, () => {
+      const wrong: string[] = [];
+      for (const r of rows) {
+        const main = readerCriteria(r.body);
+        const page = pageCriteria(r.html);
+        const head = withPage(r.body, r.html);
+        if (!within(main, head, (a, b) => a === b)) wrong.push(`${r.name}: main ${JSON.stringify(main)} not within ${JSON.stringify(head)}`);
+        if (!within(page, head, names)) wrong.push(`${r.name}: page ${JSON.stringify(page)} not within ${JSON.stringify(head)}`);
+        if (head.length > main.length + page.length) wrong.push(`${r.name}: ${head.length} criteria, more than main's ${main.length} and the page's ${page.length}`);
+      }
+      expect(wrong).toEqual([]);
+    });
+  }
+
+  it("keeps a bullet main lists where the page hides it (the fail-safe direction)", () => {
+    for (const name of ["B2", "B7", "B8", "B10", "B14", "N6"]) {
+      const r = pageFixture.rows.find((x) => x.name.startsWith(`${name} `))!;
+      expect(withPage(r.body, r.html), name).toEqual(r.main);
+      expect(pageCriteria(r.html).length, name).toBeLessThan(r.main.length);
+    }
+  });
+
+  // The production seam: checkIssue grades the record's page. One disposition fewer than the page shows never closes
+  // the issue, and as many as the reader lists do; several issues in one gate run are each graded by their own page.
+  const record = (number: number, body: string, bodyHtml?: string): IssueRecord => ({ number, state: "OPEN", body, bodyHtml, comments: [] });
+  const dispositions = (n: number, count: number): string[] => Array.from({ length: count }, (_, i) => `ACCEPTANCE #${n}.${i + 1} met: \`pnpm verify\` green`);
+  const aRows = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names));
+  aRows.forEach((row, k) => {
+    it(`#${200 + k} (${row.name}): one disposition fewer than the page's criteria does not close it; the reader's count does`, () => {
+      const n = 200 + k;
+      const r = record(n, row.body, row.html);
+      const lookup = (i: number) => (i === n ? r : undefined);
+      const shown = pageCriteria(row.html).length;
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, shown - 1)].join("\n"), lookup).ok).toBe(false);
+      expect(checkAcceptance([`Closes #${n}`, "", ...dispositions(n, withPage(row.body, row.html).length)].join("\n"), lookup).ok).toBe(true);
+    });
+  });
+
+  it("grades each issue of one run by its own page, in any order", () => {
+    const row = (name: string) => pageFixture.rows.find((r) => r.name.startsWith(`${name} `))!;
+    const records = [["A1", 301], ["N31", 302], ["B10", 303]].map(([name, n]) => record(n as number, row(name as string).body, row(name as string).html));
+    const lookup = (i: number) => records.find((r) => r.number === i);
+    // A1: the page's 2 (main 1); N31: the page's 3 (main 1); B10: main's 3 (the page 2).
+    const full = [...dispositions(301, 2), ...dispositions(302, 3), ...dispositions(303, 3)];
+    for (const order of [[301, 302, 303], [303, 302, 301], [302, 301, 303]]) {
+      const head = `Closes ${order.map((n) => `#${n}`).join(", closes ")}`;
+      expect(checkAcceptance([head, "", ...full].join("\n"), lookup).ok, `order ${order.join(",")}`).toBe(true);
+      for (const drop of ["ACCEPTANCE #301.2", "ACCEPTANCE #302.3", "ACCEPTANCE #303.3"]) {
+        expect(checkAcceptance([head, "", ...full.filter((l) => !l.startsWith(drop))].join("\n"), lookup).ok, `order ${order.join(",")} without ${drop}`).toBe(false);
+      }
+    }
+  });
+});

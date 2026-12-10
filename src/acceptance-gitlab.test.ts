@@ -1,5 +1,6 @@
 // GitLab #1385: the acceptance gate's GitLab reader, driven through the production checkAcceptance against a
 // stubbed `glab api`. Every read that is not GitLab's exact not-found must stop the run, never pass or count zero.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkAcceptance, checkClosedIssue, formatAcceptance } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, gitLabTracker, isGitLabNotFound, resolveProject, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
@@ -17,6 +18,8 @@ interface IssueFixture {
   labels?: string[];
   notes?: { body: string; system?: boolean }[];
   related?: { iid: number; state: string; description: string | null; project_id?: number; merged_at?: string }[];
+  /** The rendered page GraphQL serves (GitLab #2716); an empty page by default, which adds no criterion. */
+  html?: string;
 }
 
 /**
@@ -34,6 +37,12 @@ function world(issues: Record<number, IssueFixture>, mr: { iid: number; descript
     const per = Number(/per_page=(\d+)/.exec(query)?.[1] ?? "20");
     const slice = (rows: unknown[]): GlabResult => ok(rows.slice((page - 1) * per, page * per));
     if (route === `projects/${PROJECT.id}/merge_requests/${mr.iid}`) return ok({ iid: mr.iid, sha: HEAD, description: mr.description, state: mr.merged_at ? "merged" : "opened", merged_at: mr.merged_at ?? null });
+    if (route === "../graphql") {
+      const q = decodeURIComponent(query.replace(/^query=/, ""));
+      const wanted = /^\{project\(fullPath:"acme\/widgets"\)\{issue\(iid:"(\d+)"\)\{description descriptionHtml\}\}\}$/.exec(q);
+      const found = wanted ? issues[Number(wanted[1])] : undefined;
+      return ok({ data: { project: { issue: found ? { description: found.description ?? "", descriptionHtml: found.html ?? "" } : null } } });
+    }
     const m = new RegExp(`^projects/${PROJECT.id}/issues/(\\d+)(/notes|/related_merge_requests)?$`).exec(route!);
     const issue = m ? issues[Number(m[1])] : undefined;
     if (!m || !issue) return NOT_FOUND;
@@ -378,5 +387,46 @@ describe("glab is a command in `met` evidence (478-R1-3)", () => {
     expect(evidence("the supervisor applied the three label descriptions through glab api on 2026-12-06")).toBe(true);
     expect(evidence("read back with glab label list")).toBe(true);
     expect(evidence("the supervisor applied the three label descriptions by hand on 2026-12-06")).toBe(false);
+  });
+});
+
+// GitLab #2716: each issue's page as GitLab rendered it (GraphQL `descriptionHtml`, served from bodies GitLab's
+// Markdown API rendered), which adds every criterion the page shows to main's reading of the body.
+describe("the rendered page of each issue (GitLab #2716)", () => {
+  const rows = (JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-page.json", import.meta.url), "utf8")) as { rows: { name: string; body: string; html: string }[] }).rows;
+  const row = (name: string) => rows.find((r) => r.name.startsWith(`${name} `))!;
+  // A1: main lists 1, the page 2. N31: main 1, the page 3. B10: main 3, the page 2 (main's bullet is kept).
+  const issues = { 10: { description: row("A1").body, html: row("A1").html }, 11: { description: row("N31").body, html: row("N31").html }, 12: { description: row("B10").body, html: row("B10").html } };
+  const counts: Record<number, number> = { 10: 2, 11: 3, 12: 3 };
+  const all = (n: number): string[] => Array.from({ length: counts[n]! }, (_, i) => met(n, i + 1));
+
+  it.each([[[10, 11, 12]], [[12, 11, 10]], [[11, 12, 10]]])("grades each issue of one run by its own page (order %j)", (order) => {
+    const description = `${order.flatMap(all).join("\n")}\n`;
+    expect(gate(world(issues, { iid: 7, description }).api).ok, description).toBe(true);
+    for (const n of order) {
+      const short = description.replace(`${met(n, counts[n]!)}\n`, "");
+      const report = gate(world(issues, { iid: 7, description: short }).api);
+      expect(report.issues.map((i) => [i.issue, i.ok]).sort((a, b) => Number(a[0]) - Number(b[0]))).toEqual([10, 11, 12].map((i) => [i, i !== n]));
+    }
+  });
+
+  it("asks the page for the pinned project's issue, once per issue", () => {
+    const { api, calls } = world(issues, { iid: 7, description: `${[10, 11].flatMap(all).join("\n")}\n` });
+    gate(api);
+    const pages = calls.filter((c) => c.startsWith("../graphql?query=")).map((c) => decodeURIComponent(c.slice("../graphql?query=".length)));
+    expect(pages).toEqual([10, 11].map((n) => `{project(fullPath:"acme/widgets"){issue(iid:"${n}"){description descriptionHtml}}}`));
+  });
+
+  const page = (answer: unknown) => (path: string): GlabResult | undefined => (path.startsWith("../graphql?") ? ok(answer) : undefined);
+  it.each([
+    ["a description other than the one the issue read returned", page({ data: { project: { issue: { description: "## Acceptance\n- edited", descriptionHtml: "" } } } }), /changed between its two reads/],
+    ["an error answer", page({ errors: [{ message: "Field 'descriptionHtml' doesn't exist" }], data: null }), /could not be read over GraphQL/],
+    ["no issue", page({ data: { project: { issue: null } } }), /could not be read over GraphQL/],
+    ["no rendered page for a body", page({ data: { project: { issue: { description: row("A1").body, descriptionHtml: null } } } }), /no rendered page/],
+    ["a failed read", (path: string) => (path.startsWith("../graphql?") ? fail(502, "Bad Gateway") : undefined), /502 Bad Gateway/],
+  ])("stops the run on %s", (_name, override, message) => {
+    const { api } = world({ 10: issues[10] }, { iid: 7, description: `${all(10).join("\n")}\n` }, override);
+    expect(() => gate(api)).toThrow(GitLabReadError);
+    expect(() => gate(api)).toThrow(message);
   });
 });

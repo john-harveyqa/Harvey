@@ -1,5 +1,6 @@
 // GitLab #2724: the acceptance gate for a GitHub pull request whose issues are on GitLab, driven through the
 // production checkAcceptance and the unchanged GitLab tracker, with both hosts served over a stubbed HTTP GET.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkAcceptance, formatAcceptance } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, UNMERGED_ORDER } from "./acceptance-gitlab.js";
@@ -12,7 +13,7 @@ const GH = "https://api.github.example";
 const REPO = "owner/widgets";
 const HEAD = "b".repeat(40);
 
-interface Issue { description: string; state?: "opened" | "closed"; labels?: string[]; notes?: string[]; related?: unknown[] }
+interface Issue { description: string; state?: "opened" | "closed"; labels?: string[]; notes?: string[]; related?: unknown[]; html?: string }
 interface Pull { number: number; body: string; merged_at?: string | null }
 
 /** Serves GitLab's project, issues, notes and related MRs, and GitHub's pull requests, paged as each host pages them. */
@@ -29,6 +30,12 @@ function hosts(issues: Record<number, Issue>, pulls: Pull[], override?: (url: st
     if (forced) return forced;
     const url = new URL(raw);
     const ok = (text: string) => ({ status: 200, text });
+    if (raw.startsWith(GL) && url.pathname === new URL("../graphql", `${GL}/`).pathname) {
+      // GitLab #2716: the rendered page, read over GraphQL by GET; an empty page adds no criterion.
+      const wanted = /issue\(iid:"(\d+)"\)/.exec(url.searchParams.get("query") ?? "");
+      const issue = wanted ? issues[Number(wanted[1])] : undefined;
+      return ok(JSON.stringify({ data: { project: { issue: issue ? { description: issue.description, descriptionHtml: issue.html ?? "" } : null } } }));
+    }
     if (raw.startsWith(GL)) {
       const path = url.pathname.slice(new URL(GL).pathname.length + 1);
       if (path === "projects/acme%2Fwidgets" || path === "projects/acme/widgets") return ok(JSON.stringify({ id: 42, path_with_namespace: "acme/widgets" }));
@@ -115,6 +122,22 @@ describe("the gate reads the pull request from GitHub and its issues from GitLab
     const dropped = await gate(issues, [{ number: 3, body: `refs GitLab#5\n${met(5, 1)}\n` }], 3);
     expect(dropped.report.ok).toBe(false);
     expect(formatAcceptance(dropped.report)).toContain("5.2 [—] criterion 2 holds");
+  });
+
+  // GitLab #2716: the HTTP reader asks GraphQL for the page at `../graphql` from the REST root, which a URL parser
+  // resolves to `/api/graphql`, with GitLab's token; the page's criteria are graded.
+  it("reads the issue's rendered page over GraphQL and grades every criterion it shows", async () => {
+    const rows = (JSON.parse(readFileSync(new URL("./__fixtures__/acceptance-page.json", import.meta.url), "utf8")) as { rows: { name: string; body: string; html: string }[] }).rows;
+    const a1 = rows.find((r) => r.name.startsWith("A1 "))!;
+    const issues = { 5: { description: a1.body, html: a1.html } };
+    const one = await gate(issues, [{ number: 3, body: `${met(5, 1)}\n` }], 3);
+    expect(one.report.ok, "main's one criterion is not enough: the page shows two").toBe(false);
+    const both = await gate(issues, [{ number: 3, body: `${met(5, 1)}\n${met(5, 2)}\n` }], 3);
+    expect(both.report.ok, formatAcceptance(both.report)).toBe(true);
+    const pages = both.calls.filter((c) => c.includes("graphql?query="));
+    expect(pages).toHaveLength(1);
+    expect(new URL(pages[0]!.split(" ")[0]!).pathname).toBe("/api/graphql");
+    expect(pages[0]!.endsWith("Bearer gl-token")).toBe(true);
   });
 
   it("reads every page of an issue's notes and related merge requests, and every page of merged pull requests", async () => {
