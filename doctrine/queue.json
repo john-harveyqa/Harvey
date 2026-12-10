@@ -4088,5 +4088,21 @@
     "approvedAt": "2026-12-10",
     "appliedAt": "2026-12-10",
     "appliedHash": "2b5424eae219dccfd88e14ca03354c59632dd76551092fa0c2fbe00d911c31ed"
+  },
+  {
+    "id": "DD-0259",
+    "file": "CLAUDE.md",
+    "anchor": "`count --forge github --days 30` reports how PR findings were answered, and `count --days 30` the GitLab-era merge requests.",
+    "recommended": "`count --days 30` reports how PR findings were answered, and `count --forge gitlab --days 30` the GitLab-era merge requests.",
+    "claim": "GitLab #2730.3: after GitHub pull request 7, review-threads count with no --forge counts GitHub pull requests; the sentence names the old default",
+    "provenance": "MEASURED 2026-12-09 at 88d0e7fb8: src/cli/review-threads.ts line 31 sets the default forge to github; bare --mr exits 2",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-10",
+    "status": "applied",
+    "approvedWording": "`count --days 30` reports how PR findings were answered, and `count --forge gitlab --days 30` the GitLab-era merge requests.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-10",
+    "appliedAt": "2026-12-10",
+    "appliedHash": "419928a3aab3cb26eb5fbf874afc6602c44e57065ddb3833371f2b987a81404e"
   }
 ]
