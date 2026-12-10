@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "a311e04e6acb7494eb8f2de066b6d6ae9f3ea3858afd4a5808b7f01d6cdd4ee7",
-    "entryId": "DD-0208",
-    "at": "2026-12-09"
+    "sha": "21f04641a6be427d9eb6d385110dd729c19ec16cf5bac0f97dd9dd09608039aa",
+    "entryId": "DD-0234",
+    "at": "2026-12-10"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "ca93bcb06aa82a436394127e5a3a176340960ca65adcd018cb9c6c79135d4d4f",
@@ -60,9 +60,9 @@
     "at": "2026-12-04"
   },
   "docs/runbooks/github-migration-handoff.md": {
-    "sha": "a793f32abc4d547aee221f31d2aef7233a79378378da34654cf8370cb5d4d0f2",
-    "entryId": "DD-0224",
-    "at": "2026-12-09"
+    "sha": "9507df87326dbe719ef1739129c53db21a7452e08a77a08dbd93f7f4e7eee86d",
+    "entryId": "DD-0241",
+    "at": "2026-12-10"
   },
   "docs/runbooks/jira-smoke.md": {
     "sha": "de0435358720b2970aa9fb75fb943bab7facd77219e414116d3e71b6c6f0a6c1",
@@ -75,9 +75,9 @@
     "at": "2026-11-26"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "020d146be7ab651a24df60bbb7a3747c83f2e9fa69f0809d359923026a7033dc",
-    "entryId": "DD-0219",
-    "at": "2026-12-09"
+    "sha": "d520f9854875169519803755ae1016bb856e7c1b0071522ebd46297ade9fec1e",
+    "entryId": "DD-0239",
+    "at": "2026-12-10"
   },
   "docs/runbooks/README.md": {
     "sha": "1972fcc4967360817c1dbeb048d588930f1a72aeb655aab369b0303494268651",
@@ -90,9 +90,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "32823d7edf00a72200bc015e3fa1e1cf94df0e7358517f127d8af55fdcc0c0a0",
-    "entryId": "DD-0213",
-    "at": "2026-12-09"
+    "sha": "1f64cede5b418659f55f1a0341c1b6e5ae6e88b476362e215b11a6b68523a510",
+    "entryId": "DD-0237",
+    "at": "2026-12-10"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
     "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",

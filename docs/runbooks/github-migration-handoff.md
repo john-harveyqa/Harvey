@@ -7,9 +7,9 @@ Harvey runs on two hosts (operator rulings 2026-12-08 and 2026-12-09, GitLab #27
 | What | Where |
 | --- | --- |
 | Code, pull requests, review threads, merges | GitHub `john-harveyqa/Harvey` (public). `main` is protected: required checks, conversations resolved, administrators included; a branch need not be up to date with `main` (`gh api repos/john-harveyqa/Harvey/branches/main/protection`). Merge commits only, branches deleted on merge (`gh api repos/john-harveyqa/Harvey`). |
-| Light suite, acceptance gate and its self-test | GitHub-hosted runners: `.github/workflows/ci.yml`, `.github/workflows/acceptance.yml` (`pull_request_target`, environment `acceptance-gate`, allowed by Actions policy 28317 for that file only), `.github/workflows/acceptance-selftest.yml`. |
+| Light suite, acceptance gate and its self-test | GitHub-hosted runners: `.github/workflows/ci.yml`, `.github/workflows/acceptance.yml` (`pull_request_target`, environment `acceptance-gate`, Actions policy 28317 restricts that file to the `pull_request_target` event), `.github/workflows/acceptance-selftest.yml`. |
 | Issues | GitLab `harvieux-enterprises-group/Harvey`, read and written with `glab`, closed by hand with evidence, never by a keyword. A PR body or commit writes an issue as `GitLab#N`. |
-| A copy of `main` | GitLab `harvieux-enterprises-group/Harvey`: until a hosted mirror exists, the supervisor pushes it after each merge with `git push -o ci.skip gitlab main`. |
+| A copy of `main` | GitLab `harvieux-enterprises-group/Harvey`: until a hosted mirror exists, the supervisor pushes it after each merge with `git push -o ci.skip gitlab main`. In a checkout `origin` names GitHub and `gitlab` names GitLab; `CLAUDE.md`, "Hosting", gives the one-time rename and the check before a push. |
 | macOS sandbox tests, heavy jobs, third-party corpus campaigns | Local GitLab runners on the operator's Mac (`.gitlab-ci.yml`, `ci/gitlab/`). The GitLab pipeline schedules run against GitLab's copy of `main`; read their state with `glab api projects/87481294/pipeline_schedules`. The heavy jobs move to hosted runners one at a time under GitLab #2728; the corpus campaigns are GitLab #2729. |
 
 No Harvey test runs on the operator's Mac by hand: tests run on GitHub's hosted runners, and only the typecheck and lint run locally (`CLAUDE.md`, "Verification").

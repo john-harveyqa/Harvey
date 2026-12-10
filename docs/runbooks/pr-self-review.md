@@ -5,6 +5,7 @@ Run this before opening a GitHub pull request (PR). It does not replace the pipe
 ## Before you push
 
 ```bash
+git remote get-url origin              # must name github.com/john-harveyqa/Harvey (CLAUDE.md, "Hosting")
 git fetch origin
 pnpm typecheck:measured && pnpm lint   # the only verify steps that run on this Mac
 git diff origin/main...HEAD            # read the whole diff once, against the list below
@@ -15,7 +16,8 @@ No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch t
 ## Diff-read checklist
 
 - [ ] A changed detector's output reaches the rendered client deliverable, not only a ledger or a green gate.
-- [ ] Every new or changed test fails when the production change is reverted, and I watched it fail (a one-off probe, or a throwaway `gh-ci/` branch's failed hosted run).
+- [ ] Every new or changed test fails when the production change is reverted, and I watched it fail: a one-off probe, or the named test failing on its assertion in a throwaway `gh-ci/` branch's hosted `verify` job (a typecheck, lint or other-job failure does not count).
+- [ ] The PR body and commit messages hold no local path, token, client data, personal detail or GitLab issue text beyond the ACCEPTANCE and follow-up lines: the repository is public.
 - [ ] No scan path, file extension, language or branch silently reduces scope; anything not assessed is disclosed with a reason, provenance and falsifier.
 - [ ] Every suppression, dedup, cap and not-applicable classification carries a client-legible reason, and the conservation equation still holds.
 - [ ] Every baseline change is explained row by row; an increase or hand edit has the operator's authorization.
