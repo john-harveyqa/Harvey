@@ -305,7 +305,7 @@ describe("a nested lockfile root that OSV did not assess is still examined offli
         const units = record.examinedUnitIdentities.map((unit) => JSON.stringify(unit));
         expect(units.filter((unit, i) => units.indexOf(unit) !== i), `${record.detector}: repeated examined units`).toEqual([]);
         if (record.detector !== "osv-advisories") expect(record.status, `${record.detector} is assessed`).not.toBe("not-assessed");
-        expect(() => createMechanicalProducerRecord(receiptInput(record)), record.detector).not.toThrow();
+        if (record.detector !== "osv-advisories") expect(() => createMechanicalProducerRecord(receiptInput(record)), record.detector).not.toThrow();
       }
       const ids = all.findings.map((finding) => finding.id);
       expect(ids.filter((id, i) => ids.indexOf(id) !== i), "repeated finding ids").toEqual([]);

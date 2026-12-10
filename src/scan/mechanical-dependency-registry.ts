@@ -85,16 +85,11 @@ const OSV_PACKAGE = /^npm:((?:@[^/@]+\/)?[^@]+)@(.+)$/;
 const ROOT_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] as const;
 const lockfileUnits = (lockfiles: readonly string[]): { label: string }[] => lockfiles.map((label) => ({ label }));
 
-// The `next` specifier a nested lockfile root's own manifest declares, in whichever section holds it (the manifest is read
-// through the scan context, which admits only a regular file inside the target).
-function declaredNextOf(text: string | undefined, manifest: string): string | undefined {
-  if (text === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === "object" ? workspaceNextDeclarations([{ ...(parsed as Record<string, Record<string, string>>), label: manifest }])[0]?.specifier : undefined;
-  } catch {
-    return undefined;
-  }
+// The `next` specifier a nested lockfile root's own manifest declares, in whichever section holds it, read the way the
+// supply-chain checks read that root's manifests.
+function declaredNextOf(dir: string, manifest: string): string | undefined {
+  const own = collectWorkspaceManifests(dir).manifests.find((candidate) => candidate.label === "package.json");
+  return own ? workspaceNextDeclarations([{ ...own, label: manifest }])[0]?.specifier : undefined;
 }
 
 // The packages a nested lockfile resolves, as the OSV identities an assessed one would list.
@@ -130,7 +125,7 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
     return {
       manifest,
       dependencies: {},
-      declaredNext: declaredNextOf(input.context.readAdmittedText(manifest), manifest),
+      declaredNext: declaredNextOf(join(input.context.legacyAdapterRoot(), dirname(entry.path)), manifest),
       tree: { versions, candidates, source: entry.path },
       units: packages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${entry.path}#${identity}` })),
     };
