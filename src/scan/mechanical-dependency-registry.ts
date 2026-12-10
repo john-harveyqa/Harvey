@@ -5,7 +5,7 @@ import { dirname, join, posix, sep } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { rootIdSuffix, checkKnownDependencyCVEs, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { rootIdSuffix, checkKnownDependencyCVEs, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, resolvedTree, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -97,6 +97,12 @@ function declaredNextOf(text: string | undefined, manifest: string): string | un
   }
 }
 
+// The packages a nested lockfile resolves, as the OSV identities an assessed one would list.
+function unassessedPackages(dir: string): string[] {
+  const tree = resolvedTree(dir);
+  return tree ? [...tree.candidates].flatMap(([name, versions]) => versions.map((version) => `npm:${name}@${version}`)) : [];
+}
+
 function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory, lockfileLess: DeclaredManifest[], workspaceLabels: ReadonlySet<string>): CuratedRoot[] {
   const manifestAt = (dir: string): string | undefined => {
     const path = dir === "." ? "package.json" : `${dir}/package.json`;
@@ -107,10 +113,10 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
   // GitLab #2776: every selected nested lockfile is a root, whether or not OSV assessed it. The curated and supply-chain
   // checks read the lockfile and the manifests themselves, so an unavailable lookup, or a lockfile Harvey's own pre-check
   // keeps from osv-scanner, no longer leaves the root unexamined. An assessed lockfile keeps the packages OSV examined; an
-  // unassessed one has the resolved packages Harvey's own parse of it recorded in the inventory.
+  // unassessed one has the packages Harvey's own parse of the lockfile resolves, as the scanned root's tree does.
   const lockRoots = inventory.inputs.filter((entry) => entry.kind === "lockfile" && entry.disposition === "selected" && dirname(entry.path) !== ".").map((entry): CuratedRoot => {
     const invocation = input.osv.assessment?.invocations.find((candidate) => candidate.path === entry.path);
-    const packages = invocation && invocation.status !== "not-assessed" ? invocation.examinedPackages : entry.resolvedPackages ?? [];
+    const packages = invocation && invocation.status !== "not-assessed" ? invocation.examinedPackages : unassessedPackages(join(input.context.legacyAdapterRoot(), dirname(entry.path)));
     const versions = new Map<string, string>();
     const candidates = new Map<string, string[]>();
     for (const identity of packages) {
