@@ -252,12 +252,14 @@ function readGithubRuns(gh: NonNullable<EscapeSource["github"]>, lookbackStart: 
   const lower = githubSince && githubSince.getTime() > lookbackStart.getTime() ? githubSince : lookbackStart;
   const base = `repos/${gh.repo}/actions/workflows/ci.yml/runs?branch=main&event=push`;
   const runs: GithubRun[] = [];
+  // A --github-since after the window's end leaves no GitHub run in it, and GitHub answers a reversed range with every run, so it is not asked.
+  if (lower.getTime() > until.getTime()) return { runs, cutover: githubSince ?? null };
   const range = encodeURIComponent(`${lower.toISOString()}..${until.toISOString()}`);
   for (let page = 1; ; page++) {
     const read = gh.api(`${base}&created=${range}&per_page=${PAGE}&page=${page}`) as { workflow_runs: GithubRun[] };
     runs.push(...read.workflow_runs);
     if (read.workflow_runs.length < PAGE) break;
-    if (runs.length >= GITHUB_LIST_CAP) throw new Error(`GitHub lists at most ${GITHUB_LIST_CAP} runs per query and the window holds that many runs of main; narrow it with --days or --since`);
+    if (runs.length >= GITHUB_LIST_CAP) throw new Error(`GitHub lists at most ${GITHUB_LIST_CAP} runs per query and the window and its lookback hold that many runs of main; narrow it with --days or --since`);
   }
   if (githubSince) return { runs, cutover: githubSince };
   const before = gh.api(`${base}&created=${encodeURIComponent(`<${lookbackStart.toISOString()}`)}&per_page=1`) as { total_count: number };

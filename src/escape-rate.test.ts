@@ -305,7 +305,9 @@ describe("GitHub Actions runs as red hours (GitLab #2726)", () => {
       const page = Number(u.searchParams.get("page") ?? 1), perPage = Number(u.searchParams.get("per_page") ?? 30), created = u.searchParams.get("created");
       const at = (r: GithubRun): number => Date.parse(r.created_at);
       const range = created === null ? undefined : created.includes("..") ? created.split("..").map((x) => Date.parse(x)) : undefined;
-      const keep = (r: GithubRun): boolean => (created === null ? true : range ? at(r) >= range[0]! && at(r) <= range[1]! : created.startsWith("<") ? at(r) < Date.parse(created.slice(1)) : at(r) >= Date.parse(created.slice(2)));
+      // GitHub ignores a reversed range and answers every run (523-R2-1).
+      const reversed = range !== undefined && range[0]! > range[1]!;
+      const keep = (r: GithubRun): boolean => (created === null || reversed ? true : range ? at(r) >= range[0]! && at(r) <= range[1]! : created.startsWith("<") ? at(r) < Date.parse(created.slice(1)) : at(r) >= Date.parse(created.slice(2)));
       const pool = runs.filter(keep).sort((a, b) => at(b) - at(a));
       return { total_count: pool.length, workflow_runs: pool.slice(0, 1000).slice((page - 1) * perPage, page * perPage) };
     },
@@ -378,6 +380,14 @@ describe("GitHub Actions runs as red hours (GitLab #2726)", () => {
       const red = collectEscapeReport(source(gitlabRows, githubRuns, paths), d("2026-12-07T00:00:00Z"), d("2026-12-10T00:00:00Z"), d("2026-12-10T00:00:00Z"), "origin/main", { githubSince: d("2026-12-09T00:00:00Z") }).red;
       expect(red.sources?.cutover).toBe("2026-12-09T00:00:00.000Z");
       expect(paths.filter((p) => p.startsWith("repos/"))).toEqual([`repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&created=${encodeURIComponent("2026-12-09T00:00:00.000Z..2026-12-10T00:00:00.000Z")}&per_page=100&page=1`]);
+    });
+
+    // 523-R2-1: a --github-since after the window's end has no GitHub run in the window, and GitHub answers the reversed range with every run.
+    it("does not ask GitHub for runs when --github-since is after the window's end, and counts the GitLab pipelines of the window", () => {
+      const paths: string[] = [];
+      const red = collectEscapeReport(source(gitlabRows, githubRuns, paths), d("2026-12-07T00:00:00Z"), d("2026-12-10T00:00:00Z"), d("2026-12-10T00:00:00Z"), "origin/main", { githubSince: d("2026-12-20T00:00:00Z") }).red;
+      expect(paths.filter((p) => p.startsWith("repos/"))).toEqual([]);
+      expect(red.sources).toEqual({ mode: "auto", gitlab: 3, github: 0, gitlabAfterCutover: 0, cutover: "2026-12-20T00:00:00.000Z" });
     });
 
     // 523-R1-1: a listing of every run since the move hit GitHub's 1000-result cap and refused every report. 1100 runs, one every 2 h.
