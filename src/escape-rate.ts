@@ -15,6 +15,18 @@
 // clipped to the end (or now) and flagged. Intervals are clipped to the window, and the caller
 // should fetch a lookback before the window so main's state at its start is known.
 //
+// GITHUB ACTIONS (GitLab #2726). Main's push checks moved to the `ci` workflow of the GitHub repository, so
+// red hours read that workflow's runs of main with event=push, mapped onto the same rows: `success` is
+// success, `failure` and `timed_out` are failed, `cancelled`, `skipped`, `neutral`, `stale` and
+// `action_required` ran no verdict, and a run still queued or in progress is running; a run finishes when
+// its `updated_at` says (a completed run is not touched afterwards). A GitHub run that never started
+// (`startup_failure`) is an infrastructure failure. A runner lost mid-run is a failed job like any other
+// there, so it counts as red: only startup_failure is told apart. Both hosts are read in `auto` mode: the
+// GitLab pipelines count up to the first GitHub run of main, the GitHub runs from then on, so a window that
+// spans the move is measured on each side by the host that gated main then, never twice. The two-host
+// overlap while GitLab still ran its own checks is not counted from the GitLab side. `gitlab` and `github`
+// read one host only.
+//
 // INFRASTRUCTURE FAILURES. A `failed` push pipeline whose failed jobs ALL carry an infrastructure
 // `failure_reason` (INFRA_REASONS) says nothing about the code on main, so it is not red: it
 // neither starts nor ends an interval and is reported separately with its reasons, when it finished
@@ -39,14 +51,31 @@ interface RedReport {
   pushPipelines: number;
   excluded: { notMainPush: number; canceledOrSkipped: number; inProgress: number };
   infraFailures: { id: number; reasons: string[] }[];
+  /** Which host's pipelines were read (GitLab #2726): the cut-over is the creation time of main's first GitHub run, or null when none was read. */
+  sources?: { mode: RedSource; gitlab: number; github: number; gitlabAfterCutover: number; cutover: string | null };
+}
+export type RedSource = "auto" | "gitlab" | "github";
+
+/** One run of the GitHub `ci` workflow, trimmed to what is read (`actions/workflows/ci.yml/runs`). */
+export interface GithubRun { id: number; head_branch: string | null; event: string; status: string; conclusion: string | null; created_at: string; updated_at: string }
+
+const GITHUB_NO_VERDICT = new Set(["cancelled", "skipped", "neutral", "stale", "action_required"]);
+/** A GitHub run as the row computeRed reads; the run's own head_branch and event are kept so a run of another branch or event is excluded there. */
+export function githubRunToRow(run: GithubRun): PipelineRow {
+  const done = run.status === "completed";
+  const status = !done ? "running" : run.conclusion === "success" ? "success" : run.conclusion === "failure" || run.conclusion === "timed_out" || run.conclusion === "startup_failure" ? "failed" : GITHUB_NO_VERDICT.has(run.conclusion ?? "") ? "canceled" : "running";
+  return {
+    id: run.id, ref: run.head_branch ?? "", source: run.event, status, created_at: run.created_at, updated_at: run.updated_at, finished_at: done ? run.updated_at : null,
+    ...(status === "failed" ? { failure_reasons: [run.conclusion === "startup_failure" ? "startup_failure" : "script_failure"] } : {}),
+  };
 }
 
-// GitLab job failure_reason values that describe the runner, scheduler or quota rather than the
+// GitLab job failure_reason values (and GitHub's `startup_failure`) that describe the runner, scheduler or quota rather than the
 // code under test. job_execution_timeout and script_failure are NOT here: a hang or a failing
 // script is a code signal.
 const INFRA_REASONS = new Set([
   "runner_system_failure", "stuck_or_timeout_failure", "stuck_pending_no_matching_runners", "no_matching_runners", "runner_unsupported",
-  "scheduler_failure", "data_integrity_failure", "api_failure", "job_token_expired", "ci_quota_exceeded", "failed_to_pull_image",
+  "scheduler_failure", "data_integrity_failure", "api_failure", "job_token_expired", "ci_quota_exceeded", "failed_to_pull_image", "startup_failure",
 ]);
 const infraOnly = (reasons: readonly string[] | undefined): boolean => !!reasons && reasons.length > 0 && reasons.every((r) => INFRA_REASONS.has(r));
 
@@ -87,15 +116,17 @@ export function computeRed(rows: readonly PipelineRow[], windowStart: Date, wind
 }
 
 // Trace convention on a bug issue (description or any note), one per line, line-anchored:
-//   Introduced-by: !<merge request iid> | none | unknown        (`not traced` reads as `unknown`)
+//   Introduced-by: !<merge request iid> | PR #<GitHub pull request number> | none | unknown        (`not traced` reads as `unknown`)
 //   Should-have-caught: pipeline | acceptance-verifier | defect-review | none
 // Either value may be followed by one parenthesised reason, which is kept (GitLab #2249):
 //   Introduced-by: none (pre-existing)      Introduced-by: !453 (found before merge)
+// `!N` names a merged GitLab merge request, `PR #N` a merged pull request of the GitHub repository (GitLab #2726); both
+// forms are read, since the bugs already filed name merge requests and new ones name pull requests.
 // `none` says no merged change introduced the defect; `unknown` says nobody traced it. Anything else after the
 // keyword, text after the closing parenthesis included, is reported as malformed, never read as traced.
 // Later text wins over earlier (description first, then notes oldest to newest).
 interface Trace {
-  introducedBy?: number | "none" | "unknown"; introducedByReason?: string;
+  introducedBy?: number | { pr: number } | "none" | "unknown"; introducedByReason?: string;
   shouldHaveCaught?: Check; shouldHaveCaughtReason?: string;
   malformed: string[];
 }
@@ -132,7 +163,8 @@ export function parseTrace(texts: readonly string[]): Trace {
       if (introduced) {
         const lower = word.toLowerCase();
         const mr = /^!(\d+)$/.exec(word);
-        const origin = mr ? Number(mr[1]) : lower === "none" ? "none" : lower === "unknown" || lower === "not traced" ? "unknown" : undefined;
+        const pr = /^PR\s+#(\d+)$/i.exec(word);
+        const origin = mr ? Number(mr[1]) : pr ? { pr: Number(pr[1]) } : lower === "none" ? "none" : lower === "unknown" || lower === "not traced" ? "unknown" : undefined;
         if (origin === undefined) { trace.malformed.push(`Introduced-by: ${value}`); continue; }
         trace.introducedBy = origin;
         if (reason !== undefined) trace.introducedByReason = reason; else delete trace.introducedByReason;
@@ -157,11 +189,12 @@ interface BugReport {
   /** The parenthesised reason on an `Introduced-by` line, for the issues that wrote one. */
   introducedByReasons: { iid: number; reason: string }[];
   malformed: { iid: number; lines: string[] }[];
-  tracedIssues: { iid: number; mr: number; shouldHaveCaught: Check | "unrecorded" }[];
+  /** `mr` is the GitLab merge request iid, or null when the trace names a GitHub pull request, whose number is `pr`. */
+  tracedIssues: { iid: number; mr: number | null; pr: number | null; shouldHaveCaught: Check | "unrecorded" }[];
 }
 
-/** `mrMerged(iid)` answers whether that merge request exists and is merged. */
-export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: number) => boolean): BugReport {
+/** `mrMerged(iid)` answers whether that merge request exists and is merged; `prMerged(number)` the same for a GitHub pull request. */
+export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: number) => boolean, prMerged: (number: number) => boolean = () => false): BugReport {
   const report: BugReport = { bugIssues: issues.length, traced: 0, byCheck: { pipeline: 0, "acceptance-verifier": 0, "defect-review": 0, none: 0, unrecorded: 0 }, notFromMergedChange: [], unknownOrigin: [], untraced: [], introducedByReasons: [], malformed: [], tracedIssues: [] };
   for (const issue of issues) {
     const trace = parseTrace(issue.texts);
@@ -169,11 +202,12 @@ export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: numbe
     if (trace.introducedByReason !== undefined) report.introducedByReasons.push({ iid: issue.iid, reason: trace.introducedByReason });
     if (trace.introducedBy === undefined) { report.untraced.push(issue.iid); continue; }
     if (trace.introducedBy === "unknown") { report.unknownOrigin.push(issue.iid); continue; }
-    if (trace.introducedBy === "none" || !mrMerged(trace.introducedBy)) { report.notFromMergedChange.push(issue.iid); continue; }
+    const origin = trace.introducedBy;
+    if (origin === "none" || !(typeof origin === "number" ? mrMerged(origin) : prMerged(origin.pr))) { report.notFromMergedChange.push(issue.iid); continue; }
     const check = trace.shouldHaveCaught ?? "unrecorded";
     report.traced++;
     report.byCheck[check]++;
-    report.tracedIssues.push({ iid: issue.iid, mr: trace.introducedBy, shouldHaveCaught: check });
+    report.tracedIssues.push({ iid: issue.iid, mr: typeof origin === "number" ? origin : null, pr: typeof origin === "number" ? null : origin.pr, shouldHaveCaught: check });
   }
   return report;
 }
@@ -183,6 +217,8 @@ export interface EscapeSource {
   api(path: string): unknown;
   /** Merge commits on the first-parent line of `ref` in the window. */
   mergeCount(since: Date, until: Date, ref: string): number;
+  /** One GitHub REST GET of the repository named in `repo` (`repos/<repo>/...`), for the Actions runs of main and the pull requests a trace names; throws on failure (GitLab #2726). */
+  github?: { repo: string; api(path: string): unknown };
 }
 
 const PAGE = 100;
@@ -197,44 +233,98 @@ function allPages<T>(src: Pick<EscapeSource, "api">, path: string): T[] {
   }
 }
 
+interface CollectOptions {
+  /** Which host's pipelines give main's red hours; default `auto` (see GITHUB ACTIONS above). Without `src.github`, `auto` reads GitLab only. */
+  redSource?: RedSource;
+  /** The instant main's checks moved to GitHub. Default: found from one query for runs created before the lookback, else the earliest run inside it. */
+  githubSince?: Date;
+}
+/** GitHub returns at most this many results for a listing filtered by branch, event or creation time. */
+const GITHUB_LIST_CAP = 1000;
+
+/**
+ * Main's push runs of the GitHub `ci` workflow created in [lookbackStart, until] (a bounded listing, so the cap is
+ * reached only by a window of about a thousand pushes), and the instant the GitLab pipelines stop counting: --github-since
+ * when given; else lookbackStart when one query for runs created before it finds any (the move is older than the
+ * lookback, so every GitLab pipeline read is after it); else the earliest run read.
+ */
+function readGithubRuns(gh: NonNullable<EscapeSource["github"]>, lookbackStart: Date, until: Date, githubSince: Date | undefined): { runs: GithubRun[]; cutover: Date | null } {
+  const lower = githubSince && githubSince.getTime() > lookbackStart.getTime() ? githubSince : lookbackStart;
+  const base = `repos/${gh.repo}/actions/workflows/ci.yml/runs?branch=main&event=push`;
+  const runs: GithubRun[] = [];
+  // A --github-since after the window's end leaves no GitHub run in it, and GitHub answers a reversed range with every run, so it is not asked.
+  if (lower.getTime() > until.getTime()) return { runs, cutover: githubSince ?? null };
+  const range = encodeURIComponent(`${lower.toISOString()}..${until.toISOString()}`);
+  for (let page = 1; ; page++) {
+    const read = gh.api(`${base}&created=${range}&per_page=${PAGE}&page=${page}`) as { workflow_runs: GithubRun[] };
+    runs.push(...read.workflow_runs);
+    if (read.workflow_runs.length < PAGE) break;
+    if (runs.length >= GITHUB_LIST_CAP) throw new Error(`GitHub lists at most ${GITHUB_LIST_CAP} runs per query and the window and its lookback hold that many runs of main; narrow it with --days or --since`);
+  }
+  if (githubSince) return { runs, cutover: githubSince };
+  const before = gh.api(`${base}&created=${encodeURIComponent(`<${lookbackStart.toISOString()}`)}&per_page=1`) as { total_count: number };
+  if (before.total_count > 0) return { runs, cutover: lookbackStart };
+  const first = runs.reduce<number | null>((lo, r) => { const at = Date.parse(r.created_at); return lo === null || at < lo ? at : lo; }, null);
+  return { runs, cutover: first === null ? null : new Date(first) };
+}
+
 /** Reads everything the report needs through `src`, so the shipping path is testable from recorded responses. */
-export function collectEscapeReport(src: EscapeSource, since: Date, until: Date, now: Date, ref: string): EscapeReport {
-  const pipelines = allPages<PipelineRow>(src, `projects/:id/pipelines?ref=main&source=push&updated_after=${new Date(since.getTime() - LOOKBACK_MS).toISOString()}&updated_before=${until.toISOString()}`);
+export function collectEscapeReport(src: EscapeSource, since: Date, until: Date, now: Date, ref: string, options: CollectOptions = {}): EscapeReport {
+  const mode = options.redSource ?? "auto";
+  if (mode === "github" && !src.github) throw new Error("--ci github needs a GitHub read, and none was given");
+  const lookbackStart = new Date(since.getTime() - LOOKBACK_MS);
+  const github = mode !== "gitlab" && src.github ? readGithubRuns(src.github, lookbackStart, until, options.githubSince) : { runs: [], cutover: null };
+  const cutover = github.cutover;
+  const listed = mode === "github" ? [] : allPages<PipelineRow>(src, `projects/:id/pipelines?ref=main&source=push&updated_after=${lookbackStart.toISOString()}&updated_before=${until.toISOString()}`);
+  const pipelines = cutover === null ? listed : listed.filter((row) => Date.parse(row.updated_at) < cutover.getTime());
   for (const row of pipelines) {
     if (row.status === "failed") row.failure_reasons = allPages<{ failure_reason: string | null }>(src, `projects/:id/pipelines/${row.id}/jobs?scope[]=failed`).map((j) => j.failure_reason ?? "unknown");
   }
   const byId = new Map(pipelines.map((p) => [p.id, p]));
-  for (const interval of computeRed(pipelines, since, until, now).intervals) {
+  // The same bounds the GitLab listing asks for: updated inside the lookback and the window.
+  const githubRows = github.runs.map(githubRunToRow).filter((row) => Date.parse(row.updated_at) >= lookbackStart.getTime() && Date.parse(row.updated_at) <= until.getTime());
+  const rows = [...pipelines, ...githubRows];
+  for (const interval of computeRed(rows, since, until, now).intervals) {
     for (const id of [interval.failedPipelineId, interval.recoveredByPipelineId]) {
       const row = id === null ? undefined : byId.get(id);
       if (row) row.finished_at = (src.api(`projects/:id/pipelines/${row.id}`) as { finished_at: string | null }).finished_at;
     }
   }
-  const { bugs, mrMerged } = readBugIssues(src, since, until);
-  return buildEscapeReport({ pipelines, mergeCount: src.mergeCount(since, until, ref), bugs, mrMerged }, since, until, now, ref);
+  const { bugs, mrMerged, prMerged } = readBugIssues(src, since, until);
+  const report = buildEscapeReport({ pipelines: rows, mergeCount: src.mergeCount(since, until, ref), bugs, mrMerged, prMerged }, since, until, now, ref);
+  report.red.sources = { mode, gitlab: pipelines.length, github: githubRows.length, gitlabAfterCutover: listed.length - pipelines.length, cutover: cutover?.toISOString() ?? null };
+  return report;
 }
 
 /** The `bug` issues created in the window with their non-system notes, and whether each introducing MR merged. The review replay set (GitLab #1923) reads escapes through this too. */
-export function readBugIssues(src: Pick<EscapeSource, "api">, since: Date, until: Date): { bugs: BugIssue[]; mrMerged: (iid: number) => boolean } {
+export function readBugIssues(src: Pick<EscapeSource, "api" | "github">, since: Date, until: Date): { bugs: BugIssue[]; mrMerged: (iid: number) => boolean; prMerged: (number: number) => boolean } {
   const issues = allPages<{ iid: number; title: string; description: string | null }>(src, `projects/:id/issues?labels=bug&scope=all&created_after=${since.toISOString()}&created_before=${until.toISOString()}`);
   const bugs: BugIssue[] = issues.map((i) => {
     const notes = allPages<{ body: string; system: boolean }>(src, `projects/:id/issues/${i.iid}/notes?sort=asc&order_by=created_at`).filter((n) => !n.system).map((n) => n.body);
     return { iid: i.iid, title: i.title, texts: [i.description ?? "", ...notes] };
   });
   const merged = new Map<number, boolean>();
+  const prsMerged = new Map<number, boolean>();
   for (const bug of bugs) {
-    const iid = parseTrace(bug.texts).introducedBy;
-    if (typeof iid !== "number" || merged.has(iid)) continue;
-    try { merged.set(iid, (src.api(`projects/:id/merge_requests/${iid}`) as { state: string }).state === "merged"); } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; merged.set(iid, false); }
+    const origin = parseTrace(bug.texts).introducedBy;
+    if (typeof origin === "object") {
+      const gh = src.github;
+      if (!gh) throw new Error(`#${bug.iid} names GitHub pull request #${origin.pr} as the introducing change, and no GitHub read was given to check that it merged`);
+      if (prsMerged.has(origin.pr)) continue;
+      try { prsMerged.set(origin.pr, (gh.api(`repos/${gh.repo}/pulls/${origin.pr}`) as { merged?: boolean }).merged === true); } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; prsMerged.set(origin.pr, false); }
+      continue;
+    }
+    if (typeof origin !== "number" || merged.has(origin)) continue;
+    try { merged.set(origin, (src.api(`projects/:id/merge_requests/${origin}`) as { state: string }).state === "merged"); } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; merged.set(origin, false); }
   }
-  return { bugs, mrMerged: (iid) => merged.get(iid) === true };
+  return { bugs, mrMerged: (iid) => merged.get(iid) === true, prMerged: (n) => prsMerged.get(n) === true };
 }
 
-interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean }
+interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean; prMerged?: (number: number) => boolean }
 interface EscapeReport { since: string; until: string; ref: string; mergeCount: number; red: RedReport; bugs: BugReport }
 
 export function buildEscapeReport(data: EscapeData, since: Date, until: Date, now: Date, ref: string): EscapeReport {
-  return { since: since.toISOString(), until: until.toISOString(), ref, mergeCount: data.mergeCount, red: computeRed(data.pipelines, since, until, now), bugs: summarizeBugs(data.bugs, data.mrMerged) };
+  return { since: since.toISOString(), until: until.toISOString(), ref, mergeCount: data.mergeCount, red: computeRed(data.pipelines, since, until, now), bugs: summarizeBugs(data.bugs, data.mrMerged, data.prMerged) };
 }
 
 export function formatEscapeReport(r: EscapeReport): string[] {
@@ -242,13 +332,15 @@ export function formatEscapeReport(r: EscapeReport): string[] {
     `Escape rate ${r.since} .. ${r.until} on ${r.ref}`,
     `  main red: ${r.red.hours.toFixed(1)} h over ${r.red.intervals.length} interval(s), from ${r.red.pushPipelines} source=push pipeline(s) (excluded: ${r.red.excluded.notMainPush} not main push, ${r.red.excluded.canceledOrSkipped} canceled/skipped, ${r.red.excluded.inProgress} still running)`,
   ];
+  const src = r.red.sources;
+  if (src) lines.push(`  main red read from: ${src.mode}; ${src.gitlab} GitLab pipeline(s)${src.cutover ? ` before the checks moved to GitHub at ${src.cutover}` : ""}, ${src.github} GitHub run(s)${src.gitlabAfterCutover ? `, ${src.gitlabAfterCutover} GitLab pipeline(s) after the move not counted (GitHub's runs gate main from then)` : ""}`);
   if (r.red.infraFailures.length) lines.push(`  infrastructure-only failures, not counted as red: ${r.red.infraFailures.map((f) => `${f.id} (${f.reasons.join(", ")})`).join("; ")}`);
   for (const i of r.red.intervals) lines.push(`    ${i.start} .. ${i.end} ${i.hours.toFixed(1)} h, first failed pipeline ${i.failedPipelineId}, ${i.recoveredByPipelineId === null ? "STILL RED at window end" : `recovered by pipeline ${i.recoveredByPipelineId}`}`);
   lines.push(`  merges: ${r.mergeCount}`);
   const b = r.bugs;
   lines.push(`  bug issues created in range: ${b.bugIssues}; traced to a merged change: ${b.traced}; not from a merged change: ${b.notFromMergedChange.length}; not traced (Introduced-by: unknown): ${b.unknownOrigin.length}; untraced (no Introduced-by line): ${b.untraced.length}`);
   lines.push(`  should-have-caught (traced): ${Object.entries(b.byCheck).map(([k, v]) => `${k} ${v}`).join(", ")}`);
-  for (const t of b.tracedIssues) lines.push(`    #${t.iid} introduced by !${t.mr}, should have been caught by: ${t.shouldHaveCaught}`);
+  for (const t of b.tracedIssues) lines.push(`    #${t.iid} introduced by ${t.mr === null ? `PR #${t.pr}` : `!${t.mr}`}, should have been caught by: ${t.shouldHaveCaught}`);
   for (const m of b.malformed) lines.push(`  MALFORMED trace line on #${m.iid}: ${m.lines.join(" | ")}`);
   if (b.unknownOrigin.length) lines.push(`  not traced (Introduced-by: unknown): ${b.unknownOrigin.map((n) => `#${n}`).join(" ")}`);
   if (b.untraced.length) lines.push(`  untraced bug issues: ${b.untraced.map((n) => `#${n}`).join(" ")}`);

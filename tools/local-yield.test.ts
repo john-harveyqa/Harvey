@@ -16,10 +16,10 @@ afterEach(() => {
 });
 
 const WALL_START = Date.parse("2026-12-08T07:50:00Z");
-type Job = { id: number; name: string; status: string; ref?: string; pipeline?: { id: number } };
+type Job = { id: number; name: string; status: string; ref?: string; pipeline?: { id: number }; tag_list?: string[] };
 type Read = { jobs: Job[] } | { error: string };
 
-function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number; blocked?: Record<number, { blocked: boolean } | { error: string }>; scheduleReads?: Array<{ schedules: Array<{ id: number; description?: string; dueAt: number }> } | { error: string }> } = {}) {
+function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number; blocked?: Record<number, { blocked: boolean } | { error: string }>; scheduleReads?: Array<{ schedules: Array<{ id: number; description?: string; dueAt: number }> } | { error: string }>; runners?: (path: string) => { jobs: Array<{ online?: boolean; paused?: boolean; active?: boolean }> } | { error: string } } = {}) {
   const logs: string[] = [];
   const execs: string[][] = [];
   const envs: Array<Record<string, string | undefined>> = [];
@@ -27,6 +27,7 @@ function harness(options: { env?: Record<string, string>; platform?: string; rea
   let clock = 0;
   let readsMade = 0;
   const pipelineReads: number[] = [];
+  const runnerPaths: string[] = [];
   const scheduleReads = [...(options.scheduleReads ?? [])];
   const deps = {
     env: { ...(options.budgetMinutes === undefined ? {} : { HARVEY_LOCAL_YIELD_WAIT_MINUTES: String(options.budgetMinutes) }), ...options.env },
@@ -35,6 +36,10 @@ function harness(options: { env?: Record<string, string>; platform?: string; rea
     activeJobs: async () => {
       readsMade++;
       return reads.length > 1 ? reads.shift()! : (reads[0] ?? { jobs: [] });
+    },
+    listRunners: async (path: string) => {
+      runnerPaths.push(path);
+      return options.runners ? options.runners(path) : { error: "runner read not stubbed" };
     },
     heavySchedules: async () => (scheduleReads.length > 1 ? scheduleReads.shift()! : (scheduleReads[0] ?? { schedules: [] })),
     wallClock: () => WALL_START + clock,
@@ -53,7 +58,7 @@ function harness(options: { env?: Record<string, string>; platform?: string; rea
       return 0;
     },
   };
-  return { deps, logs, execs, envs, readsMade: () => readsMade, pipelineReads };
+  return { deps, logs, execs, envs, readsMade: () => readsMade, pipelineReads, runnerPaths };
 }
 
 const verifyJob: Job = { id: 101, name: "light:verify", status: "running", ref: "refs/merge-requests/7/head", pipeline: { id: 55 } };
@@ -121,6 +126,57 @@ describe("local-yield (GitLab #2375)", () => {
       expect(h.logs.join("\n")).toContain(`light:verify (job 101, ${status}, pipeline 55`);
       expect(h.execs).toEqual([]);
     }
+  });
+
+  // GitLab #2726: the light checks moved to GitHub; what GitLab still queues for a runner nobody has online or unpaused never starts here.
+  describe("only what a local runner can still start (GitLab #2726)", () => {
+    const queued = (id: number, name: string, tag_list: string[], status = "pending"): Job => ({ id, name, status, ref: "main", pipeline: { id: 900 + id }, tag_list });
+    const served = (tag: string) => (path: string) => ({ jobs: path.includes(`tag_list=${tag}`) ? [{ online: true, paused: false, active: true }] : [] });
+    const wait = ["--wait-for-hosted", "--", "pnpm", "verify:steps"];
+
+    it("does not hold for a queued light job when no online, unpaused runner serves its tags, and says which it skipped", async () => {
+      const h = harness({ reads: [{ jobs: [queued(1, "light:verify", ["owned-linux"])] }], runners: () => ({ jobs: [] }), budgetMinutes: 0 });
+      expect(await run(wait, h.deps)).toBe(0);
+      expect(h.execs).toEqual([["taskpolicy", "-b", "pnpm", "verify:steps"]]);
+      expect(h.logs.join("\n")).toContain("not waiting for queued jobs tagged owned-linux (first: light:verify (job 1, pending, pipeline 901, ref main)): no online, unpaused runner serves those tags");
+      expect(h.runnerPaths).toEqual(["projects/87481294/runners?status=online&paused=false&tag_list=owned-linux&per_page=100"]);
+    });
+
+    it("still holds for a queued job whose tags a runner serves, and for a running job whatever the runners say", async () => {
+      const a = harness({ reads: [{ jobs: [queued(1, "light:verify", ["owned-linux"])] }], runners: served("owned-linux"), budgetMinutes: 0 });
+      expect(await run(wait, a.deps)).toBe(75);
+      const b = harness({ reads: [{ jobs: [queued(2, "heavy:cli", ["owned-linux"], "running")] }], runners: () => ({ jobs: [] }), budgetMinutes: 0 });
+      expect(await run(wait, b.deps)).toBe(75);
+      expect(b.runnerPaths).toEqual([]);
+    });
+
+    it("judges each tag set on its own, in either order: an unserved job beside a served one leaves only the served one holding", async () => {
+      const light = queued(1, "light:verify", ["owned-light"]);
+      const heavy = queued(2, "heavy:cli", ["owned-linux"]);
+      for (const jobs of [[light, heavy], [heavy, light]]) {
+        const h = harness({ reads: [{ jobs }], runners: served("owned-linux"), budgetMinutes: 0 });
+        expect(await run(wait, h.deps)).toBe(75);
+        const refusal = h.logs.find((line) => line.includes("REFUSING")) ?? "";
+        expect(refusal).toContain("heavy:cli (job 2");
+        expect(refusal).not.toContain("light:verify");
+      }
+    });
+
+    it("does not count a paused or offline runner, and counts the job as before when the runner read fails", async () => {
+      for (const runner of [{ online: true, paused: true }, { online: false, paused: false }, { online: true, paused: false, active: false }]) {
+        const h = harness({ reads: [{ jobs: [queued(1, "light:verify", ["owned-linux"])] }], runners: () => ({ jobs: [runner] }), budgetMinutes: 0 });
+        expect(await run(wait, h.deps), JSON.stringify(runner)).toBe(0);
+      }
+      const h = harness({ reads: [{ jobs: [queued(1, "light:verify", ["owned-linux"])] }], runners: () => ({ error: "glab api exited 1" }), budgetMinutes: 0 });
+      expect(await run(wait, h.deps)).toBe(75);
+      expect(h.logs.join("\n")).toContain("could not tell whether a runner serves tags owned-linux (glab api exited 1); counting light:verify");
+    });
+
+    it("applies to the single-file path's heavy-only hold, and never reads runners for a job it does not watch", async () => {
+      const h = harness({ reads: [{ jobs: [queued(1, "heavy:cli", ["owned-linux"]), queued(2, "light:verify", ["owned-light"])] }], runners: () => ({ jobs: [] }), budgetMinutes: 0 });
+      expect(await run(["--wait-for-heavy", "--", "pnpm", "test:file", "x"], h.deps)).toBe(0);
+      expect(h.runnerPaths).toEqual(["projects/87481294/runners?status=online&paused=false&tag_list=owned-linux&per_page=100"]);
+    });
   });
 
   it("waits for a created job that can run, but not for one held behind an unplayed ci:ready", async () => {

@@ -33,6 +33,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
+import { GITHUB_REPO, githubApi } from "../github-read.js";
 import { blockingSleep, retryOnRateLimit } from "../rate-limit-retry.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
@@ -109,9 +110,9 @@ const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, 
 let stopRequested = false;
 
 /** Run the reviewer as the leader of its own process group; the group is ended on timeout, on a forwarded signal, and after the leader exits. */
-function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigDir: string): Promise<{ stdout: string; stderr: string; status: number | null; timedOut: boolean }> {
+function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigDir: string, ghConfigDir: string): Promise<{ stdout: string; stderr: string; status: number | null; timedOut: boolean }> {
   return new Promise((done, fail) => {
-    const child = spawn("claude", args, { cwd, env: replayEnv(process.env, glabConfigDir), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("claude", args, { cwd, env: replayEnv(process.env, glabConfigDir, ghConfigDir), detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; });
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
@@ -154,9 +155,10 @@ function scoreTranscript(c: ReplayCase, stream: string, wallMs?: number): { scor
 
 async function execute(c: ReplayCase, work: string, out: string, timeoutMs: number, budget: number): Promise<{ score: CaseScore; cost: ReturnType<typeof runCost> | null }> {
   // The directory name says nothing of the case: the reviewer is shown these paths, and the id describes the defect (GitLab #2004).
-  const dir = mkdtempSync(join(work, "r-")), checkout = join(dir, "checkout"), scratch = join(dir, "scratch"), underTest = join(dir, "profiles"), glabConfigDir = join(dir, "glab");
+  const dir = mkdtempSync(join(work, "r-")), checkout = join(dir, "checkout"), scratch = join(dir, "scratch"), underTest = join(dir, "profiles"), glabConfigDir = join(dir, "glab"), ghConfigDir = join(dir, "gh-config");
   mkdirSync(scratch, { recursive: true });
   mkdirSync(glabConfigDir);
+  mkdirSync(ghConfigDir);
   mkdirSync(underTest);
   for (const [file, text] of Object.entries(profiles)) writeFileSync(join(underTest, file), text);
   let added = false;
@@ -172,7 +174,7 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     const args = ["-p", briefFor(c, checkout, scratch, head, underTest), "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--agents", agents, "--agent", name,
       "--permission-mode", "dontAsk", "--allowedTools", definition.tools.join(","), "--add-dir", scratch, underTest, "--max-budget-usd", String(budget)];
     const started = Date.now();
-    const run = await runReviewer(args, checkout, timeoutMs, glabConfigDir);
+    const run = await runReviewer(args, checkout, timeoutMs, glabConfigDir, ghConfigDir);
     const wallMs = Date.now() - started;
     writeCapture(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
     if (run.stderr) writeCapture(join(out, `${stem(c)}.stderr.txt`), run.stderr);
@@ -187,22 +189,24 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
   }
 }
 
+const originOf = (t: { mr: number | null; pr: number | null }): string => (t.mr === null ? `PR #${t.pr}` : `!${t.mr}`);
+
 if (process.argv.includes("--escapes")) {
   const since = new Date(arg("--since") ?? set.escapesSince);
   if (Number.isNaN(since.getTime())) { console.error(`--since: not a date: ${arg("--since")}`); process.exit(2); }
-  let traced: { iid: number; mr: number }[];
+  let traced: { iid: number; mr: number | null; pr: number | null }[];
   try {
-    const { bugs, mrMerged } = readBugIssues({ api: glabWithBackoff }, since, new Date());
-    traced = summarizeBugs(bugs, mrMerged).tracedIssues;
+    const { bugs, mrMerged, prMerged } = readBugIssues({ api: glabWithBackoff, github: { repo: GITHUB_REPO, api: githubApi } }, since, new Date());
+    traced = summarizeBugs(bugs, mrMerged, prMerged).tracedIssues;
   } catch (e) {
-    console.error(`review-replay --escapes: could not read GitLab, so nothing is reported: ${e instanceof Error ? e.message : String(e)}`);
+    console.error(`review-replay --escapes: could not read GitLab or GitHub, so nothing is reported: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
   }
   const missing = escapesWithoutCase(set, traced);
   if (process.argv.includes("--json")) console.log(JSON.stringify({ since: since.toISOString(), traced, missing }, null, 2));
   else {
-    console.log(`traced escapes since ${since.toISOString()}: ${traced.length} (${traced.map((t) => `#${t.iid} !${t.mr}`).join(", ")}); without a replay case: ${missing.length}`);
-    for (const m of missing) console.log(`  #${m.iid} introduced by !${m.mr} (${m.reason}): add a positive case to ${casesPath} (or an escapeExclusions entry with its reason)`);
+    console.log(`traced escapes since ${since.toISOString()}: ${traced.length} (${traced.map((t) => `#${t.iid} ${originOf(t)}`).join(", ")}); without a replay case: ${missing.length}`);
+    for (const m of missing) console.log(`  #${m.iid} introduced by ${originOf(m)} (${m.reason}): add a positive case to ${casesPath} (or an escapeExclusions entry with its reason)`);
   }
   process.exit(missing.length ? 1 : 0);
 }

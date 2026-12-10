@@ -47,6 +47,14 @@ const SITES: Readonly<Record<string, readonly Site[]>> = {
     reads: "GraphQL over `--repo jharvieux/Harvey` (the default): closed issues and their comments. The repository answers 404; a GitLab re-founding is the shape-2 decision on #1423.",
     population: "as written: the suspended GitHub tracker's closed issues. Re-founded: GitLab issues, whose closed/open state was set by the migration import (#1426), not by the original close events",
   }],
+  "src/github-read.ts": [{
+    shape: 4,
+    reads: "githubApi: `gh api <path>` (GET) against john-harveyqa/Harvey unless `escape-rate.ts --github-repo` names another: the `ci` workflow's push runs of main (red hours) and the merged flag of a pull request a bug issue's `Introduced-by: PR #N` names, for `escape-rate.ts` and `review-replay.ts --escapes` (GitLab #2726). Read-only; nothing to port back.",
+  }],
+  "src/review-replay.ts": [{
+    shape: 4,
+    reads: "gitlabReads: names the `gh` program so a replayed reviewer's `gh` call (or one through a shell, wrapper or script) is listed as a forge read (GitLab #2726). It runs nothing and reads nothing itself.",
+  }],
   "src/review-threads-github.ts": [{
     shape: 4,
     reads: "createGhApi: `gh api --hostname github.com --method POST graphql --input <file>` under `review-threads.ts --forge github`, against john-harveyqa/Harvey unless `--repo` names another, sending only the module's allowlisted GraphQL documents: a pull request's review threads, changed files and pending-review count, the repository's pull requests by update time, and the review, thread, reply and resolve mutations that post and answer reviewer findings. The GitLab path stays on `glab` in src/review-threads.ts.",
@@ -113,8 +121,8 @@ describe("#1423 — every production gh call site is classified by what a GitLab
     const discovered = discover(ROOT);
     expect(problems(discovered, SITES), JSON.stringify(discovered)).toEqual([]);
     // The population is the issue's: 11 lines across 8 files on 2026-10-17. A port SHRINKS it; a live
-    // GitHub call (shape 4) adds one: 12 with src/review-threads-github.ts (GitLab #2723).
-    expect(Object.values(discovered).reduce((a, b) => a + b, 0)).toBe(12);
+    // GitHub call (shape 4) adds one: 12 with src/review-threads-github.ts (GitLab #2723), 14 with src/github-read.ts and the replay's detector (GitLab #2726).
+    expect(Object.values(discovered).reduce((a, b) => a + b, 0)).toBe(14);
     expect(Object.values(SITES).flat().filter((s) => s.shape !== 4)).toHaveLength(11);
   });
 
