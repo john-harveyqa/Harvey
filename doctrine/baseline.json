@@ -15,9 +15,9 @@
     "at": "2026-12-09"
   },
   "docs/runbooks/azure-devops-smoke.md": {
-    "sha": "0a34778b93355c74caebb2a28e44868f39f2b74f1865cffb53b0726f521c515d",
-    "entryId": "DD-0142",
-    "at": "2026-11-22"
+    "sha": "d690ee9e560f5e4f4f9fd6e53cced9a34e02b0edff058c3a0003bfe16f96d1cf",
+    "entryId": "DD-0247",
+    "at": "2026-12-10"
   },
   "docs/runbooks/connected-access-hardening.md": {
     "sha": "fb949aaa97ee39acab0042579bde4f36726a714fd7feb8ac4a464813f027da1c",
@@ -25,9 +25,9 @@
     "at": "2026-11-29"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
-    "sha": "5fc8e69eb79ad4da58e831a289ff4cbc0e0e8840f9dcb68086b844db02bf6aa6",
-    "entryId": "DD-0111",
-    "at": "2026-11-10"
+    "sha": "4df6ab306b6de0af960f94c7d2f7309e00856e3c315b999a5ababb84d508c5c0",
+    "entryId": "DD-0249",
+    "at": "2026-12-10"
   },
   "docs/runbooks/dry-run-calibration.md": {
     "sha": "7b619b70d8d968f00e82a55a1745da95d3af10f47a9f248643ca6f247d1cc112",
@@ -50,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "088a7b0e92db65c73d965ea5a02ef6e7b0904a1ce448341ab30d63ca68b5a99e",
-    "entryId": "DD-0168",
-    "at": "2026-11-29"
+    "sha": "3b7576c273ded6222a11d010fa0e66b4683fb20b71729facdafb81dcd2765199",
+    "entryId": "DD-0254",
+    "at": "2026-12-10"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "4a5c02957efe420985ea2d0c6245998487d4e4168569d656434d9d6709083d13",
@@ -60,14 +60,14 @@
     "at": "2026-12-04"
   },
   "docs/runbooks/github-migration-handoff.md": {
-    "sha": "9507df87326dbe719ef1739129c53db21a7452e08a77a08dbd93f7f4e7eee86d",
-    "entryId": "DD-0241",
+    "sha": "2b5424eae219dccfd88e14ca03354c59632dd76551092fa0c2fbe00d911c31ed",
+    "entryId": "DD-0258",
     "at": "2026-12-10"
   },
   "docs/runbooks/jira-smoke.md": {
-    "sha": "de0435358720b2970aa9fb75fb943bab7facd77219e414116d3e71b6c6f0a6c1",
-    "entryId": "DD-0141",
-    "at": "2026-11-22"
+    "sha": "e524b7a4c46f03a24058ae92053f01e35b14f6ebd3cafaf111a6e683c3774bae",
+    "entryId": "DD-0248",
+    "at": "2026-12-10"
   },
   "docs/runbooks/m2-pentest-ops.md": {
     "sha": "d8e0bafc15143f451d199828be9f1421b7f70fb9a80ce33f16a0e71e6bf5204c",
@@ -85,9 +85,9 @@
     "at": "2026-12-09"
   },
   "docs/runbooks/slop-detection.md": {
-    "sha": "b3e69a264050871afcec855e47c40c12bb812eb9e9df792657722a52fc4a7627",
-    "entryId": "DD-0020",
-    "at": "2026-10-18"
+    "sha": "74f54e4d59090624f4d348e2b384d5b834245492fab160a50fe64175753090ec",
+    "entryId": "DD-0257",
+    "at": "2026-12-10"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
     "sha": "c11a3feac4a9088ea0f0a4cbb33a37ef66dcfa9fd30123cb87100fe2d083782e",
