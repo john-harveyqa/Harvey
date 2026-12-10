@@ -1,0 +1,47 @@
+# Dependency updates on GitHub (GitLab#2727), the Dependabot counterpart of .gitlab/renovate.json.
+# src/renovate-policy.test.ts pins every rule below, so a drift fails the hosted verify job.
+#
+# Rules Dependabot cannot express exactly, with the nearest setting used here:
+#   - Majors gated on a dashboard approval: Dependabot has no dashboard, so majors are ignored
+#     (never opened); a deliberate major bump is a manual change.
+#   - 0.x packages gated and grouped apart: no match on the current version exists, so 0.x
+#     minors travel in the minor/patch group like any other minor.
+#   - ajv (exact pin tied to src/sarif.test.ts's receipt): ignored for every update type.
+#   - The bump range strategy for packages the root and site/ declare with different ranges:
+#     versioning-strategy "increase" edits the declared ranges for every package instead.
+#   - Never bump the packageManager field: Dependabot has no switch for it; the first update
+#     pull request must be read to see whether it touches that field (not measured here).
+#   - Dependency dashboard, node/pnpm constraints, autodiscovery of ignorePaths: no equivalent;
+#     only the three directories below are scanned.
+# No automerge: Dependabot never merges on its own and no workflow here enables it.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directories:
+      - "/"
+      - "/site"
+      - "/epic-builder-web"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 4
+    versioning-strategy: "increase"
+    cooldown:
+      default-days: 7
+      semver-major-days: 7
+      semver-minor-days: 7
+      semver-patch-days: 7
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    groups:
+      npm-minor-and-patch:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "ajv"
