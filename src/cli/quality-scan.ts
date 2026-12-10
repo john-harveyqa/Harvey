@@ -443,13 +443,23 @@ function withinDirectory(dir: string, parent: string): boolean {
   return dir === parent || dir.startsWith(`${parent}/`);
 }
 
+function excludedLabel(dir: string): string {
+  if (!withinDirectory(dir, targetDir)) return "the audited folder";
+  return dir === targetDir ? "the audited folder" : relative(targetDir, dir);
+}
+
 function workspaceExclusions(root: string): Map<string, string> {
   const exclusions = new Map<string, string>();
   for (const observation of discoverWorkspaceInventory(root).observations) {
     if (observation.kind !== "excluded") continue;
     const dir = observation.path.replace(/\/package\.json$/, "");
     if (dir === observation.path || dir === ".") continue;
-    exclusions.set(join(root, dir), `${observation.sourcePath} declares ${observation.glob}, which excludes ${dir} (${observation.reason})`);
+    // A declaration inside the target quotes its own file and pattern. One above it (a repository root) is the client's
+    // layout outside the audit: its file, its pattern and the folders between it and the target are not quoted, only the
+    // part of the excluded folder inside the target, in fixed words (GitLab #2358).
+    exclusions.set(join(root, dir), withinDirectory(root, targetDir)
+      ? `${observation.sourcePath} declares ${observation.glob}, which excludes ${dir} (${observation.reason})`
+      : `a workspace declaration above the audited folder excludes ${excludedLabel(join(root, dir))} (${observation.reason})`);
   }
   return exclusions;
 }

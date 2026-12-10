@@ -4,6 +4,8 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:pa
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import type { ProbeReport } from "./audit-runner.js";
+import { auditTargetId } from "./audit-diff.js";
+import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
 import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
@@ -82,6 +84,8 @@ type Observation = NonNullable<AuditContext["provenance"]>["moduleObservations"]
 export function beginFreshAuditContext(options: {
   target: string; configuration: Record<string, unknown>; inputs?: Input[]; engineRoot?: string;
   retainedBinding?: unknown;
+  /** The client checkout that holds the target (run-audit `--checkout-root`), written `<checkout>` wherever the context quotes it. */
+  checkoutRoot?: string;
 }) {
   const target = realpathSync(options.target);
   const engine = options.engineRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -109,6 +113,16 @@ export function beginFreshAuditContext(options: {
   // shorter than a held credential) is not covered by that rule, so a text that holds one takes the plain redactor.
   // The runner applies the same function to the excerpts it quotes (GitLab #2502), so a reason it wrote reads the same
   // here. A text whose root did not come out whole is not trusted: the plain redactor reads the original, as before.
+  // GitLab #2538, #2303: every text the context quotes (a probe's reason or scope, a limitation) is client text, as the
+  // coverage rows are (clientText in audit-runner.ts): the target and the checkout are written `<target>` and `<checkout>`.
+  // Every spelling the target and the checkout were handed over by, not only the target's real path (GitLab #2538).
+  const targetPaths = [...new Set([...pathSpellings(options.target), target])];
+  const checkoutPaths = options.checkoutRoot === undefined ? undefined : pathSpellings(options.checkoutRoot);
+  const withClientPaths = (report: ProbeReport): ProbeReport => {
+    const written: Record<string, unknown> = { ...report };
+    for (const key of ["reason", "scope"]) if (typeof written[key] === "string") written[key] = relativizeRunPaths(written[key], targetPaths, checkoutPaths);
+    return written as unknown as ProbeReport;
+  };
   const keepingNames = (value: string): string => redactHeldKeepingNamesMarked(value, target) ?? safe(value);
   const safeKeepingNames = (value: string): string => {
     const held = new Set(heldCredentials());
@@ -122,7 +136,8 @@ export function beginFreshAuditContext(options: {
     engagementId,
     retainedBindingSha256,
     observeModule(module: AuditModule, reports: readonly ProbeReport[]): void {
-      for (const report of reports) {
+      for (const given of reports) {
+        const report = withClientPaths(given);
         observedScopes.push([module, report.instance ?? "."]);
         const typed = "kind" in report;
         observations.push({ module, instance: safeKeepingNames(report.instance ?? "."), status: typed ? report.kind : "legacy", unitsExamined: typed && report.kind === "examined" ? report.unitsExamined : 0, scope: typed && report.kind === "examined" ? safeKeepingNames(report.scope) : "No measured population", ...("reason" in report && report.reason ? { reason: safeKeepingNames(report.reason) } : !typed ? { reason: "Legacy probe lacks measured population evidence." } : {}) });
@@ -181,7 +196,7 @@ export function beginFreshAuditContext(options: {
       const revision = beforeRevision;
       const scopeComplete = limitations.length === 0 && producerIdentityComplete && before.complete && after.complete && targetStable && engineBefore.complete && engineAfter.complete && engineStable && inputBindings.every((input) => input.complete);
       return {
-        engagementId, kind: "client-audit", target: { id: target, revision: `content:${before.contentSha256}` }, producerVersions,
+        engagementId, kind: "client-audit", target: { id: auditTargetId(target), revision: `content:${before.contentSha256}` }, producerVersions,
         schemaVersion: "finding-dispositions/1", assessedScope: observations.map(scopeKey).sort(), scopeComplete, producerAssignments,
         limitations: [...new Set(limitations.map(safeKeepingNames))],
         provenance: {

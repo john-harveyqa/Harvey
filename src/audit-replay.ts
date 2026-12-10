@@ -12,6 +12,7 @@ import { readEntriesLstatSafe } from "./fs-walk.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, parseReadinessBuiltBundleRetainedSourceV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
 import { validateReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
+import { pathSpellings } from "./terminal-text.js";
 
 /** Scope identity is independent of a pass's display name. One surface never replaces another. */
 export interface AuditEvidenceScope {
@@ -175,6 +176,15 @@ function treeDigest(root: string, paths = ["."]): string {
 }
 
 /** Pure filesystem read: replay never needs Git, a scanner, or a target command. */
+/**
+ * The spellings of the target and the checkout the run was handed (pathSpellings), kept in the bundle's effective
+ * configuration so an assembly rewrites them by exact string, whatever characters the folders hold (GitLab #2538). The
+ * delivered document does not carry this record.
+ */
+export function replayClientPaths(target: string, checkoutRoot?: string): { target: string[]; checkout: string[] } {
+  return { target: pathSpellings(target), checkout: checkoutRoot === undefined ? [] : pathSpellings(checkoutRoot) };
+}
+
 export function createAuditReplayBinding(target: string, effectiveConfig: Record<string, unknown>): AuditReplayBinding {
   const path = realpathSync(target);
   return {
@@ -748,7 +758,7 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
     },
   }));
   const env: EngagementEnv = { connected: false, dynamic: false, llm: false };
-  const result: AuditRunResult = await runAudit(runners, { targetDir: target, env, exists: existsSync, exec: async () => { throw new Error("Replay cannot execute commands"); } });
+  const result: AuditRunResult = await runAudit(runners, { targetDir: target, recordedClientPaths: (manifest.binding.effectiveConfig as { clientPaths?: { target: string[]; checkout: string[] } }).clientPaths, env, exists: existsSync, exec: async () => { throw new Error("Replay cannot execute commands"); } });
   if (original.builtBundleOwnership && original.builtBundleOwnership.ownerReceiptIds.some((id) => !current.some((receipt) => receipt.id === id))) throw new Error("Current replay does not select every retained built-bundle owner; select compatible original receipts in a recipe");
   reconcileReadinessBuiltBundleFindingsV1(builtBundle, result.findings, readiness);
   // runAudit preserves production order while namespacing and disambiguating IDs. Associate

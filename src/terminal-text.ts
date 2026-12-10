@@ -1,5 +1,6 @@
 import { tmpdir } from "node:os";
-import { dirname } from "node:path";
+import { realpathSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripTerminalControls } from "./terminal-controls.js";
 
@@ -41,22 +42,65 @@ const SCRATCH_PATH = new RegExp(`${PATH_BEFORE}(?:${TEMP_ROOTS.map(escapeRegExp)
 // A child's stack frames name Harvey's own checkout (`at resolveScanScope (/Users/<operator>/.../src/scan/scan-scope.ts)`),
 // which is the operator's path too: it is written `<harvey>`.
 const HARVEY_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const rootPattern = (root: string): RegExp | undefined => {
-  const path = withoutTrailingSlash(root);
-  if (path.length <= 1) return undefined;
-  return new RegExp(`${PATH_BEFORE}(?:${privateForms(path).sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
+/** A folder as the run knows it: one path, or every spelling of it (see pathSpellings). */
+type PathRoots = string | readonly string[];
+const rootPattern = (roots: PathRoots): RegExp | undefined => {
+  const forms = [...new Set((typeof roots === "string" ? [roots] : roots).map(withoutTrailingSlash).filter((path) => path.length > 1).flatMap(privateForms))].sort((a, b) => b.length - a.length);
+  if (forms.length === 0) return undefined;
+  return new RegExp(`${PATH_BEFORE}(?:${forms.map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
 };
-const HARVEY_PATH = rootPattern(HARVEY_ROOT);
 
-/** Absolute target, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155). */
-export function relativizeRunPaths(text: string, targetRoot?: string): string {
+/**
+ * Every absolute spelling the run can quote a folder by: as given, as `path.resolve` writes it (a relative path, a
+ * trailing slash, `..` steps) and as its real path (a symlinked parent, a symlink that is the folder, macOS's /var and
+ * /private/var). A probe quotes the spelling it was handed, so a rewrite that knows one leaves the others.
+ */
+export function pathSpellings(path: string): string[] {
+  const forms = [path, resolve(path)];
+  try { forms.push(realpathSync(path)); } catch { /* a folder that is gone has the spellings it was given */ }
+  return [...new Set(forms.filter((form) => isAbsolute(form)).map(withoutTrailingSlash))];
+}
+const HARVEY_PATH = rootPattern(HARVEY_ROOT);
+// An actual argument: the flag at the start of a line or after whitespace, then `=` or whitespace and a value that begins like an
+// absolute path. The value runs to the next sentence boundary (`; `, `. `, ` [`, a line end), the nearest end that can be proved:
+// a path holds any character, so a value is never taken to end at its first space.
+const CHECKOUT_ROOT_ARGUMENT = /(^|\s)(--checkout-root(?:=|\s+))(?:\/|~|<tmp>\/|[A-Za-z]:[\\/])[^\n]*?(?=[;.]\s|\s\[|$)/gm;
+
+/** What a call knows about the checkout folder. Nothing withholds unless it is set. */
+interface RunPathOptions {
+  /**
+   * Set only by an assembly of a bundle that carries no record of the checkout (one retained before the record). Its texts
+   * hold the command as it ran, so the value of a `--checkout-root` argument is replaced by a placeholder. A run, and a
+   * bundle with the record, write the checkout by exact string and never withhold.
+   */
+  checkoutNotRecorded?: boolean;
+}
+
+/**
+ * Absolute target, checkout, Harvey and scratch paths in a child's output, made stable and target-relative (GitLab #2155).
+ * The checkout root (run-audit's `--checkout-root`) is the client's repository folder above the target, written
+ * `<checkout>`, so the folders above the target are not the operator's layout in front of the client (GitLab #2538).
+ */
+export function relativizeRunPaths(text: string, targetRoot?: PathRoots, checkoutRoot?: PathRoots, options: RunPathOptions = {}): string {
   let out = text;
   const target = targetRoot === undefined ? undefined : rootPattern(targetRoot);
   if (target) out = out.replace(target, "<target>");
+  const checkout = checkoutRoot === undefined ? undefined : rootPattern(checkoutRoot);
+  if (checkout) out = out.replace(checkout, "<checkout>");
+  if (options.checkoutNotRecorded === true) out = out.replace(CHECKOUT_ROOT_ARGUMENT, "$1$2<checkout, path withheld: the bundle predates the checkout record>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
   return out.replace(SCRATCH_PATH, (_match, name: string) => `<tmp>/${name.replace(/-[A-Za-z0-9]{6}$/, "-*")}`);
 }
 
+/** `value` with every string in it (not its keys) written by relativizeRunPaths, so a document holds no operator path. */
+export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, checkoutRoot?: PathRoots, options: RunPathOptions = {}): T {
+  if (typeof value === "string") return relativizeRunPaths(value, targetRoot, checkoutRoot, options) as T;
+  if (Array.isArray(value)) return value.map((item) => relativizeRunPathsDeep(item, targetRoot, checkoutRoot, options)) as T;
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, relativizeRunPathsDeep(item, targetRoot, checkoutRoot, options)])) as T;
+  }
+  return value;
+}
 
 /**
  * A child's output, made fit to quote in a client-facing reason: escapes and decoration lines

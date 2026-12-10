@@ -1159,6 +1159,26 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     }
   }, 30_000);
 
+  // GitLab #2358: the sentence for a member the repository above the target excludes named the folders between that root and
+  // the target and quoted the outer file's pattern ("package.json declares !opco-private/acme, which excludes opco-private/acme").
+  it.each(["package.json", "pnpm-workspace.yaml"])("names no folder above the target and quotes no outer workspace pattern in M5-00 (%s)", async (manifest) => {
+    const CANARY = "opco-private-ZQCANARY";
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quality-ancestor-private-"));
+    dirs.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "root", private: true,
+      ...(manifest === "package.json" ? { workspaces: [`${CANARY}/*`, `!${CANARY}/acme`] } : {}),
+    }));
+    if (manifest === "pnpm-workspace.yaml") write(repo, manifest, `packages:\n  - ${CANARY}/*\n  - '!${CANARY}/acme'\n`);
+    write(repo, "knip.json", JSON.stringify({ workspaces: { [`${CANARY}/*`]: memberConfig } }));
+    for (const member of [`${CANARY}/kept`, `${CANARY}/acme`]) writeMember(repo, member);
+    const findings = await runCli(join(repo, CANARY, "acme"));
+    const evidence = findings.find((finding) => finding.id === "M5-00")?.evidence;
+    // Fixed wording with the reason code, so the finding still says why a member went unassessed.
+    expect(evidence).toContain("a workspace declaration above the audited folder excludes the audited folder (negative-workspace-glob)");
+    expect(JSON.stringify(findings)).not.toContain(CANARY);
+    expect(JSON.stringify(findings)).not.toContain(repo);
+  }, 30_000);
+
   it.each(["package.json", "pnpm-workspace.yaml"])("preserves ancestor negative workspace selection from %s on subtree scans", async (manifest) => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quality-ancestor-negative-knip-"));
     dirs.push(repo);

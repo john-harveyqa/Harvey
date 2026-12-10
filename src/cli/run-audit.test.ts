@@ -34,6 +34,7 @@ import { readNamesSafe } from "../fs-walk.js";
 import { createReadinessReceiptContext, validateReadinessExecutionV1, type ReadinessExecutionV1 } from "../audit-readiness-receipts.js";
 import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
+import { planTickets } from "../trackers/findings-to-tickets.js";
 import type { ReadinessContainmentConfig } from "../readiness-process-containment.js";
 import { loadValidatedSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt } from "../semgrep-registry-input.js";
 import { semgrepPackReceipt } from "../corpus-mechanical-readiness.js";
@@ -1033,4 +1034,57 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(existsSync(join(base, "cleanup.json"))).toBe(true);
     expect(readNamesSafe(tmp).filter((name) => name.startsWith("harvey-audit-"))).toEqual([]);
   }, CASE_TIMEOUT_MS);
+});
+
+// GitLab #2538, #2303, #2358: the client reads the document, the report, the SARIF file, the SBOM and the tickets, and the
+// folders above the audited folder are the operator's own layout (an engagement or a client name). A target nested under a
+// folder with a distinctive name, in a checkout whose root declares workspaces and a knip configuration, is audited end to
+// end through the real CLI, so a producer in any module that prints an absolute path fails here. Heavy lane only.
+describe("run-audit client documents name no folder above the target (GitLab #2538, #2303, #2358)", () => {
+  const CANARY = "opco-private-ZQCANARY";
+  let area: string;
+  const documents: Record<string, string> = {};
+  let fresh: FindingsDocument;
+  let assembled: FindingsDocument;
+
+  beforeAll(async () => {
+    area = mkdtempSync(join(tmpdir(), "harvey-run-audit-paths-"));
+    const checkout = join(area, "client-checkout");
+    const target = join(checkout, CANARY, "acme");
+    mkdirSync(join(target, "src"), { recursive: true });
+    mkdirSync(join(checkout, ".git"));
+    writeFileSync(join(checkout, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "outer", private: true, workspaces: ["packages/*", `!${CANARY}/acme`] }));
+    writeFileSync(join(checkout, "knip.json"), JSON.stringify({ ignoreDependencies: ["outer-only"] }));
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "acme", version: "1.0.0", dependencies: { "left-pad": "1.3.0" } }));
+    writeFileSync(join(target, "src", "index.ts"), "export const a = 1;\nexport const b = 2;\n");
+    writeFileSync(join(target, "schema.sql"), "CREATE TABLE public.people (\n  id uuid PRIMARY KEY,\n  email text\n);\n");
+    const bundle = join(area, "bundle");
+    await run([target, "--checkout-root", checkout, "--findings-out", join(area, "fresh.json"), "--sarif-out", join(area, "fresh.sarif"), "--sbom-out", join(area, "sbom.json"), "--retain-artifacts", bundle]);
+    await run([target, "--assemble", bundle, "--findings-out", join(area, "assembled.json"), "--sarif-out", join(area, "assembled.sarif"), "--html-out", join(area, "report.html")]);
+    for (const name of ["fresh.json", "fresh.sarif", "sbom.json", "assembled.json", "assembled.sarif", "report.html"]) documents[name] = readFileSync(join(area, name), "utf8");
+    fresh = JSON.parse(documents["fresh.json"]!) as FindingsDocument;
+    assembled = JSON.parse(documents["assembled.json"]!) as FindingsDocument;
+    documents["fresh-tickets"] = JSON.stringify(planTickets(fresh.findings));
+    documents["assembled-tickets"] = JSON.stringify(planTickets(assembled.findings));
+  }, CASE_TIMEOUT_MS * 2);
+
+  afterAll(() => { if (area) rmSync(area, { recursive: true, force: true }); });
+
+  it.each(["fresh.json", "fresh.sarif", "sbom.json", "assembled.json", "assembled.sarif", "report.html", "fresh-tickets", "assembled-tickets"])("%s holds no folder above the target", (name) => {
+    expect(documents[name]).toBeDefined();
+    expect(documents[name]).not.toContain(CANARY);
+    expect(documents[name]).not.toContain(area);
+  });
+
+  it("accounts for every module, and says what was examined with the target and checkout named by placeholder", () => {
+    for (const document of [fresh, assembled]) {
+      const rows = document.coverage ?? [];
+      for (const module of AUDIT_MODULES) expect(rows.some((row) => row.module === module), module).toBe(true);
+    }
+    // Where knip ran from the checkout, its M5-00 sentence gives the reason in fixed words, never the outer file's pattern.
+    expect(fresh.findings.find((finding) => finding.id === "M5-00")?.evidence ?? "").not.toContain("declares");
+    expect(JSON.stringify(fresh.coverage)).toContain("--checkout-root <checkout>");
+    expect(fresh.auditContext?.target.id).toMatch(/^target:[0-9a-f]{16}$/);
+  });
 });

@@ -24,7 +24,7 @@ import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
+import { pathSpellings, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
 // only describe what it did, and cannot claim a status for a module it isn't registered under.
@@ -171,6 +171,8 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
 // ctx, so a test drives real orchestration logic against fake tooling rather than a mocked runAudit.
 export interface RunContext {
   targetDir: string;
+  /** GitLab #2538: the spellings of the target and the checkout a retained run recorded; a replay writes them like the run did. */
+  recordedClientPaths?: { target: readonly string[]; checkout: readonly string[] };
   /**
    * GitLab #2349, !373 373-R2-1: the client checkout that holds the target: the folder named to run-audit with
    * `--checkout-root` (438-R6-1), else, when a probe runs once per app (perApp), the target the apps were enumerated
@@ -493,7 +495,11 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   // and detail are written with the target root as `<target>` (and Harvey's checkout and temp scratch paths as
   // relativizeRunPaths writes them), here where every row is recorded, so no probe's own wording can put the operator's
   // absolute path in front of the client. The operator's console names the target once, at the start of the run.
-  const clientText = (text: string): string => relativizeRunPaths(text, ctx.targetDir);
+  // Every spelling of the target and the checkout (as given, resolved, real path): a probe quotes the one it was handed and a
+  // child prints the one it resolved (GitLab #2538).
+  const targetPaths = [...pathSpellings(ctx.targetDir), ...(ctx.recordedClientPaths?.target ?? [])];
+  const checkoutPaths = [...(ctx.checkoutRoot === undefined ? [] : pathSpellings(ctx.checkoutRoot)), ...(ctx.recordedClientPaths?.checkout ?? [])];
+  const clientText = (text: string): string => relativizeRunPaths(text, targetPaths, checkoutPaths);
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
   // so a registry can never shorten the audit by reordering or under-listing itself.

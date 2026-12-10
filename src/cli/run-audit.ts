@@ -132,7 +132,7 @@ import { applyBaseline } from "../audit-diff.js";
 import { briefFreshnessBanner } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
 import { formatFailures, formatIdCollisions, runAudit, type RunContext } from "../audit-runner.js";
-import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
+import { createAuditReplayBinding, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import { deliverAuditReplay } from "../audit-replay-delivery.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "../audit-runners.js";
 import { declareCredentialNamesToChildren } from "../secret-redact.js";
@@ -152,11 +152,12 @@ import { checkoutRootProblem } from "../client-install.js";
 
 // A valid-but-empty meta for the --findings-out scaffold when no engagement --meta was supplied.
 // Deliberately blank (not invented): the coverage ledger and findings are derived; client, health,
-// and headline are human judgements the operator fills before the report ships.
+// and headline are human judgements the operator fills before the report ships. The scope names the audited folder alone:
+// the folders above it are the operator's own layout, not the client's (GitLab #2538).
 const placeholderMeta = (target: string): ReportMeta => ({
   client: "", subtitle: "", date: new Date().toISOString().slice(0, 10), commit: "", auditor: "",
   confidential: true, overallHealth: 0, tenantIsolation: "", authModel: "", headline: "",
-  scope: target, methodology: "", outOfScope: "",
+  scope: basename(target), methodology: "", outOfScope: "",
 });
 
 // #1470: the banner every refusal-to-export path ends on. A run that assembled N findings and wrote
@@ -384,12 +385,13 @@ const env: EngagementEnv = {
 // #1700: a non-retained capture dir is scratch and goes when the process does; a retained run keeps its evidence.
 const captureDir = findingsOut || sarifOut || retainDir ? (retainDir ? mkdtempSync(join(tmpdir(), "harvey-audit-")) : mkdtempRemovedOnExit("harvey-audit-")) : undefined;
 boundaryPhase = "replay-binding";
-const replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
+const replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, clientPaths: replayClientPaths(targetDir, checkoutRoot), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
 const freshCapture = captureDir ? beginFreshAuditContext({
   target: targetDir,
   configuration: { ...env, ...(checkoutRoot ? { checkoutRoot: auditContextDigest(checkoutRoot) } : {}), schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
   inputs: [...(schemaHint ? [{ role: "schema", path: schemaHint }] : []), ...Object.entries(schemaHints).map(([name, path]) => ({ role: `schema:${name}`, path })), ...(artifactsDir ? [{ role: "historical pass artifacts", path: artifactsDir, historical: true }] : [])],
   retainedBinding: replayBinding,
+  ...(checkoutRoot ? { checkoutRoot } : {}),
 }) : undefined;
 const retainedPasses: AuditEvidenceInput[] = [];
 let commandReceipts: CommandExecutionReceipt[] = [];

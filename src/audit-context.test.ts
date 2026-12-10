@@ -10,6 +10,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { validateFindings, type AuditContext, type ReportMeta } from "./findings.js";
 import { createProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import { redactHeldKeepingNames } from "./audit-runners.js";
+import { toSarif } from "./sarif.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 
 const roots: string[] = [];
@@ -153,7 +154,6 @@ describe("fresh audit execution context", () => {
     const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, context));
     expect(html).toContain(`<b>Scope limitation</b> Source configuration web/tsconfig.json is unresolved: TypeScript effective configuration is incomplete: Cannot read file 'web/${route}/base.json'.`);
     expect(html).toMatch(/<b>Scope limitation<\/b> Source configuration tsconfig\.json is unresolved: TypeScript effective configuration is incomplete: [^<]*TS6059: detail withheld, because /);
-    // The section heading names context.target.id, which is the target's path: a separate issue, so only the rows here.
     const limitations = html.match(/<div class="context-limit">.*?<\/div>/gs) ?? [];
     expect(limitations.length).toBeGreaterThan(2);
     for (const row of limitations) expect(row).not.toContain(real);
@@ -279,8 +279,7 @@ describe("fresh audit execution context", () => {
       const html = render(context);
       expect(html).toContain("<b>Reason:</b> Surviving mutant in &lt;target&gt;/src/lib/postgres.ts:12 (postgresClient)");
       expect(html).toContain("<b>Scope limitation</b> M3 (.): Surviving mutant in &lt;target&gt;/src/lib/postgres.ts:12 (postgresClient)");
-      // The section heading names `target.id`, the root itself: a separate matter, so only what follows it is checked.
-      expect(html.replace(context.target.id, "")).not.toContain(root);
+      expect(html).not.toContain(root);
     });
 
     // A checkout folder named with a replacement pattern (`$$`, `$&`, `` $` ``, `$'`) must be written back as itself when the
@@ -316,7 +315,6 @@ describe("fresh audit execution context", () => {
       capture.observeModule("M8", notAssessed(relativizeRunPaths(`Surviving mutant in ${root}/src/lib/postgres.ts:12 (postgresClient)`, root)));
       const context = capture.finish([]);
       expect(context.provenance!.moduleObservations[0]!.reason).toBe("Surviving mutant in <target>/src/lib/[REDACTED].ts:12 ([REDACTED]Client)");
-      // `target.id` names the root and is a separate matter; the rows under it are what this asserts.
       expect(JSON.stringify([context.provenance!.moduleObservations, context.limitations])).not.toContain("harvey-fresh-context");
     });
 
@@ -414,5 +412,88 @@ describe("fresh audit execution context", () => {
     expect(Object.values(uncertain.producerAssignments!).flat()).not.toContain(token);
     expect(uncertain.provenance?.producerIdentityComplete).toBe(false);
     expect(uncertain.limitations?.join(" ")).toContain("not each workspace");
+  });
+
+  // GitLab #2303, #2538: the folders above the audited folder are the operator's layout (an engagement or a client name).
+  // A target under a folder with a distinctive name: no deliverable that carries the context may print it.
+  describe("folders above the target (GitLab #2303, #2538)", () => {
+    const CANARY = "opco-private-ZQCANARY";
+    const meta = { client: "C", subtitle: "s", date: "2026-12-10", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" } as ReportMeta;
+    function nested() {
+      const base = fixture();
+      const checkout = join(base.root, CANARY);
+      const target = join(checkout, "acme");
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, "app.ts"), "export const n = 1;");
+      return { ...base, target, checkout: realpathSync(checkout), root: base.root };
+    }
+    // The checkout is quoted only when the run was told it: a run that names no checkout never quotes one.
+    const quoting = (target: string, checkout: string, named: boolean) => [{ kind: "not-assessed" as const, reason: `live Vitals capture ranked 0 files under ${target}; ${named ? `the checkout ${checkout} holds no lockfile; ` : ""}re-run: pnpm quality-scan ${target}${named ? ` --checkout-root ${checkout}` : ""}`, provenance: "MEASURED" as const, falsifier: "rerun" }];
+
+    it.each([false, true])("writes neither the target's path nor a folder above it in the context, the report or the SARIF (checkout named: %s)", (named) => {
+      const options = nested();
+      const real = realpathSync(options.target);
+      const capture = beginFreshAuditContext({ ...options, ...(named ? { checkoutRoot: options.checkout } : {}) });
+      for (const module of AUDIT_MODULES) capture.observeModule(module, module === "M8" ? quoting(real, options.checkout, named) : [{ kind: "examined", unitsExamined: 1, scope: `fixture files under ${real}`, detail: "Executed in-process fixture", findings: [] }]);
+      const context = capture.finish([]);
+      const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, context);
+      const deliverables = { context: JSON.stringify(context), document: JSON.stringify(document), html: buildHtml(document), sarif: JSON.stringify(toSarif([], { coverage: [] }, { auditContext: context })) };
+      for (const [name, text] of Object.entries(deliverables)) {
+        expect(text, name).not.toContain(CANARY);
+        expect(text, name).not.toContain(real);
+      }
+      // The quoted rows are rewritten, not dropped: they still say what was examined and where, relative to the target.
+      expect(deliverables.html).toContain("live Vitals capture ranked 0 files under &lt;target&gt;");
+      expect(context.target.id).toMatch(/^target:[0-9a-f]{16}$/);
+    });
+
+    // Review 20-R1-1: run-audit hands a probe the path as typed, and the context was rewritten against the real path only.
+    it.each(["a symlinked parent", "a symlink that is the target", "a trailing slash"])("writes the path as typed, not only the real path, when the target is reached through %s", (how) => {
+      const base = fixture();
+      const checkout = join(base.root, `${CANARY} Client Work, Inc`);
+      const real = join(checkout, "acme");
+      mkdirSync(real, { recursive: true });
+      writeFileSync(join(real, "app.ts"), "export const n = 1;");
+      const typed = how === "a symlinked parent" ? join(base.root, "link-to-client", "acme") : how === "a symlink that is the target" ? join(base.root, "link-to-acme") : `${real}/`;
+      if (how === "a symlinked parent") symlinkSync(checkout, join(base.root, "link-to-client"));
+      if (how === "a symlink that is the target") symlinkSync(real, join(base.root, "link-to-acme"));
+      const capture = beginFreshAuditContext({ ...base, target: typed, checkoutRoot: how === "a symlinked parent" ? join(base.root, "link-to-client") : checkout });
+      const quoted = how === "a trailing slash" ? typed.replace(/\/$/, "") : typed;
+      for (const module of AUDIT_MODULES) {
+        capture.observeModule(module, module === "M8"
+          ? quoting(quoted, checkout, true)
+          : [{ kind: "not-assessed", reason: `scanned 0 product source files under ${module === "M7" ? realpathSync(real) : quoted}`, provenance: "MEASURED", falsifier: "rerun" }]);
+      }
+      const context = capture.finish([]);
+      const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, context);
+      for (const [name, text] of Object.entries({ context: JSON.stringify(context), html: buildHtml(document), sarif: JSON.stringify(toSarif([], { coverage: [] }, { auditContext: context })) })) {
+        expect(text, name).not.toContain(CANARY);
+      }
+    });
+
+    it("still tells the same target from another and the same run from a source change", () => {
+      const options = nested();
+      const first = complete(beginFreshAuditContext(options));
+      const second = complete(beginFreshAuditContext(options));
+      expect(first.target.id).toBe(second.target.id);
+      expect(kind(first, second).kind).toBe("same-source");
+      expect(kind(first, first).kind).toBe("same-run-checkpoint");
+      const other = nested();
+      expect(complete(beginFreshAuditContext(other)).target.id).not.toBe(first.target.id);
+      expect(kind(first, complete(beginFreshAuditContext(other))).kind).toBe("incompatible");
+      writeFileSync(join(options.target, "app.ts"), "export const n = 2;");
+      expect(kind(first, complete(beginFreshAuditContext(options))).kind).toBe("source-change");
+    });
+
+    it("reads a baseline written before the identity was a digest, which holds the target's path, as the same target", () => {
+      const options = nested();
+      const prior = complete(beginFreshAuditContext(options));
+      const legacy: AuditContext = { ...prior, engagementId: "fresh:legacy", target: { ...prior.target, id: realpathSync(options.target) } };
+      writeFileSync(join(options.target, "app.ts"), "export const n = 3;");
+      const current = complete(beginFreshAuditContext(options));
+      expect(kind(legacy, current).kind).toBe("source-change");
+      const stranger = nested();
+      expect(kind({ ...legacy, target: { ...legacy.target, id: realpathSync(stranger.target) } }, current).kind).toBe("incompatible");
+    });
   });
 });
