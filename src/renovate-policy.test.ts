@@ -15,6 +15,58 @@ const policy = JSON.parse(read(".gitlab/renovate.json")) as {
   packageRules: Rule[];
 };
 
+// GitLab #2727 — the same policy opened on GitHub by Dependabot (.github/dependabot.yml). The checked rules are
+// the ones the issue names: grouped minor and patch updates, a seven-day cooldown at every semver level, majors
+// in a group of their own, no automerge. The rules with only a nearest Dependabot setting are listed in the config's header.
+type DependabotUpdate = Record<string, unknown> & { "package-ecosystem": string; directories?: string[]; groups?: Record<string, unknown>; cooldown?: unknown };
+const dependabot = parseYaml(read(".github/dependabot.yml")) as { version?: number; updates: DependabotUpdate[] };
+
+describe("Dependabot policy (GitLab #2727)", () => {
+  const npm = dependabot.updates.filter((u) => u["package-ecosystem"] === "npm");
+
+  it("is version 2 and updates npm only, like Renovate's enabledManagers", () => {
+    expect(dependabot.version).toBe(2);
+    expect(dependabot.updates.map((u) => u["package-ecosystem"])).toEqual(["npm"]);
+  });
+
+  // site/ is a member of the root pnpm workspace, so the root lockfile covers it; epic-builder-web declares its own
+  // workspace root (its pnpm-workspace.yaml) and lockfile, so it needs its own directory.
+  it("scans the root and the separate epic-builder-web workspace, and not a member the root already covers", () => {
+    const members = (parseYaml(read("pnpm-workspace.yaml")) as { packages: string[] }).packages;
+    expect(members).not.toContain("epic-builder-web");
+    expect(read("epic-builder-web/pnpm-workspace.yaml")).toContain("allowBuilds");
+    expect(npm[0]?.directories).toEqual(["/", "/epic-builder-web"]);
+    for (const dir of npm[0]?.directories ?? []) expect(() => read(`${dir === "/" ? "" : `${dir.slice(1)}/`}package.json`)).not.toThrow();
+  });
+
+  it("waits seven days at every semver level", () => {
+    expect(npm[0]?.cooldown).toEqual({ "default-days": 7, "semver-major-days": 7, "semver-minor-days": 7, "semver-patch-days": 7 });
+  });
+
+  it("holds each group exactly: ajv alone first, then minor and patch, then major, each for version updates", () => {
+    const groups = npm[0]?.groups ?? {};
+    expect(Object.keys(groups)).toEqual(["ajv-sarif-validator-pin", "npm-minor-and-patch", "npm-major"]);
+    expect(groups).toEqual({
+      "ajv-sarif-validator-pin": { "applies-to": "version-updates", patterns: ["ajv"] },
+      "npm-minor-and-patch": { "applies-to": "version-updates", patterns: ["*"], "update-types": ["minor", "patch"] },
+      "npm-major": { "applies-to": "version-updates", patterns: ["*"], "update-types": ["major"] },
+    });
+  });
+
+  it("narrows nothing: no ignore, allow or other filtering key, so every update is opened", () => {
+    expect(npm[0]?.ignore).toBeUndefined();
+    expect(npm[0]?.allow).toBeUndefined();
+    expect(Object.keys(npm[0] ?? {}).sort()).toEqual(["commit-message", "cooldown", "directories", "groups", "open-pull-requests-limit", "package-ecosystem", "schedule", "versioning-strategy"]);
+  });
+
+  it("never merges by itself: no automerge key and no workflow merging a pull request", () => {
+    expect(JSON.stringify(dependabot).toLowerCase()).not.toContain("automerge");
+    for (const file of ["ci.yml", "acceptance.yml", "acceptance-selftest.yml"]) {
+      expect(read(`.github/workflows/${file}`)).not.toMatch(/gh pr merge|--auto\b|automerge|auto-merge/i);
+    }
+  });
+});
+
 describe("Renovate policy (GitLab #1382)", () => {
   it("never updates the packageManager field", () => {
     const rule = policy.packageRules.find((r) => (r.matchDepTypes as string[] | undefined)?.includes("packageManager"));
