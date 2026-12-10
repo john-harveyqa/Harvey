@@ -1136,7 +1136,7 @@ const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.s
 // value that is already one of the shared strip's wordings, or a plain release, dist-tag or partial version, is returned
 // as it is, and anything else is stripped. The result is a fixed point of the function.
 const sharedVersionStrip = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
-// The wordings the strip emits for a source it cannot print, found by running it, not listed by hand.
+// The wordings the strip emits in place of a source's text, found by running it, not listed by hand.
 const STRIP_WORDINGS: ReadonlySet<string> = new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip));
 const PLAIN_NEXT_VERSION = /^v?\d{1,9}(?:\.\d{1,9}){0,3}(?:-[\w.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
 const CUT_NEXT_VERSION = /^v?\d{1,9}(?:\.\d{1,9})*(?:-[0-9A-Za-z.-]{1,40})?…$/;
