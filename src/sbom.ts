@@ -795,14 +795,17 @@ export function parsePackageLock(text: string): ParsedLock {
   return { components: [...out.values()], installations: [...installations.values()], licenseOrigins, unresolvedLockAliases, unmatched, ranges: packageLockRanges(raw), uncomparable, sourceComponents: 0 };
 }
 
-// A registry key's version: a release, then in lockfile 5 an optional peer suffix after `_` (`7.0.2_@types+react@17.0.0`
-// or a hash), which carries no `/`, `:`, `?`, `%`, `#` or `=`, so no URL fits in it. The name is read as the pattern
-// this replaces read it, so an ordinary key yields what it yielded before.
-const PNPM_KEY = /^\s{2}'?(\/?)(@?[^'@\s]+(?:\/[^'@\s]+)?)([@/])(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?(?:_[\w.+@-]+)?)'?(?:\([^)]*\))*'?:\s*$/;
+// A registry key: an optional leading `/`, a name of one segment or a `@scope/name` pair, `/` or `@`, then a release
+// with, in lockfile 5, an optional peer suffix after `_` (`7.0.2_@types+react@17.0.0` or a hash), and lockfile 6's
+// peer groups in brackets. The version carries no `/`, `:`, `?`, `%`, `#` or `=`.
+const PNPM_KEY = /^\s{2}'?(\/?)((?:@[^'@\s/]+\/)?[^'@\s/]+)([@/])(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?(?:_[\w.+@-]+)?)'?(?:\([^)]*\))*'?:\s*$/;
 
-/** The `lockfileVersion` a pnpm lockfile states, or undefined when it states none a number can be read from. */
+/**
+ * The leading number of the `lockfileVersion` a pnpm lockfile states (`5.4-inlineSpecifiers`, which pnpm 7 writes with
+ * `use-inline-specifiers-lockfile-format=true`, reads as 5.4), or undefined when no number can be read from it.
+ */
 function pnpmLockfileVersion(text: string): number | undefined {
-  const stated = /^lockfileVersion:\s*['"]?(\d+(?:\.\d+)?)['"]?\s*$/m.exec(text)?.[1];
+  const stated = /^lockfileVersion:\s*['"]?(\d+(?:\.\d+)?)/m.exec(text)?.[1];
   return stated === undefined ? undefined : Number(stated);
 }
 
@@ -813,17 +816,19 @@ function pnpmLockfileVersion(text: string): number | undefined {
  * slash, the user name and password kept before the host (`@user+password@host:port/…`); MEASURED 2026-12-09 with
  * pnpm 7.33.7 (lockfile 5.4) and 8.15.9 (6.0), and pnpm 6.35.1's tarball resolver builds the same id. A path segment
  * that starts with a digit made the pattern this replaces read `<path>?token=…` as the version. So a key is taken as a
- * registry release only when its version is a release and, in a lockfile that states a version below 9 or in the
- * `/name/version` form, it starts with `/`; anything else is a source entry, whose name and version come from the
- * lines under it. Fail-safe by construction: the version a match yields has no `/`, `:` or `?`, and the text of a key
- * that does not match is not printed.
+ * registry release only when its name is a package name (validPackageName: one segment or `@scope/name`, no `:`, `?`,
+ * `=` or `%`), its version a release, and it starts with `/` unless it is the `name@version` form in a lockfile that
+ * states version 9 or later. A lockfile whose version cannot be read is taken as one below 9. Any other key is a
+ * source entry, whose name and version come from the lines under it and are printed only through the strips
+ * (lockfileVersionForReport, reportVersions, lockfileSourceForReport).
  */
 export function pnpmRegistryKey(line: string, lockfileVersion: number | undefined): { name: string; version: string } | undefined {
   const key = PNPM_KEY.exec(line);
   if (!key) return undefined;
   const [, slash, name, separator, version] = key;
+  if (!validPackageName(name!)) return undefined;
   // Lockfile 5's `/name/version` always starts with `/`; without it the `/` before the digits is a URL path's.
-  if (slash !== "/" && (separator === "/" || (lockfileVersion !== undefined && lockfileVersion < 9))) return undefined;
+  if (slash !== "/" && (separator === "/" || lockfileVersion === undefined || lockfileVersion < 9)) return undefined;
   return { name: name!, version: version! };
 }
 
