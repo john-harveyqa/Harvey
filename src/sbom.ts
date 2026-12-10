@@ -825,8 +825,10 @@ function pnpmLockfileVersion(parsed: unknown, text: string): number | undefined 
  * the lockfile's version, is taken as a registry release only when its name is a package name (validPackageName: one
  * segment or `@scope/name`, no `:`, `?`, `=`, `%` or `+`) and its version a release. On top of that, a key without a
  * leading `/` must be the `name@version` form, and is refused in a lockfile that states a version below 9, where pnpm
- * writes every registry key with a `/`. A lockfile that states no version is read key by key from those shapes (17-R2-1:
- * a lockfile 9 with a byte-order mark, a quoted key or no version line keeps its entries). Any other key is a source
+ * writes every registry key with a `/`. parsePnpmLock passes the version a lockfile states, read from its YAML (17-R2-1:
+ * a byte-order mark or a quoted key keeps a lockfile 9's entries), and for one that states none passes 9 when the
+ * document has a top-level `snapshots:`, which pnpm 9 writes and pnpm 7 and 8 do not, else a version below 9 (17-S3-1);
+ * undefined here reads each key by its shape. Any other key is a source
  * entry, whose name and version come from the lines under it and are printed only through the strips
  * (lockfileVersionForReport, reportVersions, lockfileSourceForReport).
  */
@@ -930,7 +932,10 @@ export function parsePnpmLock(text: string): ParsedLock {
     unmatched++;
     if (entry.name) uncomparable.push({ name: entry.name, ...((entry.source ?? entry.spec) === undefined ? {} : { source: (entry.source ?? entry.spec)! }), why: WHY_PNPM_KEY });
   };
-  const lockfileVersion = pnpmLockfileVersion(document, text);
+  // 17-S3-1: with no stated version, the document's shape decides. pnpm 9 always writes `snapshots:` and pnpm 7 and 8
+  // never do (MEASURED 2026-12-09 on lockfiles pnpm 7.33.7, 8.15.9 and 9.15.9 wrote); YAML that does not parse has no
+  // shape and is read as below 9, so a pnpm 5 or 6 tarball key whose path is one segment is not read as `@scope/name`.
+  const lockfileVersion = pnpmLockfileVersion(document, text) ?? (isRecord(document) && Object.hasOwn(document, "snapshots") ? 9 : 0);
   for (const [index, line] of text.split("\n").entries()) {
     if (/^packages:\s*$/.test(line)) {
       inPackages = true;
