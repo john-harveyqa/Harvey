@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication,
+  assembleManifest, buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
+  parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, staleExplained, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
@@ -103,6 +103,238 @@ describe("classifyTrace", () => {
     expect(out.reads).toEqual([...partial, "package.json"]);
     expect(out.children).toEqual([]);
     expect(coarsen({ ...emptyEdges(), reads: near.slice(0, 40) }, counts).content).toEqual([]);
+  });
+});
+
+describe("unionRetrace (GitLab #1612)", () => {
+  function tree(): { root: string; universe: Set<string> } {
+    const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-union-"));
+    created.push(root);
+    const files: Record<string, string> = { "src/a.test.ts": "a", "src/b.test.ts": "b", "src/a.ts": "mod", "pnpm-lock.yaml": "lock", "package.json": "{}", "briefs/one.md": "1" };
+    for (const [path, body] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), body); }
+    return { root, universe: new Set(Object.keys(files)) };
+  }
+  const row = (edges: Partial<Record<keyof ReturnType<typeof emptyEdges>, string[]>>): TestRow => {
+    const e = { ...emptyEdges(), ...edges };
+    return { ...e, digest: rowDigest(e) };
+  };
+
+  it("keeps a child read present only in the first trace, and adds the new trace", () => {
+    const { root, universe } = tree();
+    const first = row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml", "package.json"] });
+    const second = row({ imports: ["src/a.test.ts", "src/a.ts"], children: ["package.json"] });
+    const { row: out, dropped } = unionRetrace(first, second, root, universe);
+    expect(out.children).toEqual(["package.json", "pnpm-lock.yaml"]);
+    expect(out.imports).toEqual(["src/a.test.ts", "src/a.ts"]);
+    expect(out.digest).toBe(rowDigest(out));
+    expect(dropped).toEqual([]);
+  });
+
+  it("drops a kept edge to a deleted file or an emptied directory and names it", () => {
+    const { root, universe } = tree();
+    const first = row({ imports: ["src/a.test.ts"], reads: ["src/gone.json", "package.json"], lists: ["vanished"], content: ["briefs"] });
+    const { row: out, dropped } = unionRetrace(first, row({ imports: ["src/a.test.ts"] }), root, universe);
+    expect(out.reads).toEqual(["package.json"]);
+    expect(out.lists).toEqual([]);
+    expect(out.content).toEqual(["briefs"]);
+    expect(dropped.sort()).toEqual(["lists:vanished", "reads:src/gone.json"]);
+  });
+
+  it("a new row with no previous one is the fresh trace, and rows retrace independently in either order", () => {
+    const { root, universe } = tree();
+    const a1 = row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml"] });
+    const b1 = row({ imports: ["src/b.test.ts"], reads: ["src/a.ts"] });
+    const a2 = row({ imports: ["src/a.test.ts"] });
+    const b2 = row({ imports: ["src/b.test.ts"] });
+    const pairs: [string, TestRow, TestRow][] = [["a", a1, a2], ["b", b1, b2]];
+    for (const order of [pairs, [...pairs].reverse()]) {
+      const out = Object.fromEntries(order.map(([name, prev, fresh]) => [name, unionRetrace(prev, fresh, root, universe).row]));
+      expect(out.a!.children).toEqual(["pnpm-lock.yaml"]);
+      expect(out.a!.reads).toEqual([]);
+      expect(out.b!.reads).toEqual(["src/a.ts"]);
+      expect(out.b!.children).toEqual([]);
+    }
+    expect(unionRetrace(undefined, a2, root, universe)).toEqual({ row: a2, dropped: [], kept: 0 });
+  });
+
+  it("retraceRows keeps a previous edge the new records lack, for several traced tests, and names dropped ones", () => {
+    const { root, universe } = tree();
+    const old = buildManifest({
+      "src/a.test.ts": row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml"] }),
+      "src/b.test.ts": row({ imports: ["src/b.test.ts"], reads: ["src/a.ts"] }),
+    }, root, universe, "fixture", COMMIT);
+    old.tests["src/b.test.ts"]!.reads.push("src/gone.json");
+    old.tests["src/b.test.ts"]!.digest = rowDigest(old.tests["src/b.test.ts"]!);
+    const records: TraceRecord[] = [{ test: "src/a.test.ts", kind: "import", path: "src/a.ts" }];
+    const traced = ["src/a.test.ts", "src/b.test.ts"];
+    for (const order of [traced, [...traced].reverse()]) {
+      const { rows, dropped } = retraceRows(old, records, root, universe, order);
+      expect(rows["src/a.test.ts"]!.children).toEqual(["pnpm-lock.yaml"]);
+      expect(rows["src/a.test.ts"]!.imports).toEqual(["src/a.test.ts", "src/a.ts"]);
+      expect(rows["src/b.test.ts"]!.reads).toEqual(["src/a.ts"]);
+      expect(dropped).toEqual({ "src/b.test.ts": ["reads:src/gone.json"] });
+    }
+    expect(retraceRows(null, records, root, universe, traced).rows["src/a.test.ts"]!.children).toEqual([]);
+  });
+
+  it("never carries a repo or opaque marker from a previous row, and names each as a marker not carried", () => {
+    const { root, universe } = tree();
+    const previous = row({ imports: ["src/a.test.ts"], opaque: ["gh", "some-binary"], repo: ["git status"] });
+    const { row: out, dropped, kept } = unionRetrace(previous, row({ imports: ["src/a.test.ts"], opaque: ["fresh-one"] }), root, universe);
+    expect(out.opaque).toEqual(["fresh-one"]);
+    expect(out.repo).toEqual([]);
+    expect(kept).toBe(0);
+    expect(dropped).toHaveLength(3);
+    for (const edge of ["opaque:gh", "opaque:some-binary", "repo:git status"]) expect(dropped.find((d) => d.startsWith(edge))).toContain("marker, not carried; not a deleted file");
+  });
+
+  it("never carries a previous edge outside the repository or the tracked universe, whatever a fetched manifest names", () => {
+    const { root, universe } = tree();
+    const hostile = row({ imports: ["src/a.test.ts"], reads: ["../outside.txt", "/etc/hostname", "src//a.ts", "src\\a.ts", "untracked.txt", "src/a.ts"], lists: ["../x"], content: ["/etc"] });
+    writeFileSync(join(root, "untracked.txt"), "x");
+    const { row: out, dropped, kept } = unionRetrace(hostile, row({ imports: ["src/a.test.ts"] }), root, universe);
+    expect(out.reads).toEqual(["src/a.ts"]);
+    expect(out.lists).toEqual([]);
+    expect(out.content).toEqual([]);
+    expect(kept).toBe(1);
+    expect(dropped).toHaveLength(7);
+  });
+
+  describe("publishRows", () => {
+    const records: TraceRecord[] = [
+      { test: "src/a.test.ts", kind: "import", path: "src/a.ts" },
+      { test: "src/b.test.ts", kind: "read", path: "briefs/one.md" },
+    ];
+    const suite = ["src/a.test.ts", "src/b.test.ts"];
+    function previousManifest(root: string, universe: Set<string>): Manifest {
+      return buildManifest({
+        "src/a.test.ts": row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml"] }),
+        "src/b.test.ts": row({ imports: ["src/b.test.ts"], reads: ["package.json"] }),
+        "src/removed.test.ts": row({ imports: ["src/a.ts"], reads: ["package.json"] }),
+      }, root, universe, "fixture", COMMIT);
+    }
+
+    it("unions each fresh row with the previous published row, for several tests, in either order, and reports kept and dropped", () => {
+      const { root, universe } = tree();
+      const previous = previousManifest(root, universe);
+      previous.tests["src/b.test.ts"]!.reads.push("gone.json");
+      previous.tests["src/b.test.ts"]!.digest = rowDigest(previous.tests["src/b.test.ts"]!);
+      for (const order of [suite, [...suite].reverse()]) {
+        const { rows, lines } = publishRows({ manifest: previous }, records, root, universe, order);
+        expect(rows["src/a.test.ts"]!.children).toEqual(["pnpm-lock.yaml"]);
+        expect(rows["src/a.test.ts"]!.imports).toEqual(["src/a.test.ts", "src/a.ts"]);
+        expect(rows["src/b.test.ts"]!.reads.sort()).toEqual(["briefs/one.md", "package.json"]);
+        expect(lines.join("\n")).toContain("kept 2 previous edge(s)");
+        expect(lines.join("\n")).toContain("dropped 1");
+      }
+    });
+
+    it("carries no row for a test that is no longer in the suite, and only ever adds to the fresh trace", () => {
+      const { root, universe } = tree();
+      const { rows } = publishRows({ manifest: previousManifest(root, universe) }, records, root, universe, suite);
+      expect(Object.keys(rows).sort()).toEqual(suite);
+      const fresh = publishRows(null, records, root, universe, suite).rows;
+      for (const test of suite) for (const kind of ["imports", "reads", "children", "lists", "content"] as const) for (const path of fresh[test]![kind]) expect(rows[test]![kind]).toContain(path);
+    });
+
+    it("publishes the fresh trace and says why when the previous manifest could not be fetched or verified", () => {
+      const { root, universe } = tree();
+      const out = publishRows({ reason: "GitHub lists no unexpired artifact" }, records, root, universe, suite);
+      expect(out.rows["src/a.test.ts"]!.children).toEqual([]);
+      expect(out.lines).toEqual(["test-deps: no union with a previous published manifest: GitHub lists no unexpired artifact; publishing the fresh trace as is"]);
+    });
+
+    it("does not union a manifest of another schema version", () => {
+      const { root, universe } = tree();
+      const previous = { ...previousManifest(root, universe), version: 2 };
+      const out = publishRows({ manifest: previous }, records, root, universe, suite);
+      expect(out.rows["src/a.test.ts"]!.children).toEqual([]);
+      expect(out.lines[0]).toContain("schema version 2");
+    });
+
+    it("does not carry a previous row whose digest no longer matches its edges", () => {
+      const { root, universe } = tree();
+      const previous = previousManifest(root, universe);
+      previous.tests["src/a.test.ts"]!.children.push("package.json");
+      const out = publishRows({ manifest: previous }, records, root, universe, suite);
+      expect(out.rows["src/a.test.ts"]!.children).toEqual([]);
+      expect(out.lines.join("\n")).toContain("digest does not match");
+    });
+
+    it("builds a manifest checkManifest accepts, with every digest recomputed", () => {
+      const { root, universe } = tree();
+      const { rows } = publishRows({ manifest: previousManifest(root, universe) }, records, root, universe, suite);
+      const manifest = buildManifest(rows, root, universe, "fixture", COMMIT);
+      expect(checkManifest(manifest, root, universe, suite)).toMatchObject({ ok: true });
+      for (const test of suite) expect(manifest.tests[test]!.digest).toBe(rowDigest(manifest.tests[test]!));
+    });
+  });
+
+  it("a manifest built from the unioned row passes checkManifest", () => {
+    const { root, universe } = tree();
+    const first = row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml"] });
+    const { row: out } = unionRetrace(first, row({ imports: ["src/a.test.ts"] }), root, universe);
+    const manifest = buildManifest({ "src/a.test.ts": out }, root, universe, "fixture", COMMIT);
+    expect(manifest.paths["pnpm-lock.yaml"]).toBeDefined();
+    expect(checkManifest(manifest, root, universe, ["src/a.test.ts"])).toMatchObject({ ok: true });
+  });
+});
+
+describe("assembleManifest and tracedRows (GitLab #1612)", () => {
+  const ci = ".gitlab-ci.yml";
+  const files: Record<string, string> = { [ci]: "ci", "src/scored-gates.test.ts": "g", "src/ci-liveness.test.ts": "l", "src/data.json": "{}", "src/cli/tool.ts": "t" };
+  function tree(): { root: string; universe: Set<string> } {
+    const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-assemble-"));
+    created.push(root);
+    for (const [path, body] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), body); }
+    return { root, universe: new Set(Object.keys(files)) };
+  }
+  const suite = ["src/scored-gates.test.ts", "src/ci-liveness.test.ts"];
+  /** A previous published manifest that satisfies every control. */
+  function previous(root: string, universe: Set<string>): Manifest {
+    return buildManifest({
+      "src/scored-gates.test.ts": row({ imports: ["src/scored-gates.test.ts"], reads: [ci, "src/data.json"], children: [ci] }),
+      "src/ci-liveness.test.ts": row({ imports: ["src/ci-liveness.test.ts"], reads: [ci], children: ["src/cli/tool.ts"] }),
+    }, root, universe, "fixture", COMMIT);
+  }
+
+  it("runs the controls on the fresh trace alone: a tracer that recorded nothing is refused even when the previous manifest would satisfy them", () => {
+    const { root, universe } = tree();
+    const prev = previous(root, universe);
+    expect(manifestControls(prev)).toEqual([]);
+    const traced = tracedRows(true, null, { manifest: prev }, [], root, universe, suite);
+    expect(manifestControls(buildManifest(traced.rows, root, universe, "fixture", COMMIT))).toEqual([]);
+    const out = assembleManifest({}, traced, root, universe, "fixture", COMMIT);
+    expect(out).toHaveProperty("problems");
+    expect((out as { problems: string[] }).problems.join("\n")).toContain("control (a)");
+  });
+
+  it("publishes the unioned manifest when the fresh trace passes the controls on its own", () => {
+    const { root, universe } = tree();
+    const prev = previous(root, universe);
+    const records: TraceRecord[] = [
+      { test: "src/scored-gates.test.ts", kind: "read", path: ci },
+      { test: "src/scored-gates.test.ts", kind: "read", path: "src/data.json" },
+      { test: "src/ci-liveness.test.ts", kind: "read", path: ci },
+      { test: "src/ci-liveness.test.ts", kind: "read", path: "src/cli/tool.ts", child: true },
+    ];
+    const traced = tracedRows(true, null, { manifest: prev }, records, root, universe, suite);
+    const out = assembleManifest({}, traced, root, universe, "fixture", COMMIT);
+    expect(out).toHaveProperty("manifest");
+    expect((out as { manifest: Manifest }).manifest.tests["src/scored-gates.test.ts"]!.children).toEqual([ci]);
+  });
+
+  it("tracedRows unions a full run with the fetched previous manifest and an incremental run with the one on disk", () => {
+    const { root, universe } = tree();
+    const prev = previous(root, universe);
+    const records: TraceRecord[] = [{ test: "src/scored-gates.test.ts", kind: "read", path: ci }];
+    const full = tracedRows(true, null, { manifest: prev }, records, root, universe, [suite[0]!]);
+    expect(full.rows[suite[0]!]!.children).toEqual([ci]);
+    expect(full.fresh[suite[0]!]!.children).toEqual([]);
+    expect(tracedRows(true, null, null, records, root, universe, [suite[0]!]).rows[suite[0]!]!.children).toEqual([]);
+    expect(tracedRows(true, null, { reason: "no token" }, records, root, universe, [suite[0]!]).lines[0]).toContain("no union");
+    expect(tracedRows(false, prev, null, records, root, universe, [suite[0]!]).rows[suite[0]!]!.children).toEqual([ci]);
+    expect(tracedRows(false, null, { manifest: prev }, records, root, universe, [suite[0]!]).rows[suite[0]!]!.children).toEqual([]);
   });
 });
 

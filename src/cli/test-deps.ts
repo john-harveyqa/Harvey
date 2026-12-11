@@ -54,8 +54,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  buildManifest, checkManifest, classifyTrace, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication,
+  assembleManifest, checkManifest, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, tracedRows,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
@@ -516,7 +516,12 @@ async function trace(root: string, files: readonly string[]): Promise<TraceRecor
   }
 }
 
-async function generate(root: string, manifestPath: string, full: boolean): Promise<void> {
+/**
+ * `previous` is set only by the publishing run: the manifest fetchManifest verified, or the reason it could
+ * not. A local `--full` passes null and unions with nothing, because its edges describe one machine's
+ * trace and only the published manifest is a shared record worth carrying edges across (GitLab #1612).
+ */
+async function generate(root: string, manifestPath: string, full: boolean, previous: { manifest: Manifest } | { reason: string } | null = null): Promise<void> {
   const universe = gitUniverse(root);
   const suite = lightSuite(root);
   const read = full ? null : readManifestOrReason(manifestPath);
@@ -530,13 +535,16 @@ async function generate(root: string, manifestPath: string, full: boolean): Prom
     rows = Object.fromEntries(Object.entries(existing.tests).filter(([test]) => !check.stale.has(test) && !check.removed.has(test)));
     console.log(`test-deps: ${check.stale.size} stale row(s), ${check.removed.size} removed, ${Object.keys(rows).length} kept`);
   }
+  let traced: { rows: Record<string, TestRow>; fresh: Record<string, TestRow> } = { rows: {}, fresh: {} };
   if (toTrace.length > 0) {
     const records = await trace(root, toTrace);
-    Object.assign(rows, classifyTrace(records, universe, toTrace));
+    const out = tracedRows(full, existing, previous, records, root, universe, toTrace);
+    for (const line of out.lines) console.log(line);
+    traced = out;
   } else console.log("test-deps: every row is current; nothing to trace");
-  const manifest = buildManifest(rows, root, universe, GENERATOR, head(root));
-  const problems = manifestControls(manifest);
-  if (problems.length > 0) throw new Error(`test-deps: the traced manifest fails its controls, so nothing was written:\n${problems.join("\n")}`);
+  const assembled = assembleManifest(rows, traced, root, universe, GENERATOR, head(root));
+  if ("problems" in assembled) throw new Error(`test-deps: the traced manifest fails its controls, so nothing was written:\n${assembled.problems.join("\n")}`);
+  const manifest = assembled.manifest;
   mkdirSync(dirname(manifestPath), { recursive: true });
   const text = manifestJson(manifest);
   writeFileSync(manifestPath, text);
@@ -634,7 +642,10 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
       // publish that fails on a run meant to publish fails the run: every selecting run would
       // otherwise silently fall back to FULL until someone noticed.
       console.log(`test selection: full run traces the suite and writes ${manifestPath} (${publish})`);
-      await generate(root, manifestPath, true);
+      // The previous published manifest comes through the same fetch-and-verify path selecting runs use;
+      // any failure is a reason, printed by publishRows, and the fresh trace is published unchanged.
+      const previous = await fetchManifest(manifestPath);
+      await generate(root, manifestPath, true, previous);
       const published = await publishManifest(manifestPath);
       if ("reason" in published) {
         if (process.env.CI) { console.error(`test-deps: NOT published: ${published.reason}`); return 1; }

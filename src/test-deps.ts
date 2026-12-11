@@ -243,6 +243,114 @@ export function coarsen(edges: TestEdges, counts: ReadonlyMap<string, number>): 
   return out;
 }
 
+/** A manifest-named path is read only when it is repository-relative: not absolute, no `..` or empty segment, no backslash or NUL. */
+function repositoryRelative(path: string): boolean {
+  return path === "" || (!path.startsWith("/") && !/[\\\0]/.test(path) && path.split("/").every((part) => part !== "" && part !== ".."));
+}
+
+/**
+ * A re-traced row keeps every edge of its previous row that is still valid, plus the new trace
+ * (GitLab #1612): a child whose reads depend on environment state, such as a package manager's
+ * workspace resolution, can drop an edge between two traces of an unchanged test, and replacing
+ * the row would drop the dependency with it. The result is always a superset of `fresh`. A previous
+ * file edge is kept only when it is a repository-relative path inside the tracked universe that
+ * is still a readable file (the previous row may come from a fetched manifest, so nothing it
+ * names is stat'ed before that check); a directory edge only when a tracked file is under it.
+ * `repo` and `opaque` markers are never carried. Every other previous edge is dropped and named in `dropped`; `kept` counts the previous edges added.
+ */
+export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root: string, universe: ReadonlySet<string>): { row: TestRow; dropped: string[]; kept: number } {
+  if (!previous) return { row: fresh, dropped: [], kept: 0 };
+  const edges: TestEdges = emptyEdges();
+  const dropped: string[] = [];
+  let kept = 0;
+  for (const kind of EDGE_KINDS) {
+    const merged = new Set(fresh[kind]);
+    for (const path of previous[kind]) {
+      if (merged.has(path)) continue;
+      if ((MARKER_EDGE_KINDS as readonly EdgeKind[]).includes(kind)) {
+        // A marker names no file, so nothing bounds it: it comes from the fresh trace alone, and a reviewed
+        // UNTRACED_NON_READERS change can therefore still remove it.
+        dropped.push(`${kind}:${String(path)} (a ${kind} marker, not carried; not a deleted file)`);
+        continue;
+      }
+      const isFile = (FILE_EDGE_KINDS as readonly EdgeKind[]).includes(kind);
+      const isPrefix = (PREFIX_EDGE_KINDS as readonly EdgeKind[]).includes(kind);
+      const gone = typeof path !== "string" || ((isFile || isPrefix) && !repositoryRelative(path))
+        || (isFile && (!universe.has(path) || fileSha(root, path) === null))
+        || (isPrefix && under(path, universe).length === 0);
+      if (gone) dropped.push(`${kind}:${String(path)}`);
+      else { merged.add(path); kept++; }
+    }
+    edges[kind] = [...merged].sort();
+  }
+  return { row: { ...edges, digest: rowDigest(edges) }, dropped, kept };
+}
+
+/** The rows for freshly traced tests: each classified from the records and unioned with its row in `existing`. */
+export function retraceRows(existing: Manifest | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, traced: readonly string[]): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; dropped: Record<string, string[]>; kept: number } {
+  const rows: Record<string, TestRow> = {};
+  const dropped: Record<string, string[]> = {};
+  let kept = 0;
+  const freshRows = classifyTrace(records, universe, traced);
+  for (const [test, fresh] of Object.entries(freshRows)) {
+    const previous = existing?.tests[test];
+    // A row whose digest no longer matches its edges was edited or damaged; it is not carried.
+    const sound = previous && rowDigest(previous) === previous.digest ? previous : undefined;
+    const merged = unionRetrace(sound, fresh, root, universe);
+    rows[test] = merged.row;
+    kept += merged.kept;
+    if (previous && !sound) dropped[test] = ["row: its digest does not match its edges, so none of its edges were carried"];
+    if (merged.dropped.length > 0) dropped[test] = [...(dropped[test] ?? []), ...merged.dropped];
+  }
+  return { rows, fresh: freshRows, dropped, kept };
+}
+
+/**
+ * The rows of a publishing full trace (GitLab #1612; `fresh` is the trace alone, for the controls): each is unioned with its row in the previously
+ * published manifest, which the caller fetched and verified through fetchManifest. `previous` is null
+ * when no union was asked for (a local --full), a reason when none could be done, and the manifest
+ * otherwise. Only the traced (suite) tests get rows, so a previous row of a test no longer in the
+ * suite is never carried; a manifest of another schema version is not unioned.
+ */
+export function publishRows(previous: { manifest: Manifest } | { reason: string } | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, suite: readonly string[]): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; lines: string[] } {
+  const none = (lines: string[]): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; lines: string[] } => {
+    const out = retraceRows(null, records, root, universe, suite);
+    return { rows: out.rows, fresh: out.fresh, lines };
+  };
+  const noUnion = (why: string): string[] => [`test-deps: no union with a previous published manifest: ${why}; publishing the fresh trace as is`];
+  if (previous === null) return none([]);
+  if ("reason" in previous) return none(noUnion(previous.reason));
+  if (previous.manifest.version !== MANIFEST_VERSION) return none(noUnion(`the previous manifest is schema version ${String(previous.manifest.version)}, not ${MANIFEST_VERSION}`));
+  const out = retraceRows(previous.manifest, records, root, universe, suite);
+  const lines = Object.entries(out.dropped).map(([test, edges]) => `test-deps: ${test}: dropped ${edges.length} previous edge(s): ${edges.join(", ")}`);
+  const droppedCount = Object.values(out.dropped).reduce((sum, edges) => sum + edges.length, 0);
+  lines.push(`test-deps: union with the previous published manifest (traced at ${previous.manifest.commit}): kept ${out.kept} previous edge(s) the fresh trace lacked, dropped ${droppedCount}`);
+  return { rows: out.rows, fresh: out.fresh, lines };
+}
+
+/**
+ * Which union a trace gets: a publishing full run (`full`) unions with the fetched previous manifest,
+ * an incremental run with the manifest on disk.
+ */
+export function tracedRows(full: boolean, existing: Manifest | null, previous: { manifest: Manifest } | { reason: string } | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, traced: readonly string[]): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; lines: string[] } {
+  if (full) return publishRows(previous, records, root, universe, traced);
+  const out = retraceRows(existing, records, root, universe, traced);
+  const lines = Object.entries(out.dropped).map(([test, edges]) => `test-deps: ${test}: dropped ${edges.length} previous edge(s): ${edges.join(", ")}`);
+  lines.push(`test-deps: kept ${out.kept} previous edge(s) the fresh trace lacked`);
+  return { rows: out.rows, fresh: out.fresh, lines };
+}
+
+/**
+ * The manifest to publish from kept rows plus a trace. The trace-sanity controls run on the FRESH rows
+ * alone (with the kept rows), before any union, so an edge carried from a previous manifest can never
+ * stand in for one the tracer failed to record; only then is the unioned manifest built.
+ */
+export function assembleManifest(kept: Record<string, TestRow>, traced: { rows: Record<string, TestRow>; fresh: Record<string, TestRow> }, root: string, universe: ReadonlySet<string>, generator: string, commit: string): { manifest: Manifest } | { problems: string[] } {
+  const problems = manifestControls(buildManifest({ ...kept, ...traced.fresh }, root, universe, generator, commit));
+  if (problems.length > 0) return { problems };
+  return { manifest: buildManifest({ ...kept, ...traced.rows }, root, universe, generator, commit) };
+}
+
 /** Assemble a manifest: rows coarsened, every file edge hashed from the tree, every prefix hashed from the universe. */
 export function buildManifest(rows: Record<string, TestRow>, root: string, universe: ReadonlySet<string>, generator: string, commit: string): Manifest {
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`test-deps: manifest commit must be a full sha, got ${commit}`);
