@@ -1781,6 +1781,197 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
   it.each(["targets/calibration/.npmrc", "src/__fixtures__/zz/.npmrc", "docs-zz/.npmrc.txt"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
     expect(tierOf(diffOf(path, "+registry=https://example.invalid/")).tier).toBe("medium");
   });
+
+  // GitLab #2757: a directory under targets/ or the test fixtures that Harvey's own tooling installs from
+  // (src/cli/fixture-drift.ts and src/journey-run.runners.test.ts run `npm ci` there) is rated by the same rules as the
+  // root, and every other fixture's lockfile stays as it was. The security review of GitHub PR 16 MEASURED `npm ci` running
+  // the install script of a tarball such a lockfile pointed to.
+  describe("a lockfile Harvey's own tooling installs from, under targets/ or a test fixture (GitLab #2757)", () => {
+    const JOURNEY = "src/__fixtures__/journey-run";
+    const INSTALLED_BY = /Harvey's own tooling installs from `(?:src\/__fixtures__\/journey-run\/\*|targets\/calibration\/test-quality)`: `npm ci` in /;
+    const NPM_REASON = /^an npm lockfile change not shown to resolve every package it adds or changes from the public registry by name and exact version \(/;
+    const tarball = (name: string, version: string): string => `https://registry.npmjs.org/${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${version}.tgz`;
+    type NpmLock = { name: string; version: string; lockfileVersion: unknown; requires: boolean; packages: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+    const NPM_LOCK: NpmLock = {
+      name: "zz-fixture",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": { name: "zz-fixture", version: "1.0.0", devDependencies: { cypress: "16.2.0", "string-width-cjs": "npm:string-width@^4.2.3" } },
+        "node_modules/cypress": { version: "16.2.0", resolved: tarball("cypress", "16.2.0"), integrity: "sha512-CCCC", dev: true, hasInstallScript: true, license: "MIT", dependencies: { "@cypress/request": "^3.0.0" }, bin: { cypress: "bin/cypress" }, engines: { node: ">=20" } },
+        "node_modules/@cypress/request": { version: "3.0.1", resolved: tarball("@cypress/request", "3.0.1"), integrity: "sha512-RRRR", dev: true, license: "Apache-2.0" },
+        "node_modules/string-width-cjs": { name: "string-width", version: "4.2.3", resolved: tarball("string-width", "4.2.3"), integrity: "sha512-SSSS", dev: true },
+      },
+    };
+    /** NPM_LOCK, copied and edited, as npm writes it; an edit that names an entry NPM_LOCK lacks throws, so no row is vacuous. */
+    const npmLockWith = (edit: (lock: NpmLock) => void): string => {
+      const lock = structuredClone(NPM_LOCK);
+      edit(lock);
+      return `${JSON.stringify(lock, null, 2)}\n`;
+    };
+    const entry = (lock: NpmLock, key: string): Record<string, unknown> => {
+      const found = lock.packages[key];
+      if (!found) throw new Error(`the npm lockfile fixture holds no ${key}`);
+      return found;
+    };
+    const BASE = npmLockWith(() => undefined);
+    const bump = (lock: NpmLock) => {
+      Object.assign(entry(lock, "node_modules/cypress"), { version: "16.2.1", resolved: tarball("cypress", "16.2.1"), integrity: "sha512-DDDD" });
+      entry(lock, "").devDependencies = { cypress: "16.2.1", "string-width-cjs": "npm:string-width@^4.2.3" };
+    };
+
+    const HIGH_NPM = [
+      ["the issue's measured case: a package fetched from a tarball on another host", (lock: NpmLock) => void (entry(lock, "node_modules/cypress").resolved = "https://example.invalid/cypress-16.2.0.tgz"), '"resolved":"https://example.invalid/cypress-16.2.0.tgz"'],
+      ["a package linked to a tracked directory", (lock: NpmLock) => void (lock.packages["node_modules/cypress"] = { resolved: "vendor/cypress", link: true }), '"link":true'],
+      ["a package fetched from a git repository", (lock: NpmLock) => void (entry(lock, "node_modules/cypress").resolved = `git+ssh://git@example.invalid/cypress.git#${"a".repeat(40)}`), '"resolved":"git+ssh://'],
+      ["a version whose tarball URL names another version", (lock: NpmLock) => void (entry(lock, "node_modules/cypress").version = "16.2.1"), '"version":"16.2.1","resolved":"https://registry.npmjs.org/cypress/-/cypress-16.2.0.tgz"'],
+      ["a version that is a range, not one version", (lock: NpmLock) => Object.assign(entry(lock, "node_modules/cypress"), { version: "^16.2.0", resolved: tarball("cypress", "^16.2.0") }), '"version":"^16.2.0"'],
+      ["a new alias on a package", (lock: NpmLock) => Object.assign(entry(lock, "node_modules/cypress"), { name: "zz-cypress", resolved: tarball("zz-cypress", "16.2.0") }), '"name":"zz-cypress"'],
+      ["an alias retargeted to another package", (lock: NpmLock) => Object.assign(entry(lock, "node_modules/string-width-cjs"), { name: "zz-width", resolved: tarball("zz-width", "4.2.3") }), '`packages["node_modules/string-width-cjs"]`'],
+      ["a changed integrity for a version the base already resolved", (lock: NpmLock) => void (entry(lock, "node_modules/cypress").integrity = "sha512-ZZZZ"), '"integrity":"sha512-ZZZZ"'],
+      ["a package with no integrity", (lock: NpmLock) => void delete entry(lock, "node_modules/cypress").integrity, '`packages["node_modules/cypress"]`'],
+      ["a package entry given a field npm writes for no registry package", (lock: NpmLock) => void (entry(lock, "node_modules/@cypress/request").inBundle = true), '"inBundle":true'],
+      ["a new package keyed by a workspace folder", (lock: NpmLock) => void (lock.packages["packages/zz"] = { version: "1.0.0", resolved: tarball("zz", "1.0.0"), integrity: "sha512-ZZZZ" }), '`packages["packages/zz"]`'],
+      ["a package's own dependency set to a git URL", (lock: NpmLock) => void (entry(lock, "node_modules/cypress").dependencies = { "@cypress/request": "github:example/request" }), '`packages["node_modules/cypress"]`'],
+      ["a root dependency copied from a directory", (lock: NpmLock) => void (entry(lock, "").devDependencies = { cypress: "file:vendor/cypress" }), '`packages[""]`'],
+      ["a root entry given workspaces", (lock: NpmLock) => void (entry(lock, "").workspaces = ["packages/*"]), '`packages[""]`'],
+      ["npm 6's dependencies section added", (lock: NpmLock) => void (lock.dependencies = { cypress: { version: "file:vendor/cypress" } }), "changes `dependencies`"],
+      ["the lockfile version changed", (lock: NpmLock) => void (lock.lockfileVersion = 2), "lockfile version 3 at the base and 2 at the head, where the rule reads only 3"],
+      ["a packages section that is not one object", (lock: NpmLock) => void ((lock as Record<string, unknown>).packages = []), "`packages` is not one object at the base or the head"],
+    ] as const;
+    const MEDIUM_NPM = [
+      ["a registry bump", bump],
+      ["a registry package added", (lock: NpmLock) => void (lock.packages["node_modules/yaml"] = { version: "2.9.1", resolved: tarball("yaml", "2.9.1"), integrity: "sha512-YYYY", dev: true, bin: { yaml: "bin.mjs" }, engines: { node: ">= 14.6" } })],
+      ["a package removed", (lock: NpmLock) => void delete lock.packages["node_modules/@cypress/request"]],
+      ["a bump inside an existing alias", (lock: NpmLock) => Object.assign(entry(lock, "node_modules/string-width-cjs"), { version: "4.2.4", resolved: tarball("string-width", "4.2.4"), integrity: "sha512-WWWW" })],
+      ["the root's own name and version", (lock: NpmLock) => Object.assign(lock, { name: "zz-renamed", version: "1.0.1" })],
+    ] as const;
+
+    // Every row is one installed lockfile of ONE diff, each with BASE as its base, so the rows share a run.
+    const NPM_TABLE = [...HIGH_NPM, ...MEDIUM_NPM].map(([label, edit], i) => ({ label, path: `${JOURNEY}/zz-${i}/package-lock.json`, head: npmLockWith(edit) }));
+    let npmShared: ReturnType<typeof answerOf> | undefined;
+    const npmRun = (): ReturnType<typeof answerOf> => (npmShared ??= answerOf(NPM_TABLE.map(({ path }) => diffOf(path, "+x")).join(""), withFiles(Object.fromEntries(NPM_TABLE.map(({ path, head }) => [path, head]))), withFiles(Object.fromEntries(NPM_TABLE.map(({ path }) => [path, BASE])))));
+    const npmRow = (label: string) => {
+      const { path } = NPM_TABLE.find((row) => row.label === label)!;
+      return { path, row: npmRun().paths.find((p) => p.path === path), match: npmRun().matches.find((m) => m.path === path) };
+    };
+
+    it("holds an npm fixture the rule reads as plain: the lockfile against itself and a registry bump of it are Medium", () => {
+      const path = `${JOURNEY}/zz/package-lock.json`;
+      expect(answerOf(diffOf(path, "+x"), withFiles({ [path]: BASE }), withFiles({ [path]: BASE }))).toMatchObject({ tier: "medium", securityPass: false });
+      expect(answerOf(diffOf(path, "+x"), withFiles({ [path]: npmLockWith(bump) }), withFiles({ [path]: BASE }))).toMatchObject({ tier: "medium", securityPass: false, paths: [{ path, tier: "medium", reason: "no Low or High rule matched (the default)" }] });
+    });
+
+    it.each(HIGH_NPM)("rates an installed package-lock.json change, %s, High with the security pass", (label, _edit, detail) => {
+      const { path, row, match } = npmRow(label);
+      expect(row).toEqual({ path, tier: "high", reason: expect.stringMatching(/^security pass: an npm lockfile change/) });
+      expect(match).toEqual({ path, reason: expect.stringMatching(NPM_REASON) });
+      expect(match!.reason).toContain(detail);
+      expect(match!.reason).toMatch(INSTALLED_BY);
+    });
+
+    it.each(MEDIUM_NPM)("keeps an installed package-lock.json change that resolves only from the registry, %s, at Medium", (label) => {
+      const { path, row, match } = npmRow(label);
+      expect(row).toEqual({ path, tier: "medium", reason: "no Low or High rule matched (the default)" });
+      expect(match).toBeUndefined();
+    });
+
+    // The tree's own installed lockfiles, each read against a base that resolved none of its packages, so every entry
+    // is read as added: the reader accepts every entry npm wrote there (an alias the base already resolves is kept in
+    // that base), and one entry moved to another host is High.
+    it.each([`${JOURNEY}/cypress/package-lock.json`, `${JOURNEY}/webdriverio/package-lock.json`, "targets/calibration/test-quality/package-lock.json"])("reads the tree's own %s: every entry a registry resolution, one moved to another host High", (path) => {
+      const tree = JSON.parse(read(path)) as NpmLock;
+      const empty: NpmLock = { ...tree, packages: Object.fromEntries(Object.entries(tree.packages).filter(([key, value]) => key === "" || value.name !== undefined)) };
+      expect(Object.keys(tree.packages).length).toBeGreaterThan(Object.keys(empty.packages).length + 50);
+      expect(answerOf(diffOf(path, "+x"), fsReader, withFiles({ [path]: JSON.stringify(empty) }))).toMatchObject({ tier: "medium", securityPass: false });
+      const key = Object.keys(tree.packages).find((k) => k !== "" && tree.packages[k]!.name === undefined)!;
+      const moved = structuredClone(tree);
+      moved.packages[key]!.resolved = "https://example.invalid/zz.tgz";
+      expect(answerOf(diffOf(path, "+x"), withFiles({ [path]: JSON.stringify(moved) }))).toMatchObject({ tier: "high", securityPass: true, matches: [{ path, reason: expect.stringContaining(`packages[${JSON.stringify(key)}]`) }] });
+    });
+
+    // The same edit to a fixture lockfile nothing installs keeps its rating; so does a lockfile directly in journey-run/,
+    // which is no fixture's directory.
+    it.each([
+      "targets/calibration/fixtures/b30-lock-url-tarball/package-lock.json",
+      "targets/calibration/package-lock.json",
+      "src/__fixtures__/zz/package-lock.json",
+      `${JOURNEY}/package-lock.json`,
+      `${JOURNEY}/zz/nested/package-lock.json`,
+    ])("leaves %s, a lockfile nothing Harvey runs installs, at Medium", (path) => {
+      const head = npmLockWith((lock) => void (entry(lock, "node_modules/cypress").resolved = "https://example.invalid/cypress-16.2.0.tgz"));
+      expect(answerOf(diffOf(path, "+x"), withFiles({ [path]: head }), withFiles({ [path]: BASE })).tier).toBe("medium");
+    });
+
+    // Fail closed, as the root lockfile is: a lockfile whose base and head do not compare entry by entry.
+    it.each([
+      ["deleted", [`diff --git a/${JOURNEY}/zz/package-lock.json b/${JOURNEY}/zz/package-lock.json`, "deleted file mode 100644", `--- a/${JOURNEY}/zz/package-lock.json`, "+++ /dev/null", "@@ -1 +0,0 @@", "-x", ""].join("\n"), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: undefined }), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: BASE }), "deleted"],
+      ["added", diffOf(`${JOURNEY}/zz/package-lock.json`, "+x"), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: BASE }), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: undefined }), "added"],
+      ["renamed in from a fixture nothing installs", renameOf("src/__fixtures__/zz/package-lock.json", `${JOURNEY}/zz/package-lock.json`), withFiles({ "src/__fixtures__/zz/package-lock.json": undefined, [`${JOURNEY}/zz/package-lock.json`]: BASE }), withFiles({ "src/__fixtures__/zz/package-lock.json": BASE }), "renamed from `src/__fixtures__/zz/package-lock.json`"],
+      ["renamed out to a fixture nothing installs", renameOf(`${JOURNEY}/zz/package-lock.json`, "src/__fixtures__/zz/package-lock.json"), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: undefined, "src/__fixtures__/zz/package-lock.json": BASE }), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: BASE }), `renamed from \`${JOURNEY}/zz/package-lock.json\``],
+      ["a symbolic link at the head", diffOf(`${JOURNEY}/zz/package-lock.json`, "+x"), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: BASE }, [`${JOURNEY}/zz/package-lock.json`]), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: BASE }), "a symbolic link, or under one, at the base or the head"],
+      ["a repeated key at the head", diffOf(`${JOURNEY}/zz/package-lock.json`, "+x"), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: BASE.replace('"integrity": "sha512-CCCC",', '"integrity": "sha512-CCCC",\n      "resolved": "https://example.invalid/cypress.tgz",') }), withFiles({ [`${JOURNEY}/zz/package-lock.json`]: BASE }), "does not parse as one JSON object with unique keys"],
+    ] as const)("rates an installed package-lock.json that is %s High with the security pass", (_label, diff, head, base, detail) => {
+      const result = answerOf(diff, head, base);
+      expect(result).toMatchObject({ tier: "high", securityPass: true });
+      const match = result.matches.find((m) => m.path.startsWith(JOURNEY));
+      expect(match).toEqual({ path: expect.stringMatching(/package-lock\.json$/), reason: expect.stringMatching(NPM_REASON) });
+      expect(match!.reason).toContain(detail);
+    });
+
+    // A spelling a case-insensitive checkout writes over the installed path, in the file name or a directory.
+    it.each([
+      `${JOURNEY}/zz/Package-Lock.json`,
+      `${JOURNEY}/zz/package-lock.j\u017Fon`,
+      "targets/Calibration/TEST-quality/package-lock.json",
+      "src/__FIXTURES__/journey-run/zz/package-lock.json",
+    ])("reads %s as an installed npm lockfile", (path) => {
+      const head = npmLockWith((lock) => void (entry(lock, "node_modules/cypress").resolved = "https://example.invalid/cypress-16.2.0.tgz"));
+      expect(answerOf(diffOf(path, "+x"), withFiles({ [path]: head }), withFiles({ [path]: BASE }))).toMatchObject({ tier: "high", securityPass: true, matches: [{ path, reason: expect.stringMatching(NPM_REASON) }] });
+    });
+
+    // The other inputs of an install there: pnpm's lockfile by #2717's rule, the manifest by #2674's, and each settings
+    // file and lockfile no rule reads by shape High on any change.
+    it("rates an installed pnpm-lock.yaml and package.json by the root's rules, and their ordinary changes at Medium", () => {
+      const pnpm = `${JOURNEY}/zz/pnpm-lock.yaml`;
+      expect(rated(lockWith([IMPORTER_TSX, "        version: link:vendor/tsx"]), LOCK, pnpm)).toMatchObject({ tier: "high", matches: [{ path: pnpm, reason: expect.stringMatching(LOCKFILE_REASON) }] });
+      expect(rated(lockWith([IMPORTER_TSX, "        version: link:vendor/tsx"]), LOCK, pnpm).matches[0]!.reason).toMatch(INSTALLED_BY);
+      expect(rated(lockWith(...BUMP), LOCK, pnpm).tier).toBe("medium");
+      const manifest = "targets/calibration/test-quality/package.json";
+      const base = read(manifest);
+      const pkg = JSON.parse(base) as { scripts?: Record<string, string>; devDependencies: Record<string, string> };
+      const scripted = JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, preinstall: "node zz.js" } }, null, 2);
+      expect(answerOf(diffOf(manifest, "+x"), withFiles({ [manifest]: scripted }))).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: manifest, reason: expect.stringContaining("changes `scripts`") }] });
+      const bumped = JSON.stringify({ ...pkg, devDependencies: { ...pkg.devDependencies, vitest: "^3.2.1" } }, null, 2);
+      expect(answerOf(diffOf(manifest, "+x"), withFiles({ [manifest]: bumped }))).toMatchObject({ tier: "medium", securityPass: false });
+      expect(answerOf(diffOf("targets/calibration/fixtures/zz/package.json", "+x"), withFiles({ "targets/calibration/fixtures/zz/package.json": scripted }), withFiles({ "targets/calibration/fixtures/zz/package.json": base })).tier).toBe("medium");
+    });
+
+    it.each([".npmrc", "yarn.lock", "bun.lockb", ".yarnrc.yml", "pnpm-workspace.yaml", ".pnpmfile.cjs"])("rates any change to %s in an installed directory High, and in a fixture nothing installs Medium", (name) => {
+      const installed = `targets/calibration/test-quality/${name}`;
+      expect(tierOf(diffOf(installed, "+registry=https://example.invalid/"))).toMatchObject({ tier: "high", reviews: SECURITY, paths: [{ path: installed, tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: a \`${name.replace(/\./g, "\\.")}\` in a directory an install reads it in`)) }] });
+      expect(tierOf(diffOf(`targets/calibration/fixtures/zz/${name}`, "+registry=https://example.invalid/")).tier).toBe("medium");
+    });
+
+    // Several lockfiles in one run, in both orders, two with the same head text and different bases: an installed one,
+    // a calibration fixture nothing installs and the root, each compared with its own base.
+    it.each([
+      ["the installed lockfile first", (parts: string[]) => parts],
+      ["the installed lockfile last", (parts: string[]) => [...parts].reverse()],
+    ])("keeps each lockfile's own answer when an installed one shares a diff with others, %s", (_label, order) => {
+      const moved = npmLockWith((lock) => void (entry(lock, "node_modules/cypress").resolved = "https://example.invalid/cypress-16.2.0.tgz"));
+      const installed = "targets/calibration/test-quality/package-lock.json";
+      const fixture = "targets/calibration/fixtures/zz/package-lock.json";
+      const bumped = npmLockWith(bump);
+      const head = withFiles({ [installed]: bumped, [`${JOURNEY}/zz/package-lock.json`]: bumped, [fixture]: moved, "pnpm-lock.yaml": lockWith(...BUMP) });
+      const base = withFiles({ [installed]: BASE, [`${JOURNEY}/zz/package-lock.json`]: npmLockWith((lock) => Object.assign(entry(lock, "node_modules/cypress"), { version: "16.2.1", resolved: tarball("cypress", "16.2.1"), integrity: "sha512-EEEE" })), [fixture]: BASE, "pnpm-lock.yaml": LOCK });
+      const diff = order([diffOf(installed, "+x"), diffOf(`${JOURNEY}/zz/package-lock.json`, "+x"), diffOf(fixture, "+x"), diffOf("pnpm-lock.yaml", "+x")]).join("");
+      const result = answerOf(diff, head, base);
+      expect(Object.fromEntries(result.paths.map((p) => [p.path, p.tier]))).toEqual({ [installed]: "medium", [`${JOURNEY}/zz/package-lock.json`]: "high", [fixture]: "medium", "pnpm-lock.yaml": "medium" });
+      expect(result.matches.map((m) => m.path)).toEqual([`${JOURNEY}/zz/package-lock.json`]);
+    });
+  });
 });
 
 // GitLab #2436: scanner-root.ts builds every scanner child's environment and refuses a scanner rooted in a client

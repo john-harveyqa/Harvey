@@ -337,7 +337,9 @@ async function vitalsDrift(): Promise<never> {
 async function strykerDrift(): Promise<never> {
   const targetDir = join(repoRoot, "targets", "calibration", "test-quality");
   if (!existsSync(join(targetDir, "node_modules"))) {
-    execFileSync("npm", ["ci"], { cwd: targetDir, stdio: ["ignore", "inherit", "inherit"] });
+    // GitLab #2757: the install runs the install scripts of every package the lockfile names, so it is handed only what
+    // npm needs, as the journey runners' install is: PATH to find npm and node, HOME for npm's cache and user settings.
+    execFileSync("npm", ["ci"], { cwd: targetDir, stdio: ["ignore", "inherit", "inherit"], env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   }
   const corePkg = join(targetDir, "node_modules", "@stryker-mutator", "core", "package.json");
   const version = existsSync(corePkg) ? (JSON.parse(readFileSync(corePkg, "utf8")) as { version: string }).version : "(not installed)";
