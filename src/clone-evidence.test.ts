@@ -2645,6 +2645,19 @@ describe("(z) a try or do chain that names a credential in its block hides its c
       [`${format}: a do inside a do`, format, extension, `do do setPassword(x); while (a); while (x == 'VV');${KEPT}`, "both"],
     );
   }
+  // A `while (…);` with an empty body inside the do's own body is a loop, not the do's `while`; and a copy that ends inside the
+  // do's `while (` condition ends the chain at the end of the copy.
+  for (const [format, extension] of [["java", "java"], ["cpp", "cpp"], ["c", "c"]] as const) {
+    SHAPES.push(
+      [`${format}: do if (a) while (p) ; while`, format, extension, `do if (a) while (password) ; while (c == 'VV');${KEPT}`, "both"],
+      [`${format}: the same over lines`, format, extension, `do\n  if (a) while (password != null) ;\nwhile (c == 'VV');${KEPT}`, "both"],
+      [`${format}: do if (ok) while (f()); else g(); while`, format, extension, `do if (ok) while (spin()); else setPassword(x); while (c == 'VV');${KEPT}`, "both"],
+      [`${format}: do while (b) while (p) ; while`, format, extension, `do while (b) while (password) ; while (c == 'VV');${KEPT}`, "both"],
+      [`${format}: a copy that ends inside the while condition`, format, extension, `do\n  use(password);\nwhile (c ==\n  'VV'`, "alone"],
+      [`${format}: a copy that ends after && in the while condition`, format, extension, `do\n  set_password(x);\nwhile (c == 'VV' &&`, "alone"],
+    );
+  }
+  SHAPES.push(["typescript: do if (a) while (p) ; while", "typescript", "ts", `do if (a) while (password) ; while (c == 'VV');${TS_KEPT}`, "both"]);
   SHAPES.push(["typescript: a braceless do", "typescript", "ts", `do setPassword(x); while (x == 'VV');${TS_KEPT}`, "both"]);
   SHAPES.push(
     ["java: a labelled do", "java", "java", `outer: do {\n  token = next();\n} while (x == 'VV');${KEPT}`, "both"],

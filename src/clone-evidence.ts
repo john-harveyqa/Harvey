@@ -769,8 +769,10 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   // A `do` whose body is not a plain block (`do if (a) { … } while (c);`, `do x(); while (c);`) is one chain from the `do` to
   // the `;` after its `while (…)`: `doEnd` is that last token, `inDo` counts the chains that hold a token. The `while` that
   // belongs to a `do` is the first one at its bracket level that does not start a loop of its own: one after `else`, `do`,
-  // `:` or a `)` that a body follows, or one whose condition is followed by a `{`. Reading one wrongly can only end a chain
-  // early, and only in code no compiler takes.
+  // `:` or the `)` that closes an `if`, `for` or `while` header, or one whose condition is followed by a `{`. A `while (` the
+  // copy ends inside has no `)`: it ends the chain at the end of the copy. A `while` after the `)` of a call (`do f()` and
+  // a line end, with no `;`) is the `do`'s. Reading one wrongly can only end a chain early, in code that is hard to write.
+  const HEADER_WORDS = ["if", "for", "while", "foreach", "switch", "with", "using", "lock", "synchronized", "fixed", "unless"];
   const doEnd = new Int32Array(brace ? count : 0).fill(-1);
   const inDo = new Int32Array(brace ? count + 1 : 0);
   if (brace) {
@@ -787,16 +789,16 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       if (word === "do") { dos.push(t); continue; }
       if (word !== "while" || dos.length <= (levels.length > 0 ? levels[levels.length - 1]! : 0)) continue;
       const open = nextSig[t + 1]!;
-      const close = open >= 0 && k[open] === PUNCT && p[open] === "(" ? pairOf[open]! : -1;
+      const hasOpen = open >= 0 && k[open] === PUNCT && p[open] === "(";
+      const close = hasOpen ? pairOf[open]! : -1;
       const after = close >= 0 ? nextSig[close + 1]! : -1;
       const before = prevSig[t]!;
-      const loop = close < 0
-        || raw(before) === "else" || raw(before) === "do" || (k[before] === PUNCT && p[before] === ":")
-        || (after >= 0 && k[after] === PUNCT && p[after] === "{")
-        || (k[before] === PUNCT && p[before] === ")" && after >= 0 && !(k[after] === PUNCT && (p[after] === ";" || p[after] === "}" || p[after] === ")")));
+      const header = before >= 0 && k[before] === PUNCT && p[before] === ")" && pairOf[before]! >= 0 && HEADER_WORDS.includes(raw(prevSig[pairOf[before]!]!));
+      const loop = !hasOpen || raw(before) === "else" || raw(before) === "do" || (k[before] === PUNCT && p[before] === ":") || header
+        || (after >= 0 && k[after] === PUNCT && p[after] === "{");
       if (loop) continue;
       const start = dos.pop()!;
-      const end = after >= 0 && k[after] === PUNCT && p[after] === ";" ? after : close;
+      const end = hasOpen && close < 0 ? count - 1 : after >= 0 && k[after] === PUNCT && p[after] === ";" ? after : close;
       doEnd[start] = end;
       inDo[start]!++;
       inDo[end + 1]!--;
