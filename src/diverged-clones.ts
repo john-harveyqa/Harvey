@@ -54,7 +54,6 @@ import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { EVIDENCE_PLACEHOLDER } from "./scan/evidence-label.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
 import { redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
@@ -1837,7 +1836,7 @@ export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount:
 // every schema was read, or when the target has none.
 export function tenantKeySchemaFinding(skipped: readonly { path: string; reason: string }[]): Finding[] {
   if (skipped.length === 0) return [];
-  const listed = [...skipped].sort((a, b) => a.path.localeCompare(b.path)).map((s) => `${encodedTargetPath(s.path)} (${s.reason})`).join("; ");
+  const listed = [...skipped].sort((a, b) => a.path.localeCompare(b.path)).map((s) => `${s.path} (${s.reason})`).join("; ");
   return [{
     id: "M4-TKEY-00",
     title: `${skipped.length} Prisma schema file${skipped.length === 1 ? "" : "s"} not read for the M4 tenant-key check`,
