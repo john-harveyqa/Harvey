@@ -154,7 +154,7 @@ describe("unionRetrace (GitLab #1612)", () => {
       expect(out.b!.reads).toEqual(["src/a.ts"]);
       expect(out.b!.children).toEqual([]);
     }
-    expect(unionRetrace(undefined, a2, root, universe)).toEqual({ row: a2, dropped: [] });
+    expect(unionRetrace(undefined, a2, root, universe)).toEqual({ row: a2, dropped: [], kept: 0 });
   });
 
   it("retraceRows keeps a previous edge the new records lack, for several traced tests, and names dropped ones", () => {
@@ -164,6 +164,7 @@ describe("unionRetrace (GitLab #1612)", () => {
       "src/b.test.ts": row({ imports: ["src/b.test.ts"], reads: ["src/a.ts"] }),
     }, root, universe, "fixture", COMMIT);
     old.tests["src/b.test.ts"]!.reads.push("src/gone.json");
+    old.tests["src/b.test.ts"]!.digest = rowDigest(old.tests["src/b.test.ts"]!);
     const records: TraceRecord[] = [{ test: "src/a.test.ts", kind: "import", path: "src/a.ts" }];
     const traced = ["src/a.test.ts", "src/b.test.ts"];
     for (const order of [traced, [...traced].reverse()]) {
