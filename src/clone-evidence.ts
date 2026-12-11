@@ -778,7 +778,6 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
     const levels: number[] = [];
     const dos: number[] = [];
     for (let t = 0; t < count; t++) {
-      meter.steps++;
       if (k[t] === PUNCT) {
         if (pairOf[t]! > t || (pairOf[t]! < 0 && (p[t] === "(" || p[t] === "[" || p[t] === "{"))) levels.push(dos.length);
         else if (pairOf[t]! >= 0 && pairOf[t]! < t) dos.length = levels.pop() ?? 0;
