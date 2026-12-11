@@ -4344,5 +4344,21 @@
     "approvedAt": "2026-12-11",
     "appliedAt": "2026-12-11",
     "appliedHash": "3eafead7e6752e3fa4cc8260ae9113ef291fba89c3e0dc4ec5c2ec3b88955aee"
+  },
+  {
+    "id": "DD-0275",
+    "file": "CLAUDE.md",
+    "anchor": "and so is a change to any `.npmrc` outside the calibration targets and the test fixtures; its output names the rule.",
+    "recommended": "and so is a change to any `.npmrc` outside the calibration targets and the test fixtures. Inside them, the directories Harvey's own tooling installs from are rated by the same rules, and so are the folders above one that is installed in place (GitLab #2757; `review-scope --list` names the directories); there a lockfile entry that adds a package name or newly declares an install script is High too. Its output names the rule.",
+    "claim": "Sensitive paths: installed directories inside calibration targets and fixtures are rated by the lockfile and .npmrc rules (GitLab #2757, GitHub PR 44)",
+    "provenance": "operator approval 2026-12-11, verbatim text shown in chat: all signed off and approved",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-11",
+    "status": "applied",
+    "approvedWording": "and so is a change to any `.npmrc` outside the calibration targets and the test fixtures. Inside them, the directories Harvey's own tooling installs from are rated by the same rules, and so are the folders above one that is installed in place (GitLab #2757; `review-scope --list` names the directories); there a lockfile entry that adds a package name or newly declares an install script is High too. Its output names the rule.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-11",
+    "appliedAt": "2026-12-11",
+    "appliedHash": "9a655fd7db112c508faeb1cd8b9d4151162d1b8ff25fdf7d3a32d3b562b75bdd"
   }
 ]
