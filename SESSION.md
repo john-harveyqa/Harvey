@@ -20,10 +20,10 @@ This session worked the issues that were waiting on operator decisions, away fro
   - GitLab #2823: do tool-read configuration files (`eslint.config.mjs`, `knip.json`) and imports of verify-chain files rate High? The acceptance verifier argues the issue is P1 rather than P2; the label was not changed.
   - GitLab #2824: the remaining instruction-file rows (user-level sweep skill text, T1 re-draft, the census doc sentence, row B3's "name, do not run" question).
   - GitLab #1549, #1726 (measure first), #1381 items 2 and 3, the fate of `audit-runs/`, and the product epics #1, #11, #13, #505, #517, #1108, #1111, #1115, #1125.
-- **Needs the operator's Mac (not possible from a cloud session):**
+- **Left for the operator's Mac:**
   - Review-replay scores for pull request 56.
   - `tools/harvey-tsx src/cli/review-replay.ts --escapes`: GitLab #2832 records seventeen traced escapes with no case and no exclusion, measured by a verifier's probe and not by the command itself.
-  - Delete the throwaway branches `gh-ci/sweep-2157-revert` and `gh-ci/agent-a55c-revert` (the cloud proxy refuses branch deletion).
+  - Delete the throwaway branches `gh-ci/sweep-2157-revert` and `gh-ci/agent-a55c-revert` (MEASURED 2026-12-11: the cloud session's proxy answered HTTP 403 to the branch delete).
   - GitLab #1673, #1455, #1951; a real Vercel preview deploy for #1902's change.
 - **Open follow-ups from this session's reviews:** GitLab #2828 criteria 2 and 3 (the first union kept 79 edges, worth a look), #2827, #2825, #2826, #2830 (a later issue note can rewrite a trace), #2822.
 - **Not started:** GitLab #1489, #1378, #1477 (waits for the dependabot pull requests).
