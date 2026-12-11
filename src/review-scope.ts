@@ -904,7 +904,7 @@ const SCRIPT_LIMIT = 4096;
 const SHELL_SYNTAX = /[$`'"()<>*?[\]{}~!#\\\r\n]/;
 const UNFOLLOWED_RUNNERS: ReadonlySet<string> = new Set(["npm", "npx", "yarn", "pnpx", "bun", "bunx", "corepack"]);
 const LOCAL_SPECIFIER = /^(?:link:|file:)/i;
-const BARE_PATH_SPECIFIER = /^(?:\.{1,2}\/|\/|~)/;
+const BARE_PATH_SPECIFIER = /^(?:\.{1,2}\/|\/|~\/)/;
 const BARE_FILE_NAME = /^[^./][^/]*\.[A-Za-z0-9]+$/;
 
 /** The verify chain of one tree: each path, or directory, the chain runs or reads, with why; and why the chain is not known, when it is not. */
@@ -932,7 +932,8 @@ function verifyChainOf(reader: Pick<TreeReader, "read" | "linked">): VerifyChain
     for (const [name, spec] of isObject(entries) ? Object.entries(entries) : []) {
       if (typeof spec !== "string") continue;
       if (LOCAL_SPECIFIER.test(spec)) add(".", spec.slice(5), `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
-      else if (BARE_PATH_SPECIFIER.test(spec)) add(".", spec, `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
+      // A version range (`~2.9.1`) is not a path, whatever it starts with.
+      else if (BARE_PATH_SPECIFIER.test(spec) && registryTarget(spec) === undefined) add(".", spec, `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
     }
   }
   if (reader.linked(LOCKFILE)) unread.push(`${LOCKFILE} is a symbolic link`);
