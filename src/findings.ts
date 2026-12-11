@@ -1049,7 +1049,8 @@ export function reprintBaselineFindings<T>(findings: readonly T[]): { findings: 
     if (!fields || !isRecord(finding)) return finding;
     const identity = Object.fromEntries(IDENTITY_FIELDS.filter((field) => finding[field] !== undefined && !fields.has(field)).map((field) => [field, finding[field]]));
     return { ...identity, id: !fields.has("id") && typeof finding.id === "string" ? finding.id : `BASELINE-WITHHELD-${index + 1}`,
-      ...(fields.has("taxonomy") ? { taxonomy: "withheld" } : {}), ...(fields.has("location") ? { location: "withheld" } : {}),
+      // An identity field that itself held the part is withheld too; the row then matches nothing.
+      ...Object.fromEntries(["taxonomy", "location"].filter((field) => fields.has(field)).map((field) => [field, WITHHELD_BASELINE_TEXT])),
       title: WITHHELD_BASELINE_TEXT, evidence: WITHHELD_BASELINE_TEXT, impact: WITHHELD_BASELINE_TEXT, fix: WITHHELD_BASELINE_TEXT };
   });
   return { findings: reduced as T[], changed: result.changed, withheld: [...affected.keys()].sort((a, b) => a - b) };
