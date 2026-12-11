@@ -32,7 +32,7 @@ function verifiedFreshContext(context: AuditContext | undefined, evidence: Audit
   return context;
 }
 
-export interface BaselinePrior { prior: FindingsDocument; withheld: ReadonlySet<number> }
+interface BaselinePrior { prior: FindingsDocument; withheld: ReadonlySet<number> }
 
 /**
  * GitLab #2807 (49-R2-1): a re-audit's baseline, read and printed again before the audit or replay starts. A document with no
