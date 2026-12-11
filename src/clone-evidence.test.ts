@@ -2633,6 +2633,19 @@ describe("(z) a try or do chain that names a credential in its block hides its c
   for (const [format, extension] of [["java", "java"], ["csharp", "cs"]] as const) {
     SHAPES.push([`${format}: a case arm that holds a try and catch`, format, extension, `switch (n) {\ncase 1: try {\n  setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}\nbreak;\n}${KEPT}`, "both"]);
   }
+  // A `do` whose body is not a plain block: a statement with a block inside it, or no block at all.
+  for (const [format, extension] of [["java", "java"], ["cpp", "cpp"], ["csharp", "cs"]] as const) {
+    SHAPES.push(
+      [`${format}: do if (a) { … } while`, format, extension, `do if (a) {\n  setPassword(x);\n} while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: do for { … } while`, format, extension, `do for (;;) {\n  setPassword(x);\n} while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: do while (b) { … } while`, format, extension, `do while (b) {\n  set_password(x);\n} while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: a braceless do on one line`, format, extension, `do setPassword(x); while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: a braceless do with the body on the next line`, format, extension, `do\n  setPassword(x);\nwhile (x == 'VV');${KEPT}`, "both"],
+      [`${format}: do if (a) b(); while`, format, extension, `do if (a) setPassword(x); while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: a do inside a do`, format, extension, `do do setPassword(x); while (a); while (x == 'VV');${KEPT}`, "both"],
+    );
+  }
+  SHAPES.push(["typescript: a braceless do", "typescript", "ts", `do setPassword(x); while (x == 'VV');${TS_KEPT}`, "both"]);
   SHAPES.push(
     ["java: a labelled do", "java", "java", `outer: do {\n  token = next();\n} while (x == 'VV');${KEPT}`, "both"],
     ["typescript: a labelled do", "typescript", "ts", `outer: do {\n  token = next();\n} while (x == 'VV');${TS_KEPT}`, "both"],
@@ -2684,12 +2697,25 @@ describe("(z) a try or do chain that names a credential in its block hides its c
       ["kotlin", "kt", `try {\n  a = 1\n} catch (e: Exception) {\n  val b = "one"\n}\nval k = 1`],
       ["cpp", "cpp", `do {\n  n = next();\n} while (x == 'three');\nint k = 1;`],
       ["javascript", "js", `try {\n  a = 1;\n} catch (e) {\n  b = 'one';\n}\nconst k = 1;`],
+      ["java", "java", `do n = next(); while (x == 'three');\nInteger k = 1;`],
+      ["java", "java", `do\n  n = next();\nwhile (x == 'three');\nInteger k = 1;`],
+      ["cpp", "cpp", `do if (a) { n = 1; } while (x == 'three');\nint k = 1;`],
     ];
     for (const [format, extension, copy] of COPIES) {
       expect(evidenceOf(format, copy)).toBe(asWritten(copy));
       const inFile = evidenceIn(cloneIn(format, extension, copy, [""]));
       expect(inFile).not.toContain("[REDACTED]");
       for (const literal of copy.match(/(['"])\w+\1/g) ?? []) expect(inFile).toContain(literal);
+    }
+  });
+
+  it("does not hide an ordinary while loop after a block, or a later do that names nothing", () => {
+    const loop = `if (a) {\n  setPassword(x);\n}\nwhile (x == 'one') {\n  n = 1;\n}\nInteger k = 1;`;
+    const later = `do setPassword(x); while (a);\nInteger j = 1;\ndo n = 2; while (x == 'two');\nInteger k = 1;`;
+    for (const copy of [loop, later]) {
+      const literal = copy.includes("'one'") ? "'one'" : "'two'";
+      expect(evidenceOf("java", copy)).toContain(literal);
+      expect(evidenceIn(cloneIn("java", "java", copy, [""]))).toContain(literal);
     }
   });
 

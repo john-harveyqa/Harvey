@@ -659,6 +659,8 @@ interface Context {
   decor: number;
   /** GitLab #2792: a block of a try or do chain, and whether a name has walked past it (carryName). */
   chain: boolean; carriedNamed: boolean; carriedCoded: boolean;
+  /** GitLab #2792: the last token of the `do` chain the current statement holds, so a `;` before it does not end the statement; -1 for none. */
+  joinUntil: number;
 }
 
 interface Frame { t: number; close: string; ctx?: Context; closing?: boolean; rejected?: boolean; start?: number }
@@ -764,13 +766,57 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       }
     }
   }
+  // A `do` whose body is not a plain block (`do if (a) { … } while (c);`, `do x(); while (c);`) is one chain from the `do` to
+  // the `;` after its `while (…)`: `doEnd` is that last token, `inDo` counts the chains that hold a token. The `while` that
+  // belongs to a `do` is the first one at its bracket level that does not start a loop of its own: one after `else`, `do`,
+  // `:` or a `)` that a body follows, or one whose condition is followed by a `{`. Reading one wrongly can only end a chain
+  // early, and only in code no compiler takes.
+  const doEnd = new Int32Array(brace ? count : 0).fill(-1);
+  const inDo = new Int32Array(brace ? count + 1 : 0);
+  if (brace) {
+    const raw = (t: number): string => (k[t] === WORD ? (lang === "apex" ? src.slice(s[t]!, e[t]!).toLowerCase() : src.slice(s[t]!, e[t]!)) : "");
+    const levels: number[] = [];
+    const dos: number[] = [];
+    for (let t = 0; t < count; t++) {
+      meter.steps++;
+      if (k[t] === PUNCT) {
+        if (pairOf[t]! > t || (pairOf[t]! < 0 && (p[t] === "(" || p[t] === "[" || p[t] === "{"))) levels.push(dos.length);
+        else if (pairOf[t]! >= 0 && pairOf[t]! < t) dos.length = levels.pop() ?? 0;
+        continue;
+      }
+      const word = raw(t);
+      if (word === "do") { dos.push(t); continue; }
+      if (word !== "while" || dos.length <= (levels.length > 0 ? levels[levels.length - 1]! : 0)) continue;
+      const open = nextSig[t + 1]!;
+      const close = open >= 0 && k[open] === PUNCT && p[open] === "(" ? pairOf[open]! : -1;
+      const after = close >= 0 ? nextSig[close + 1]! : -1;
+      const before = prevSig[t]!;
+      const loop = close < 0
+        || raw(before) === "else" || raw(before) === "do" || (k[before] === PUNCT && p[before] === ":")
+        || (after >= 0 && k[after] === PUNCT && p[after] === "{")
+        || (k[before] === PUNCT && p[before] === ")" && after >= 0 && !(k[after] === PUNCT && (p[after] === ";" || p[after] === "}" || p[after] === ")")));
+      if (loop) continue;
+      const start = dos.pop()!;
+      const end = after >= 0 && k[after] === PUNCT && p[after] === ";" ? after : close;
+      doEnd[start] = end;
+      inDo[start]!++;
+      inDo[end + 1]!--;
+    }
+    for (let t = 1; t <= count; t++) inDo[t] = inDo[t]! + inDo[t - 1]!;
+  }
   const wordIs = (t: number, words: readonly string[]): boolean => t >= 0 && k[t] === WORD && words.includes(keyword(t));
   const CHAIN_BEFORE = ["try", "do", "catch", "finally"];
   /** Whether the block opened by the `{` at `t` is one of a try or do chain. */
   const chainBlock = (t: number): boolean => {
     const before = prevSig[t]!;
     if (wordIs(before, CHAIN_BEFORE)) return true;
-    if (before >= 0 && k[before] === PUNCT && p[before] === ")" && pairOf[before]! >= 0 && wordIs(prevSig[pairOf[before]!]!, ["try", "catch", "when"])) return true;
+    if (inDo[t]! > 0) return true;
+    if (before >= 0 && k[before] === PUNCT && p[before] === ")" && pairOf[before]! >= 0) {
+      const head = prevSig[pairOf[before]!]!;
+      if (wordIs(head, ["try", "catch"])) return true;
+      // C#: `catch (E e) when (ok) {`.
+      if (wordIs(head, ["when"]) && prevSig[head]! >= 0 && k[prevSig[head]!] === PUNCT && p[prevSig[head]!] === ")" && pairOf[prevSig[head]!]! >= 0 && wordIs(prevSig[pairOf[prevSig[head]!]!]!, ["catch"])) return true;
+    }
     const close = pairOf[t]!;
     return close >= 0 && wordIs(nextSig[close + 1]!, ["catch", "finally"]);
   };
@@ -805,7 +851,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   // written (credentialName), and `extends` (JSX tags) and PYTHON_HEADER belong to languages that are case-sensitive.
   const keyword = (t: number): string => (lang === "apex" ? text(t).toLowerCase() : text(t));
   const newContext = (parentSeg: number): Context =>
-    ({ parent: parentSeg, cur: -1, prev: -1, depth: 0, sig: 0, first: -1, keyed: false, comma: false, last: 0, sameLine: false, indent: 0, suite: -1, arm: -1, up: -1, sep: "", creates: false, object: false, lineStart: false, decor: -1, chain: false, carriedNamed: false, carriedCoded: false });
+    ({ parent: parentSeg, cur: -1, prev: -1, depth: 0, sig: 0, first: -1, keyed: false, comma: false, last: 0, sameLine: false, indent: 0, suite: -1, arm: -1, up: -1, sep: "", creates: false, object: false, lineStart: false, decor: -1, chain: false, carriedNamed: false, carriedCoded: false, joinUntil: -1 });
   const newSeg = (parentSeg: number): number => { parent.push(parentSeg); named.push(0); coded.push(0); headless.push(false); alias.push(-1); return parent.length - 1; };
   const frames: Frame[] = [{ t: ROOT, close: "", ctx: newContext(-1) }];
   const contexts: Context[] = [frames[0]!.ctx!];
@@ -822,6 +868,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       // An entry after a comma that does not start with its own key belongs to the entry before it.
       if (ctx.comma && !ctx.keyed && ctx.prev >= 0) alias[ctx.cur] = ctx.prev; else ctx.prev = ctx.cur;
       ctx.cur = -1;
+      ctx.joinUntil = -1;
       ctx.sameLine = true;
     }
     ctx.comma = byComma;
@@ -1049,6 +1096,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       sig(t, 1);
       const word = text(t);
       if (keyword(t) === "new") ctx.creates = true;
+      if (brace && doEnd[t]! > ctx.joinUntil) ctx.joinUntil = doEnd[t]!;
       // `signing key` and `api-key` are two words to the lexer and one name to a reader.
       const pair = previousWord >= 0 && (previousWord === t - 1 || (previousWord === t - 2 && p[t - 1] === "-"));
       if (isName(word) || (pair && isName(`${text(previousWord)} ${word}`))) {
@@ -1117,6 +1165,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
     const atStatementLevel = (top.t === ROOT || top.t === BLOCK || top.t === SUITE) && ctx.depth === 0;
     if (punct === ";" && model !== "lisp" && atStatementLevel) {
       sig(t, 5);
+      if (t < ctx.joinUntil) continue;
       endSeg(false);
       continue;
     }
