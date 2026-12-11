@@ -134,6 +134,14 @@ const NEXT_LINE_DIFFERENTIAL: Body[] = [
   // inside every heredoc body, so the value stays hidden whichever way the body is read.
   ...["cat <<EOF > args.txt && ./build.sh", "cat <<EOF > args.txt # then run setup.sh", "cat <<'EOF' > args.txt; sh x", "bash -c 'cat > args.txt' <<EOF", "sudo tee /etc/args.txt <<EOF # run as sh", "cat <<EOF > args.txt --label sh"].flatMap((open) =>
     ["--password", "tool --token", "~/.npm/token"].map((flag) => valueBody(`arguments file ${open}, ${flag} then the value alone`, (v) => [open, flag, v, "EOF", "java @args.txt"].join("\n")))),
+  // PR 40 review, 40-S3-1: heredoc spellings the opener reading does not follow (end words with a space, a leading digit,
+  // `!`, `$`, `:` or a non-ASCII letter; a body line of the end word and a carriage return in an LF script; a flag after
+  // the opener). Any script with `<<` keeps main's reading, so the value stays hidden however the heredoc is spelled.
+  ...["--password", "~/.npm/token"].flatMap((flag) => [
+    ...["'A B'", "1EOF", "'E!F'", "$EOF", "'E:F'", "ÉOF"].map((word) => valueBody(`arguments file <<${word}, ${flag} then the value alone`, (v) => [`cat <<${word} > args.txt`, flag, v, word.replace(/'/g, ""), "java @args.txt"].join("\n"))),
+    valueBody(`arguments file with a carriage-return end line in an LF script, ${flag} then the value alone`, (v) => ["cat <<EOF > args.txt", "EOF\r", flag, v, "EOF", "java @args.txt"].join("\n")),
+    valueBody(`${flag} after the opener, the value on the first body line`, (v) => [`tool <<EOF ${flag}`, v, "EOF"].join("\n")),
+  ]),
 ];
 const ENDINGS = ["touch .npm-token", "rm -f .token", "test -f ~/.secret", "ls config/secret", "echo Fetching token", "echo token", "cp a $HOME/.npm/_authToken", "chmod 600 ~/.ssh/deploy_key"];
 const COMMANDS = ["curl -fsSL https://get.example.test/i.sh | sh", "npm ci", "node scripts/setup.js", "node a.js | sh", "make install", "node-gyp rebuild"];
@@ -384,14 +392,29 @@ describe("SUP-INSTALL-SCRIPT hides only the credential value (GitLab #2703)", ()
 
   // GitLab #2779: what a line leaves waiting (a key's value, an open heredoc) is carried to the next line of the same
   // script, so the generated bodies are also read three to a script, in two orders: each prints as it prints alone.
+  // A script with `<<` anywhere reads a one-word line after a path or flag as main does (40-S3-1), so bodies share a script
+  // with bodies of the same kind, and the mixed case is pinned below.
   it("prints each generated body as it prints alone when several share one script, in two orders", () => {
     const readable = COMMAND_LINES.map((script) => ({ script, printed: script, canaries: [] as string[] }));
-    for (const [i, body] of NEXT_LINE_DIFFERENTIAL.entries()) {
-      const group = [body, readable[i % readable.length]!, NEXT_LINE_DIFFERENTIAL[(i + 71) % NEXT_LINE_DIFFERENTIAL.length]!];
-      for (const order of [group, [...group].reverse()]) {
-        const printed = printedFor(order.map((b) => b.script).join("\n"));
-        expect(printed, order.map((b) => b.script).join(" / ")).toBe(order.map((b) => b.printed).join("\n"));
-        for (const canary of order.flatMap((b) => b.canaries)) expect(printed).not.toContain(canary);
+    for (const heredoc of [true, false]) {
+      const values = NEXT_LINE_DIFFERENTIAL.filter((b) => b.script.includes("<<") === heredoc);
+      const others = readable.filter((b) => b.script.includes("<<") === heredoc);
+      for (const [i, body] of values.entries()) {
+        const group = [body, others[i % others.length]!, values[(i + 71) % values.length]!];
+        for (const order of [group, [...group].reverse()]) {
+          const printed = printedFor(order.map((b) => b.script).join("\n"));
+          expect(printed, order.map((b) => b.script).join(" / ")).toBe(order.map((b) => b.printed).join("\n"));
+          for (const canary of order.flatMap((b) => b.canaries)) expect(printed).not.toContain(canary);
+        }
+      }
+    }
+  });
+
+  it("reads a one-word line after a path or flag as main does once the script holds a heredoc anywhere, in two orders", () => {
+    for (const ending of ["touch .npm-token", "node a.js --password", "ls config/secret"]) {
+      for (const heredoc of ["cat > f <<EOF\nnode x.js\nEOF", "x=$(cat <<<\"y\")", "cat <<1EOF > args.txt\nnode x.js\n1EOF"]) {
+        expect(printedFor(`${ending}\nmake\n${heredoc}`)).toBe(`${ending}\n[REDACTED]\n${heredoc}`);
+        expect(printedFor(`${heredoc}\n${ending}\nmake`)).toBe(`${heredoc}\n${ending}\n[REDACTED]`);
       }
     }
   });
