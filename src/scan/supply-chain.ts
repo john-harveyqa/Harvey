@@ -902,9 +902,9 @@ function awaitsValue(line: string, body: boolean): boolean {
 }
 
 // GitLab #2780: a credential-looking word that is a path or a flag (`.npm-token`, `~/.secret`, `config/secret`,
-// `--password`) ends a command, so the line after it starts another. Not in any heredoc body: in a file's text (an
-// arguments file written one value per line) the line after a flag is its value, and reading which bodies a shell runs
-// is not exact (GitLab #2796), so every body keeps the value hidden.
+// `--password`) ends a command, so the line after it starts another. Only in a script with no `<<` anywhere, read at its
+// top level: in a heredoc's text (an arguments file written one value per line) the line after a flag is its value, and
+// which lines a heredoc holds is not read exactly (GitLab #2796, #2797), so a script that has one keeps main's reading.
 const isPathOrFlag = (word: string): boolean => {
   const plain = plainKey(word);
   return !/[:=]$/.test(plain) && (/^[-.~]|^\/(?!\/)/.test(plain) || (plain.includes("/") && !plain.includes(":")));
@@ -915,6 +915,7 @@ function maskScript(source: string, depth: number): string {
   const segments = shellSegments(text);
   const spans = floorSpans(text, segments);
   const { bodies, ends } = heredocs(text);
+  const commandLines = depth === 0 && !source.includes("<<");
   let first = 0;
   let out = "";
   let mode: ScriptMode;
@@ -943,15 +944,15 @@ function maskScript(source: string, depth: number): string {
     }
     // The first word of a line is the value of the line before it when that line awaits a value, whatever follows the
     // word; or when a credential word ends that line and the word is alone on its line or followed only by a comment,
-    // unless the credential word is a path or a flag outside every heredoc. A heredoc terminator, a nested key (`token:`) and the count of a
-    // withheld range (maskBlocks) are never a value.
+    // unless the credential word is a path or a flag in a script with no heredoc. A heredoc terminator (the word its
+    // opener line already prints), a nested key (`token:`) and the count of a withheld range (maskBlocks) are never a
+    // value.
     if (line !== undefined) {
       const after = segments[index + 1];
       const lone = lineBreak(after) || (after!.kind === "space" && segments[index + 2]?.kind === "word" && segments[index + 2]!.text.startsWith("#"));
       while (body < bodies.length && bodies[body]![1] <= line.at) body++;
-      const inside = body < bodies.length && bodies[body]![0] <= line.at;
-      const data = inside && bodies[body]![2];
-      const byLine = lineMode !== undefined && lone && !(lineMode === "value" && !inside && isPathOrFlag(lineWord));
+      const data = body < bodies.length && bodies[body]![0] <= line.at && bodies[body]![2];
+      const byLine = lineMode !== undefined && lone && !(lineMode === "value" && commandLines && isPathOrFlag(lineWord));
       const awaited = !/^#|:$/.test(segment.text) && awaitsValue(line.text, data);
       const withheld = /^\[\d+$/.test(segment.text) && text.startsWith(" lines withheld]", segment.start + segment.text.length);
       if ((byLine || awaited) && !ends.has(segment.start) && !withheld) mode = lineMode ?? "value";
