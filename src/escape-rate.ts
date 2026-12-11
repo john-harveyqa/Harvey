@@ -214,7 +214,7 @@ interface BugReport {
   tracedIssues: { iid: number; mr: number | null; pr: number | null; shouldHaveCaught: Check | "unrecorded" }[];
   /** Issues whose Found-before-merge declaration was honoured: counted apart, never as an escape or in `traced`. */
   foundBeforeMerge: { iid: number; mr: number | null; pr: number | null; reason: string }[];
-  /** Declarations that cannot be true, with why; each such issue is traced by its Introduced-by line instead. */
+  /** Declarations not honoured, each with its reason; such an issue is traced by its Introduced-by line instead. */
   foundBeforeMergeRefused: { iid: number; reason: string }[];
 }
 
