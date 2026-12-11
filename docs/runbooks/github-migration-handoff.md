@@ -24,7 +24,7 @@ Prepared September 30, 2026. This handoff covers moving Harvey's repository, iss
 
 ## What is preserved and what remains unknown
 
-The recovery package is at `migration-handoff/2026-09-30/` in the original Harvey checkout. It contains a Git bundle, issue records, unfinished-work patches, acceptance evidence, inventories, and an offline verification tool. Copy this entire directory to encrypted storage outside this machine before relying on it as a disaster recovery backup. A local copy protects against losing platform access but does not protect against losing this computer.
+The recovery package is at `migration-handoff/2026-09-30/` in the original Harvey checkout. It contains a Git bundle, issue records, unfinished-work patches, acceptance evidence, inventories, and an offline verification tool. No encrypted copy is kept outside this machine: the operator declined one on 2026-12-11 (`MEMORY.md` D-007), because the migration is finished and GitHub and GitLab now hold the code, history and issues that matter. The package is a local copy only, so it is not a disaster recovery backup and does not survive losing this computer.
 
 The package is private recovery material. It contains source history, issue descriptions, internal operating records, and verification reports. Its directory is restricted to the owner and excluded from Git staging by a local ignore file. Secret values, private keys, `.env` files, `.aws`, Git credential configuration, and external secret-manager contents were not read or exported. This is not a guarantee that historical commits or issue descriptions contain no sensitive material; keep the package private.
 
@@ -172,7 +172,7 @@ The names-only configuration inventory also records:
 
 Provision destination credentials from the issuing services through secure channels. Separate read-only merge gates from issue-writing automation; scope tokens to the project and job responsibilities. Use independent destination login and recovery methods rather than making GitHub OAuth the sole way into the replacement service.
 
-Local data that still requires separate transfer is listed in `inventories/manual-transfer-items.json`: `audit-runs/` measured 235 MiB, a 72 KiB untracked readiness fixture, and an optional 634 MiB pnpm cache. Audit outputs may contain client data and should be inventoried by engagement and copied to encrypted storage with their provenance. The dependency cache is rebuildable. Inspect the scratch fixture's ownership before discarding it. Do not dispose of unrelated working changes or dependency-link targets as part of this migration.
+Local data that still requires separate transfer is listed in `inventories/manual-transfer-items.json`: `audit-runs/` measured 235 MiB, a 72 KiB untracked readiness fixture, and an optional 634 MiB pnpm cache. Audit outputs may contain client data. No per-engagement inventory or encrypted copy of them is made (operator ruling 2026-12-11, `MEMORY.md` D-007); what happens to `audit-runs/` itself is still undecided. The dependency cache is rebuildable. Inspect the scratch fixture's ownership before discarding it. Do not dispose of unrelated working changes or dependency-link targets as part of this migration.
 
 ## Alternative platforms
 

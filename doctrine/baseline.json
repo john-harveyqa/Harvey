@@ -1,7 +1,7 @@
 {
   "CLAUDE.md": {
-    "sha": "b615499441f29ddbe9fbdd23d7f4c9ebb4d6e9632f6a5fc2f3c6245def72ef4e",
-    "entryId": "DD-0266",
+    "sha": "40d7cacf98438e5e7030e16b1521f6e1caa1250baf9fef4bc3b4093379224478",
+    "entryId": "DD-0270",
     "at": "2026-12-11"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
@@ -60,9 +60,9 @@
     "at": "2026-12-04"
   },
   "docs/runbooks/github-migration-handoff.md": {
-    "sha": "2b5424eae219dccfd88e14ca03354c59632dd76551092fa0c2fbe00d911c31ed",
-    "entryId": "DD-0258",
-    "at": "2026-12-10"
+    "sha": "a8fa3c897357cbcb972badd2f581b282c3d285626741d672b52329c414166a42",
+    "entryId": "DD-0273",
+    "at": "2026-12-11"
   },
   "docs/runbooks/jira-smoke.md": {
     "sha": "e524b7a4c46f03a24058ae92053f01e35b14f6ebd3cafaf111a6e683c3774bae",
@@ -90,8 +90,8 @@
     "at": "2026-12-10"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "c7b3ed6fee89dd03aa88824256fb334473e0af8a5b15f81825a3304a93d45296",
-    "entryId": "DD-0265",
+    "sha": "4e91dd4c41b5e259a8d86d7ea53453ee936a635e152ae4fb0a0bf3a2b206b9ea",
+    "entryId": "DD-0271",
     "at": "2026-12-11"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
