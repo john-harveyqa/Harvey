@@ -657,6 +657,10 @@ interface Context {
   lineStart: boolean;
   /** Python, GitLab #2431: the decorator statement the next statement of this block belongs to, or -1. */
   decor: number;
+  /** GitLab #2792: a block of a try or do chain, and whether a name has walked past it (carryName). */
+  chain: boolean; carriedNamed: boolean; carriedCoded: boolean;
+  /** GitLab #2792: the last token of the `do` chain the current statement holds, so a `;` before it does not end the statement; -1 for none. */
+  joinUntil: number;
 }
 
 interface Frame { t: number; close: string; ctx?: Context; closing?: boolean; rejected?: boolean; start?: number }
@@ -730,10 +734,111 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
     }
   };
   /** A credential name in code (not in a comment) names statement `id`. */
-  const name = (id: number): void => { named[id]!++; coded[id]!++; };
+  const name = (id: number): void => { named[id]!++; coded[id]!++; carryName(false); };
   // The next token at or after each index that is neither a comment nor a line end.
   const nextSig = new Int32Array(count + 1).fill(-1);
   for (let t = count - 1; t >= 0; t--) nextSig[t] = k[t] === COMMENT || k[t] === NL ? nextSig[t + 1]! : t;
+
+  // GitLab #2792 (operator ruling 2026-12-11): a `try` or `do` chain (with its `catch`, `finally` or `while` continuation)
+  // names a credential when any statement inside it does. The chain is read from its blocks, not from how its statement
+  // starts, since a `case` arm, a label, `else`, `val r =` or `return` can come before the `try`: a block is a chain's when
+  // the word before its `{` is `try`, `do`, `catch` or `finally`, or the `)` before it closes the list of one of those (or of
+  // a `when` filter), or the word after its `}` is `catch` or `finally` (and `while`, for a block the copy starts inside).
+  // A name in such a block names the statement that holds the block, so the continuation's literals are hidden with it.
+  // Over-hiding a whole arm is accepted; printing is not.
+  const brace = model === "brace";
+  const prevSig = new Int32Array(brace ? count : 0);
+  const pairOf = new Int32Array(brace ? count : 0).fill(-1);
+  const strays: number[] = [];
+  if (brace) {
+    const open: number[] = [];
+    let before = -1;
+    for (let t = 0; t < count; t++) {
+      prevSig[t] = before;
+      if (k[t] !== COMMENT && k[t] !== NL) before = t;
+      if (k[t] !== PUNCT) continue;
+      const c = p[t]!;
+      if (c === "(" || c === "[" || c === "{") open.push(t);
+      else if (c === ")" || c === "]" || c === "}") {
+        const want = c === ")" ? "(" : c === "]" ? "[" : "{";
+        if (open.length > 0 && p[open[open.length - 1]!] === want) { const o = open.pop()!; pairOf[o] = t; pairOf[t] = o; }
+        else if (open.length === 0) strays.push(t);
+      }
+    }
+  }
+  // A `do` whose body is not a plain block (`do if (a) { … } while (c);`, `do x(); while (c);`) is one chain from the `do` to
+  // the `;` after its `while (…)`: `doEnd` is that last token, `inDo` counts the chains that hold a token. The `while` that
+  // belongs to a `do` is the first one at its bracket level that does not start a loop of its own: one after `else`, `do`,
+  // `:` or the `)` that closes an `if`, `for` or `while` header, or one whose condition is followed by a `{`. A `while (` the
+  // copy ends inside has no `)`: it ends the chain at the end of the copy. A `while` after the `)` of a call (`do f()` and
+  // a line end, with no `;`) is the `do`'s. Reading one wrongly can only end a chain early, in code that is hard to write.
+  const HEADER_WORDS = ["if", "for", "while", "foreach", "switch", "with", "using", "lock", "synchronized", "fixed", "unless"];
+  const doEnd = new Int32Array(brace ? count : 0).fill(-1);
+  const inDo = new Int32Array(brace ? count + 1 : 0);
+  if (brace) {
+    const raw = (t: number): string => (k[t] === WORD ? (lang === "apex" ? src.slice(s[t]!, e[t]!).toLowerCase() : src.slice(s[t]!, e[t]!)) : "");
+    const levels: number[] = [];
+    const dos: number[] = [];
+    for (let t = 0; t < count; t++) {
+      if (k[t] === PUNCT) {
+        if (pairOf[t]! > t || (pairOf[t]! < 0 && (p[t] === "(" || p[t] === "[" || p[t] === "{"))) levels.push(dos.length);
+        else if (pairOf[t]! >= 0 && pairOf[t]! < t) dos.length = levels.pop() ?? 0;
+        continue;
+      }
+      const word = raw(t);
+      if (word === "do") { dos.push(t); continue; }
+      if (word !== "while" || dos.length <= (levels.length > 0 ? levels[levels.length - 1]! : 0)) continue;
+      const open = nextSig[t + 1]!;
+      const hasOpen = open >= 0 && k[open] === PUNCT && p[open] === "(";
+      const close = hasOpen ? pairOf[open]! : -1;
+      const after = close >= 0 ? nextSig[close + 1]! : -1;
+      const before = prevSig[t]!;
+      const header = before >= 0 && k[before] === PUNCT && p[before] === ")" && pairOf[before]! >= 0 && HEADER_WORDS.includes(raw(prevSig[pairOf[before]!]!));
+      const loop = !hasOpen || raw(before) === "else" || raw(before) === "do" || (k[before] === PUNCT && p[before] === ":") || header
+        || (after >= 0 && k[after] === PUNCT && p[after] === "{");
+      if (loop) continue;
+      const start = dos.pop()!;
+      const end = hasOpen && close < 0 ? count - 1 : after >= 0 && k[after] === PUNCT && p[after] === ";" ? after : close;
+      doEnd[start] = end;
+      inDo[start]!++;
+      inDo[end + 1]!--;
+    }
+    for (let t = 1; t <= count; t++) inDo[t] = inDo[t]! + inDo[t - 1]!;
+  }
+  const wordIs = (t: number, words: readonly string[]): boolean => t >= 0 && k[t] === WORD && words.includes(keyword(t));
+  const CHAIN_BEFORE = ["try", "do", "catch", "finally"];
+  /** Whether the block opened by the `{` at `t` is one of a try or do chain. */
+  const chainBlock = (t: number): boolean => {
+    const before = prevSig[t]!;
+    if (wordIs(before, CHAIN_BEFORE)) return true;
+    if (inDo[t]! > 0) return true;
+    if (before >= 0 && k[before] === PUNCT && p[before] === ")" && pairOf[before]! >= 0) {
+      const head = prevSig[pairOf[before]!]!;
+      if (wordIs(head, ["try", "catch"])) return true;
+      // C#: `catch (E e) when (ok) {`.
+      if (wordIs(head, ["when"]) && prevSig[head]! >= 0 && k[prevSig[head]!] === PUNCT && p[prevSig[head]!] === ")" && pairOf[prevSig[head]!]! >= 0 && wordIs(prevSig[pairOf[prevSig[head]!]!]!, ["catch"])) return true;
+    }
+    const close = pairOf[t]!;
+    return close >= 0 && wordIs(nextSig[close + 1]!, ["catch", "finally"]);
+  };
+  /** The block a copy starts inside, whose `}` is the `v`th closer the copy holds with no opener. */
+  const chainVirtual = (v: number): boolean => v < strays.length && p[strays[v]!] === "}" && wordIs(nextSig[strays[v]! + 1]!, ["catch", "finally", "while"]);
+  // A name walks the open blocks from the innermost out and stops at the first one an earlier name already walked past, so
+  // the walks of a whole file add up to one visit per block.
+  const carryName = (inComment: boolean): void => {
+    if (!brace) return;
+    for (let i = contexts.length - 1; i >= 1; i--) {
+      meter.steps++;
+      const block = contexts[i]!;
+      if (inComment ? block.carriedNamed : block.carriedCoded) break;
+      if (block.chain && block.parent >= 0) {
+        if (!block.carriedNamed) named[block.parent]!++;
+        if (!inComment) coded[block.parent]!++;
+      }
+      block.carriedNamed = true;
+      if (!inComment) block.carriedCoded = true;
+    }
+  };
 
   const wordCache = new Map<string, boolean>();
   const isName = (word: string): boolean => {
@@ -747,7 +852,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   // written (credentialName), and `extends` (JSX tags) and PYTHON_HEADER belong to languages that are case-sensitive.
   const keyword = (t: number): string => (lang === "apex" ? text(t).toLowerCase() : text(t));
   const newContext = (parentSeg: number): Context =>
-    ({ parent: parentSeg, cur: -1, prev: -1, depth: 0, sig: 0, first: -1, keyed: false, comma: false, last: 0, sameLine: false, indent: 0, suite: -1, arm: -1, up: -1, sep: "", creates: false, object: false, lineStart: false, decor: -1 });
+    ({ parent: parentSeg, cur: -1, prev: -1, depth: 0, sig: 0, first: -1, keyed: false, comma: false, last: 0, sameLine: false, indent: 0, suite: -1, arm: -1, up: -1, sep: "", creates: false, object: false, lineStart: false, decor: -1, chain: false, carriedNamed: false, carriedCoded: false, joinUntil: -1 });
   const newSeg = (parentSeg: number): number => { parent.push(parentSeg); named.push(0); coded.push(0); headless.push(false); alias.push(-1); return parent.length - 1; };
   const frames: Frame[] = [{ t: ROOT, close: "", ctx: newContext(-1) }];
   const contexts: Context[] = [frames[0]!.ctx!];
@@ -764,6 +869,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       // An entry after a comma that does not start with its own key belongs to the entry before it.
       if (ctx.comma && !ctx.keyed && ctx.prev >= 0) alias[ctx.cur] = ctx.prev; else ctx.prev = ctx.cur;
       ctx.cur = -1;
+      ctx.joinUntil = -1;
       ctx.sameLine = true;
     }
     ctx.comma = byComma;
@@ -801,7 +907,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
   if (virtual) {
     for (let v = virtual.length - 1; v >= 0; v--) {
       const holder = seg(0);
-      if (virtual[v] === BLOCK) pushFrame({ t: BLOCK, close: "}", ctx: newContext(holder) });
+      if (virtual[v] === BLOCK) pushFrame({ t: BLOCK, close: "}", ctx: { ...newContext(holder), chain: brace && chainVirtual(v) } });
       else if (virtual[v] === ELEMENT) pushFrame({ t: ELEMENT, close: "" });
       else {
         // The copy starts inside a call or a list: the statement around it has its name outside the copy.
@@ -981,7 +1087,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       // `value; // the api key`: a comment on the line of the statement before it describes that statement. Any other
       // comment leads the statement after it.
       const id = ctx.cur < 0 && ctx.sameLine && ctx.prev >= 0 ? ctx.prev : seg(t);
-      if (credentialName(text(t))) { named[id]!++; nameTree(t, true); }
+      if (credentialName(text(t))) { named[id]!++; carryName(true); nameTree(t, true); }
       literals.push(s[t]!, e[t]!, id);
       if (segOf) segOf[t] = id;
       if (stmtOf) stmtOf[t] = id;
@@ -991,6 +1097,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       sig(t, 1);
       const word = text(t);
       if (keyword(t) === "new") ctx.creates = true;
+      if (brace && doEnd[t]! > ctx.joinUntil) ctx.joinUntil = doEnd[t]!;
       // `signing key` and `api-key` are two words to the lexer and one name to a reader.
       const pair = previousWord >= 0 && (previousWord === t - 1 || (previousWord === t - 2 && p[t - 1] === "-"));
       if (isName(word) || (pair && isName(`${text(previousWord)} ${word}`))) {
@@ -1030,7 +1137,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       const argument = ctx.depth > 0 && (before === "(" || before === "," || before === "[");
       sig(t, 5);
       const object = ctx.creates || before === "=" || before === "(" || before === "," || before === "[" || before === ":" || before === "?";
-      pushFrame({ t: BLOCK, close: "}", ctx: { ...newContext(ctx.cur), up: argument ? ctx.cur : -1, object } });
+      pushFrame({ t: BLOCK, close: "}", ctx: { ...newContext(ctx.cur), up: argument ? ctx.cur : -1, object, chain: brace && chainBlock(t) } });
       continue;
     }
     if (punct === ")" || punct === "]" || punct === "}") {
@@ -1059,6 +1166,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
     const atStatementLevel = (top.t === ROOT || top.t === BLOCK || top.t === SUITE) && ctx.depth === 0;
     if (punct === ";" && model !== "lisp" && atStatementLevel) {
       sig(t, 5);
+      if (t < ctx.joinUntil) continue;
       endSeg(false);
       continue;
     }

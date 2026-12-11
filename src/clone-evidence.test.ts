@@ -2584,3 +2584,161 @@ describe("(y) an objectivec clone quotes nothing, as on main (GitLab #2401)", ()
     expect(evidenceIn(cloneIn("objectivec", extension, copy, [""]))).toBe(UNREAD_OBJC);
   });
 });
+
+// GitLab #2792 (operator ruling 2026-12-11): a try or do chain names a credential when any statement inside it does, so a
+// literal in its catch, finally or while continuation is hidden as the statement in the block is. One language of each brace
+// family: java, csharp and kotlin (class languages), cpp (the C rules), javascript (read by TypeScript's parser in a file).
+describe("(z) a try or do chain that names a credential in its block hides its continuation (GitLab #2792)", () => {
+  const q = (format: string): string => (format === "kotlin" ? '"' : "'");
+  // [what it is, format, extension, the copy, whether a literal sits in the chain's continuation under a name only the block holds]
+  const withName = (format: string): Array<[string, string]> => {
+    const Q = q(format);
+    const end = format === "javascript" || format === "kotlin" ? "" : ";";
+    const decl = format === "kotlin" ? "val " : format === "javascript" ? "const " : format === "csharp" ? "var " : format === "cpp" ? "int " : "String ";
+    const tail = `\n${format === "kotlin" ? "val" : format === "javascript" ? "const" : "int"} k = "KEPT"${end}`;
+    const catching = format === "kotlin" ? "catch (e: Exception)" : format === "javascript" ? "catch (e)" : format === "cpp" ? "catch (const std::exception& e)" : "catch (Exception e)";
+    const rows: Array<[string, string]> = [];
+    rows.push([`try/catch`, `try {\n  a = 1${end}\n  setPassword(x)${end}\n} ${catching} {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
+    rows.push([`try/catch on its own line, with the name two blocks down`, `try {\n  if (a) {\n    setPassword(x)${end}\n  }\n}\n${catching} {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
+    // C++ has no `finally`, so it has no try/finally row; it has a catch-all instead.
+    if (format === "cpp") rows.push([`try/catch (...)`, `try {\n  setPassword(x);\n} catch (...) {\n  int b = '${V}';\n}${tail}`]);
+    else {
+      rows.push([`try/finally`, `try {\n  setPassword(x)${end}\n}\nfinally {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
+    }
+    // A `while (…)` ends the statement only at a `;`, in every language.
+    rows.push([`do/while`, `do {\n  token = next()${end}\n} while (x == ${Q}${V}${Q});${tail}`]);
+    return rows;
+  };
+  const FORMATS: Array<[string, string]> = [["java", "java"], ["csharp", "cs"], ["kotlin", "kt"], ["cpp", "cpp"], ["javascript", "js"]];
+  const ROWS = FORMATS.flatMap(([format, extension]) => withName(format).map(([label, copy]) => [`${format}: ${label}`, format, extension, copy] as const));
+  it.each(ROWS)("%s", (_label, format, extension, copy) => {
+    const alone = evidenceOf(format, copy);
+    expect(alone).not.toMatch(WITHHELD);
+    expect(alone).not.toContain(V);
+    expect(alone).toContain("[REDACTED]");
+    expect(alone).toContain("KEPT");
+    const inFile = evidenceIn(cloneIn(format, extension, copy, [""]));
+    expect(inFile).not.toMatch(WITHHELD);
+    expect(inFile).not.toContain(V);
+    expect(inFile).toContain("KEPT");
+  });
+
+  // Shapes where the `try` or `do` is not the first word of the statement that holds it, and copies that start inside the chain.
+  // [what it is, format, extension, the copy with VV for the value, where it is read: both, alone or files]
+  const KEPT = `\nint k = "KEPT";`;
+  const TS_KEPT = `\nconst k = "KEPT";`;
+  const SHAPES: Array<[string, string, string, string, "both" | "alone" | "files"]> = [];
+  for (const [format, extension] of [["java", "java"], ["csharp", "cs"], ["cpp", "cpp"]] as const) {
+    SHAPES.push([`${format}: a case arm that holds a do`, format, extension, `switch (n) {\ncase 1: do {\n  token = next();\n} while (x == 'VV');\nbreak;\n}${KEPT}`, "both"]);
+    SHAPES.push([`${format}: a default arm that holds a try`, format, extension, `switch (n) {\ndefault: try {\n  setPassword(x);\n} finally {\n  b = 'VV';\n}\n}${KEPT}`, "both"]);
+  }
+  for (const [format, extension] of [["java", "java"], ["csharp", "cs"]] as const) {
+    SHAPES.push([`${format}: a case arm that holds a try and catch`, format, extension, `switch (n) {\ncase 1: try {\n  setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}\nbreak;\n}${KEPT}`, "both"]);
+  }
+  // A `do` whose body is not a plain block: a statement with a block inside it, or no block at all.
+  for (const [format, extension] of [["java", "java"], ["cpp", "cpp"], ["csharp", "cs"]] as const) {
+    SHAPES.push(
+      [`${format}: do if (a) { … } while`, format, extension, `do if (a) {\n  setPassword(x);\n} while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: do for { … } while`, format, extension, `do for (;;) {\n  setPassword(x);\n} while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: do while (b) { … } while`, format, extension, `do while (b) {\n  set_password(x);\n} while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: a braceless do on one line`, format, extension, `do setPassword(x); while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: a braceless do with the body on the next line`, format, extension, `do\n  setPassword(x);\nwhile (x == 'VV');${KEPT}`, "both"],
+      [`${format}: do if (a) b(); while`, format, extension, `do if (a) setPassword(x); while (x == 'VV');${KEPT}`, "both"],
+      [`${format}: a do inside a do`, format, extension, `do do setPassword(x); while (a); while (x == 'VV');${KEPT}`, "both"],
+    );
+  }
+  // A `while (…);` with an empty body inside the do's own body is a loop, not the do's `while`; and a copy that ends inside the
+  // do's `while (` condition ends the chain at the end of the copy.
+  for (const [format, extension] of [["java", "java"], ["cpp", "cpp"], ["c", "c"]] as const) {
+    SHAPES.push(
+      [`${format}: do if (a) while (p) ; while`, format, extension, `do if (a) while (password) ; while (c == 'VV');${KEPT}`, "both"],
+      [`${format}: the same over lines`, format, extension, `do\n  if (a) while (password != null) ;\nwhile (c == 'VV');${KEPT}`, "both"],
+      [`${format}: do if (ok) while (f()); else g(); while`, format, extension, `do if (ok) while (spin()); else setPassword(x); while (c == 'VV');${KEPT}`, "both"],
+      [`${format}: do while (b) while (p) ; while`, format, extension, `do while (b) while (password) ; while (c == 'VV');${KEPT}`, "both"],
+      [`${format}: a copy that ends inside the while condition`, format, extension, `do\n  use(password);\nwhile (c ==\n  'VV'`, "alone"],
+      [`${format}: a copy that ends after && in the while condition`, format, extension, `do\n  set_password(x);\nwhile (c == 'VV' &&`, "alone"],
+    );
+  }
+  SHAPES.push(["typescript: do if (a) while (p) ; while", "typescript", "ts", `do if (a) while (password) ; while (c == 'VV');${TS_KEPT}`, "both"]);
+  SHAPES.push(["typescript: a braceless do", "typescript", "ts", `do setPassword(x); while (x == 'VV');${TS_KEPT}`, "both"]);
+  SHAPES.push(
+    ["java: a labelled do", "java", "java", `outer: do {\n  token = next();\n} while (x == 'VV');${KEPT}`, "both"],
+    ["typescript: a labelled do", "typescript", "ts", `outer: do {\n  token = next();\n} while (x == 'VV');${TS_KEPT}`, "both"],
+    ["typescript: a labelled try", "typescript", "ts", `retry: try {\n  setPassword(x);\n} catch (e) {\n  b = 'VV';\n}${TS_KEPT}`, "both"],
+    ["java: else try", "java", "java", `if (a) {\n  c();\n} else try {\n  setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "both"],
+    ["java: try with resources", "java", "java", `try (Res r = open()) {\n  setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "both"],
+    ["csharp: a catch with a filter holds the name", "csharp", "cs", `try {\n  a = 1;\n} catch (E e) when (ok) {\n  setPassword(x);\n} finally {\n  b = 'VV';\n}${KEPT}`, "both"],
+    ["kotlin: val r = try", "kotlin", "kt", `val r = try {\n  setPassword(x)\n} catch (e: Exception) {\n  "VV"\n}\nval k = "KEPT"`, "both"],
+    ["kotlin: return try", "kotlin", "kt", `fun f(): String {\n  return try {\n    setPassword(x)\n  } catch (e: Exception) {\n    "VV"\n  }\n}\nval k = "KEPT"`, "both"],
+    ["kotlin: x = try", "kotlin", "kt", `x = try {\n  setPassword(x)\n} catch (e: Exception) {\n    "VV"\n}\nval k = "KEPT"`, "both"],
+    // The copy starts inside the block, so its opener is above the copy: judged alone there is only the closer to go by.
+    ["java: a copy that starts inside the try block", "java", "java", `setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "alone"],
+    ["java: a copy that starts two blocks inside the try", "java", "java", `  setPassword(x);\n  }\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "alone"],
+    ["java: a copy that starts in the catch, the name in the finally", "java", "java", `  a = 1;\n} catch (Exception e) {\n  b = 'VV';\n} finally {\n  setPassword(x);\n}${KEPT}`, "alone"],
+    ["java: a copy that starts inside the do block", "java", "java", `token = next();\n} while (x == 'VV');${KEPT}`, "alone"],
+  );
+  it.each(SHAPES)("%s", (_label, format, extension, shape, where) => {
+    const copy = shape.replace(/VV/g, V);
+    if (where !== "files") {
+      const alone = evidenceOf(format, copy);
+      expect(alone).not.toMatch(WITHHELD);
+      expect(alone).not.toContain(V);
+      expect(alone).toContain("[REDACTED]");
+    }
+    if (where !== "alone") {
+      const inFile = evidenceIn(cloneIn(format, extension, copy, [""]));
+      expect(inFile).not.toMatch(WITHHELD);
+      expect(inFile).not.toContain(V);
+      expect(inFile).toContain("KEPT");
+    }
+  });
+
+  it("a name in a deeply nested try chain is carried in work that grows in step with the input", () => {
+    const steps = (length: number): number => {
+      const meter = { steps: 0 };
+      const unit = "try {\n  password = 1;\n";
+      readCodeClone(unit.repeat(Math.ceil(length / unit.length)), "java", meter);
+      return meter.steps;
+    };
+    const small = steps(60_000), large = steps(120_000);
+    expect(large).toBeLessThanOrEqual(6 * 120_000);
+    expect(large).toBeLessThanOrEqual(2 * small + 64);
+  });
+
+  it("still quotes the literals of a try or do chain that no statement in names a credential", () => {
+    const COPIES: Array<[string, string, string]> = [
+      ["java", "java", `try {\n  a = 1;\n} catch (Exception e) {\n  b = 'one';\n}\nfinally {\n  c = 'two';\n}\nInteger k = 1;`],
+      ["java", "java", `do {\n  n = next();\n} while (x == 'three');\nInteger k = 1;`],
+      ["kotlin", "kt", `try {\n  a = 1\n} catch (e: Exception) {\n  val b = "one"\n}\nval k = 1`],
+      ["cpp", "cpp", `do {\n  n = next();\n} while (x == 'three');\nint k = 1;`],
+      ["javascript", "js", `try {\n  a = 1;\n} catch (e) {\n  b = 'one';\n}\nconst k = 1;`],
+      ["java", "java", `do n = next(); while (x == 'three');\nInteger k = 1;`],
+      ["java", "java", `do\n  n = next();\nwhile (x == 'three');\nInteger k = 1;`],
+      ["cpp", "cpp", `do if (a) { n = 1; } while (x == 'three');\nint k = 1;`],
+    ];
+    for (const [format, extension, copy] of COPIES) {
+      expect(evidenceOf(format, copy)).toBe(asWritten(copy));
+      const inFile = evidenceIn(cloneIn(format, extension, copy, [""]));
+      expect(inFile).not.toContain("[REDACTED]");
+      for (const literal of copy.match(/(['"])\w+\1/g) ?? []) expect(inFile).toContain(literal);
+    }
+  });
+
+  it("does not hide an ordinary while loop after a block, or a later do that names nothing", () => {
+    const loop = `if (a) {\n  setPassword(x);\n}\nwhile (x == 'one') {\n  n = 1;\n}\nInteger k = 1;`;
+    const later = `do setPassword(x); while (a);\nInteger j = 1;\ndo n = 2; while (x == 'two');\nInteger k = 1;`;
+    for (const copy of [loop, later]) {
+      const literal = copy.includes("'one'") ? "'one'" : "'two'";
+      expect(evidenceOf("java", copy)).toContain(literal);
+      expect(evidenceIn(cloneIn("java", "java", copy, [""]))).toContain(literal);
+    }
+  });
+
+  it("does not let a name in one chain hide a literal in the chain after it", () => {
+    const copy = `try {\n  setPassword(x);\n} catch (Exception e) {\n  a = 'one';\n}\nInteger j = 1;\ntry {\n  b = 2;\n} catch (Exception e) {\n  c = 'KEPT';\n}\nInteger k = 1;`;
+    const evidence = evidenceOf("java", copy);
+    expect(evidence).not.toContain("'one'");
+    expect(evidence).toContain("'KEPT'");
+    expect(evidence).not.toContain(V);
+  });
+});
