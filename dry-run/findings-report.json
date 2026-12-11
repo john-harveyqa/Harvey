@@ -2136,9 +2136,9 @@
       "taxonomy": "Known-vulnerable dependency — coverage not assessed",
       "location": "(repo-wide)",
       "status": "Open",
-      "evidence": "Not assessed: the Next.js end-of-life check compares each installed next major with the 14.x line still receiving security patches, and fixtures/b29-declared-range-unassessed/package.json declares next as \"latest\", which names no version and no lockfile records a copy. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named member, or commit a lockfile that records one copy per member, and re-run this scan; this row disappears when every member's next version can be determined.",
+      "evidence": "Not assessed: the Next.js end-of-life check compares each installed next major with the 14.x line still receiving security patches, and fixtures/b29-declared-range-unassessed/package.json declares next as \"latest\", which names no version and no lockfile records a copy. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named manifest, or commit a lockfile that records one copy per manifest, and re-run this scan; this row disappears when every named manifest's next version can be determined.",
       "impact": "A manifest whose next version is unknown was not compared with the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
-      "fix": "Declare an exact or caret next version in each named member, or confirm by hand that each is on major 14 or later.",
+      "fix": "Declare an exact or caret next version in each named manifest, or confirm by hand that each is on major 14 or later.",
       "value": 1,
       "ease": 3,
       "safety": 5
@@ -151228,7 +151228,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "9b7692344396a74f1d6e0b2b1b84f3a13be55dae735425a4d68baaa0d213ef8c",
+    "rawSha256": "058075ce80aa072b5ee8f9bb25e89cfae677d37444ddb34394931211d9145c76",
     "targetTree": "d1626579ab842e5ccfeb13a5dd63a3b1a1f0e388",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
