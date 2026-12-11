@@ -2596,11 +2596,13 @@ describe("(z) a try or do chain that names a credential in its block hides its c
     const end = format === "javascript" || format === "kotlin" ? "" : ";";
     const decl = format === "kotlin" ? "val " : format === "javascript" ? "const " : format === "csharp" ? "var " : format === "cpp" ? "int " : "String ";
     const tail = `\n${format === "kotlin" ? "val" : format === "javascript" ? "const" : "int"} k = "KEPT"${end}`;
-    const catching = format === "kotlin" ? "catch (e: Exception)" : format === "javascript" ? "catch (e)" : "catch (Exception e)";
+    const catching = format === "kotlin" ? "catch (e: Exception)" : format === "javascript" ? "catch (e)" : format === "cpp" ? "catch (const std::exception& e)" : "catch (Exception e)";
     const rows: Array<[string, string]> = [];
-    if (format !== "cpp") {
-      rows.push([`try/catch`, `try {\n  a = 1${end}\n  setPassword(x)${end}\n} ${catching} {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
-      rows.push([`try/catch on its own line, with the name two blocks down`, `try {\n  if (a) {\n    setPassword(x)${end}\n  }\n}\n${catching} {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
+    rows.push([`try/catch`, `try {\n  a = 1${end}\n  setPassword(x)${end}\n} ${catching} {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
+    rows.push([`try/catch on its own line, with the name two blocks down`, `try {\n  if (a) {\n    setPassword(x)${end}\n  }\n}\n${catching} {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
+    // C++ has no `finally`, so it has no try/finally row; it has a catch-all instead.
+    if (format === "cpp") rows.push([`try/catch (...)`, `try {\n  setPassword(x);\n} catch (...) {\n  int b = '${V}';\n}${tail}`]);
+    else {
       rows.push([`try/finally`, `try {\n  setPassword(x)${end}\n}\nfinally {\n  ${decl}b = ${Q}${V}${Q}${end}\n}${tail}`]);
     }
     // A `while (…)` ends the statement only at a `;`, in every language.
