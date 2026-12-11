@@ -2068,6 +2068,7 @@ const REVIEWED_TEXT: Review = {
   "src/__fixtures__/vitals-recapture/seed.py": { count: 4, reason: `${HARVEY_CREATED}: the corpus repository the seed builds itself` },
   "src/scan/rules/semgrep/secrets.yml": { count: 2, reason: "prose in two rule messages (`git history`), never a command" },
   "tools/corpus-pin-fetch-falsifier.sh": { count: 2, reason: `${HARVEY_CREATED}: an empty throwaway repository that fetches a corpus pin` },
+  "tools/vercel-install-falsifier.sh": { count: 6, reason: `${HARVEY_REPO}: reads and archives a revision of the checkout the script sits in (GitLab #1902)` },
 };
 
 function functionName(node: ts.Node): string | undefined {

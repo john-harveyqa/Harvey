@@ -101,7 +101,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "0.5.8",
     "@eslint/js": "^9.30.0",
-    "@harvieux/verify-guard": "git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.1",
+    "@harvieux/verify-guard": "link:vendor/verify-guard",
     "@puppeteer/browsers": "^3.0.6",
     "@stryker-mutator/core": "^9.6.1",
     "@stryker-mutator/vitest-runner": "^9.6.1",

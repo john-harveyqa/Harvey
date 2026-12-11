@@ -1173,7 +1173,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["an alias retargeted", devDep("next-auth-v4", "npm:zz-next-auth@4.24.15"), "`devDependencies.next-auth-v4`: \"npm:zz-next-auth@4.24.15\""],
     ["an alias given a tag", devDep("next-auth-v4", "npm:next-auth@latest"), "`devDependencies.next-auth-v4`: \"npm:next-auth@latest\""],
     ["a node runtime added as a dependency", devDep("node", "runtime:20.0.0"), "`devDependencies.node`: \"runtime:20.0.0\""],
-    ["the existing git dependency moved to another ref", devDep("@harvieux/verify-guard", "git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.2"), "`devDependencies.@harvieux/verify-guard`: \"git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.2\""],
+    ["the linked verify-guard dependency pointed at a git ref", devDep("@harvieux/verify-guard", "git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.2"), "`devDependencies.@harvieux/verify-guard`: \"git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.2\""],
     ["a specifier that is not a string", devDep("tsx", { path: "./vendor/tsx" }), "`devDependencies.tsx`: {\"path\":\"./vendor/tsx\"}"],
     ["a runtime dependency linked", manifestWith((pkg) => void ((pkg.dependencies as Record<string, string>).postcss = "link:./vendor/postcss")), "`dependencies.postcss`: \"link:./vendor/postcss\""],
     ["an optional dependency linked", manifestWith((pkg) => void (pkg.optionalDependencies = { zz: "file:./vendor/zz" })), "`optionalDependencies.zz`: \"file:./vendor/zz\""],
@@ -1216,10 +1216,10 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(match?.reason).toContain('; and a package manifest dependency whose name is not shown to install the same registry package by a plain version range (`devDependencies.tsx`: "link:./vendor/tsx")');
   });
 
-  it("keeps a change that puts a registry range back in place of a link at Medium, and does not re-rate an untouched git dependency", () => {
+  it("keeps a change that puts a registry range back in place of a link at Medium, and does not re-rate an untouched linked dependency", () => {
     const linkedBase = withFiles({ "package.json": devDep("tsx", "link:./vendor/tsx") });
     expect(answerOf(diffOf("package.json", '+    "tsx": "^4.20.0",'), fsReader, linkedBase)).toMatchObject({ tier: "medium", securityPass: false });
-    expect(PKG.devDependencies["@harvieux/verify-guard"]).toMatch(/^git\+https:/);
+    expect(PKG.devDependencies["@harvieux/verify-guard"]).toMatch(/^link:/);
     expect(answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": devDep("vitest", "^99.0.0") }))).toMatchObject({ tier: "medium", securityPass: false });
   });
 
@@ -1250,7 +1250,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     ["the alias left in devDependencies and the same name added plain to peerDependencies", moved((pkg) => into(pkg, "peerDependencies", "supabase-ssr-0-3", "^0.3.0")), "`peerDependencies.supabase-ssr-0-3`: \"^0.3.0\""],
     ["the alias moved to dependencies and retargeted", moved((pkg) => (delete pkg.devDependencies["next-auth-v5"], into(pkg, "dependencies", "next-auth-v5", "npm:zz-next-auth@5.0.0"))), "`dependencies.next-auth-v5`: \"npm:zz-next-auth@5.0.0\""],
     ["the alias replaced by a name that differs only in letter case", moved((pkg) => (delete pkg.devDependencies["supabase-ssr-0-3"], into(pkg, "dependencies", "Supabase-SSR-0-3", "0.3.1"))), "`dependencies.Supabase-SSR-0-3`: \"0.3.1\""],
-    ["the git dependency left in place and the same name added as a registry range", moved((pkg) => into(pkg, "dependencies", "@harvieux/verify-guard", "1.0.2")), "`dependencies.@harvieux/verify-guard`: \"1.0.2\""],
+    ["the linked dependency left in place and the same name added as a registry range", moved((pkg) => into(pkg, "dependencies", "@harvieux/verify-guard", "1.0.2")), "`dependencies.@harvieux/verify-guard`: \"1.0.2\""],
   ] as const)("rates a dependency name moved or doubled across sections, %s, High with the security pass (516-S2-1)", (_label, text, entry) => {
     const result = answerOf(diffOf("package.json", "+x"), withFiles({ "package.json": text }));
     expect(result).toMatchObject({ tier: "high", securityPass: true, paths: [{ path: "package.json", tier: "high" }] });
