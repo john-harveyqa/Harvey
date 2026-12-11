@@ -2178,8 +2178,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     ["a reached script sets NODE_OPTIONS through env", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && env NODE_OPTIONS=--require=./zz/p.cjs pnpm lint")) }, [], 'the package.json script `verify:steps` sets `NODE_OPTIONS` to "--require=./zz/p.cjs", a value the rule does not read, at the head'],
     ["a reached script runs env with an option", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && env -S zz pnpm lint")) }, [], "the package.json script `verify:steps` runs `env -S`, an option of env the rule does not read, at the head"],
     ["a reached script runs a bare pnpm name that is also a script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm test")) }, [], "the package.json script `verify:steps` runs `pnpm test`, which pnpm runs as its own command when it has one of that name; only `pnpm run test`, or a name holding `:`, is read as the script, at the head"],
-    // 53-S2-1 (1), (2): pnpm commands of the reviewers' measurements, each beside a script of the same name; the bare
-    // names the chain reads are read only under the pnpm they were measured with.
+    // 53-S2-1 (1), (2): pnpm commands of the reviewers' measurements, each beside a script of the same name.
     ["a reached script runs `pnpm ci` beside a script `ci`", { "package.json": manifestWith((pkg) => {
       pkg.scripts["verify:steps"] += " && pnpm ci";
       pkg.scripts.ci = "node tools/zz-ci.mjs";
@@ -2189,7 +2188,6 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
       pkg.scripts.with = "node tools/zz-with.mjs";
       pkg.scripts["zz-hidden"] = "node tools/zz-hidden.mjs";
     }) }, [], "the package.json script `verify:steps` runs `pnpm with`, which pnpm runs as its own command when it has one of that name; only `pnpm run with`, or a name holding `:`, is read as the script, at the head"],
-    ["package.json pins another pnpm than the bare names were measured with", { "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.2.0")) }, [], ["lint", "knip", "test-only-exports"].map((name) => `the package.json script \`verify:steps\` runs \`pnpm ${name}\`, measured to run the script under pnpm@11.1.3, and package.json pins "pnpm@11.2.0", at the head`).join("; ")],
     // 53-S2-1 (3): node runs a package.json script by --run; one that names no script, and code given as text, are not read.
     ["a reached script runs `node --run` on a name that is no script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node --run zz-missing")) }, [], "the package.json script `verify:steps` runs `node --run zz-missing`, which does not name a script of package.json, at the head"],
     ["a reached script runs node on code given as text", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node --eval=zz")) }, [], "the package.json script `verify:steps` runs `node --eval=zz`, which runs text as code, at the head"],
@@ -2233,6 +2231,13 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
   it.each(["eslint", "knip", "verify-guard"])("finds the dependency binary %s the model names in node_modules/.bin", (bin) => {
     expect(existsSync(join(ROOT, "node_modules", ".bin", bin)), bin).toBe(true);
   });
+  // The bare `pnpm <name>` calls the model reads as scripts (PNPM_BARE_SCRIPTS) were measured under this pin: a pnpm
+  // upgrade fails here until each is measured to run its script under the new pnpm, and this row and the comment move.
+  it("reads bare `pnpm lint`, `pnpm knip` and `pnpm test-only-exports` as scripts only under the pnpm they were measured with", () => {
+    expect(PKG.packageManager, "measure the bare pnpm names in src/review-scope.ts PNPM_BARE_SCRIPTS under the new pnpm").toBe("pnpm@11.1.3");
+    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm lint && pnpm knip && pnpm test-only-exports")) });
+    expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x"), head, head))).toEqual({ "src/zz-ordinary.ts": "medium" });
+  });
   it.each([
     ["sh", " && sh zz-runner"],
     ["vitest", " && vitest run"],
@@ -2262,11 +2267,11 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
   });
 
   it("follows each script once, so a cycle and a long chain end", () => {
-    const cycle = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm verify && pnpm run verify:guarded")) });
+    const cycle = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm run verify && pnpm run verify:guarded")) });
     expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x") + diffOf("tools/local-yield.mjs", "+x"), cycle, cycle))).toEqual({ "src/zz-ordinary.ts": "medium", "tools/local-yield.mjs": "high" });
     const long = withFiles({ "package.json": manifestWith((pkg) => {
-      pkg.scripts.verify = "pnpm zz-0";
-      for (let i = 0; i < 500; i++) pkg.scripts[`zz-${i}`] = i === 499 ? "node tools/zz-last.mjs && pnpm zz-0" : `pnpm zz-${i + 1}`;
+      pkg.scripts.verify = "pnpm run zz-0";
+      for (let i = 0; i < 500; i++) pkg.scripts[`zz-${i}`] = i === 499 ? "node tools/zz-last.mjs && pnpm run zz-0" : `pnpm run zz-${i + 1}`;
     }) });
     expect(reasonOf(answerOf(diffOf("tools/zz-last.mjs", "+x"), long, long), "tools/zz-last.mjs")).toBe(chained("tools/zz-last.mjs", "named by the package.json script `zz-499`"));
   });

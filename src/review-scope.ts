@@ -918,7 +918,7 @@ const UNFOLLOWED_SHELL: ReadonlySet<string> = new Set(["cd", "pushd", "popd", "e
 //   - `node`: its operands are read; `--run <script>` and `--run=<script>` are followed as a script call; `-e`, `-p`,
 //     `--eval` and `--print` run text as code and are not read.
 //   - `pnpm`: `pnpm run <script>` (or `run-script`) is followed; a bare `pnpm <name>` only when the name holds a `:`
-//     (no pnpm command does), or is one of PNPM_BARE_SCRIPTS while package.json pins the pnpm they were reviewed at.
+//     (no pnpm command does), or is one of PNPM_BARE_SCRIPTS, measured under the pinned pnpm.
 //   - `env`: its assignments are read, an option is not; the word after them is a command.
 //   - OPERAND_BINS, dependency binaries whose words are read as operands, and WRAPPER_BINS, a dependency binary that
 //     runs the words after it as a command.
@@ -926,10 +926,10 @@ const OPERAND_BINS: ReadonlySet<string> = new Set(["eslint", "knip"]);
 const WRAPPER_BINS: ReadonlySet<string> = new Set(["verify-guard"]);
 // Script names this repository's verify chain calls as bare `pnpm <name>`. MEASURED 2026-12-11, hosted verify job
 // 150162948305 under pnpm 11.1.3: each printed its script's command line (`$ eslint .`, `$ knip`, `$ tools/harvey-tsx
-// src/cli/validate-test-only-exports.ts`), so pnpm ran the script, not a command of its own. A pin that moves makes them
-// unread until they are measured again under the new pnpm, so one that gains a command of that name is not read past.
+// src/cli/validate-test-only-exports.ts`), so pnpm ran the script, not a command of its own. src/review-scope.test.ts
+// fails while package.json pins any other pnpm, so a pnpm that gains a command of one of these names is measured
+// before it is read past. A pin a PR moves is rated by the dependency rules (GitLab #2674), not here.
 const PNPM_BARE_SCRIPTS: ReadonlySet<string> = new Set(["lint", "knip", "test-only-exports"]);
-const PNPM_BARE_REVIEWED_AT = "pnpm@11.1.3";
 const ENV_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
 // A value an assignment may set and still be read: one plain word, no path, option or further assignment in it.
 const PLAIN_ENV_VALUE = /^[A-Za-z0-9_:,+@%]*$/;
@@ -1106,7 +1106,6 @@ function verifyChainOf(reader: TreeReader): VerifyChain {
             if (next === undefined || next.startsWith("-") || !Object.hasOwn(scripts, next)) callScript("pnpm", next);
             else if (next.includes(":")) queue.push(next);
             else if (!PNPM_BARE_SCRIPTS.has(next)) unread.push(`${where} runs \`pnpm ${next}\`, which pnpm runs as its own command when it has one of that name; only \`pnpm run ${next}\`, or a name holding \`:\`, is read as the script`);
-            else if (manifest.packageManager !== PNPM_BARE_REVIEWED_AT) unread.push(`${where} runs \`pnpm ${next}\`, measured to run the script under ${PNPM_BARE_REVIEWED_AT}, and ${MANIFEST} pins ${JSON.stringify(manifest.packageManager ?? null)}`);
             else queue.push(next);
             i += 1;
           }

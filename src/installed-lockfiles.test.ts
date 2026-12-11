@@ -232,6 +232,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/pentest/prisma-standup.test.ts": { calls: 1, none: LOCKFILE_ONLY },
   "src/pentest/prisma-standup.ts": { calls: 2, none: `\`npx --yes prisma\` in a client's run copy, which ${RUN_TIME_TARGET}; and ${HARVEY_CLI}` },
   "src/pentest/prisma-v7-cli.test.ts": { calls: 4, none: TEMPORARY },
+  "src/review-scope.ts": { calls: 1, none: "the verify-chain rule's record of a `pnpm <name>` call it reads in a package.json script (GitLab #2819); it runs and installs nothing" },
   "src/sbom.ts": { calls: 1, none: AS_DATA },
   "src/scan/rules/semgrep/headers.yml": { calls: 5, none: "Semgrep rule text that matches package-manager commands in a client's files; nothing runs it" },
   "src/stub-check.test.ts": { calls: 4, none: NOT_A_MANAGER },
