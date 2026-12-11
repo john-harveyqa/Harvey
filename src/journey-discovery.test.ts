@@ -254,9 +254,21 @@ describe("candidate journey discovery", () => {
     renameSync(join(root, into, "e2e", "checkout.browser.test.ts.txt"), join(root, into, "e2e", "checkout.browser.test.ts"));
   }
 
+  const BROWSER_CONFIG = "export default { test: { include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } };\n";
+
+  // Where each candidate file ended: a suite's test, an ambiguous row or an unowned row. Exactly one.
+  function placesOf(inventory: ReturnType<typeof discoverJourneyInventory>, path: string): string[] {
+    const places: string[] = [];
+    if (inventory.tests.some((test) => test.location.path === path)) places.push("suite");
+    for (const row of inventory.observations) {
+      if (row.status === "not-assessed" && (row.reason === "unowned-test-file" || row.reason === "ambiguous-test-owner") && row.scope.startsWith(`${path} (`)) places.push(row.reason);
+    }
+    return places;
+  }
+
   // GitLab #2786 (operator ruling 2026-12-11): a bare playwright dependency beside a configured Vitest
   // Browser suite is not a Playwright suite, so a unit file the browser config does not claim is not
-  // planned as one; it is disclosed as unowned.
+  // planned as one; it is disclosed as unassigned.
   it("makes no Playwright suite from the bare playwright provider package and discloses an unclaimed unit file", () => {
     copyVitestBrowserFixture(".");
     write("tests/sum.test.ts", "it('adds', () => {});\n");
@@ -269,6 +281,23 @@ describe("candidate journey discovery", () => {
       scope: expect.stringContaining("tests/sum.test.ts"),
     }));
     expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
+  it("does not assign a unit file to a plain Vitest config, whatever its include says, and says the patterns are not evaluated", () => {
+    manifest(".", { name: "plain-vitest", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
+    write("package-lock.json", "{}\n");
+    write("vitest.config.ts", BROWSER_CONFIG);
+    write("vitest.unit.config.ts", "export default { test: { include: ['tests/**/*.test.ts'], exclude: ['tests/unit/*.?(c|m)[jt]s'] } };\n");
+    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
+    write("tests/unit/sum.test.ts", "it('adds', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(placesOf(inventory, "tests/unit/sum.test.ts")).toEqual(["unowned-test-file"]);
+    const scope = inventory.observations.flatMap((row) => (row.status === "not-assessed" && row.reason === "unowned-test-file" ? [row.scope] : []));
+    expect(scope).toEqual([expect.stringContaining("Vitest config include and exclude patterns are not evaluated")]);
+    expect(scope.join(" ")).not.toContain("no config claims it");
+    expect(inventory.observations.some((row) => row.status === "examined" && row.scope.includes("belong to the Vitest config"))).toBe(false);
   });
 
   it("keeps a Playwright script-only suite beside a configured Vitest Browser suite when other Playwright evidence exists", () => {
@@ -284,6 +313,32 @@ describe("candidate journey discovery", () => {
     expect(inventory.tests.filter((test) => test.suiteId === playwright.id).map((test) => test.title)).toEqual(["adds"]);
     expect(inventory.observations.filter((row) => row.status === "not-assessed" && row.reason === "unowned-test-file")).toEqual([]);
     expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
+  it("builds a valid inventory when the provider-only Playwright package has no candidate test file", () => {
+    manifest(".", { name: "no-candidates", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
+    write("package-lock.json", "{}\n");
+    write("vitest.config.ts", "export default { test: { include: ['src/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } };\n");
+    write("src/cart.browser.test.ts", "it('adds to cart', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(inventory.suites.map((suite) => suite.configFamilyId)).toEqual(["vitest-browser:config"]);
+    expect(inventory.observations).toContainEqual(expect.objectContaining({ status: "not-assessed", reason: "absent-suite", adapterId: "playwright" }));
+  });
+
+  it("places every candidate file exactly once when another configless fallback shares the provider's candidates", () => {
+    manifest(".", { name: "provider-and-wdio", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", "@wdio/cli": "9.0.0", vitest: "3.2.7" }, scripts: { "test:e2e": "opaque" } });
+    write("package-lock.json", "{}\n");
+    write("vitest.config.ts", BROWSER_CONFIG);
+    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
+    write("tests/sum.test.ts", "it('adds', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(inventory.suites.map((suite) => suite.adapterId).sort()).toEqual(["vitest-browser", "webdriverio"]);
+    for (const path of ["e2e/checkout.browser.test.ts", "tests/sum.test.ts"]) expect(placesOf(inventory, path), path).toHaveLength(1);
+    expect(placesOf(inventory, "tests/sum.test.ts")).toEqual(["suite"]);
   });
 
   it("applies the provider ruling per workspace, in either directory order", () => {
@@ -303,8 +358,26 @@ describe("candidate journey discovery", () => {
       expect(bySuite("vitest-browser"), withBrowser).toEqual([[`workspace:${withBrowser}`, "vitest-browser:config"]]);
       expect(inventory.tests.map((test) => test.title).sort(), withBrowser).toEqual(["home loads", "recovers on retry", "rejects an expired coupon", "renders the page body", "totals the cart"]);
       expect(inventory.observations.filter((row) => row.status === "not-assessed" && row.reason === "unowned-test-file").map((row) => row.scope), withBrowser)
-        .toEqual([expect.stringContaining(`tests/sum.test.ts`)]);
+        .toEqual([expect.stringContaining("tests/sum.test.ts")]);
     }
+  });
+
+  it("makes no WebdriverIO suite from the bare webdriverio provider package, and keeps one with other WebdriverIO evidence", () => {
+    const base = { packageManager: "npm@11.5.1", scripts: { "test:e2e": "vitest run" } };
+    manifest(".", { name: "provider-wdio", ...base, devDependencies: { "@vitest/browser": "3.2.7", webdriverio: "9.0.0", vitest: "3.2.7" } });
+    write("package-lock.json", "{}\n");
+    write("vitest.config.ts", "export default { test: { include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'webdriverio', instances: [{ browser: 'chrome' }] } } };\n");
+    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
+    write("tests/sum.test.ts", "it('adds', () => {});\n");
+    const provider = discoverJourneyInventory(root);
+    expect(validateJourneyInventoryV1(provider)).toEqual([]);
+    expect(provider.suites.map((suite) => suite.adapterId)).toEqual(["vitest-browser"]);
+    expect(placesOf(provider, "tests/sum.test.ts")).toEqual(["unowned-test-file"]);
+
+    manifest(".", { name: "real-wdio", ...base, devDependencies: { "@vitest/browser": "3.2.7", "@wdio/cli": "9.0.0", webdriverio: "9.0.0", vitest: "3.2.7" } });
+    const real = discoverJourneyInventory(root);
+    expect(real.suites.map((suite) => suite.adapterId).sort()).toEqual(["vitest-browser", "webdriverio"]);
+    expect(placesOf(real, "tests/sum.test.ts")).toEqual(["suite"]);
   });
 
   it("still discovers a genuine Playwright project that also runs Vitest, giving each shared-pattern file to the configured suite only", () => {
@@ -336,226 +409,6 @@ describe("candidate journey discovery", () => {
     expect(titlesBy("playwright")).toEqual(["home loads"]);
     expect(titlesBy("vitest-browser")).toEqual(["checks out"]);
     expect(validateJourneyInventoryV1(both)).toEqual([]);
-  });
-
-  const BROWSER_CONFIG = "export default { test: { include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } };\n";
-
-  // Where each candidate file ended: a suite's test, an ambiguous row or an unowned row. Exactly one.
-  function placesOf(inventory: ReturnType<typeof discoverJourneyInventory>, path: string): string[] {
-    const places: string[] = [];
-    if (inventory.tests.some((test) => test.location.path === path)) places.push("suite");
-    for (const row of inventory.observations) {
-      if (row.status === "not-assessed" && (row.reason === "unowned-test-file" || row.reason === "ambiguous-test-owner") && row.scope.startsWith(`${path} (`)) places.push(row.reason);
-    }
-    return places;
-  }
-
-  // GitLab #2786 round 1: with no candidate file the provider branch must still yield a valid inventory.
-  it("builds a valid inventory when the provider-only Playwright package has no candidate test file", () => {
-    manifest(".", { name: "no-candidates", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.config.ts", "export default { test: { include: ['src/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } };\n");
-    write("src/cart.browser.test.ts", "it('adds to cart', () => {});\n");
-
-    const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
-    expect(inventory.suites.map((suite) => suite.configFamilyId)).toEqual(["vitest-browser:config"]);
-    expect(inventory.observations).toContainEqual(expect.objectContaining({ status: "not-assessed", reason: "absent-suite", adapterId: "playwright" }));
-  });
-
-  it("places every candidate file exactly once when another configless fallback shares the provider's candidates", () => {
-    manifest(".", { name: "provider-and-wdio", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", "@wdio/cli": "9.0.0", vitest: "3.2.7" }, scripts: { "test:e2e": "opaque" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.config.ts", BROWSER_CONFIG);
-    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
-    write("tests/sum.test.ts", "it('adds', () => {});\n");
-    write("tests/other.e2e.ts", "it('other', () => {});\n");
-
-    const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
-    expect(inventory.suites.map((suite) => suite.adapterId).sort()).toEqual(["vitest-browser", "webdriverio"]);
-    for (const path of ["e2e/checkout.browser.test.ts", "tests/sum.test.ts", "tests/other.e2e.ts"]) expect(placesOf(inventory, path), path).toHaveLength(1);
-    expect(placesOf(inventory, "tests/sum.test.ts")).toEqual(["suite"]);
-  });
-
-  it("goes to the Vitest owner for a unit file a non-browser Vitest config or project runs, and discloses only the rest", () => {
-    manifest(".", { name: "plain-vitest-owner", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.config.ts", BROWSER_CONFIG);
-    write("vitest.unit.config.ts", "export default { test: { include: ['tests/unit/**/*.test.ts'] } };\n");
-    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
-    write("tests/unit/sum.test.ts", "it('adds', () => {});\n");
-    write("tests/orphan.test.ts", "it('orphan', () => {});\n");
-
-    const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
-    expect(inventory.suites.map((suite) => suite.adapterId)).toEqual(["vitest-browser"]);
-    expect(inventory.observations).toContainEqual(expect.objectContaining({
-      status: "examined", subject: "tests", adapterId: "playwright", unitsExamined: 1, scope: expect.stringContaining("Vitest config vitest.unit.config.ts"),
-    }));
-    expect(placesOf(inventory, "tests/unit/sum.test.ts")).toEqual([]);
-    expect(placesOf(inventory, "tests/orphan.test.ts")).toEqual(["unowned-test-file"]);
-  });
-
-  it("reads a Vitest project array for the owner of a unit file, and says when a config cannot be read statically", () => {
-    manifest(".", { name: "projects-owner", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.config.ts", `export default { test: { projects: [
-      { test: { name: 'unit', include: ['tests/unit/**/*.test.ts'] } },
-      { test: { name: 'browser', include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } },
-    ] } };\n`);
-    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
-    write("tests/unit/sum.test.ts", "it('adds', () => {});\n");
-    write("tests/orphan.test.ts", "it('orphan', () => {});\n");
-    const first = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(first)).toEqual([]);
-    expect(placesOf(first, "tests/unit/sum.test.ts")).toEqual([]);
-    expect(first.observations).toContainEqual(expect.objectContaining({ status: "examined", adapterId: "playwright", scope: expect.stringContaining("Vitest config vitest.config.ts") }));
-    expect(placesOf(first, "tests/orphan.test.ts")).toEqual(["unowned-test-file"]);
-
-    write("vitest.unit.config.ts", "export default defineConfig({ test: { include: [unitGlob()] } });\n");
-    const second = discoverJourneyInventory(root);
-    expect(second.observations).toContainEqual(expect.objectContaining({
-      status: "not-assessed", reason: "unowned-test-file", scope: expect.stringContaining("vitest.unit.config.ts could not be read statically"),
-    }));
-  });
-
-  // GitLab #2786 round 2: a Vitest config shape the static reader does not interpret owns no file.
-  function providerWithUnitConfig(unitConfig: string, name = "vitest.unit.config.ts", unitFile = "tests/unit/sum.test.ts"): ReturnType<typeof discoverJourneyInventory> {
-    rmSync(root, { recursive: true, force: true });
-    mkdirSync(root, { recursive: true });
-    manifest(".", { name: "owner-shapes", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.config.ts", BROWSER_CONFIG);
-    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
-    write(name, unitConfig);
-    write(unitFile, "it('adds', () => {});\n");
-    const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
-    return inventory;
-  }
-
-  function ownedBy(inventory: ReturnType<typeof discoverJourneyInventory>): string[] {
-    return inventory.observations.flatMap((row) => (row.status === "examined" && row.subject === "tests" && row.adapterId === "playwright" && row.scope.includes("belong to the Vitest config") ? [row.scope] : []));
-  }
-
-  function unownedScopes(inventory: ReturnType<typeof discoverJourneyInventory>): string[] {
-    return inventory.observations.flatMap((row) => (row.status === "not-assessed" && row.reason === "unowned-test-file" ? [row.scope] : []));
-  }
-
-  it("owns no file through a Vitest config shape the static reader cannot interpret, and names that config", () => {
-    const shapes: [string, string][] = [
-      ["exclude extglob", "export default { test: { include: ['tests/**/*.test.ts'], exclude: ['tests/unit/*.?(c|m)[jt]s'] } };\n"],
-      ["include negation", "export default { test: { include: ['tests/**/*.test.ts', '!tests/unit/**'] } };\n"],
-      ["root option", "export default { test: { root: 'pkg', include: ['tests/**/*.test.ts'] } };\n"],
-      ["dir option", "export default { test: { dir: 'pkg', include: ['tests/**/*.test.ts'] } };\n"],
-      ["the documented default include", "export default { test: { include: ['tests/**/*.{test,spec}.?(c|m)[jt]s?(x)'] } };\n"],
-      ["a computed include", "export default { test: { include: [unitGlob()] } };\n"],
-    ];
-    for (const [shape, config] of shapes) {
-      const inventory = providerWithUnitConfig(config);
-      expect(ownedBy(inventory), shape).toEqual([]);
-      expect(unownedScopes(inventory), shape).toEqual([expect.stringMatching(/^tests\/unit\/sum\.test\.ts \(no Vitest config that could be read statically claims it;.*vitest\.unit\.config\.ts could not be read statically/)]);
-      expect(unownedScopes(inventory).join(" "), shape).not.toContain("no config claims it");
-    }
-  });
-
-  it("applies Vitest's default include to a vitest config with no test block, and honours a plain exclude", () => {
-    const noBlock = providerWithUnitConfig("export default {};\n");
-    expect(ownedBy(noBlock)).toEqual([expect.stringContaining("Vitest config vitest.unit.config.ts")]);
-    expect(unownedScopes(noBlock)).toEqual([]);
-
-    const excluded = providerWithUnitConfig("export default { test: { include: ['tests/**/*.test.ts'], exclude: ['tests/unit/**'] } };\n");
-    expect(ownedBy(excluded)).toEqual([]);
-    expect(unownedScopes(excluded)).toEqual([expect.stringContaining("tests/unit/sum.test.ts (no config claims it;")]);
-
-    const brace = providerWithUnitConfig("export default { test: { include: ['tests/**/*.{test,spec}.ts'] } };\n");
-    expect(ownedBy(brace)).toEqual([expect.stringContaining("Vitest config vitest.unit.config.ts")]);
-  });
-
-  it("does not read a vite config's test block beside a vitest config, and names a vite config with no test block", () => {
-    const beside = providerWithUnitConfig("export default { test: { include: ['tests/**/*.test.ts'] } };\n", "vite.config.ts");
-    expect(ownedBy(beside)).toEqual([]);
-    expect(unownedScopes(beside)).toEqual([expect.stringContaining("tests/unit/sum.test.ts (no config claims it;")]);
-
-    rmSync(root, { recursive: true, force: true });
-    mkdirSync(root, { recursive: true });
-    manifest(".", { name: "vite-only", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.workspace.ts", "export default [{ test: { include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } }];\n");
-    write("vite.config.ts", "export default { plugins: [] };\n");
-    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
-    write("tests/unit/sum.test.ts", "it('adds', () => {});\n");
-    const viteOnly = discoverJourneyInventory(root);
-    expect(ownedBy(viteOnly)).toEqual([]);
-    expect(unownedScopes(viteOnly)).toEqual([expect.stringMatching(/\(no config claims it;.*vite\.config\.ts was read but carries no test block/)]);
-    expect(unownedScopes(viteOnly).join(" ")).not.toContain("could not be read statically");
-  });
-
-  it("bounds the glob work: an over-limit brace pattern leaves its config unreadable, and repeated ** segments still resolve", () => {
-    const groups = Array.from({ length: 24 }, () => "{a,b}").join("");
-    const overLimit = providerWithUnitConfig(`export default { test: { include: ['tests/${groups}/*.test.ts'] } };\n`);
-    expect(ownedBy(overLimit)).toEqual([]);
-    expect(unownedScopes(overLimit)).toEqual([expect.stringContaining("vitest.unit.config.ts could not be read statically")]);
-
-    const deep = `tests/${Array.from({ length: 24 }, (_, index) => `d${index}`).join("/")}/sum.test.ts`;
-    const repeated = providerWithUnitConfig(`export default { test: { include: ['${"**/".repeat(12)}sum.test.ts'] } };\n`, "vitest.unit.config.ts", deep);
-    expect(ownedBy(repeated)).toEqual([expect.stringContaining("Vitest config vitest.unit.config.ts")]);
-    const missing = providerWithUnitConfig(`export default { test: { include: ['${"**/".repeat(12)}other.test.ts'] } };\n`, "vitest.unit.config.ts", deep);
-    expect(ownedBy(missing)).toEqual([]);
-    expect(unownedScopes(missing)).toEqual([expect.stringContaining("(no config claims it;")]);
-  });
-
-  // GitLab #2786 round 3: the work is bounded in the path and counted over the whole run, and says so when it stops.
-  const HOSTILE_INCLUDE = `${"**/*a*/".repeat(36)}{${Array.from({ length: 64 }, (_, index) => `z${index}`).join(",")}}`;
-
-  it("does not match a path deeper than the part cap, and discloses it", () => {
-    const deep = `tests/${Array.from({ length: 100 }, () => "a").join("/")}/f0.test.ts`;
-    const inventory = providerWithUnitConfig(`export default { test: { include: ['${HOSTILE_INCLUDE}'] } };\n`, "vitest.unit.config.ts", deep);
-    expect(ownedBy(inventory)).toEqual([]);
-    expect(unownedScopes(inventory)).toEqual([expect.stringContaining("its path is deeper than 64 parts")]);
-    expect(inventory.observations).toContainEqual(expect.objectContaining({
-      status: "not-assessed", subject: "tests", reason: "pattern-work-exceeded", scope: expect.stringContaining("deeper than 64 parts were not matched"),
-    }));
-  });
-
-  it("fails closed with a disclosure when the glob work budget is spent, and still places every candidate file once", () => {
-    manifest(".", { name: "hostile", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.config.ts", BROWSER_CONFIG);
-    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
-    write("vitest.u0.config.ts", `export default { test: { include: ['${HOSTILE_INCLUDE}'] } };\n`);
-    const directory = `tests/${Array.from({ length: 58 }, () => "a").join("/")}`;
-    const paths = Array.from({ length: 700 }, (_, index) => `${directory}/f${index}.test.ts`);
-    for (const path of paths) write(path, "it('adds', () => {});\n");
-
-    const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
-    expect(inventory.observations).toContainEqual(expect.objectContaining({
-      status: "not-assessed", reason: "pattern-work-exceeded", scope: expect.stringContaining("the glob work budget ran out"),
-    }));
-    expect(ownedBy(inventory)).toEqual([]);
-    expect(unownedScopes(inventory)).toHaveLength(paths.length);
-    expect(unownedScopes(inventory).some((scope) => scope.includes("the glob work budget ran out before every Vitest config was matched"))).toBe(true);
-    expect(unownedScopes(inventory).some((scope) => scope.includes("no config claims it"))).toBe(false);
-  });
-
-  it("makes no WebdriverIO suite from the bare webdriverio provider package, and keeps one with other WebdriverIO evidence", () => {
-    const base = { packageManager: "npm@11.5.1", scripts: { "test:e2e": "vitest run" } };
-    manifest(".", { name: "provider-wdio", ...base, devDependencies: { "@vitest/browser": "3.2.7", webdriverio: "9.0.0", vitest: "3.2.7" } });
-    write("package-lock.json", "{}\n");
-    write("vitest.config.ts", "export default { test: { include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'webdriverio', instances: [{ browser: 'chrome' }] } } };\n");
-    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
-    write("tests/sum.test.ts", "it('adds', () => {});\n");
-    const provider = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(provider)).toEqual([]);
-    expect(provider.suites.map((suite) => suite.adapterId)).toEqual(["vitest-browser"]);
-    expect(placesOf(provider, "tests/sum.test.ts")).toEqual(["unowned-test-file"]);
-
-    manifest(".", { name: "real-wdio", ...base, devDependencies: { "@vitest/browser": "3.2.7", "@wdio/cli": "9.0.0", webdriverio: "9.0.0", vitest: "3.2.7" } });
-    const real = discoverJourneyInventory(root);
-    expect(real.suites.map((suite) => suite.adapterId).sort()).toEqual(["vitest-browser", "webdriverio"]);
-    expect(placesOf(real, "tests/sum.test.ts")).toEqual(["suite"]);
   });
 
   it("links Playwright tests only to projects whose static testMatch includes the file", () => {

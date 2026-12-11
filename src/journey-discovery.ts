@@ -439,251 +439,6 @@ function configShape(shape: JourneyConfigFamilyDefinition["shape"], value: Stati
 
 // Packages a Vitest Browser project names as its browser provider; each is also another framework's package.
 const VITEST_BROWSER_PROVIDER_PACKAGE: Readonly<Partial<Record<JourneyAdapterId, string>>> = { playwright: "playwright", webdriverio: "webdriverio" };
-const VITEST_CONFIG_PATH = /(^|\/)(vitest(\.[A-Za-z0-9_-]+)?\.config|vitest\.(projects|workspace)|vite(\.[A-Za-z0-9_-]+)?\.config)\.[cm]?[jt]s$/;
-const VITEST_PLAIN_CONFIG_PATH = /(^|\/)vitest\.config\.[cm]?[jt]s$/;
-const VITEST_VITE_CONFIG_PATH = /(^|\/)vite(\.[A-Za-z0-9_-]+)?\.config\.[cm]?[jt]s$/;
-// Vitest's own default `include` (`**/*.{test,spec}.?(c|m)[jt]s?(x)`) and the directories its default `exclude` skips.
-const VITEST_DEFAULT_INCLUDE = /\.(test|spec)\.[cm]?[jt]sx?$/;
-const VITEST_DEFAULT_EXCLUDED_DIRS: ReadonlySet<string> = new Set(["node_modules", "dist", "cypress", ".git", ".cache", ".idea", ".output", ".temp"]);
-
-interface VitestOwners { owners: { configPath: string; matches: (path: string) => boolean }[]; unreadable: string[]; noTestBlock: string[] }
-
-// Glob reader shared by the Vitest owner match and the Playwright, Cypress and WebdriverIO pattern match. The
-// patterns and the tree are the client's, so the work is bounded in both and counted per discovery run. An
-// over-cap or unsupported pattern compiles to nothing: the Vitest owner path names its config as unreadable;
-// the Playwright, Cypress and WebdriverIO path drops the pattern and falls back to the root and adapter
-// heuristics, without naming it. A path deeper than GLOB_MAX_PARTS is not matched by a client pattern, and
-// a run that spends its work budget stops matching; both are disclosed as one `pattern-work-exceeded` row.
-const GLOB_MAX_LENGTH = 512;
-const GLOB_MAX_ALTERNATIVES = 64;
-const GLOB_MAX_BRACE_DEPTH = 2;
-const GLOB_MAX_PARTS = 64;
-const GLOB_WORK_BUDGET = 100_000_000;
-const GLOB_UNSUPPORTED = /[\\]|[!+@*?]\(/;
-
-interface GlobContext { remaining: number; exhausted: boolean; deepPaths: Set<string>; compiled: Map<string, GlobMatcher | undefined> }
-let globContext: GlobContext | undefined;
-
-function newGlobContext(): GlobContext {
-  return { remaining: GLOB_WORK_BUDGET, exhausted: false, deepPaths: new Set(), compiled: new Map() };
-}
-
-type GlobOp = { kind: "char"; value: string } | { kind: "any" } | { kind: "star" } | { kind: "set"; negated: boolean; members: string };
-interface GlobMatcher { test(path: string): boolean }
-
-/** Brace alternatives of one glob, or undefined when it nests too deep, is unbalanced or would exceed the cap. */
-function expandGlobBraces(pattern: string): string[] | undefined {
-  let depth = 0;
-  for (const character of pattern) {
-    if (character === "{") { depth += 1; if (depth > GLOB_MAX_BRACE_DEPTH) return undefined; }
-    else if (character === "}") { depth -= 1; if (depth < 0) return undefined; }
-  }
-  if (depth !== 0) return undefined;
-  const results: string[] = [];
-  const pending = [pattern];
-  while (pending.length > 0) {
-    const current = pending.pop()!;
-    const match = /\{([^{}]*)\}/.exec(current);
-    if (!match) {
-      results.push(current);
-      if (results.length > GLOB_MAX_ALTERNATIVES) return undefined;
-      continue;
-    }
-    const alternatives = match[1]!.split(",");
-    if (results.length + pending.length + alternatives.length > GLOB_MAX_ALTERNATIVES) return undefined;
-    for (const alternative of alternatives) pending.push(current.slice(0, match.index) + alternative + current.slice(match.index + match[0].length));
-  }
-  return results;
-}
-
-function globSegmentOps(segment: string): GlobOp[] | undefined {
-  const ops: GlobOp[] = [];
-  for (let index = 0; index < segment.length; index++) {
-    const character = segment[index]!;
-    if (character === "*") { if (ops[ops.length - 1]?.kind !== "star") ops.push({ kind: "star" }); }
-    else if (character === "?") ops.push({ kind: "any" });
-    else if (character === "[") {
-      const close = segment.indexOf("]", index + 2);
-      if (close < 0) return undefined;
-      const body = segment.slice(index + 1, close);
-      const negated = body.startsWith("!") || body.startsWith("^");
-      ops.push({ kind: "set", negated, members: negated ? body.slice(1) : body });
-      index = close;
-    } else ops.push({ kind: "char", value: character });
-  }
-  return ops;
-}
-
-function globSetHas(members: string, character: string): boolean {
-  for (let index = 0; index < members.length; index++) {
-    if (members[index + 1] === "-" && index + 2 < members.length) {
-      if (character >= members[index]! && character <= members[index + 2]!) return true;
-      index += 2;
-    } else if (members[index] === character) return true;
-  }
-  return false;
-}
-
-function globOpMatches(op: GlobOp, character: string): boolean {
-  return op.kind === "any" || (op.kind === "char" && op.value === character)
-    || (op.kind === "set" && globSetHas(op.members, character) !== op.negated);
-}
-
-function globSegmentMatches(ops: readonly GlobOp[], text: string): boolean {
-  let opIndex = 0;
-  let textIndex = 0;
-  let starOp = -1;
-  let starText = 0;
-  while (textIndex < text.length) {
-    const op = ops[opIndex];
-    if (op?.kind === "star") { starOp = opIndex++; starText = textIndex; }
-    else if (op && globOpMatches(op, text[textIndex]!)) { opIndex++; textIndex++; }
-    else if (starOp >= 0) { opIndex = starOp + 1; textIndex = ++starText; }
-    else return false;
-  }
-  while (ops[opIndex]?.kind === "star") opIndex++;
-  return opIndex === ops.length;
-}
-
-/** `undefined` for negation, extglob, escapes, an unclosed class, or a pattern over the length, nesting or expansion cap. */
-function compileGlob(pattern: string, caseInsensitive = false): GlobMatcher | undefined {
-  const context = globContext ?? newGlobContext();
-  const key = `${caseInsensitive ? "i" : "s"}:${pattern}`;
-  if (context.compiled.has(key)) return context.compiled.get(key);
-  const compiled = compileGlobUncached(pattern, caseInsensitive, context);
-  context.compiled.set(key, compiled);
-  return compiled;
-}
-
-function compileGlobUncached(pattern: string, caseInsensitive: boolean, context: GlobContext): GlobMatcher | undefined {
-  context.remaining -= pattern.length;
-  if (pattern.length > GLOB_MAX_LENGTH || pattern.startsWith("!") || GLOB_UNSUPPORTED.test(pattern)) return undefined;
-  const expanded = expandGlobBraces(pattern.replace(/^\.\//, ""));
-  if (!expanded) return undefined;
-  context.remaining -= expanded.length * 8;
-  const alternatives: (string | GlobOp[])[][] = [];
-  for (const alternative of expanded) {
-    const segments: (string | GlobOp[])[] = [];
-    for (const segment of alternative.split("/")) {
-      if (segment === "**") { if (segments[segments.length - 1] !== "**") segments.push("**"); continue; }
-      const ops = globSegmentOps(caseInsensitive ? segment.toLowerCase() : segment);
-      if (!ops) return undefined;
-      segments.push(ops);
-    }
-    alternatives.push(segments);
-  }
-  return {
-    test(path: string): boolean {
-      const parts = (caseInsensitive ? path.toLowerCase() : path).split("/");
-      if (parts.length > GLOB_MAX_PARTS) { context.deepPaths.add(path); return false; }
-      if (context.exhausted) return false;
-      // Each alternative is a nondeterministic automaton over the path parts: the set of pattern positions
-      // reachable so far advances one part at a time, so the cost is segments x parts with no inner `**` loop.
-      return alternatives.some((segments) => {
-        if (context.exhausted) return false;
-        const size = segments.length;
-        const settle = (active: Uint8Array): void => { for (let index = 0; index < size; index++) if (active[index] && segments[index] === "**") active[index + 1] = 1; };
-        let active = new Uint8Array(size + 1);
-        let next = new Uint8Array(size + 1);
-        active[0] = 1;
-        settle(active);
-        for (const part of parts) {
-          context.remaining -= 1 + (size >> 4);
-          next.fill(0);
-          let reachable = false;
-          for (let index = 0; index < size; index++) {
-            if (!active[index]) continue;
-            const segment = segments[index]!;
-            context.remaining -= segment === "**" ? 1 : 1 + (part.length >> 4);
-            if (segment === "**") { next[index] = 1; reachable = true; }
-            else if (globSegmentMatches(segment as GlobOp[], part)) { next[index + 1] = 1; reachable = true; }
-          }
-          if (context.remaining < 0) { context.exhausted = true; return false; }
-          if (!reachable) return false;
-          settle(next);
-          [active, next] = [next, active];
-        }
-        return active[size] === 1;
-      });
-    },
-  };
-}
-
-/** A string or an array of strings only; anything else is not a static pattern list. */
-function exactStrings(value: StaticValue | undefined): string[] | undefined {
-  if (value === undefined) return [];
-  if (typeof value === "string") return [value];
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value as string[] : undefined;
-}
-
-/**
- * The non-browser Vitest configs and projects of one workspace, read statically, and the test files each runs.
- * A config whose entry sets a root or directory, extends another config, or uses a pattern the reader does not
- * support is named in `unreadable` and owns nothing, so an unread exclude lets no file be claimed.
- */
-function vitestOwnersFor(
-  workspace: WorkspaceInventoryPackage,
-  packages: readonly WorkspaceInventoryPackage[],
-  files: readonly { path: string; absolute: string }[],
-  glob: GlobContext,
-): VitestOwners {
-  const owners: VitestOwners["owners"] = [];
-  const unreadable: string[] = [];
-  const noTestBlock: string[] = [];
-  const configs = files.filter((file) => VITEST_CONFIG_PATH.test(file.path) && workspaceForPath(file.path, packages).id === workspace.id);
-  const plainConfigDirs = new Set(configs.filter((file) => VITEST_PLAIN_CONFIG_PATH.test(file.path)).map((file) => dirname(file.path)));
-  for (const file of configs) {
-    // Vitest reads `vitest.config` and ignores a `test` block in the `vite.config` beside it.
-    if (VITEST_VITE_CONFIG_PATH.test(file.path) && plainConfigDirs.has(dirname(file.path))) continue;
-    let text: string;
-    try { text = readFileSync(file.absolute, "utf8"); }
-    catch { unreadable.push(file.path); continue; }
-    const parsed = CONFIG_GENERATED.test(file.path) || GENERATED_BANNER.test(text.slice(0, 512)) ? { status: "dynamic" as const } : parseStaticConfig(file.path, text);
-    if (parsed.status !== "static") { unreadable.push(file.path); continue; }
-    const dir = dirname(file.path);
-    const projects = [...array(at(parsed.value, "test", "projects")), ...array(at(parsed.value, "test", "workspace")), ...array(at(parsed.value, "projects")), ...(Array.isArray(parsed.value) ? parsed.value : [])];
-    const isProjectList = projects.length > 0;
-    const entries: StaticValue[] = isProjectList ? projects : parsed.value === undefined ? [] : [parsed.value];
-    const matchers: { matches: (path: string) => boolean }[] = [];
-    let readable = true;
-    let silent = false;
-    for (const entry of entries) {
-      const test = record(at(entry, "test"));
-      if (typeof entry !== "object" || entry === null || record(test?.browser) !== undefined || record(at(entry, "browser")) !== undefined) {
-        if (typeof entry !== "object" || entry === null) readable = false;
-        continue;
-      }
-      const include = exactStrings(test?.include);
-      const exclude = exactStrings(test?.exclude);
-      // Without a `test` block, Vitest's defaults apply to a `vitest.config`; a `vite.config` or a project with
-      // none says nothing about Vitest. It was read, so it is reported apart from a config that failed to read.
-      if (test === undefined && (isProjectList || VITEST_VITE_CONFIG_PATH.test(file.path))) { silent = true; continue; }
-      if (!include || !exclude || ["root", "dir", "extends"].some((key) => at(entry, key) !== undefined || at(test, key) !== undefined)) { readable = false; continue; }
-      const includeGlobs = include.map((pattern) => compileGlob(pattern));
-      const excludeGlobs = exclude.map((pattern) => compileGlob(pattern));
-      if (includeGlobs.some((glob) => !glob) || excludeGlobs.some((glob) => !glob)) { readable = false; continue; }
-      const includeGiven = test?.include !== undefined;
-      const excludeGiven = test?.exclude !== undefined;
-      matchers.push({
-        matches: (relative) => {
-          if (!SOURCE_PATH.test(relative)) return false;
-          if (excludeGiven ? excludeGlobs.some((glob) => glob!.test(relative)) : relative.split("/").some((segment) => VITEST_DEFAULT_EXCLUDED_DIRS.has(segment))) return false;
-          return includeGiven ? includeGlobs.some((glob) => glob!.test(relative)) : VITEST_DEFAULT_INCLUDE.test(relative);
-        },
-      });
-    }
-    if (!readable) { unreadable.push(file.path); continue; }
-    if (silent) noTestBlock.push(file.path);
-    for (const matcher of matchers) owners.push({
-      configPath: file.path,
-      matches: (path) => {
-        if (path.split("/").length > GLOB_MAX_PARTS) { glob.deepPaths.add(path); return false; }
-        return (dir === "." || path.startsWith(`${dir}/`)) && matcher.matches(dir === "." ? path : path.slice(dir.length + 1));
-      },
-    });
-  }
-  return { owners, unreadable, noTestBlock };
-}
 
 function hasStaticVitestBrowser(value: StaticValue | undefined): boolean {
   const candidates = [value, ...array(value), ...array(at(value, "projects")), ...array(at(value, "test", "projects"))];
@@ -698,8 +453,14 @@ function joinRepo(base: string, child: string): string {
   return [base === "." ? "" : base, child.replace(/^\.\//, "")].filter(Boolean).join("/");
 }
 
-function globPattern(pattern: string): GlobMatcher | undefined {
-  return compileGlob(pattern, true);
+function globPattern(pattern: string): RegExp | undefined {
+  if (pattern.startsWith("!")) return undefined;
+  const escaped = pattern.replace(/^\.\//, "").replace(/[.+^$()|\\]/g, "\\$&")
+    .replace(/\*\*\//g, "__HARVEY_DOUBLE_STAR_SLASH__").replace(/\*\*/g, "__HARVEY_DOUBLE_STAR__")
+    .replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")
+    .replaceAll("__HARVEY_DOUBLE_STAR_SLASH__", "(?:.*/)?").replaceAll("__HARVEY_DOUBLE_STAR__", ".*");
+  try { return new RegExp(`^${escaped}$`, "i"); }
+  catch { return undefined; }
 }
 
 function isTestFileForScope(
@@ -713,7 +474,7 @@ function isTestFileForScope(
   if (!SOURCE_PATH.test(path)) return false;
   const relWorkspace = relativeToWorkspace(path, workspace);
   const relConfig = configDirectory === "." ? path : path.startsWith(`${configDirectory}/`) ? path.slice(configDirectory.length + 1) : path;
-  const explicitPatterns = testPatterns.map(globPattern).filter((pattern): pattern is GlobMatcher => pattern !== undefined);
+  const explicitPatterns = testPatterns.map(globPattern).filter((pattern): pattern is RegExp => pattern !== undefined);
   const patternMatches = explicitPatterns.some((pattern) => pattern.test(relConfig) || pattern.test(relWorkspace));
   if (explicitPatterns.length > 0 && testRoots.length === 0) return patternMatches;
   const roots = testRoots.length > 0 ? testRoots : adapter.defaultTestRoots;
@@ -1051,13 +812,6 @@ function linkCollections(
  * Package-script bodies remain inside WorkspaceInventoryV1 as provenance and are never inspected.
  */
 export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
-  const glob = newGlobContext();
-  globContext = glob;
-  try { return discoverJourneyInventoryWithGlobs(repoRoot, glob); }
-  finally { globContext = undefined; }
-}
-
-function discoverJourneyInventoryWithGlobs(repoRoot: string, glob: GlobContext): JourneyInventoryV1 {
   const root = resolve(repoRoot);
   const registryProblems = validateJourneyAdapterRegistry(journeyRegistrySourceRoot());
   if (registryProblems.length > 0) throw new Error(`Journey adapter registry is incomplete:\n${registryProblems.join("\n")}`);
@@ -1234,10 +988,10 @@ function discoverJourneyInventoryWithGlobs(repoRoot: string, glob: GlobContext):
       ]);
       const shape = configShape(family.shape, undefined);
       const candidates = files.filter((file) => matchingProjectNames(file.path, workspace, adapter, workspace.dir, shape).length > 0).map((file) => file.path);
-      // A Vitest Browser project names a browser provider package (`playwright` or `webdriverio`), so that
-      // bare package beside a configured Vitest Browser suite is not evidence of the provider's own
-      // framework. Operator ruling 2026-12-11 (GitLab #2786): no script-only suite is made from it. Its
-      // candidate files are placed after the other fallbacks resolve, so each ends in exactly one place.
+      // A Vitest Browser project names a browser provider package (`playwright` or `webdriverio`), so that bare
+      // package beside a configured Vitest Browser suite is not evidence of its own framework. Operator ruling
+      // 2026-12-11 (GitLab #2786): no script-only suite is made from it. Its candidate files are placed after the
+      // other fallbacks resolve, so each ends in exactly one place.
       const providerPackage = VITEST_BROWSER_PROVIDER_PACKAGE[adapter.id];
       if (providerPackage && suitePopulation.has(`${workspace.id}\0vitest-browser`)
         && dependencyEvidence.every((entry) => entry.pointer?.endsWith(`/${providerPackage}`))) {
@@ -1274,40 +1028,21 @@ function discoverJourneyInventoryWithGlobs(repoRoot: string, glob: GlobContext):
 
     const fallbackFiles = new Set(fallbacks.flatMap((entry) => entry.candidates));
     const placed = new Set<string>();
-    let vitestOwners: VitestOwners | undefined;
     for (const { adapter, family, evidence, candidates, providerPackage } of providerOnly) {
       const mine = candidates.filter((path) => !placed.has(path));
-      const open = mine.filter((path) => !configOwner.has(path) && !fallbackFiles.has(path));
-      if (open.length > 0) vitestOwners ??= vitestOwnersFor(workspace, packages, files, glob);
-      const owned = new Map<string, string>();
-      const unowned: string[] = [];
-      for (const path of open) {
-        const owner = vitestOwners!.owners.find((entry) => entry.matches(path));
-        if (owner) owned.set(path, owner.configPath);
-        else unowned.push(path);
-      }
       for (const path of mine) placed.add(path);
+      // Which Vitest config runs a file would need its include and exclude patterns evaluated; they are not, so a
+      // file no configured Vitest Browser suite or fallback suite holds is disclosed rather than owned or guessed.
+      const unowned = mine.filter((path) => !configOwner.has(path) && !fallbackFiles.has(path));
       const note = `the ${providerPackage} package is a Vitest Browser provider, not a ${adapter.framework} suite`;
-      if (owned.size > 0) observations.push({
-        status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
-        unitsExamined: owned.size,
-        provenance: sortedEvidence([...evidence, ...[...new Set(owned.values())].map((configPath) => sourceEvidence("config", configPath))]),
-        scope: `${workspace.dir} (no script-only suite: ${note}; ${owned.size} unit test file(s) belong to the Vitest config ${sorted([...new Set(owned.values())]).join(", ")})`,
-      });
-      const unreadable = sorted(vitestOwners?.unreadable ?? []);
-      const quiet = sorted(vitestOwners?.noTestBlock ?? []);
-      const skipped = `${unreadable.length > 0 ? `; Vitest config ${unreadable.join(", ")} could not be read statically, so it was not matched` : ""}${quiet.length > 0 ? `; ${quiet.join(", ")} was read but carries no test block for some entry, so that entry was not treated as a Vitest owner` : ""}`;
-      const claimOf = (path: string): string => (glob.deepPaths.has(path) ? `its path is deeper than ${GLOB_MAX_PARTS} parts, so no client pattern was matched against it`
-        : glob.exhausted ? "the glob work budget ran out before every Vitest config was matched"
-          : unreadable.length > 0 ? "no Vitest config that could be read statically claims it" : "no config claims it");
       for (const path of unowned) observations.push({
         status: "not-assessed", subject: "tests", workspaceId: workspace.id, reason: "unowned-test-file",
         populationCount: 1, unitsExamined: 0,
-        scope: `${path} (${claimOf(path)}; ${note}${skipped})`,
+        scope: `${path} (not assigned to any end-to-end suite; Vitest config include and exclude patterns are not evaluated; ${note})`,
         provenance: evidence,
-        falsifier: "Add a config file for the framework that runs this test file, or point a Vitest config's include at it, then rerun discovery.",
+        falsifier: "Add a config file for the end-to-end framework that runs this test file, or declare its own test-runner package (for example @playwright/test), then rerun discovery.",
       });
-      if (mine.length > 0 && owned.size === 0 && unowned.length === 0) observations.push({
+      if (mine.length > 0 && unowned.length === 0) observations.push({
         status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
         unitsExamined: mine.length, provenance: evidence,
         scope: `${workspace.dir} (no script-only suite: ${note}; every candidate test file belongs to another suite)`,
@@ -1392,17 +1127,6 @@ function discoverJourneyInventoryWithGlobs(repoRoot: string, glob: GlobContext):
   packageCommands(suites, tests, packages, packageManager.status === "selected" ? packageManager.manager : undefined, commands, observations);
   ciCommands(files, packages, suites, commands, observations);
   linkCollections(suites, projects, tests, fixtures, pageObjects);
-
-  if (glob.exhausted || glob.deepPaths.size > 0) observations.push({
-    status: "not-assessed", subject: "tests", workspaceId: "workspace:root", reason: "pattern-work-exceeded",
-    populationCount: Math.max(1, glob.deepPaths.size), unitsExamined: 0,
-    scope: `test-file patterns in client configs (${[
-      ...(glob.exhausted ? ["the glob work budget ran out, so later files were not matched"] : []),
-      ...(glob.deepPaths.size > 0 ? [`${glob.deepPaths.size} path(s) deeper than ${GLOB_MAX_PARTS} parts were not matched`] : []),
-    ].join("; ")})`,
-    provenance: workspaceEvidence(packages.find((entry) => entry.id === "workspace:root") ?? packages[0]!),
-    falsifier: "Shorten the config's glob patterns or the directory depth, or add a reviewed inventory override, then rerun discovery.",
-  });
 
   const sortedSuites = suites.sort((a, b) => a.id.localeCompare(b.id));
   const sortedProjects = projects.sort((a, b) => a.id.localeCompare(b.id));
