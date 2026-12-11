@@ -31,16 +31,14 @@ const REDACTED = "[REDACTED]";
 
 // Python is `"py"` in this file: src/python-child.test.ts reviews every string that spells the interpreter's name, and
 // these name a language to lex, never a program to start.
-type Lang = "js" | "py" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure" | "dart" | "apex" | "objc" | "sol";
+type Lang = "js" | "py" | "go" | "java" | "kotlin" | "csharp" | "rust" | "c" | "clojure" | "dart" | "apex" | "sol";
 
 // jscpd format names (@jscpd/tokenizer getSupportedFormats) whose lexical rules are written out below. Any other
-// format quotes no text. GitLab #2401 (operator ruling 2026-12-10) added four, each read by the family it is written like:
+// format quotes no text. GitLab #2401 (operator ruling 2026-12-10) added three, each read by the family it is written like:
 //   dart: its own lexer ("dart", below), used on files read whole only (WITHHELD_BY_FORMAT). Strings: `'` and `"` with backslash escapes that end at their line, triple-quoted
 //     strings over lines, each with `${...}` holes (`$name` is plain text in the string), and the same four forms after
 //     an `r` with no escapes and no holes. Comments: `//` and `///` to the line end, and `/* ... */` that nest. A
 //     statement ends at `;` or a block's `}`, as in Java; `@` opens an annotation.
-//   objectivec: the C rules, C++ raw strings and digit separators included (`.mm` is Objective-C++) ("objc"). `@"..."` is the C string after an `@` mark, `'...'` a character, `//` and `/* */`
-//     comments, a `#` line (`#import`, `#define`) ends at its line end, and a statement ends at `;` or a block's `}`.
 //   solidity: the C rules without raw strings, digit separators and `#` lines ("sol"). Strings are `"..."` or `'...'` over one line with backslash escapes, `hex"..."` and
 //     `unicode"..."` (the prefix is a word before the string), comments are `//`, `///`, `/* */` and `/** */`, and
 //     statements end at `;` or a block's `}`.
@@ -53,7 +51,7 @@ const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
   python: { lang: "py" }, go: { lang: "go" }, java: { lang: "java" }, kotlin: { lang: "kotlin" }, csharp: { lang: "csharp" },
   rust: { lang: "rust" }, c: { lang: "c" }, cpp: { lang: "c" }, "c-header": { lang: "c" }, "cpp-header": { lang: "c" },
   clojure: { lang: "clojure" },
-  dart: { lang: "dart" }, objectivec: { lang: "objc" }, solidity: { lang: "sol" }, apex: { lang: "apex" },
+  dart: { lang: "dart" }, solidity: { lang: "sol" }, apex: { lang: "apex" },
 };
 
 
@@ -63,13 +61,13 @@ const FORMATS: Readonly<Record<string, { lang: Lang; jsx?: boolean }>> = {
 // scala, swift, d, groovy, zig, vala, haxe (string forms not modelled here: XML literals, `#"…"#`, `q"{…}"`, slashy and
 // `\\` line strings); lua, julia, r, nim, erlang, haskell, ocaml, fsharp, elm, purescript, reason, rescript, vbnet
 // (statements that end with neither a terminator nor a bracket, so a value is not delimited); flow and n4js
-// (JavaScript dialects, see FORMATS above). dart, objectivec, solidity and apex have a lexer since GitLab #2401. Then the other programming languages jscpd names, php and the
+// (JavaScript dialects, see FORMATS above); objectivec (a C and C++ family whose raw-string reading is GitLab #2793's). dart, solidity and apex have a lexer since GitLab #2401. Then the other programming languages jscpd names, php and the
 // component formats (vue, svelte, astro) among them. A format on neither list (configuration, data, markup, templates,
 // query languages, a name jscpd adds later) keeps the data-file sentence.
 const UNREAD_CODE: ReadonlySet<string> = new Set([
   "ruby", "perl", "crystal", "elixir", "coffeescript", "livescript", "scala", "swift", "d", "groovy", "zig", "vala", "haxe",
   "lua", "julia", "r", "nim", "erlang", "haskell", "ocaml", "fsharp", "elm", "purescript", "reason", "rescript", "vbnet",
-  "flow", "n4js",
+  "objectivec", "flow", "n4js",
   "php", "vue", "svelte", "astro", "bash", "powershell", "batch", "awk", "tcl", "vim", "abap", "actionscript", "ada", "apl",
   "applescript", "arduino", "armasm", "asm6502", "nasm", "autohotkey", "autoit", "basic", "visual-basic", "cobol", "eiffel",
   "factor", "fortran", "gdscript", "glsl", "hlsl", "wgsl", "opencl", "idris", "agda", "lisp", "scheme", "racket", "matlab",
@@ -217,7 +215,6 @@ function opener(src: string, i: number, lang: Lang): { len: number; spec: StrSpe
     case "clojure":
       return c === '"' ? { len: 1, spec: { close: '"', esc: true, lines: true } } : undefined;
     case "c":
-    case "objc":
     case "sol":
       return c === "`" ? undefined : { len: 1, spec: plain(c) };
     case "dart":
@@ -360,7 +357,7 @@ const OPS2 = new Set(["=>", "==", "!=", "<=", ">=", ":=", "::", "->", "<-", "&&"
 const LISP_SYMBOL = "-?!*+<>=./&%";
 
 /** The fragment as tokens, or why it has no sure reading as tokens (the quote is then withheld). */
-function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number }, cppRaw = true): Tokens | Withheld {
+function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number }): Tokens | Withheld {
   const k: number[] = [], s: number[] = [], e: number[] = [], p: string[] = [], ind: number[] = [];
   const n = src.length;
   let indent = 0;
@@ -554,7 +551,7 @@ function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number },
         if (isWord(d, src[j]!)) continue;
         const digitNext = src.charCodeAt(j + 1) >= 48 && src.charCodeAt(j + 1) <= 57;
         // `1.5`, and the C++ digit separator in `1'000`.
-        if (number && digitNext && (d === 46 || ((lang === "c" || lang === "objc") && d === 39))) continue;
+        if (number && digitNext && (d === 46 || (lang === "c" && d === 39))) continue;
         break;
       }
       const word = src.slice(i, j);
@@ -593,9 +590,7 @@ function lex(src: string, lang: Lang, markup: boolean, meter: { steps: number },
           }
         }
       }
-      // GitLab #2793: C++ accepts exactly R, LR, uR, UR and u8R before the quote; `DIR"(` is a word and a string. A file
-      // that is plain C or plain Objective-C (`cppRaw` false, from its extension) has no raw strings at all.
-      if (cppRaw && (lang === "c" || lang === "objc") && next === '"' && /^(?:u8|[uUL])?R$/.test(word)) {
+      if (lang === "c" && next === '"' && word.endsWith("R")) {
         // A C++ raw string: R"delimiter( … )delimiter".
         const head = /"([^\s()\\"]{0,16})\(/y;
         head.lastIndex = j;
@@ -849,7 +844,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       own = !TAIL_WORD.has(keyword(t)) && !goTypedTail && !attributeTail;
     }
     else if (k[t] === PUNCT && p[t] === "@") own = model !== "lisp" && adjacent && k[next] === WORD;
-    else if (k[t] === PUNCT && p[t] === "#") own = (lang === "c" || lang === "objc" || lang === "rust" || lang === "csharp") && adjacent;
+    else if (k[t] === PUNCT && p[t] === "#") own = (lang === "c" || lang === "rust" || lang === "csharp") && adjacent;
     else if (k[t] === PUNCT && p[t] === "(") own = model === "lisp" && adjacent && k[next] === WORD && LISP_START.has(text(next));
     else if (k[t] === STR && lang === "js" && JS_DIRECTIVE.has(src.slice(s[t]! + 1, e[t]! - 1))) { own = true; directive = true; }
     if (!own) headless[id] = true;
@@ -950,7 +945,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
         const at = nextSig[t]!;
         const nextPunct = at >= 0 && k[at] === PUNCT ? p[at]! : "";
         let split = false;
-        if ((lang === "c" || lang === "objc" || lang === "csharp") && k[ctx.first] === PUNCT && p[ctx.first] === "#") {
+        if ((lang === "c" || lang === "csharp") && k[ctx.first] === PUNCT && p[ctx.first] === "#") {
           // A preprocessor line ends at its line end.
           split = true;
         } else if (model === "brace") {
@@ -1123,14 +1118,13 @@ function reasonsOf(walked: Walk, meter: { steps: number }, named = walked.named)
 // reading of the four (the slash rule, the markup reading) is still here and still tested, and no finding reaches it.
 const WITHHELD_BY_FORMAT: Readonly<Record<string, Withheld>> = {
   javascript: "markup-format", jsx: "markup-format", tsx: "markup-format", typescript: "slash-format",
-  // GitLab #2401, rounds 1 and 2: the four formats added there are quoted from the two files read whole. Each round found
+  // GitLab #2401, rounds 1 and 2: the three formats added there are quoted from the two files read whole. Each round found
   // a place where jscpd's tokenizer and the language disagree about where a string or comment ends (MEASURED 2026-12-10,
   // @jscpd/tokenizer 4.2.6): Dart splits a one-line string at a same-quote string in a `${}` hole, honours a backslash in a
-  // raw `r'...'` string and ends a nested comment at its first `*/`; objectivec files `.mm` (Objective-C++, with raw
-  // strings and digit separators); apex ends a SOQL `[...]` token at the first `]` even inside a string. A copy can start
+  // raw `r'...'` string and ends a nested comment at its first `*/`; apex ends a SOQL `[...]` token at the first `]` even inside a string. A copy can start
   // inside what the language reads as one string or comment, and from the copied text alone that start is not visible;
   // read from the files it is a partial literal.
-  dart: "text-only-format", objectivec: "text-only-format", solidity: "text-only-format", apex: "text-only-format",
+  dart: "text-only-format", solidity: "text-only-format", apex: "text-only-format",
 };
 
 /**
@@ -1319,7 +1313,7 @@ const NATIVE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   python: ["py", "pyx", "pxd", "pxi"], go: ["go"], java: ["java"], kotlin: ["kt", "kts"], csharp: ["cs"], rust: ["rs"],
   c: ["c"], cpp: ["cpp", "c++", "cc", "cxx"], "c-header": ["h"], "cpp-header": ["hpp", "h++", "hh", "hxx"],
   clojure: ["cljs", "clj", "cljc", "cljx"],
-  dart: ["dart"], objectivec: ["m", "mm"], solidity: ["sol"], apex: ["cls", "trigger", "apex"],
+  dart: ["dart"], solidity: ["sol"], apex: ["cls", "trigger", "apex"],
 };
 // How TypeScript's parser is told to read each JavaScript-family extension. A `.js` file is read as JavaScript, not as
 // TSX: in a JavaScript file the parser does not take `a < b > (c)` for a call with type arguments, so `a < b > /x/`
@@ -1510,9 +1504,7 @@ function readWholeFile(src: string, format: string, extension: string, meter: { 
     tokens = read.tokens;
     whole = { ends: read.ends, treeOf: read.treeOf };
   } else {
-    // `.c` is plain C and `.m` plain Objective-C: neither has raw strings. `.h` and the rest can be C++ and keep the rule.
-    const cppRaw = !((format === "objectivec" && extension !== "mm") || (format === "c" && extension === "c"));
-    const read = lex(text, lang, false, meter, cppRaw);
+    const read = lex(text, lang, false, meter);
     if (typeof read === "string") return "file-unread";
     tokens = read;
   }

@@ -33,7 +33,7 @@ function findingOf(format: string, fragment: string): string {
 const KEPT_FOR_2400 = new Set(["javascript", "jsx", "tsx", "typescript"]);
 // GitLab #2401: the four formats added there are quoted from their files; judged alone a finding quotes nothing, so
 // these rows read the rule, as they do for the JavaScript family. Block (w) says what a finding shows.
-const RULE_ONLY = new Set(["dart", "objectivec", "solidity", "apex"]);
+const RULE_ONLY = new Set(["dart", "solidity", "apex"]);
 function evidenceOf(format: string, fragment: string): string {
   if (!KEPT_FOR_2400.has(format) && !RULE_ONLY.has(format)) return findingOf(format, fragment);
   const dup = { format, lines: 12, tokens: 90, firstFile: { name: "a.x" }, secondFile: { name: "b.x" } };
@@ -107,10 +107,6 @@ const AUTH_FLOW_CORPUS: ReadonlyArray<readonly [format: string, fragment: string
   ["dart", `class AuthService {\n  final FirebaseAuth _auth = FirebaseAuth.instance;\n\n  Stream<User?> get authState => _auth.authStateChanges();\n\n  Future<void> signOut() => _auth.signOut();\n}`],
   ["dart", `@override\nWidget build(BuildContext context) {\n  return Scaffold(\n    appBar: AppBar(title: const Text('Sign in')),\n    body: Padding(padding: const EdgeInsets.all(16), child: Text("Welcome back, \${user.name}")),\n  );\n}`],
   ["dart", `final emailPattern = RegExp(r'^[\\w.+-]+@[\\w-]+\\.[\\w.]+$');\n/* the login route\n   /* nested */ stays */\nconst loginRoute = "/login";`],
-  ["objectivec", `- (IBAction)loginTapped:(id)sender {\n    NSString *email = self.emailField.text;\n    [[AuthClient shared] signInWithEmail:email completion:^(NSError *error) {\n        if (error) { [self showAlert:@"Login failed"]; return; }\n        [self performSegueWithIdentifier:@"showHome" sender:nil];\n    }];\n}`],
-  ["objectivec", `#import <Foundation/Foundation.h>\n#import "SessionStore.h"\n\n@interface AuthManager : NSObject\n@property (nonatomic, copy) NSString *userId;\n+ (instancetype)sharedManager;\n@end`],
-  ["objectivec", `NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.example.com/login"]];\n[request setHTTPMethod:@"POST"];\n[request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];`],
-  ["objectivec", `NSDictionary *options = @{ @"remember": @YES, @"scope": @"profile" };\nif (![[NSUserDefaults standardUserDefaults] boolForKey:@"loggedIn"]) {\n    [self presentLogin];\n}`],
   ["solidity", `function transfer(address to, uint256 amount) public returns (bool) {\n    require(balances[msg.sender] >= amount, "Insufficient balance");\n    balances[msg.sender] -= amount;\n    balances[to] += amount;\n    emit Transfer(msg.sender, to, amount);\n    return true;\n}`],
   ["solidity", `modifier onlyOwner() {\n    require(msg.sender == owner, "Not the owner");\n    _;\n}`],
   ["solidity", `contract Token is ERC20 {\n    string public constant NAME = "Harvey Token";\n    constructor() ERC20("Harvey", "HVY") {\n        _mint(msg.sender, 1000000 * 10 ** decimals());\n    }\n}`],
@@ -321,7 +317,7 @@ const LANGS: Lang[] = [
     comments: (name, v) => [`; ${name} ${v}`, `;; the ${name.replace(/-/g, " ")} is ${v}`],
     neighbour: `(compute 7 ${N})`, neighbourKept: true, number: "4821973",
   },
-  // GitLab #2401: dart, objectivec, solidity and apex, each in the shapes its language writes.
+  // GitLab #2401: dart, solidity and apex, each in the shapes its language writes.
   cLike({
     format: "dart", names: camel,
     shapes: {
@@ -343,25 +339,6 @@ const LANGS: Lang[] = [
     argument: (name, expr) => `void connect(String host, {String ${name} = ${expr}}) {\n  open(host);\n}`,
     body: (name, expr) => `String get ${name} {\n  final stage = load();\n  return ${expr};\n}`,
     field: (name, expr) => `class ${name[0]!.toUpperCase()}${name.slice(1)}Holder {\n  static const String value = ${expr};\n}`,
-  }),
-  cLike({
-    format: "objectivec", names: camel,
-    shapes: {
-      single: (v) => `@"${v}"`,
-      cString: (v) => `"${v}"`,
-      concat: (v) => `@"pre-"\n    @"${v}"\n    @"-post"`,
-      wrappedCall: (v) => `[env get:@"STAGE_VALUE"\n    fallback:@"${v}"]`,
-      ternary: (v) => `isProd ? [self load]\n    : @"${v}"`,
-      formatted: (v) => `[NSString stringWithFormat:@"v-%@-${v}", stage]`,
-      array: (v) => `@[ @"a",\n    @"${v}" ]`,
-    },
-    variable: (name, expr) => `static NSString *const ${name} = ${expr};`,
-    wrapped: (name, expr) => `static NSString *const ${name} =\n    ${expr};`,
-    keyless: (expr) => `= ${expr};`,
-    property: (name, expr) => `NSDictionary *settings = @{\n    @"region": stage,\n    @"${name}":\n        ${expr},\n};`,
-    argument: (name, expr) => `[client configureWith:${name}\n    value:${expr}];`,
-    body: (name, expr) => `- (NSString *)${name} {\n    NSString *stage = [self load];\n    return ${expr};\n}`,
-    field: (name, expr) => `@implementation ${name[0]!.toUpperCase()}${name.slice(1)}Holder\nstatic NSString *value = ${expr};\n@end`,
   }),
   cLike({
     format: "solidity", names: camel,
@@ -709,13 +686,13 @@ describe("(e) a credential-named word with no literal in its statement is quoted
   // The floors a later change has to keep, by format since ruling 5 (2026-11-30) withheld the JavaScript family.
   // MEASURED on the corpus below: 34 fragments are tsx, javascript or typescript and a finding quotes none of them,
   // by design; the other 14 (python, go, java, csharp) all keep a preview, 4 of them with no placeholder, and so do the
-  // 16 that GitLab #2401 added (dart, objectivec, solidity, apex: 30 in all, asserted below). Before the
+  // 16 that GitLab #2401 added (dart, solidity, apex: 24 in all, asserted below). Before the
   // JavaScript family was withheld all 48 kept a preview (23 with no placeholder); at b06df5c2 (the line rule) 17 (14).
   it("keeps a preview for every corpus fragment outside the JavaScript family, and withholds that family by format", () => {
-    expect(AUTH_FLOW_CORPUS.length).toBe(64);
+    expect(AUTH_FLOW_CORPUS.length).toBe(60);
     const family = AUTH_FLOW_CORPUS.filter(([format]) => KEPT_FOR_2400.has(format));
     const code = AUTH_FLOW_CORPUS.filter(([format]) => !KEPT_FOR_2400.has(format));
-    expect([family.length, code.length]).toEqual([34, 30]);
+    expect([family.length, code.length]).toEqual([34, 26]);
     for (const [format, fragment] of family) expect(findingOf(format, fragment)).toBe(format === "typescript" ? SLASH_FORMAT : MARKUP_FORMAT.replace("tsx", format));
     const quoted = code.map(([format, fragment]) => evidenceOf(format, fragment));
     expect(quoted.filter((evidence) => WITHHELD.test(evidence))).toEqual([]);
@@ -931,7 +908,7 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
   const UNREAD = "The cloned text is not quoted (format: ruby): this is source code in a language whose string and comment syntax this report does not read yet, and code is quoted only after the credential values in it have been hidden, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   const DATA = "The cloned text is not quoted for this kind of file (format: yaml). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
   it("tells a code language it does not read from a data file", () => {
-    for (const format of ["ruby", "php", "swift", "scala", "flow", "n4js", "perl", "lua", "elixir", "haskell", "vue", "bash"]) {
+    for (const format of ["ruby", "php", "swift", "scala", "flow", "n4js", "objectivec", "perl", "lua", "elixir", "haskell", "vue", "bash"]) {
       expect(evidenceOf(format, `signing_key = "${V}"\nputs "neighbour_7"`)).toBe(UNREAD.replace("ruby", format));
     }
     for (const format of ["yaml", "json", "ini", "properties", "markup", "sql", "toml", "docker", "erb", "graphql", "markdown", "csv"]) {
@@ -956,11 +933,11 @@ describe("(f) the sentence of a withheld quote states what happened to this clon
 });
 
 describe("the allowlist", () => {
-  it("reads nineteen jscpd formats as code and nothing else", () => {
-    const read = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure", "dart", "objectivec", "solidity", "apex"];
+  it("reads eighteen jscpd formats as code and nothing else", () => {
+    const read = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure", "dart", "solidity", "apex"];
     for (const format of read) expect(quoteCodeClone(`const label = 1;`, format)).toBeDefined();
     // Quoted at b06df5c2, removed here: their literals or statements are not delimited by anything this lexer reads.
-    for (const format of ["ruby", "perl", "lua", "elixir", "erlang", "haskell", "scala", "swift", "groovy", "flow", "n4js", "r", "nim", "zig", "coffeescript", "fsharp", "vbnet", "ocaml", "julia", "crystal", "yaml", "json", "markup", "sql", "toString", "constructor", "", undefined]) {
+    for (const format of ["ruby", "perl", "lua", "elixir", "erlang", "haskell", "scala", "swift", "groovy", "flow", "n4js", "r", "nim", "zig", "coffeescript", "fsharp", "vbnet", "ocaml", "julia", "crystal", "objectivec", "yaml", "json", "markup", "sql", "toString", "constructor", "", undefined]) {
       expect(quoteCodeClone(`signing_key = "${V}"`, format)).toBeUndefined();
     }
     expect(evidenceOf("ruby", `signing_key = "${V}"\nputs "neighbour_7"`)).not.toMatch(/neighbour_7|q7Zx/);
@@ -979,9 +956,9 @@ describe("the generated grid: names x value shapes x layouts x languages (383-S3
   const cases = gridCases();
   const formats = [...new Set(cases.map((row) => row.format))];
 
-  it("covers fourteen formats of seven families and several thousand cases", () => {
-    expect(formats).toEqual(["typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "clojure", "dart", "objectivec", "solidity", "apex", "cpp"]);
-    expect(cases.filter((row) => !row.inside).length).toBe(5034);
+  it("covers thirteen formats of seven families and several thousand cases", () => {
+    expect(formats).toEqual(["typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "clojure", "dart", "solidity", "apex", "cpp"]);
+    expect(cases.filter((row) => !row.inside).length).toBe(4680);
     // GitLab #2431: 6 names x 9 Python value shapes x 4 decorator layouts.
     expect(cases.filter((row) => row.id.includes("/decorated-")).length).toBe(216);
     // Six formats interpolate strings that run over lines: 6 names x 5 ways into the interpolation each.
@@ -1045,7 +1022,6 @@ describe("(g) the work grows in step with the input, on text built to make a lex
     // GitLab #2401: the string and comment openers of the four formats added.
     ["dart", "'"], ["dart", '"'], ["dart", "'''"], ["dart", '"""'], ["dart", "r'"], ["dart", "r'''"], ["dart", "'${"], ["dart", "${"], ["dart", "$"], ["dart", "/*"], ["dart", "/* /*"], ["dart", "*/"], ["dart", "//"],
     ["dart", "x\n", "'''"], ["dart", "${x} ", "'''"], ["dart", "x ", "/* /* "], ["dart", "x ", "r'''"],
-    ["objectivec", '@"'], ["objectivec", "'"], ["objectivec", "/*"], ["objectivec", "#import "], ["objectivec", "@{"], ["objectivec", "x ", '@"'],
     ["solidity", '"'], ["solidity", "'"], ["solidity", 'hex"'], ["solidity", 'unicode"'], ["solidity", "/*"], ["solidity", "///"], ["solidity", "x ", "/** "],
     ["apex", "'"], ["apex", "/*"], ["apex", "@"], ["apex", "[SELECT Id FROM A WHERE B = ''];"], ["apex", "x ", "'"],
     // 383-S6-1: the look-ahead from a `/` to the next quote mark, `/` and `}` on its line, at every `/` of a long line.
@@ -1825,7 +1801,6 @@ describe("(n) reading the files grows in step with them (GitLab #2400)", () => {
     ["cpp", "cpp", `const char* step(int v) { return R"x(v: "3")x"; } /* per third */\n`, `const char* password = "${V}";`],
     ["clojure", "clj", `(defn step [v] (str "v: " (/ v 3))) ; per third\n`, `(def password "${V}")`],
     ["dart", "dart", `String step(int v) { return 'v: \${v ~/ 3}' + r'\\d' + '''x'''; } /* per /* third */ */\n`, `var password = "${V}";`],
-    ["objectivec", "m", `- (NSString *)step:(int)v { return [NSString stringWithFormat:@"v: %d", v / 3]; } /* per third */\n`, `NSString *password = @"${V}";`],
     ["solidity", "sol", `function step(uint v) public pure returns (string memory) { return unicode"v: ö"; } /* per third */\n`, `string constant password = "${V}";`],
     ["apex", "cls", `public String step(Integer v) { return 'v: ' + v / 3; } /* per third */\n`, `String password = '${V}';`],
   ];
@@ -1865,7 +1840,7 @@ describe("(n) reading the files grows in step with them (GitLab #2400)", () => {
 
 describe("(o) the generated grid, each copy in its file (GitLab #2400)", () => {
   const cases = gridCases();
-  const EXTENSION: Record<string, string> = { typescript: "ts", tsx: "tsx", python: "py", go: "go", java: "java", kotlin: "kt", csharp: "cs", rust: "rs", clojure: "clj", cpp: "cpp", dart: "dart", objectivec: "m", solidity: "sol", apex: "cls" };
+  const EXTENSION: Record<string, string> = { typescript: "ts", tsx: "tsx", python: "py", go: "go", java: "java", kotlin: "kt", csharp: "cs", rust: "rs", clojure: "clj", cpp: "cpp", dart: "dart", solidity: "sol", apex: "cls" };
   const SCRIPT = new Set(["typescript", "tsx"]);
 
   it("places every keyless copy after the name it lost, and every copy that starts inside a string after that string's start", () => {
@@ -2205,7 +2180,7 @@ describe("(r) a file whose path names a credential (GitLab #2430)", () => {
 describe("(p) which files are read whole (GitLab #2400)", () => {
   const jscpd = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "jscpd", "package.json"));
   const { FORMATS } = createRequire(createRequire(jscpd).resolve("@jscpd/finder"))("@jscpd/tokenizer") as { FORMATS: Record<string, { exts: string[] }> };
-  const READ = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure", "dart", "objectivec", "solidity", "apex"];
+  const READ = ["javascript", "jsx", "typescript", "tsx", "python", "go", "java", "kotlin", "csharp", "rust", "c", "cpp", "c-header", "cpp-header", "clojure", "dart", "solidity", "apex"];
   // A list under a credential's name, with the copy starting at its first member: judged alone, the member is hidden as
   // part of an opening statement; read in its file, as part of a statement that names a credential.
   const sample = (format: string): [above: string, copy: string, below: string] => format === "clojure"
@@ -2455,10 +2430,10 @@ describe("(r) a Python decorator that names a credential owns what it decorates 
   });
 });
 
-// GitLab #2401 (operator ruling 2026-12-10): previews for dart, objectivec, solidity and apex. The generated grid and the
+// GitLab #2401 (operator ruling 2026-12-10): previews for dart, solidity and apex. The generated grid and the
 // corpus above hold the volume; these rows are the lexical rules each format adds, written as one value hidden and one
 // neighbour kept, where reading the rule wrongly either withholds the quote or prints the value.
-describe("(t) the lexical rules of dart, objectivec, solidity and apex (GitLab #2401)", () => {
+describe("(t) the lexical rules of dart, solidity and apex (GitLab #2401)", () => {
   const ROWS: Array<[string, string, string]> = [
     ["dart: a raw string ends at its first quote, a backslash before it included", "dart", `final path = r'C:\\';\nfinal password = "${V}";\nfinal k = "KEPT";`],
     ["dart: a raw triple-quoted string holds a backslash and a quote", "dart", `final re = r'''\\' and "'''; final password = '${V}';\nfinal k = "KEPT";`],
@@ -2469,9 +2444,6 @@ describe("(t) the lexical rules of dart, objectivec, solidity and apex (GitLab #
     ["dart: a block comment nests", "dart", `/* outer /* inner */ "x" */\nfinal a = 1;\nfinal password = "${V}";\nfinal k = "KEPT";`],
     ["dart: a doc comment and an annotation", "dart", `/// The \${name}.\n@override\nfinal password = "${V}";\nfinal k = "KEPT";`],
     ["dart: a value under a credential's name on a getter", "dart", `String get apiKey => '${V}';\nfinal k = "KEPT";`],
-    ["objectivec: an import line ends at its line end", "objectivec", `#import "Keys.h"\nNSString *apiKey = @"${V}";\nNSString *k = @"KEPT";`],
-    ["objectivec: a dictionary literal names the value beside its key", "objectivec", `NSDictionary *d = @{ @"password": @"${V}" };\nNSString *k = @"KEPT";`],
-    ["objectivec: a message send holds the value", "objectivec", `[client setToken:@"${V}"];\nNSString *k = @"KEPT";`],
     ["solidity: a hex and a unicode literal", "solidity", `bytes constant signingKey = hex"${V}";\nstring constant passphrase = unicode"${V}2";\nstring constant k = "KEPT";`],
     ["solidity: a single-quoted string and a natspec comment", "solidity", `/// @dev the secret\nstring private secret = '${V}';\nstring constant k = 'KEPT';`],
     ["apex: a single-quoted string with an escaped quote", "apex", `String password = 'it\\'s ${V}';\nString k = 'KEPT';`],
@@ -2484,7 +2456,7 @@ describe("(t) the lexical rules of dart, objectivec, solidity and apex (GitLab #
     expect(evidence).toContain("[REDACTED]");
     expect(evidence).toContain("KEPT");
     // The same text in a file TypeScript's parser is not asked about: read whole, in the format's own extension.
-    const extension = { dart: "dart", objectivec: "m", solidity: "sol", apex: "cls" }[format]!;
+    const extension = { dart: "dart", solidity: "sol", apex: "cls" }[format]!;
     const inFile = evidenceIn(cloneIn(format, extension, fragment, [""]));
     expect(inFile).not.toMatch(WITHHELD);
     expect(inFile).not.toContain(V);
@@ -2493,7 +2465,6 @@ describe("(t) the lexical rules of dart, objectivec, solidity and apex (GitLab #
 
   it("does not hide a string no statement names a credential for", () => {
     expect(evidenceOf("dart", `final label = r'C:\\';\nfinal other = '\${a}';`)).toBe(`final label = r'C:\\'; / final other = '\${a}';`);
-    expect(evidenceOf("objectivec", `NSString *label = @"Sign in";`)).toBe(`NSString *label = @"Sign in";`);
     expect(evidenceOf("solidity", `string constant label = unicode"Sign in";`)).toBe(`string constant label = unicode"Sign in";`);
     expect(evidenceOf("apex", `String label = 'Sign in';`)).toBe(`String label = 'Sign in';`);
   });
@@ -2542,9 +2513,8 @@ describe("(u) Apex keywords are read in any case (GitLab #2401)", () => {
 // string that holds a same-quote string in a `${}` hole at every quote, honours a backslash inside a raw `r'...'`
 // string, and ends a nested block comment at its first `*/`. A copy can therefore start inside what Dart reads as one
 // string or comment, and the copied text alone does not say so; a Dart copy is read from its files, where such a start is
-// a partial literal. objectivec, solidity and apex were measured against the same tokenizer on 40 strings, comments
-// and escapes and agree with their lexers, apart from the C++ raw string `FOOR"(...)"`, which jscpd does not read for
-// objectivec or solidity and which these two no longer read either.
+// a partial literal. solidity and apex were measured against the same tokenizer on 40 strings, comments and escapes
+// and agree with their lexers, apart from apex's SOQL token (block (w)).
 describe("(v) Dart is quoted from its files, never from the copied text alone (GitLab #2401)", () => {
   const TEXT_ONLY = "this is source code in a language where the duplication engine can start a copy inside a string or comment that the language reads as one piece, and without the files this report has no sure way to tell whether this copy starts inside one";
   // [what the start is, the lines above the copy, the copy]
@@ -2573,16 +2543,11 @@ describe("(v) Dart is quoted from its files, never from the copied text alone (G
 // never from the copied text alone: three rounds each found a place where jscpd's tokenizer and the language disagree about
 // where a string ends. `.mm` is Objective-C++ (raw strings, digit separators); jscpd ends a SOQL `[...]` token at the first
 // `]` even inside an Apex string.
-describe("(w) objectivec, solidity, apex and dart are quoted from their files only (GitLab #2401)", () => {
+describe("(w) solidity, apex and dart are quoted from their files only (GitLab #2401)", () => {
   const TEXT_ONLY = "this is source code in a language where the duplication engine can start a copy inside a string or comment that the language reads as one piece, and without the files this report has no sure way to tell whether this copy starts inside one";
-  const ABOVE_MM = "void f() {\n  ";
   const SOQL_ABOVE = "void f() {\n  List<User> u = [SELECT Id FROM User WHERE Name = 'a]";
   // [what it is, format, extension, the lines above the copy, the copy]
   const ROWS: Array<[string, string, string, string, string]> = [
-    ["Objective-C++: a raw string holding a quote, copy starts in code", "objectivec", "mm", ABOVE_MM, `NSString *password = flag ? R"(a"b)" : @"${V}"; // see "x`],
-    ["Objective-C++: a digit separator and a quote in a string, copy starts in code", "objectivec", "mm", ABOVE_MM, `long n = 1'000 + f("a'b"); NSString *password = @"${V}"; // "`],
-    ["Objective-C++: a copy that starts inside a raw string", "objectivec", "mm", `${ABOVE_MM}NSString *s = flag ? R"(a`, `"b)" : @"${V}"; // see "x`],
-    ["Objective-C++: a wide raw string prefix", "objectivec", "mm", ABOVE_MM, `auto w = LR"(a"b)"; NSString *password = @"${V}"; // "`],
     ["Apex: a copy that starts inside a string a SOQL token was cut in", "apex", "cls", SOQL_ABOVE, `b']; String password = '${V}'; // it's`],
     ["Apex: the same, with the next statement on its own line", "apex", "cls", SOQL_ABOVE, `b'];\nString password = '${V}';\nInteger a = 1;`],
   ];
@@ -2597,7 +2562,6 @@ describe("(w) objectivec, solidity, apex and dart are quoted from their files on
 
   const CONTROLS: Array<[string, string, string]> = [
     ["dart", "dart", `final apiKey = '${V}';\nfinal k = "KEPT";`],
-    ["objectivec", "mm", `NSString *apiKey = @"${V}";\nNSString *k = @"KEPT";`],
     ["solidity", "sol", `string constant apiKey = "${V}";\nstring constant k = "KEPT";`],
     ["apex", "cls", `String apiKey = '${V}';\nString k = 'KEPT';`],
   ];
@@ -2608,57 +2572,15 @@ describe("(w) objectivec, solidity, apex and dart are quoted from their files on
     expect(evidence).toContain("KEPT");
     expect(evidenceAlone(cloneIn(format, extension, copy, [""]))).toBe(notQuoted(format, TEXT_ONLY));
   });
-
-  it("reads a C++ raw string and a digit separator in an Objective-C file, and not in a Solidity one", () => {
-    expect(readCodeClone(`x = FOOR"(a "password" c)";`, "objectivec")!.text).toBe(`x = FOOR[REDACTED]password[REDACTED];`);
-    expect(readCodeClone(`x = R"(a "password" c)";`, "objectivec")!.text).toBe(`x = [REDACTED];`);
-    expect(readCodeClone(`long n = 1'000; NSString *password = @"${V}";`, "objectivec")!.text).toBe(`long n = 1'000; NSString *password = @[REDACTED];`);
-    expect(readCodeClone(`x = R"(a "password" c)";`, "solidity")!.text).not.toBe(`x = [REDACTED];`);
-  });
 });
 
-// GitLab #2793, found as 37-R3-1 / 37-S3-1: C++ accepts exactly R, LR, uR, UR and u8R before a raw string's quote, so
-// `DIR"(tmp"` is a word and an ordinary string; and a plain C (`.c`) or plain Objective-C (`.m`) file has no raw strings
-// at all. A word ending in R read as a raw prefix put a later credential value in code, where it printed.
-describe("(x) a raw string opens only after an exact C++ prefix, and only in a file that can be C++ (GitLab #2793)", () => {
-  const SHAPES: Array<[string, (type: string, value: string) => string]> = [
-    ["a macro glued to a string, then a comment holding a quote", (type, value) => `const char *s = DIR"(tmp"; const char *t = (char *)"x"; ${type}password = ${type === "NSString *" ? "@" : ""}"${value}"; log("a"); // "`],
-    ["a macro glued to a format string, then comments holding `)\"` and `/*`", (type, value) => `void f(int code) {\n  printf(ERR"(%d)\\n", code);\n  // see (docs)" ); /* old\n  ${type}apiKey = /* the key */ ${type === "NSString *" ? "@" : ""}"${value}";\n  int a = 1;\n  int b = 2;\n}`],
-  ];
-  const OBJC = (type: string): string => (type === "NSString *" ? type : "const char *");
-  it.each(SHAPES)("Objective-C and Objective-C++ from files, %s", (_label, make) => {
-    for (const extension of ["m", "mm"]) {
-      const evidence = evidenceIn(cloneIn("objectivec", extension, make("NSString *", V), [""]));
-      expect(evidence).not.toContain(V);
-      expect(evidence).not.toMatch(WITHHELD);
-    }
-  });
-  it.each(SHAPES)("C and C++ alone and from files, %s", (_label, make) => {
-    for (const [format, extension] of [["c", "c"], ["cpp", "cpp"]] as const) {
-      const copy = make(OBJC("const char *"), V);
-      expect(evidenceAlone(cloneIn(format, extension, copy, [""]))).not.toContain(V);
-      const evidence = evidenceIn(cloneIn(format, extension, copy, [""]));
-      expect(evidence).not.toContain(V);
-      expect(evidence).not.toMatch(WITHHELD);
-    }
-  });
-
-  it("reads a raw string for the exact prefixes only", () => {
-    for (const prefix of ["R", "LR", "uR", "UR", "u8R"]) expect(readCodeClone(`x = ${prefix}"(a "password" c)"; y = 1;`, "cpp")!.text).toBe(`x = [REDACTED]; y = 1;`);
-    for (const word of ["DIR", "FOOR", "uuR", "u9R", "u8u8R", "R2"]) expect(readCodeClone(`x = ${word}"(a "password" c)";`, "cpp")!.text).not.toBe(`x = [REDACTED];`);
-    expect(readCodeClone(`x = DIR"(a "password" c)";`, "objectivec")!.text).toBe(`x = DIR[REDACTED]password[REDACTED];`);
-  });
-
-  // The controls: a real raw string still hides the value it holds, where the file can be C++.
-  it("still hides the value in a real raw string in a .mm or .cpp file, and alone for C++", () => {
-    for (const [format, extension] of [["objectivec", "mm"], ["cpp", "cpp"]] as const) {
-      for (const literal of [`R"(${V})"`, `u8R"x(${V})x"`, `LR"(${V})"`]) {
-        const copy = `const char *password = ${literal};\nconst char *k = "KEPT";`;
-        const evidence = evidenceIn(cloneIn(format, extension, copy, [""]));
-        expect(evidence).not.toContain(V);
-        expect(evidence).toContain("KEPT");
-      }
-    }
-    expect(evidenceAlone(cloneIn("cpp", "cpp", `const char *password = u8R"x(${V})x";\nconst char *k = "KEPT";`, [""]))).not.toContain(V);
+// GitLab #2401: objectivec is a C and C++ family whose raw-string reading is GitLab #2793's, so it quotes nothing, as on main.
+describe("(y) an objectivec clone quotes nothing, as on main (GitLab #2401)", () => {
+  const UNREAD_OBJC = "The cloned text is not quoted (format: objectivec): this is source code in a language whose string and comment syntax this report does not read yet, and code is quoted only after the credential values in it have been hidden, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).";
+  it.each(["m", "mm"])("alone and from a .%s file, with the reason it has on main", (extension) => {
+    const copy = `NSString *apiKey = @"${V}";\nNSString *k = @"KEPT";`;
+    expect(quoteCodeClone(copy, "objectivec")).toBeUndefined();
+    expect(evidenceAlone(cloneIn("objectivec", extension, copy, [""]))).toBe(UNREAD_OBJC);
+    expect(evidenceIn(cloneIn("objectivec", extension, copy, [""]))).toBe(UNREAD_OBJC);
   });
 });
