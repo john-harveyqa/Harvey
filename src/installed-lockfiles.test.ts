@@ -55,7 +55,8 @@ function listInstalls(manager: string, list: ts.Expression | undefined): boolean
 function shellInstalls(text: string): number {
   let count = 0;
   for (const segment of text.split(/[;&|\n()`]|\$\(/)) {
-    const words = segment.trim().split(/\s+/).map((word) => word.replace(/^["']|["']$/g, ""));
+    // 44-R2-1: every quote, and a trailing comma, semicolon or parenthesis, so `"setup": "npm ci",` reads `ci`.
+    const words = segment.trim().split(/\s+/).map((word) => word.replace(/["'`\\]/g, "").replace(/[,;)]+$/, ""));
     words.forEach((word, i) => {
       if (RUNNERS.has(word)) count++;
       else if (MANAGERS.has(word)) {
@@ -121,6 +122,26 @@ function codeInstallLines(path: string, text: string): number[] {
 /** The lines of a command file that run a package manager's install, comment lines left out, once per install. */
 const commandInstallLines = (text: string): number[] => text.split("\n").flatMap((line, i) => (/^\s*#/.test(line) ? [] : Array<number>(shellInstalls(line)).fill(i + 1)));
 
+/**
+ * 44-R2-1: a manifest's installs are its `scripts` values, read as JSON and matched as command lines, each counted at the
+ * line its name is on. A manifest that does not parse, or whose `scripts` is not one object, is read as text instead.
+ */
+function manifestInstallLines(text: string): number[] {
+  let scripts: unknown;
+  try {
+    scripts = (JSON.parse(text) as { scripts?: unknown }).scripts;
+  } catch {
+    return commandInstallLines(text);
+  }
+  if (scripts === undefined) return [];
+  if (scripts === null || typeof scripts !== "object" || Array.isArray(scripts)) return commandInstallLines(text);
+  const lines = text.split("\n");
+  return Object.entries(scripts).flatMap(([name, command]) => {
+    const at = lines.findIndex((line) => line.includes(JSON.stringify(name))) + 1;
+    return Array<number>(typeof command === "string" ? shellInstalls(command) : 1).fill(at);
+  });
+}
+
 const trackedFiles = (): string[] => execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
 
 /** Each tracked first-party file that holds an install call, with how many. targets/ holds scanner inputs and docs/ prose. */
@@ -133,7 +154,7 @@ function installCalls(files: readonly string[]): Map<string, number> {
     if (!code && !COMMAND_FILE.test(path) && !bare) continue;
     const text = readFileSync(join(ROOT, path), "utf8");
     if (bare && !SHELL_SHEBANG.test(text.split("\n", 1)[0]!)) continue;
-    const count = (code ? codeInstallLines(path, text) : commandInstallLines(text)).length;
+    const count = (code ? codeInstallLines(path, text) : posix.basename(path) === "package.json" ? manifestInstallLines(text) : commandInstallLines(text)).length;
     if (count > 0) found.set(path, count);
   }
   return found;
@@ -212,7 +233,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/pentest/prisma-standup.ts": { calls: 2, none: `\`npx --yes prisma\` in a client's run copy, which ${RUN_TIME_TARGET}; and ${HARVEY_CLI}` },
   "src/pentest/prisma-v7-cli.test.ts": { calls: 4, none: TEMPORARY },
   "src/sbom.ts": { calls: 1, none: AS_DATA },
-  "src/scan/rules/semgrep/headers.yml": { calls: 4, none: "Semgrep rule text that matches package-manager commands in a client's files; nothing runs it" },
+  "src/scan/rules/semgrep/headers.yml": { calls: 5, none: "Semgrep rule text that matches package-manager commands in a client's files; nothing runs it" },
   "src/stub-check.test.ts": { calls: 4, none: NOT_A_MANAGER },
   "src/symlinked-modules-guard.test.ts": { calls: 3, none: TEMPORARY },
   "tools/funes-memory.test.ts": { calls: 1, none: NOT_A_MANAGER },
@@ -260,6 +281,15 @@ describe("the lockfiles Harvey's own tooling installs from (GitLab #2757)", () =
   it("counts an install in a command file however it is written, and leaves out comments and other commands", () => {
     expect(commandInstallLines("  - pnpm install --frozen-lockfile\n  # pnpm install is the setup step\n  - cd targets/zz && npm ci\n  - echo npm\n  - pnpm verify\n")).toEqual([1, 3]);
     expect(commandInstallLines("npm --prefix dir ci\ncd fixtures/zz && yarn\nnpx zz\ncorepack prepare pnpm@11.1.3 --activate\nyarn test\n")).toEqual([1, 2, 3, 4]);
+    // 44-R2-1: a manifest script line whose install verb is the last word, before the closing quote and comma.
+    expect(commandInstallLines('    "setup": "npm ci",\n    "prep": "cd x && npm install",\n    "mid": "npm ci --no-audit",\n    "build": "npm run build",\n')).toEqual([1, 2, 3]);
+  });
+
+  it("counts a manifest's scripts read as JSON, the install verb in the middle or at the end, and reads one that does not parse as text", () => {
+    const manifest = JSON.stringify({ name: "zz", scripts: { setup: "npm ci", prep: "cd x && npm install", mid: "npm ci --no-audit", build: "npm run build", lone: "yarn" } }, null, 2);
+    expect(manifestInstallLines(manifest)).toEqual([4, 5, 6, 8]);
+    expect(manifestInstallLines(JSON.stringify({ name: "zz", scripts: { build: "tsc" } }))).toEqual([]);
+    expect(manifestInstallLines('{ "scripts": { "setup": "npm ci", }\n')).toEqual([1]);
   });
 
   it("reports a new install call, a changed count, a stale row and an installed directory no row or lockfile backs", () => {
