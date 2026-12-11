@@ -135,7 +135,7 @@ const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
  *    lower case letters (24 at most), letters with at most four numerals (16 at most), eight letters and numerals,
  *    Capitalised, ALL CAPS, or a version; at most 128 characters (N: a package or repository name stays far below it and an
  *    asset named `<name>-<sha256>.zip` fits, so a longer name is hidden on the fail-safe side);
- *  - a last segment of 13 to 19 or of 40 to 64 hex characters, or an archive name whose stem is 13 or more hex characters,
+ *  - a last segment of 13 to 64 hex characters, or an archive name whose stem is 13 or more hex characters,
  *    that follows a commit or archive route or a version folder (a commit or content hash the client needs) prints as its
  *    first 12 characters and an ellipsis (GitLab#2773, operator ruling 2026-12-10); a lone hex stem of 7 to 31 characters
  *    and `<name>-<hex commit>.tar.gz` style names are name-shaped. A version folder is a version: dotted numerals
@@ -162,7 +162,7 @@ const HEX_PREFIX_CHARS = 12;
 const SHORT_HEX = /^[0-9a-f]{12}…$/i;
 const shortHex = (hex: string): string => `${hex.slice(0, HEX_PREFIX_CHARS)}…`;
 const VERSION_FOLDER = /^(?:v?\d{1,6}(?:\.\d{1,6}){1,3}(?:[-+][0-9A-Za-z.-]{1,32})?|v\d{1,6})$/;
-const COMMIT_ROUTES: ReadonlySet<string> = new Set(["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits", "…", "%e2%80%a6"]);
+const COMMIT_ROUTES: ReadonlySet<string> = new Set(["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits"]);
 // A word of a name: lower case letters up to 24 characters, or letters and at most four digits up to 16, or up to 8 letters and digits; Capitalised and ALL CAPS likewise shorter; a version number.
 const NAME_WORDS: readonly RegExp[] = [/^[a-z]{1,24}$/, /^[a-z][a-z0-9]{0,15}$/, /^[a-z0-9]{1,8}$/, /^[A-Z][a-z]{1,23}$/, /^[A-Z][a-z0-9]{1,8}$/, /^[A-Z0-9]{2,12}$/, /^v?\d{1,12}$/];
 const isNameWord = (token: string): boolean => NAME_WORDS.some((word) => word.test(token)) && (token.match(/\d/g)?.length ?? 0) <= (/^v?\d+$/.test(token) ? 12 : /^[a-z0-9]{1,8}$/.test(token) ? 8 : 4);
@@ -203,9 +203,10 @@ function segmentVerdict(part: string, previous: string, local = false): SegmentV
   if (text.length < 20 && !/^[0-9a-f]{13,}$/i.test(text)) return "print";
   const route = percentDecoded(previous).toLowerCase();
   const hashContext = COMMIT_ROUTES.has(route) || VERSION_FOLDER.test(route);
-  // The ellipsis stands for a dropped middle in a printed tarball, so it is no route: a hex of 13 to 19 characters after it prints as written.
-  if (/^[0-9a-f]{13,19}$/i.test(text)) return hashContext && !local && route !== "…" && route !== "%e2%80%a6" ? "short" : "print";
-  if (/^[0-9a-f]{40,64}$/i.test(text)) return hashContext && !local ? "short" : hashContext ? "print" : "mask";
+  if (/^[0-9a-f]{13,64}$/i.test(text)) {
+    if (hashContext && !local) return "short";
+    return text.length < 20 ? "print" : text.length >= 40 && hashContext ? "print" : "mask";
+  }
   const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
   const stem = text.slice(0, text.length - extension.length);
   if (SHORT_HEX.test(stem)) return "print";
@@ -236,18 +237,21 @@ function maskLastSegment(path: string, local = false): string {
   let before = last - 1;
   while (before >= 0 && segments[before] === "") before--;
   const verdict = segmentVerdict(segments[last]!, before >= 0 ? segments[before]! : "", local);
-  if (verdict !== "print") {
-    const decoded = percentDecoded(segments[last]!);
-    const extension = ARCHIVE_EXTENSION.exec(decoded)?.[0] ?? "";
-    segments[last] = `${verdict === "mask" ? TOKEN_MASK : shortHex(decoded.slice(0, decoded.length - extension.length))}${extension}`;
-  }
+  const decoded = percentDecoded(segments[last]!);
+  const extension = ARCHIVE_EXTENSION.exec(decoded)?.[0] ?? "";
+  const stem = decoded.slice(0, decoded.length - extension.length);
+  if (verdict !== "print") segments[last] = `${verdict === "mask" ? TOKEN_MASK : shortHex(stem)}${extension}`;
+  // A URL parser writes the ellipsis of a printed prefix in percent form; it prints again as the ellipsis.
+  else if (SHORT_HEX.test(stem)) segments[last] = decoded;
   return segments.join("/");
 }
 
 const FRAGMENT_LABEL = /^(?:semver|path|commit|branch|tag|head|workspace|cwd)[:=]/i;
 
 // One whitespace-free piece of a fragment: a hex value of 13 or more characters prints as its prefix; any other value of 20 or more characters that is not name-shaped (a range is judged piece by piece) is hidden whole.
-function fragmentPiece(piece: string): string {
+function fragmentPiece(written: string): string {
+  // A URL parser writes the ellipsis of a printed prefix in percent form.
+  const piece = written.replace(/%E2%80%A6/gi, "…");
   // A URL written as a fragment is a source of its own: its host labels and last segment are judged by the rule above, as any source's are.
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) return maskSourceTokens(piece);
   const label = FRAGMENT_LABEL.exec(piece)?.[0] ?? "";

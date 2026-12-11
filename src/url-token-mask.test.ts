@@ -382,9 +382,9 @@ describe("the strip is idempotent, and the three changes to main's own outputs a
     const schemes = ["https://", "http://", "ssh://", "git://", "file:", "github:", "link:", "workspace:", "npm:", "//", "HTTPS://", "https:/"];
     const auths = ["", "user@", `user:${T1}@`, "git@"];
     const hosts = ["h.example", "H.EXAMPLE", `${T2}.example.com`, `${T1}.example.com`, "h.example:8443", "[::1]", "a", ""];
-    const paths = ["", "/", "/a/b", "/a/b.git", "/a//b", "/a b/c", `/${T1}`, `/${T1}.git`, `/a/${T1}/b.tgz`, "/…/b", "/a/b/", `/tar.gz/${SHA}`, "/%41%42", "/x#y"];
+    const paths = ["", "/", "/a/b", "/a/b.git", "/a//b", "/a b/c", `/${T1}`, `/${T1}.git`, `/a/${T1}/b.tgz`, "/…/b", "/a/b/", `/tar.gz/${SHA}`, "/%41%42", "/x#y", `/tar.gz/${SHA.slice(0, 32)}`, `/1.2.3/${SHA.slice(0, 16)}.tgz`, `/…/${SHA.slice(0, 16)}`, `/archive/${SHA}.tar.gz`];
     const queries = ["", "?token=abc"];
-    const fragments = ["", "#0123456", `#${T1}`, "#semver:^1.2.0", "#v1.2.3", "#"];
+    const fragments = ["", "#0123456", `#${T1}`, "#semver:^1.2.0", "#v1.2.3", "#", `#${SHA}`, `#${SHA.slice(0, 13)}`, `#commit=${SHA}`, `#semver:${T1}`, "#semver:>=1.0.0 <2.0.0", "#https://example.invalid/repo"];
     let index = 0;
     let rows = 0;
     for (const prefix of prefixes) for (const scheme of schemes) for (const auth of auths) for (const host of hosts) for (const path of paths) for (const query of queries) for (const fragment of fragments) {
@@ -402,7 +402,7 @@ describe("the strip is idempotent, and the three changes to main's own outputs a
   it("lists the rows where this changes main's own output: a repository URL with no .git keeps git+, a URL with no path has no ellipsis, an npm: alias with a junk or token-word range is read as the kind or the alias", () => {
     const rows: [string, string, string][] = [
       ["git+https://example.invalid/org/repo", "https://example.invalid/org/repo", "git+https://example.invalid/org/repo"],
-      [`git+https://example.invalid/org/repo#${SHA}`, `https://example.invalid/org/repo#${SHA}`, `git+https://example.invalid/org/repo#${SHA}`],
+      [`git+https://example.invalid/org/repo#${SHA}`, `https://example.invalid/org/repo#${SHA}`, `git+https://example.invalid/org/repo#${SHORT}`],
       ["https://h.example", "https://h.example/…/", "https://h.example/"],
       ["https://h.example?token=abc#main", "https://h.example/…/", "https://h.example/"],
       [`npm:lodash@${T2}.example.com`, `npm:lodash@${T2}.example.com`, "npm:lodash@a source that is not a URL"],
