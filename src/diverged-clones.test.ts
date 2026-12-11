@@ -1727,6 +1727,28 @@ function ${name}(${params}) {
     expect(findings[0]!.evidence).toContain("GitLab #2157 ruling, 2026-12-11");
   });
 
+  // The proposit icons shape: both pass the same props through the same code; one also sets a drawn
+  // attribute between two of them, which leaves the code itself the same, on the same element.
+  it("spares two icons that run the same code with a drawn attribute only one sets between it", () => {
+    const icon = (name: string, extra: string, d: string) => `
+export const ${name} = ({ size = 16, ...props }: { size?: number } & React.SVGProps<SVGSVGElement>) => {
+  return (
+    <svg
+      height={size}${extra}
+      style={{ color: "currentcolor", ...props.style }}
+      viewBox="0 0 16 16"
+      width={size}
+      {...props}
+    >
+      <path clipRule="evenodd" d="${d}" fill="currentColor" fillRule="evenodd" />
+    </svg>
+  );
+};
+`;
+    const source = icon("ArrowUpIcon", '\n      strokeLinejoin="round"', "M8.7 1.39C8.31 1 7.68 1 7.29 1.39L2.21 6.46L1.68 7L2.75 8.06L3.28 7.53L7.25 3.56V14.25V15H8.75V14.25V3.56L12.71 7.53L13.25 8.06L14.31 7L13.78 6.46L8.7 1.39Z") + icon("StopIcon", "", "M3 3H13V13H3V3Z");
+    expect(rows(source)).toEqual([["M4-DUPDW-01", "M4 — Duplication"]]);
+  });
+
   // 47-R1-1: what a drawing holds that runs, links or delegates is code, by an allow-list. Each row is
   // a pair whose drawings differ in that one shape besides what they draw; each was spared as a
   // drawing by the first, deny-list form of the rule.

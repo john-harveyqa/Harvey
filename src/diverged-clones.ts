@@ -1547,8 +1547,9 @@ function svgDrawingOnly(a: FnTokens, b: FnTokens, pairs: [number, number][]): bo
   return differs && svgCodeSpans(a).join("\n") === svgCodeSpans(b).join("\n");
 }
 
-// GitLab #2157 (47-R1-1): each run of code inside a drawing, keyed by the element that holds it (the
-// ordinal of its opening `<` in the function, and its tag) and its text. Everything outside the
+// GitLab #2157 (47-R1-1): the code inside a drawing, element by element: each entry is the element
+// that holds it (the ordinal of its opening `<` in the function, and its tag) and its code tokens in
+// order, so a drawn attribute between two code attributes does not split them. Everything outside the
 // drawing is identical by the time this is read, so the ordinals of two sides are comparable; a drawn
 // element added before the code shifts them, which reads as drift, the safe direction.
 function svgCodeSpans(fn: FnTokens): string[] {
@@ -1556,9 +1557,13 @@ function svgCodeSpans(fn: FnTokens): string[] {
   const spans: string[] = [];
   let opened = -1;
   let opens = 0;
+  let owner = -2;
   for (let i = 0; i < fn.raw.length; i++) {
-    if (code(i) && i > 0 && code(i - 1)) spans[spans.length - 1] += `\u0000${fn.raw[i]}`;
-    else if (code(i)) spans.push(`${opens}:${opened >= 0 ? fn.raw[opened + 1] : ""}\u0000${fn.raw[i]}`);
+    if (code(i) && owner === opened) spans[spans.length - 1] += `\u0000${fn.raw[i]}`;
+    else if (code(i)) {
+      owner = opened;
+      spans.push(`${opens}:${opened >= 0 ? fn.raw[opened + 1] : ""}\u0000${fn.raw[i]}`);
+    }
     if (fn.raw[i] === "<") {
       opened = i;
       opens++;
