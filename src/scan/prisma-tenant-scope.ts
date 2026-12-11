@@ -936,7 +936,13 @@ export function prismaModelCall(node: ts.CallExpression): { model: string; verb:
 // so one resolution enters at most modules x names x (MAX_ALIAS_HOPS + 1) keys, each costing its
 // module's `export *` lines. The walk behind a router file's import is shared by every router file
 // that imports the same name from the same module (ProcedureResolver.#sharedImport, GitLab #2062), so
-// a scan pays that bound once per distinct import, not once per router file.
+// a scan pays that bound once per distinct import, not once per router file. Since GitLab #2168 the
+// `export *` lines are resolved once per module, and the part of a walk that can meet no module
+// exporting the name (other than by `export *`) is answered from a table kept per (module, hops)
+// for every name (ProcedureResolver.#plain), so an imported name that no module defines costs a
+// lookup, not a walk of the graph. A walk is entered only where it may still meet such a module at
+// a (module, name, hops) key it has not entered (ProcedureResolver.#quiet); every answer, and every
+// step that changes what a later step reads, is the one the full walk gives.
 // ------------------------------------------------------------------------------------------------
 
 const MAX_ALIAS_HOPS = 8;
@@ -1454,15 +1460,17 @@ function summarise(sf: ts.SourceFile): ModuleSummary {
 type Resolution = "bare" | "trpc-init" | "unknown" | "not-found" | "verified" | "mw-verifies" | "mw-other";
 
 // One resolution's bookkeeping: the key it asks about, the (module, name) pairs `#local` has
-// entered, the (module, name, hops) keys `#exported` has entered, and the modules `#local` has entered.
+// entered, the (module, name, hops) keys `#exported` has entered (also kept per name as one module
+// bitset per hops, `entered`), and the modules `#local` has entered.
 interface Walk {
   key: string;
   locals: Set<string>;
   exported: Set<string>;
+  entered: Map<string, bigint[]>;
   modules: Set<string>;
 }
 
-const freshWalk = (key: string): Walk => ({ key, locals: new Set(), exported: new Set(), modules: new Set() });
+const freshWalk = (key: string): Walk => ({ key, locals: new Set(), exported: new Set(), entered: new Map(), modules: new Set() });
 
 // GitLab #2062: what one router file's first import leads to, shared with every other router file.
 interface SharedImport {
@@ -1475,6 +1483,21 @@ class ProcedureResolver {
   readonly #procedures = new Map<string, Resolution>();
   readonly #revisits = new Map<string, Resolution>();
   readonly #shared = new Map<string, SharedImport>();
+  // GitLab #2168, the name-independent part of the `export *` walk: each module's bit, the modules
+  // that export each name other than through `export *` (its "definers"), each module's resolved
+  // `export *` targets, the modules each reaches in exactly d `export *` steps, and the answer of a
+  // module none of whose reach defines the name asked for (`#plain`).
+  readonly #bits = new Map<string, bigint>();
+  readonly #definers = new Map<string, bigint>();
+  readonly #stars = new Map<string, readonly (string | undefined)[]>();
+  readonly #reach = new Map<string, bigint>();
+  readonly #plains = new Map<string, Resolution>();
+  readonly #order: string[] = [];
+  readonly #definerPaths = new Map<string, string[]>();
+  readonly #preds = new Map<string, bigint>();
+  readonly #starBits = new Map<string, bigint>();
+  readonly #positions = new Map<string, Map<string, number[]>>();
+  readonly #behinds = new Map<string, { version: number; sets: bigint[] }>();
   readonly #paths: Set<string>;
   #aliases?: PathAlias[];
 
@@ -1598,20 +1621,166 @@ class ProcedureResolver {
   // not depend on the resolution, so it is computed once per run (`walk` undefined below). Every
   // call raises `hops` except `#exported` -> `#local` at the same hops, and `#local` -> `#exported`
   // raises it, so no key is met again while it is still being walked.
+  //
+  // GitLab #2168: the walk below a key that meets no definer of `name` the walk has not entered
+  // (`#quiet`) changes nothing in `walk` that any later step reads, and answers what the key met
+  // again answers (`#settled`); so it is not walked. Its keys are not entered, and entering them
+  // would change no answer: each of them is quiet too, now and later, and answers the same.
   #exported(path: string, name: string, hops: number, walk: Walk | undefined): Resolution {
     this.counters.steps += 1;
     if (hops > MAX_ALIAS_HOPS) return "unknown";
-    const key = `${path}\u0000${name}\u0000${hops}`;
-    if (walk !== undefined && !walk.exported.has(key)) {
-      walk.exported.add(key);
-      return this.#exportedFrom(path, name, hops, walk);
+    if (walk !== undefined) {
+      const key = `${path}\u0000${name}\u0000${hops}`;
+      if (!walk.exported.has(key)) {
+        const quiet = this.#quiet(path, name, hops, walk);
+        walk.exported.add(key);
+        const entered = walk.entered.get(name) ?? new Array<bigint>(MAX_ALIAS_HOPS + 1).fill(0n);
+        entered[hops]! |= this.#bit(path);
+        walk.entered.set(name, entered);
+        if (!quiet) return this.#exportedFrom(path, name, hops, walk);
+      }
     }
+    return this.#settled(path, name, hops);
+  }
+
+  // What (path, name, hops) answers walked with no walk: "not-found" or "unknown", the same for
+  // every resolution. When no module within reach defines `name`, that is `#plain`'s answer, which
+  // does not depend on the name, so a scan pays for it once per (module, hops), not once per name.
+  #settled(path: string, name: string, hops: number): Resolution {
+    if (this.#quiet(path, name, hops, undefined)) return this.#plain(path, hops);
+    const key = `${path}\u0000${name}\u0000${hops}`;
     let again = this.#revisits.get(key);
     if (again === undefined) {
       again = this.#exportedFrom(path, name, hops, undefined);
       this.#revisits.set(key, again);
     }
     return again;
+  }
+
+  // True when walking (path, name, hops) can meet no (definer, name, h) key that `walk` has not
+  // entered (with no walk: no definer at all). Reach through every `export *` line (`#reachIn`)
+  // says "may meet" too often, since a walk stops at a definer of `name` and so never meets one
+  // reached only through another; where it says so, the definer's back-reach through modules that
+  // do not define `name` (`#behind`) decides.
+  #quiet(path: string, name: string, hops: number, walk: Walk | undefined): boolean {
+    const entered = walk?.entered.get(name);
+    for (let d = 0; hops + d <= MAX_ALIAS_HOPS; d++) {
+      this.counters.steps += 1;
+      const reach = this.#reachIn(path, d);
+      const meets = reach & (this.#definers.get(name) ?? 0n) & ~(entered?.[hops + d] ?? 0n);
+      if (meets === 0n) continue;
+      if (d === 0) return false;
+      const bit = this.#bit(path);
+      for (const definer of this.#definerPaths.get(name) ?? []) {
+        this.counters.steps += 1;
+        if ((meets & this.#bit(definer)) !== 0n && (this.#behind(name, definer, d) & bit) !== 0n) return false;
+      }
+    }
+    return true;
+  }
+
+  // The modules that reach `definer` in exactly `d` `export *` steps, through modules that do not
+  // define `name` (each step from a module that does not define it). Recomputed when a module has
+  // been met or resolved since, so a step known only later is not missed.
+  #behind(name: string, definer: string, d: number): bigint {
+    const memo = `${name}\u0000${definer}`;
+    const version = this.#bits.size + this.#stars.size;
+    let layers = this.#behinds.get(memo);
+    if (layers === undefined || layers.version !== version) {
+      layers = { version, sets: [this.#bit(definer)] };
+      this.#behinds.set(memo, layers);
+    }
+    while (layers.sets.length <= d) {
+      const last = layers.sets[layers.sets.length - 1]!;
+      let next = 0n;
+      const digits = last.toString(2);
+      for (let i = 0; i < digits.length; i++) {
+        if (digits[digits.length - 1 - i] !== "1") continue;
+        this.counters.steps += 1;
+        next |= this.#preds.get(this.#order[i]!) ?? 0n;
+      }
+      layers.sets.push(next & ~(this.#definers.get(name) ?? 0n));
+    }
+    return layers.sets[d]!;
+  }
+
+  #bit(path: string): bigint {
+    let bit = this.#bits.get(path);
+    if (bit === undefined) {
+      bit = 1n << BigInt(this.#bits.size);
+      this.#bits.set(path, bit);
+      this.#order.push(path);
+      const s = this.#summary(path);
+      for (const n of s ? new Set([...s.exported, ...s.localExports.keys(), ...s.reExports.keys()]) : []) {
+        this.#definers.set(n, (this.#definers.get(n) ?? 0n) | bit);
+        const paths = this.#definerPaths.get(n);
+        if (paths) paths.push(path);
+        else this.#definerPaths.set(n, [path]);
+      }
+    }
+    return bit;
+  }
+
+  #starTargets(path: string, s: ModuleSummary): readonly (string | undefined)[] {
+    let targets = this.#stars.get(path);
+    if (targets === undefined) {
+      this.counters.steps += s.starExports.length;
+      targets = s.starExports.map((specifier) => this.#resolveImport(path, specifier));
+      this.#stars.set(path, targets);
+      const bit = this.#bit(path);
+      let starBits = 0n;
+      const positions = new Map<string, number[]>();
+      targets.forEach((target, at) => {
+        if (target === undefined) return;
+        starBits |= this.#bit(target);
+        this.#preds.set(target, (this.#preds.get(target) ?? 0n) | bit);
+        const seen = positions.get(target);
+        if (seen) seen.push(at);
+        else positions.set(target, [at]);
+      });
+      this.#starBits.set(path, starBits);
+      this.#positions.set(path, positions);
+    }
+    return targets;
+  }
+
+  // The modules `path` reaches in exactly `d` `export *` steps.
+  #reachIn(path: string, d: number): bigint {
+    if (d === 0) return this.#bit(path);
+    const memo = `${path}\u0000${d}`;
+    let reach = this.#reach.get(memo);
+    if (reach === undefined) {
+      reach = 0n;
+      const s = this.#summary(path);
+      for (const target of s ? this.#starTargets(path, s) : []) {
+        this.counters.steps += 1;
+        if (target !== undefined) reach |= this.#reachIn(target, d - 1);
+      }
+      this.#reach.set(memo, reach);
+    }
+    return reach;
+  }
+
+  // `#exportedFrom` for a name no module within reach of `path` defines: only `export *` lines are
+  // followed, so the answer is "unknown" when they meet a module with no summary, an unresolved
+  // specifier or the hop bound, and "not-found" otherwise.
+  #plain(path: string, hops: number): Resolution {
+    if (hops > MAX_ALIAS_HOPS) return "unknown";
+    const memo = `${path}\u0000${hops}`;
+    let answer = this.#plains.get(memo);
+    if (answer === undefined) {
+      const s = this.#summary(path);
+      answer = s ? "not-found" : "unknown";
+      for (const target of s ? this.#starTargets(path, s) : []) {
+        this.counters.steps += 1;
+        if (target === undefined || this.#plain(target, hops + 1) !== "not-found") {
+          answer = "unknown";
+          break;
+        }
+      }
+      this.#plains.set(memo, answer);
+    }
+    return answer;
   }
 
   #exportedFrom(path: string, name: string, hops: number, walk: Walk | undefined): Resolution {
@@ -1626,14 +1795,58 @@ class ProcedureResolver {
       const target = this.#resolveImport(path, re.specifier);
       return target ? this.#exported(target, re.name, hops + 1, walk) : "unknown";
     }
+    // With no walk every answer but "not-found" is "unknown", so the first one decides. With a
+    // walk, once two answers are found this one is "unknown" whatever the rest answer (`#rest`).
     const found: Resolution[] = [];
-    for (const specifier of s.starExports) {
-      const target = this.#resolveImport(path, specifier);
+    const targets = this.#starTargets(path, s);
+    for (let i = 0; i < targets.length; i++) {
+      this.counters.steps += 1;
+      if (walk !== undefined && found.length >= 2) {
+        this.#rest(path, name, hops, walk, i);
+        break;
+      }
+      const target = targets[i];
       const r = target ? this.#exported(target, name, hops + 1, walk) : "unknown";
       if (r !== "not-found") found.push(r);
+      if (walk === undefined && r !== "not-found") return "unknown";
     }
     if (found.length === 0) return "not-found";
     return found.length === 1 ? found[0]! : "unknown";
+  }
+
+  // The `export *` targets of `path` from index `from` on that may still meet a definer of `name` at
+  // a key `walk` has not entered, walked in their order; the others are skipped, since walking them
+  // changes nothing a later step reads. They are found from the back-reach of each such key
+  // (`#behind`), not by testing every target, so a module with many `export *` lines costs no more.
+  #rest(path: string, name: string, hops: number, walk: Walk, from: number): void {
+    this.#reachIn(path, MAX_ALIAS_HOPS - hops); // resolves every `export *` line within reach, which `#behind` reads
+    const entered = walk.entered.get(name);
+    let open = 0n;
+    for (let d = 0; hops + 1 + d <= MAX_ALIAS_HOPS; d++) {
+      for (const definer of this.#definerPaths.get(name) ?? []) {
+        this.counters.steps += 1;
+        if (((entered?.[hops + 1 + d] ?? 0n) & this.#bit(definer)) === 0n) open |= this.#behind(name, definer, d);
+      }
+    }
+    const targets = this.#stars.get(path)!;
+    const positions = this.#positions.get(path)!;
+    const digits = (this.#starBits.get(path)! & open).toString(2);
+    const next: number[] = [];
+    for (let i = 0; i < digits.length; i++) {
+      if (digits[digits.length - 1 - i] !== "1") continue;
+      for (const at of positions.get(this.#order[i]!) ?? []) {
+        this.counters.steps += 1;
+        if (at >= from) {
+          next.push(at);
+          break;
+        }
+      }
+    }
+    for (const at of next.sort((a, b) => a - b)) {
+      this.counters.steps += 1;
+      const target = targets[at]!;
+      if (!this.#quiet(target, name, hops + 1, walk)) this.#exported(target, name, hops + 1, walk);
+    }
   }
 }
 
