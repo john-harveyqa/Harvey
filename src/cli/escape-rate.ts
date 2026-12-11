@@ -23,6 +23,8 @@ import "./sync-stdio.js";
 // MERGES: merge commits on the first-parent line of --ref in the window
 // (`git rev-list --merges --first-parent`), so a merge brought in by another merge counts once.
 //
+// FOUND BEFORE MERGE (GitLab #2829): a `Found-before-merge: !N or PR #N (the review)` line, honoured only when that change merged and the issue was created no later than its merge, puts the issue in its own count, outside the traced bugs; a refused declaration is printed with why.
+//
 // TRACED BUGS: issues labelled `bug`, created in the window, whose description or notes carry the
 // line-anchored trace `Introduced-by: !<MR iid>` or `Introduced-by: PR #<GitHub pull request>` (or `none`) and
 // `Should-have-caught: pipeline|acceptance-verifier|defect-review|none`. The MR must exist and be

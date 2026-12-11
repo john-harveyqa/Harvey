@@ -196,8 +196,8 @@ if (process.argv.includes("--escapes")) {
   if (Number.isNaN(since.getTime())) { console.error(`--since: not a date: ${arg("--since")}`); process.exit(2); }
   let traced: { iid: number; mr: number | null; pr: number | null }[];
   try {
-    const { bugs, mrMerged, prMerged } = readBugIssues({ api: glabWithBackoff, github: { repo: GITHUB_REPO, api: githubApi } }, since, new Date());
-    traced = summarizeBugs(bugs, mrMerged, prMerged).tracedIssues;
+    const { bugs, mrMerged, prMerged, mergedAt } = readBugIssues({ api: glabWithBackoff, github: { repo: GITHUB_REPO, api: githubApi } }, since, new Date());
+    traced = summarizeBugs(bugs, mrMerged, prMerged, mergedAt).tracedIssues;
   } catch (e) {
     console.error(`review-replay --escapes: could not read GitLab or GitHub, so nothing is reported: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
