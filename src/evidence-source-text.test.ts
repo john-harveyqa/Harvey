@@ -1042,7 +1042,7 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     // The sinks that read the manifests' labels only through workspaceNextDeclarations' parameter (14 rows when
     // the issue was filed); checkInstallScripts reaches the same manifests through their scripts as well.
     const cutSinks = ["dependencies.ts#checkKnownDependencyCVEs", "dependencies.ts#checkNextVersionCVEs", "dependencies.ts#checkWorkspaceNextEol", "supply-chain.ts#checkKnownIoc", "supply-chain.ts#checkNonRegistryDependencies", "supply-chain.ts#checkTyposquat", "supply-chain.ts#checkUnpinnedDependencies"];
-    const route = listed.filter((row) => cutSinks.some((sink) => row.startsWith(`src/scan/${sink} <- `)) && row.endsWith("[wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]"));
+    const route = listed.filter((row) => cutSinks.some((sink) => row.startsWith(`src/scan/${sink} <- `)) && ["[wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]", "[wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]"].some((via) => row.endsWith(via)));
     expect(route.length, "listed rows reach these sinks through the workspace manifests").toBeGreaterThan(0);
     const analysis = analyse(producers, new Map([[file, planted]]));
     analysis.visit(sinkFiles);
