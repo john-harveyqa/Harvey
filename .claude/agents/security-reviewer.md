@@ -21,6 +21,7 @@ The supervisor pipes the MR diff, `git diff --text --no-ext-diff --no-textconv -
 - every file named as a `path` anywhere in `src/secret-spawn-policy.json` (a call site, an input, a guard, a runtime test);
 - every changed file whose head source declares a redactor: a function, constant or method whose name contains `redact` or `scrub` (`redactBody`, `redactSecretsTail`, `REDACTED`). This is discovered from the source, not listed, so a narrowed key list or pattern beside a local redactor is in scope even when no changed line says "redact";
 - any file whose changed lines spawn a child, call or change a redaction rule, touch `NODE_OPTIONS`/`NODE_DEBUG`/`execArgv`, or handle a credential-named value.
+- any file whose changed lines name an export of a TypeScript guard above, use a local binding of a call to one (`const safe = (v) => redactSecrets(v)`, then a changed `safe(x)`; GitLab #1934), or call a method of a class or object a guard exports (`register`, `clear`, `redact`, `assertArgvClean`, as in `state.secrets.assertArgvClean(...)`; GitLab #1932) in a file that imports that guard or names its exports.
 
 You may widen your own scope: if a changed file's change reaches one of these through a caller, review it too. You may not narrow it. A `matches` path you did not review goes in `not_examined` with the reason.
 

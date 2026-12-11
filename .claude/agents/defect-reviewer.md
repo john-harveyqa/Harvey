@@ -32,7 +32,7 @@ If `round` is greater than 3, do not review. Return `"verdict": "round-cap"` wit
 
 ## How to review
 
-**Read the intent first.** `gh pr view <pr> -R john-harveyqa/Harvey --json title,body` for the title and description, and `glab issue view <n> -R harvieux-enterprises-group/Harvey` for every GitLab issue it references (`refs GitLab#N`). That is what the change is FOR. The MR description is the executor's claim about the change: use it for intent, never as evidence.
+**Read the intent first.** `gh pr view <pr> -R john-harveyqa/Harvey --json title,body` for the title and description, and `glab issue view <n> -R harvieux-enterprises-group/Harvey` for every GitLab issue it references (`refs GitLab#N`). That is what the change is FOR. The MR description is the executor's claim about the change: use it for intent, never as evidence. In a review-replay run the brief says `its intent is given below`, `Make no GitLab read` and `Make no GitHub read either`: take the intent from the brief and make no `gh` or `glab` call, because the live pull request, merge request and issues carry notes added after the head.
 
 **Read the diff against the repository, not in isolation.** For every changed function, read its callers (`git grep -n <name>`) and its callees at `head_sha`. The defects that matter here live at the seams: a caller that relies on the old behaviour, a second copy of the logic the diff did not update, an environment only main or CI provides (a tracer, a `NODE_OPTIONS` import, a shallow clone, a different load), an output that reaches a client artifact by a path the tests do not cover. Read the code at the exact sha with `git show <head_sha>:<path>`; the working tree may be a different checkout.
 
