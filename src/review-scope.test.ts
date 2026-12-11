@@ -878,7 +878,8 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
     expect(answerOf(diffOf("pnpm-workspace.yaml", "+ignorePnpmfile: true"), head)).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: "pnpm-workspace.yaml", reason: expect.stringMatching(WORKSPACE) }] });
   });
 
-  it.each(["targets/calibration/pnpm-workspace.yaml", "src/__fixtures__/zz/pnpm-workspace.yaml", "docs-zz/pnpm-workspace.yaml.txt"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
+  // 44-A1-1: targets/calibration/pnpm-workspace.yaml now sits in a folder above an in-place install (GitLab #2757 rows).
+  it.each(["targets/calibration/fixtures/zz/pnpm-workspace.yaml", "src/__fixtures__/zz/pnpm-workspace.yaml", "docs-zz/pnpm-workspace.yaml.txt"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
     expect(tierWith(noPolicy, diffOf(path, "+ignorePnpmfile: true")).tier).toBe("medium");
   });
 
@@ -2024,7 +2025,7 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
       expect(answerOf(diffOf(PARENT_MANIFEST, "+x"), withFiles({ [PARENT_MANIFEST]: bumped }))).toMatchObject({ tier: "medium", securityPass: false });
     });
 
-    it.each(["targets/calibration/.npmrc", "targets/.npmrc", "targets/calibration/yarn.lock", "targets/Calibration/.NPMRC"])("rates any change to %s, in a folder above the in-place install, High", (path) => {
+    it.each(["targets/calibration/.npmrc", "targets/.npmrc", "targets/calibration/yarn.lock", "targets/calibration/pnpm-workspace.yaml", "targets/Calibration/.NPMRC"])("rates any change to %s, in a folder above the in-place install, High", (path) => {
       expect(tierOf(diffOf(path, "+registry=https://example.invalid/"))).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringMatching(ANCESTOR) }] });
     });
 
