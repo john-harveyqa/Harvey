@@ -441,7 +441,8 @@ describe("rule data is read from the base and the head, the higher answer kept (
     // GitLab #2677: the head's directory listings along each changed path, the root's among them, find case collisions;
     // 502-S2-1: whether each changed path is a link in the head tree.
     // GitLab #2674: a changed package manifest is read from the base as well as the head, to compare the two.
-    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["linked CLAUDE.md", `linked ${MIGRATION}`, "list "]);
+    // GitLab #2819: the root's listing is read from the base too, for the words of its verify scripts.
+    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["linked CLAUDE.md", `linked ${MIGRATION}`]);
     expect(reads.base).toContain("read package.json");
     expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(inputsOf(fsReader)).sort());
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
