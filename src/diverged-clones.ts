@@ -137,6 +137,13 @@ const SVG_DRAWING = 16;
 // Code is the whole of any other element (a component, an HTML element, `<foreignObject>`, `<script>`,
 // `<a>`, `<image>`, `<set>`, `<animate…>`) and of any attribute that runs or links (CODE_ATTRIBUTE, any
 // namespaced name but `xmlns:`/`xml:`), a spread, and every other `{…}` value or child.
+// Accepted limit (GitLab #2817, operator ruling 2026-12-11: keep this strict rule): a component inside
+// an `<svg>` is code even when every prop it takes is a literal, because a literal prop can carry
+// meaning that is not drawing (`<RequireRole role="admin">`). So two different drawings built from
+// components still report as drift: carbon's docs illustrations GetMethod and WipInflow (literal props
+// of `<Box>` and `<Arrow>` differ) and rallly's vote icons (a `<Trans>` in each `<title>`). A string
+// literal on an intrinsic element counts as drawn whatever the attribute's name, `data-*`, `className`
+// and `aria-label` included; the ruling left that as it is.
 const SVG_CODE = 32;
 const DRAWN_ELEMENTS = new Set([
   "svg", "g", "path", "circle", "ellipse", "rect", "line", "polyline", "polygon", "defs", "use", "symbol",
