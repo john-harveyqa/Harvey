@@ -893,32 +893,43 @@ function npmLockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "link
 // reviewAnswer reads the chain from the MR's base, from main when the tool runs from it, and from the head, and rates a
 // changed path against the union, so an MR that takes a wrapper out of the chain is still rated by the chain its base
 // runs, and one that points `verify` at a new script has that script rated by its head's chain. Nothing is run: the
-// scripts are read as words. Each script is followed once (a visited set), through `pnpm <script>` and `pnpm run
-// <script>` wherever the words name one (a wrapper hands the words after it a command), and through the `pre` and
-// `post` script of each name. The modules a chain file imports, and configuration a step's tool reads by itself, are
-// not followed (GitLab #2823 asks the operator). Fail closed (53-S1-1, 53-S1-2): whatever the words do not model makes
-// every changed path High, with the reason: a manifest or lockfile that does not parse, shell syntax (quoting,
-// expansion, redirection, globbing), an environment assignment whose value is not a plain word, `env` with an option, a
-// command that changes folder or runs text as a command, another way to run a script (npm, npx, yarn, bun, corepack,
-// pnpm with an option, a name that is no script, or a pnpm built-in not written `pnpm run <name>`), a `link:` or `file:`
-// value the rule does not place, and a path or target outside the repository or through a symbolic link. A tree
-// without a package.json, or whose package.json has no `verify` script, has no script chain to follow.
+// scripts are read as words, by the command-word model at OPERAND_BINS: a command word it has no model for is not
+// read past. Each script is followed once (a visited set), through each script call the model reads (`pnpm run
+// <script>`, `pnpm <name>` where the model allows it, `node --run <script>`), and through the `pre` and `post` script of
+// each name. The modules a chain file imports, and configuration a step's tool reads by itself, are not followed
+// (GitLab #2823 asks the operator). Fail closed (53-S1-1, 53-S1-2, 53-S2-1): whatever the words do not model makes every
+// changed path High, with the reason: a manifest or lockfile that does not parse, shell syntax (quoting, expansion,
+// redirection, globbing), an environment assignment whose value is not a plain word, `env` with an option, a command
+// word with no model, a command that changes folder or runs text as a command, npm, npx, yarn, bun or corepack
+// anywhere, a script call that names no script or that pnpm may run as its own command, a `link:` or `file:` value the
+// rule does not place, and a path or target outside the repository or through a symbolic link. A tree without a
+// package.json, or whose package.json has no `verify` script, has no script chain to follow.
 const VERIFY_ENTRY = "verify";
 const SCRIPT_LIMIT = 4096;
 const SHELL_SYNTAX = /[$`'"()<>*?[\]{}~!#\\\r\n]/;
 const UNFOLLOWED_RUNNERS: ReadonlySet<string> = new Set(["npm", "npx", "yarn", "pnpx", "bun", "bunx", "corepack"]);
-// Words that change the folder the rest of the script runs in, or run other text as a command (53-S1-1 (e)).
+// Words that change the folder the rest of the script runs in, or run other text as a command (53-S1-1 (e)); not read
+// wherever they stand.
 const UNFOLLOWED_SHELL: ReadonlySet<string> = new Set(["cd", "pushd", "popd", "eval", "exec", "source", ".", "xargs", "sudo", "command", "builtin"]);
-// pnpm 11's built-in commands and their aliases: `pnpm <name>` runs the built-in even when a script has that name, and
-// some of them run scripts of their own (`pnpm install` runs the root `prepare`). Only `pnpm run <name>` runs the script.
-const PNPM_BUILTINS: ReadonlySet<string> = new Set([
-  "add", "i", "install", "it", "install-test", "ln", "link", "unlink", "dislink", "rb", "rebuild", "rm", "remove", "un", "uninstall", "up", "update", "upgrade",
-  "import", "fetch", "prune", "dedupe", "patch", "patch-commit", "patch-remove", "audit", "list", "ls", "ll", "la", "outdated", "why", "licenses", "sbom",
-  "exec", "run", "run-script", "test", "t", "tst", "start", "restart", "stop", "create", "dlx", "init", "deploy", "pack", "publish", "unpublish", "root", "bin",
-  "store", "server", "setup", "env", "config", "c", "get", "set", "doctor", "recursive", "multi", "m", "approve-builds", "ignored-builds", "cache", "cat-file",
-  "cat-index", "find-hash", "self-update", "help", "completion", "docs", "home", "owner", "search", "view", "info", "show", "whoami", "login", "logout",
-  "adduser", "ping", "version", "deprecate", "dist-tag", "team", "token", "access", "star", "stars", "unstar", "x",
-]);
+// 53-S2-1: the command words the rule has a model for. Every other word in command position (a segment's first word
+// after its assignments, the word after `env`, after `--` and after a wrapper below) makes the chain not known.
+//   - a path: a word with a slash, shaped like a file name, or naming a file or folder at the repository root. The file
+//     or folder is in the chain; the words after it are read as operands.
+//   - `node`: its operands are read; `--run <script>` and `--run=<script>` are followed as a script call; `-e`, `-p`,
+//     `--eval` and `--print` run text as code and are not read.
+//   - `pnpm`: `pnpm run <script>` (or `run-script`) is followed; a bare `pnpm <name>` only when the name holds a `:`
+//     (no pnpm command does), or is one of PNPM_BARE_SCRIPTS while package.json pins the pnpm they were reviewed at.
+//   - `env`: its assignments are read, an option is not; the word after them is a command.
+//   - OPERAND_BINS, dependency binaries whose words are read as operands, and WRAPPER_BINS, a dependency binary that
+//     runs the words after it as a command.
+const OPERAND_BINS: ReadonlySet<string> = new Set(["eslint", "knip"]);
+const WRAPPER_BINS: ReadonlySet<string> = new Set(["verify-guard"]);
+// Script names this repository's verify chain calls as bare `pnpm <name>`. MEASURED 2026-12-11, hosted verify job
+// 150162948305 under pnpm 11.1.3: each printed its script's command line (`$ eslint .`, `$ knip`, `$ tools/harvey-tsx
+// src/cli/validate-test-only-exports.ts`), so pnpm ran the script, not a command of its own. A pin that moves makes them
+// unread until they are measured again under the new pnpm, so one that gains a command of that name is not read past.
+const PNPM_BARE_SCRIPTS: ReadonlySet<string> = new Set(["lint", "knip", "test-only-exports"]);
+const PNPM_BARE_REVIEWED_AT = "pnpm@11.1.3";
 const ENV_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
 // A value an assignment may set and still be read: one plain word, no path, option or further assignment in it.
 const PLAIN_ENV_VALUE = /^[A-Za-z0-9_:,+@%]*$/;
@@ -1033,52 +1044,98 @@ function verifyChainOf(reader: TreeReader): VerifyChain {
       unread.push(`${where} uses shell syntax the rule does not follow (${JSON.stringify(shell[0])})`);
       continue;
     }
+    // 53-S1-1 (c): a word with a slash or shaped like a file name is a path whether or not the tree holds it; any other
+    // word is one when the repository root holds a file or folder of that name (read from the root's listing, so a
+    // folder is never read as a file). The root itself (`eslint .`) is the tool's input, the whole repository.
+    const isPath = (value: string): boolean => value.includes("/") || FILE_NAME_SHAPE.test(value) || (rootNames ??= new Set(reader.list(""))).has(value);
+    const operand = (word: string): void => {
+      const value = word.startsWith("-") ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : "") : word;
+      if (value === "" || value.includes("://") || posix.normalize(value).replace(/\/+$/, "") === ".") return;
+      if (isPath(value)) add(".", value, `named by ${where}`);
+    };
+    const callScript = (call: string, target: string | undefined): void => {
+      if (target === undefined || target.startsWith("-") || !Object.hasOwn(scripts, target)) unread.push(`${where} runs \`${call}${target === undefined ? "" : ` ${target}`}\`, which does not name a script of ${MANIFEST}`);
+      else queue.push(target);
+    };
     for (const segment of script.split(/&&|\|\||[;|&]/)) {
       const words = segment.trim().split(/\s+/).filter((word) => word !== "");
-      // Before the segment's first word that is neither an assignment nor `env`: the word in command position.
       let command = true;
+      let node = false;
       for (let i = 0; i < words.length; i++) {
         const word = words[i]!;
-        // 53-S1-1 (a), (b): an assignment, before the command, after `env` or handed to a wrapper, is read only when its
-        // value is a plain word; `env` only without an option.
+        // 53-S1-1 (a), (b), 53-S2-1 (4): an assignment is read only when its value is a plain word, and that word is read
+        // as an operand, so a root file it names is in the chain.
         const assignment = ENV_ASSIGNMENT.exec(word);
         if (assignment) {
           if (!PLAIN_ENV_VALUE.test(assignment[2]!)) unread.push(`${where} sets \`${assignment[1]}\` to ${JSON.stringify(assignment[2])}, a value the rule does not read`);
+          else operand(assignment[2]!);
+          continue;
+        }
+        if (word === "--") {
+          command = true;
+          continue;
+        }
+        if (UNFOLLOWED_RUNNERS.has(word)) {
+          unread.push(`${where} runs \`${word}\`, whose scripts or packages the rule does not follow`);
+          command = false;
+          continue;
+        }
+        // `.` runs a file only as the command; as an operand (`eslint .`) it is the repository root.
+        if (UNFOLLOWED_SHELL.has(word) && (word !== "." || command)) {
+          unread.push(`${where} runs \`${word}\`, which changes the folder the rest runs in or runs other text as a command`);
+          command = false;
           continue;
         }
         if (word === "env") {
-          if (words[i + 1]?.startsWith("-")) unread.push(`${where} runs \`env ${words[i + 1]}\`, an option of env the rule does not read`);
-          continue;
-        }
-        const commandWord = command;
-        command = false;
-        if (UNFOLLOWED_RUNNERS.has(word)) {
-          unread.push(`${where} runs \`${word}\`, whose scripts or packages the rule does not follow`);
-          continue;
-        }
-        // `.` runs a file only as the command; as an operand (`eslint .`) it is the repository root, read below.
-        if (UNFOLLOWED_SHELL.has(word) && (word !== "." || commandWord)) {
-          unread.push(`${where} runs \`${word}\`, which changes the folder the rest runs in or runs other text as a command`);
+          // An option of env changes how it reads the words after it, so the rest of the segment is not read.
+          if (words[i + 1]?.startsWith("-")) {
+            unread.push(`${where} runs \`env ${words[i + 1]}\`, an option of env the rule does not read`);
+            break;
+          }
+          command = true;
           continue;
         }
         if (word === "pnpm") {
-          const explicit = words[i + 1] === "run" || words[i + 1] === "run-script";
-          const at = explicit ? i + 2 : i + 1;
-          const target = words[at];
-          if (target === undefined || target.startsWith("-") || !Object.hasOwn(scripts, target)) unread.push(`${where} runs \`pnpm${target === undefined ? "" : ` ${target}`}\`, which is not \`pnpm [run] <script>\` naming a script of ${MANIFEST}`);
-          else if (!explicit && PNPM_BUILTINS.has(target)) unread.push(`${where} runs \`pnpm ${target}\`, a pnpm built-in command that pnpm runs in place of the script of that name (only \`pnpm run ${target}\` runs the script)`);
-          else queue.push(target);
-          i = at;
+          command = false;
+          const next = words[i + 1];
+          if (next === "run" || next === "run-script") {
+            callScript(`pnpm ${next}`, words[i + 2]);
+            i += 2;
+          } else {
+            // 53-S2-1 (1), (2): `pnpm <name>` runs pnpm's own command of that name when it has one (`ci`, `with`).
+            if (next === undefined || next.startsWith("-") || !Object.hasOwn(scripts, next)) callScript("pnpm", next);
+            else if (next.includes(":")) queue.push(next);
+            else if (!PNPM_BARE_SCRIPTS.has(next)) unread.push(`${where} runs \`pnpm ${next}\`, which pnpm runs as its own command when it has one of that name; only \`pnpm run ${next}\`, or a name holding \`:\`, is read as the script`);
+            else if (manifest.packageManager !== PNPM_BARE_REVIEWED_AT) unread.push(`${where} runs \`pnpm ${next}\`, measured to run the script under ${PNPM_BARE_REVIEWED_AT}, and ${MANIFEST} pins ${JSON.stringify(manifest.packageManager ?? null)}`);
+            else queue.push(next);
+            i += 1;
+          }
           continue;
         }
-        const value = word.startsWith("-") ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : "") : word;
-        if (value === "" || value.includes("://")) continue;
-        // 53-S1-1 (c): a word with a slash or shaped like a file name is a path whether or not the tree holds it; any other
-        // word is one when the repository root holds a file or folder of that name (read from the root's listing, so a
-        // folder is never read as a file). The root itself (`eslint .`) is the tool's input, the whole repository, not a
-        // file the chain runs.
-        if (posix.normalize(value).replace(/\/+$/, "") === ".") continue;
-        if (value.includes("/") || FILE_NAME_SHAPE.test(value) || (rootNames ??= new Set(reader.list(""))).has(value)) add(".", value, `named by ${where}`);
+        if (word === "node") {
+          command = false;
+          node = true;
+          continue;
+        }
+        if (command) {
+          command = false;
+          if (WRAPPER_BINS.has(word)) command = true;
+          else if (OPERAND_BINS.has(word)) continue;
+          else if (!word.startsWith("-") && isPath(word)) add(".", word, `named by ${where}`);
+          else unread.push(`${where} runs \`${word}\`, a command the rule has no model for`);
+          continue;
+        }
+        // 53-S2-1 (3): Node runs a package.json script by `--run`.
+        if (node && (word === "--run" || word.startsWith("--run="))) {
+          if (word === "--run") callScript("node --run", words[++i]);
+          else callScript("node --run", word.slice("--run=".length));
+          continue;
+        }
+        if (node && /^(?:-e|-p|--eval|--print)(?:=|$)/.test(word)) {
+          unread.push(`${where} runs \`node ${word}\`, which runs text as code`);
+          continue;
+        }
+        operand(word);
       }
     }
   }

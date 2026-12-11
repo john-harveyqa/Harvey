@@ -2170,14 +2170,29 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     ["a reached script uses a command substitution", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && $(cat zz)")) }, [], 'the package.json script `verify:steps` uses shell syntax the rule does not follow ("$"), at the head'],
     ["a reached script quotes a word", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node 'tools/zz.mjs'")) }, [], "the package.json script `verify:steps` uses shell syntax the rule does not follow (\"'\"), at the head"],
     ["a reached script runs npx", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && npx zz")) }, [], "the package.json script `verify:steps` runs `npx`, whose scripts or packages the rule does not follow, at the head"],
-    ["a reached script runs pnpm with an option", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm --filter zz test")) }, [], "the package.json script `verify:steps` runs `pnpm --filter`, which is not `pnpm [run] <script>` naming a script of package.json, at the head"],
-    ["a reached script runs pnpm on a name that is no script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm zz-missing")) }, [], "the package.json script `verify:steps` runs `pnpm zz-missing`, which is not `pnpm [run] <script>` naming a script of package.json, at the head"],
+    ["a reached script runs pnpm with an option", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm --filter zz test")) }, [], "the package.json script `verify:steps` runs `pnpm --filter`, which does not name a script of package.json, at the head"],
+    ["a reached script runs pnpm on a name that is no script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm zz-missing")) }, [], "the package.json script `verify:steps` runs `pnpm zz-missing`, which does not name a script of package.json, at the head"],
     // 53-S1-1 (a)-(e): an assignment whose value is a path or an option, before the command or after env; env with an
     // option; a pnpm built-in that shares a script's name; a command that changes folder or sources a file.
     ["a reached script sets NODE_OPTIONS before a command", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && NODE_OPTIONS=--import=./tools/zz-preload.mjs pnpm validate:env-census")) }, [], 'the package.json script `verify:steps` sets `NODE_OPTIONS` to "--import=./tools/zz-preload.mjs", a value the rule does not read, at the head'],
     ["a reached script sets NODE_OPTIONS through env", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && env NODE_OPTIONS=--require=./zz/p.cjs pnpm lint")) }, [], 'the package.json script `verify:steps` sets `NODE_OPTIONS` to "--require=./zz/p.cjs", a value the rule does not read, at the head'],
     ["a reached script runs env with an option", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && env -S zz pnpm lint")) }, [], "the package.json script `verify:steps` runs `env -S`, an option of env the rule does not read, at the head"],
-    ["a reached script runs a pnpm built-in that is also a script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm test")) }, [], "the package.json script `verify:steps` runs `pnpm test`, a pnpm built-in command that pnpm runs in place of the script of that name (only `pnpm run test` runs the script), at the head"],
+    ["a reached script runs a bare pnpm name that is also a script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm test")) }, [], "the package.json script `verify:steps` runs `pnpm test`, which pnpm runs as its own command when it has one of that name; only `pnpm run test`, or a name holding `:`, is read as the script, at the head"],
+    // 53-S2-1 (1), (2): pnpm commands of the reviewers' measurements, each beside a script of the same name; the bare
+    // names the chain reads are read only under the pnpm they were measured with.
+    ["a reached script runs `pnpm ci` beside a script `ci`", { "package.json": manifestWith((pkg) => {
+      pkg.scripts["verify:steps"] += " && pnpm ci";
+      pkg.scripts.ci = "node tools/zz-ci.mjs";
+    }) }, [], "the package.json script `verify:steps` runs `pnpm ci`, which pnpm runs as its own command when it has one of that name; only `pnpm run ci`, or a name holding `:`, is read as the script, at the head"],
+    ["a reached script runs `pnpm with current <script>` beside a script `with`", { "package.json": manifestWith((pkg) => {
+      pkg.scripts["verify:steps"] += " && pnpm with current zz-hidden";
+      pkg.scripts.with = "node tools/zz-with.mjs";
+      pkg.scripts["zz-hidden"] = "node tools/zz-hidden.mjs";
+    }) }, [], "the package.json script `verify:steps` runs `pnpm with`, which pnpm runs as its own command when it has one of that name; only `pnpm run with`, or a name holding `:`, is read as the script, at the head"],
+    ["package.json pins another pnpm than the bare names were measured with", { "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.2.0")) }, [], ["lint", "knip", "test-only-exports"].map((name) => `the package.json script \`verify:steps\` runs \`pnpm ${name}\`, measured to run the script under pnpm@11.1.3, and package.json pins "pnpm@11.2.0", at the head`).join("; ")],
+    // 53-S2-1 (3): node runs a package.json script by --run; one that names no script, and code given as text, are not read.
+    ["a reached script runs `node --run` on a name that is no script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node --run zz-missing")) }, [], "the package.json script `verify:steps` runs `node --run zz-missing`, which does not name a script of package.json, at the head"],
+    ["a reached script runs node on code given as text", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node --eval=zz")) }, [], "the package.json script `verify:steps` runs `node --eval=zz`, which runs text as code, at the head"],
     ["a reached script changes folder", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && cd tools && node zz-preload.mjs")) }, [], "the package.json script `verify:steps` runs `cd`, which changes the folder the rest runs in or runs other text as a command, at the head"],
     ["a reached script sources a file with `.`", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && . tools/zz-env.sh")) }, [], "the package.json script `verify:steps` runs `.`, which changes the folder the rest runs in or runs other text as a command, at the head"],
     ["a reached script is not a string", { "package.json": manifestWith((pkg) => void ((pkg.scripts as Record<string, unknown>)["verify:steps"] = ["pnpm", "lint"])) }, [], "the package.json script `verify:steps` is not a string, at the head"],
@@ -2189,25 +2204,58 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
   });
 
   // 53-S1-1 (c): an operand naming a file or folder is a path whatever its shape: no extension, a dotfile, a folder.
+  // 53-S2-1 (4): so is the plain value of an assignment. 53-S2-1 (3): `node --run` is a script call, after a wrapper too.
   it.each([
-    ["a root file with no extension handed to sh", " && sh zz-runner", ["zz-runner"], "zz-runner", "zz-runner"],
-    ["a root file with no extension handed to bash", " && bash zz-verifyrun", ["zz-verifyrun"], "zz-verifyrun", "zz-verifyrun"],
-    ["a root folder handed to tsx", " && tsx zz-entry", ["zz-entry"], "zz-entry/index.ts", "zz-entry"],
-    ["a dotfile an option takes as its next word", " && node --env-file .env.zz-verify zz.mjs", [], ".env.zz-verify", ".env.zz-verify"],
-  ] as const)("rates %s High", (_label, extra, rootNames, path, entry) => {
-    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) }, [], rootNames);
-    expect(reasonOf(answerOf(diffOf(path, "+x"), head, head), path)).toBe(chained(entry, "named by the package.json script `verify:steps`"));
+    ["a root file with no extension handed to node", " && node zz-runner", ["zz-runner"], "zz-runner", "zz-runner", "verify:steps"],
+    ["a root file with no extension handed to a path in the tree", " && tools/harvey-tsx zz-verifyrun", ["zz-verifyrun"], "zz-verifyrun", "zz-verifyrun", "verify:steps"],
+    ["a root folder handed to node", " && node zz-entry", ["zz-entry"], "zz-entry/index.ts", "zz-entry", "verify:steps"],
+    ["a dotfile an option takes as its next word", " && node --env-file .env.zz-verify zz.mjs", [], ".env.zz-verify", ".env.zz-verify", "verify:steps"],
+    ["a root file the plain value of an assignment names", " && TSX_TSCONFIG_PATH=zz_alttsconfig tools/harvey-tsx src/cli/doctrine.ts", ["zz_alttsconfig"], "zz_alttsconfig", "zz_alttsconfig", "verify:steps"],
+    ["a file of a script `node --run` calls", " && node --run zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
+    ["a file of a script `node --run=` calls", " && node --run=zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
+    ["a file of a script `node --run` calls after a wrapper", " && verify-guard node --run zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
+  ] as const)("rates %s High", (_label, extra, rootNames, path, entry, script) => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => {
+      pkg.scripts["verify:steps"] += extra;
+      pkg.scripts["zz-hidden"] = "node tools/zz-hidden.mjs";
+    }) }, [], rootNames);
+    expect(reasonOf(answerOf(diffOf(path, "+x"), head, head), path)).toBe(chained(entry, `named by the package.json script \`${script}\``));
     expect(answerOf(diffOf(path, "+x"), fsReader).tier).toBe("medium");
   });
 
-  // Main's own chain reads whole: `eslint .` names the root, not a sourced file, and a plain assignment and `pnpm run
-  // test` are read; so an ordinary path, a dependency bump and a document keep the tiers the other rules give them.
+  // 53-S2-1: the command words the rule has a model for (the comment above OPERAND_BINS in src/review-scope.ts). Each one
+  // below is read whole; any other word in command position is not read, with its reason.
+  const UNDERSTOOD = [" && env CI=true node tools/local-yield.mjs --notice zz", " && verify-guard eslint .", " && knip", " && tools/harvey-tsx src/cli/doctrine.ts check", " && pnpm run lint", " && node tools/local-yield.mjs -- pnpm verify:guarded"];
+  it.each(UNDERSTOOD)("reads the command words of %j whole", (extra) => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) });
+    expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x"), head, head))).toEqual({ "src/zz-ordinary.ts": "medium" });
+  });
+  it.each(["eslint", "knip", "verify-guard"])("finds the dependency binary %s the model names in node_modules/.bin", (bin) => {
+    expect(existsSync(join(ROOT, "node_modules", ".bin", bin)), bin).toBe(true);
+  });
+  it.each([
+    ["sh", " && sh zz-runner"],
+    ["vitest", " && vitest run"],
+    ["tsx", " && tsx zz-entry"],
+    ["-x", " && -x zz"],
+    ["python3", " && node tools/local-yield.mjs -- python3 zz.py"],
+    ["bash", " && verify-guard bash zz.sh"],
+    ["tsx", " && env CI=true tsx zz.ts"],
+  ])("does not read past the command word %s, which has no model, in %j", (word, extra) => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) });
+    const result = answerOf(diffOf("src/zz-ordinary.ts", "+x"), head);
+    expect(reasonOf(result, "src/zz-ordinary.ts")).toBe(`${UNKNOWN}the package.json script \`verify:steps\` runs \`${word}\`, a command the rule has no model for, at the head), so no changed path is known to be outside it`);
+  });
+
+  // Main's own chain reads whole: `eslint .` names the root, not a sourced file, and a plain assignment, `pnpm run lint`
+  // and `node --run lint` are read; so an ordinary path, a dependency bump and a document keep the tiers the other rules
+  // give them.
   it("reads this checkout's own chain whole, so an ordinary path stays Medium", () => {
     expect(answerOf(diffOf("src/zz-ordinary.ts", "+x"), fsReader)).toMatchObject({ tier: "medium", paths: [{ path: "src/zz-ordinary.ts", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
     const bumped = withFiles({ "package.json": manifestWith((pkg) => void (pkg.devDependencies.vitest = "4.9.9")) });
     expect(tiers(answerOf(diffOf("package.json", '+    "vitest": "4.9.9",'), bumped))).toEqual({ "package.json": "medium" });
     expect(tiers(answerOf(diffOf("MODULES.md", "+x"), fsReader))).toEqual({ "MODULES.md": "low" });
-    for (const extra of [" && CI=true FORCE_COLOR=0 pnpm lint", " && pnpm run test"]) {
+    for (const extra of [" && CI=true FORCE_COLOR=0 pnpm lint", " && pnpm run lint", " && node --run lint"]) {
       const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) });
       expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x"), head, head)), extra).toEqual({ "src/zz-ordinary.ts": "medium" });
     }
