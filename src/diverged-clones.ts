@@ -130,13 +130,25 @@ const SVG_ELEMENTS = new Set([
 ]);
 // GitLab #2157: every token of an intrinsic `<svg>` element, from its opening `<` to its closing `>`.
 const SVG_DRAWING = 16;
-// GitLab #2157: the part of a drawing that runs or links rather than draws: an event handler, a link
-// target, a ref or an injected-HTML attribute (whole), a spread attribute, and a `{…}` expression that
-// is not a static value (a number, a string, `true`/`false`, or a name the function does not bind,
-// such as an imported colour constant). A condition (`{open && <path/>}`), a call or a value the
-// function computes is code.
+// GitLab #2157 (47-R1-1): inside a drawing, everything that is not on the allow-list below. Drawn is
+// narrow on purpose: a DRAWN_ELEMENTS element, an attribute of one whose value is a literal (a string,
+// a number, a boolean, a no-substitution template, or a `style` object of literals), a named constant
+// under a DRAWN_VALUE_ATTRIBUTES attribute, JSX text, and a `{…}` child that is a literal or a comment.
+// Code is the whole of any other element (a component, an HTML element, `<foreignObject>`, `<script>`,
+// `<a>`, `<image>`, `<set>`, `<animate…>`) and of any attribute that runs or links (CODE_ATTRIBUTE, any
+// namespaced name but `xmlns:`/`xml:`), a spread, and every other `{…}` value or child.
 const SVG_CODE = 32;
-const CODE_ATTRIBUTE = /^(?:on[A-Z].*|href|xlinkHref|xlink:href|ref|dangerouslySetInnerHTML)$/;
+const DRAWN_ELEMENTS = new Set([
+  "svg", "g", "path", "circle", "ellipse", "rect", "line", "polyline", "polygon", "defs", "use", "symbol",
+  "clipPath", "mask", "linearGradient", "radialGradient", "stop", "pattern", "marker", "title", "desc", "text", "tspan",
+]);
+const CODE_ATTRIBUTE = /^(?:on.*|href|xlinkHref|src|ref|key|dangerouslySetInnerHTML|attributeName|to|from|values|by|begin|end)$/i;
+const DRAWN_VALUE_ATTRIBUTES = new Set([
+  "fill", "stroke", "color", "stopColor", "floodColor", "lightingColor", "opacity", "fillOpacity", "strokeOpacity", "stopOpacity",
+  "strokeWidth", "strokeDasharray", "strokeDashoffset", "strokeLinecap", "strokeLinejoin", "strokeMiterlimit", "fillRule", "clipRule",
+  "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "dx", "dy", "width", "height", "d", "points", "viewBox",
+  "transform", "offset", "pathLength", "fontSize", "fontFamily", "fontWeight", "textAnchor", "dominantBaseline",
+]);
 
 function isTsxPath(path: string): boolean {
   return path.endsWith(".tsx") || path.endsWith(".jsx");
@@ -240,7 +252,7 @@ function tokenMarks(node: ts.Node, sf: ts.SourceFile, locals: Set<string>): Uint
     const close = text.indexOf(">", list.end);
     if (open >= 0 && close >= 0) mark(open, close + 1, TYPE_SYNTAX);
   };
-  const visit = (n: ts.Node): void => {
+  const visit = (n: ts.Node, inSvg = false): void => {
     if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) {
       mark(n.getStart(sf), n.getEnd(), TYPE_SYNTAX);
       const parent = n.parent as ts.Node & { type?: ts.Node };
@@ -258,23 +270,50 @@ function tokenMarks(node: ts.Node, sf: ts.SourceFile, locals: Set<string>): Uint
       const tag = (n.parent.parent as ts.JsxOpeningLikeElement).tagName;
       if (ts.isIdentifier(tag) && SVG_ELEMENTS.has(tag.text)) mark(n.initializer.getStart(sf), n.initializer.getEnd(), SVG_ATTRIBUTE);
     }
-    const svgTag = ts.isJsxElement(n) ? n.openingElement.tagName : ts.isJsxSelfClosingElement(n) ? n.tagName : undefined;
-    if (svgTag && ts.isIdentifier(svgTag) && svgTag.text === "svg") mark(n.getStart(sf), n.getEnd(), SVG_DRAWING);
-    if ((ts.isJsxAttribute(n) && CODE_ATTRIBUTE.test(n.name.getText(sf))) || ts.isJsxSpreadAttribute(n) || (ts.isJsxExpression(n) && n.expression && !staticJsxValue(n.expression, locals))) {
-      mark(n.getStart(sf), n.getEnd(), SVG_CODE);
+    const tag = ts.isJsxElement(n) ? n.openingElement.tagName : ts.isJsxSelfClosingElement(n) ? n.tagName : undefined;
+    if (tag && !inSvg && ts.isIdentifier(tag) && tag.text === "svg") {
+      mark(n.getStart(sf), n.getEnd(), SVG_DRAWING);
+      inSvg = true;
     }
-    ts.forEachChild(n, visit);
+    if (inSvg && !drawnSvgPart(n, sf, locals)) mark(n.getStart(sf), n.getEnd(), SVG_CODE);
+    ts.forEachChild(n, (child) => visit(child, inSvg));
   };
   visit(node);
   return marks;
 }
 
-// GitLab #2157: a `{…}` value that draws the same whatever runs: a number (signed or not), a string, a
-// boolean, or a name (or a property of one) the function does not bind itself.
-function staticJsxValue(e: ts.Expression, locals: Set<string>): boolean {
+// GitLab #2157 (47-R1-1): whether a node inside an intrinsic `<svg>` is drawing, by the allow-list at
+// SVG_CODE. Only elements, attributes and `{…}` expressions are judged; a part of an element judged
+// code is code with it.
+function drawnSvgPart(n: ts.Node, sf: ts.SourceFile, locals: Set<string>): boolean {
+  const tag = ts.isJsxElement(n) ? n.openingElement.tagName : ts.isJsxSelfClosingElement(n) ? n.tagName : undefined;
+  if (tag) return ts.isIdentifier(tag) && DRAWN_ELEMENTS.has(tag.text);
+  if (ts.isJsxSpreadAttribute(n)) return false;
+  if (ts.isJsxAttribute(n)) {
+    const name = n.name.getText(sf);
+    if (CODE_ATTRIBUTE.test(name) || (name.includes(":") && !/^xml(?:ns)?:/.test(name))) return false;
+    const value = n.initializer;
+    if (!value || ts.isStringLiteral(value)) return true;
+    if (!ts.isJsxExpression(value) || !value.expression) return false;
+    if (literalJsxValue(value.expression)) return true;
+    if (name === "style") return ts.isObjectLiteralExpression(value.expression) && value.expression.properties.every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && literalJsxValue(p.initializer));
+    return DRAWN_VALUE_ATTRIBUTES.has(name) && namedConstant(value.expression, locals);
+  }
+  if (ts.isJsxExpression(n)) return ts.isJsxAttribute(n.parent) || !n.expression || literalJsxValue(n.expression);
+  return true;
+}
+
+// GitLab #2157: a `{…}` value that is the same whatever runs: a number (signed or not), a string, a
+// no-substitution template or a boolean.
+function literalJsxValue(e: ts.Expression): boolean {
   if (ts.isNumericLiteral(e) || ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return true;
   if (e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword) return true;
-  if (ts.isPrefixUnaryExpression(e)) return (e.operator === ts.SyntaxKind.MinusToken || e.operator === ts.SyntaxKind.PlusToken) && ts.isNumericLiteral(e.operand);
+  return ts.isPrefixUnaryExpression(e) && (e.operator === ts.SyntaxKind.MinusToken || e.operator === ts.SyntaxKind.PlusToken) && ts.isNumericLiteral(e.operand);
+}
+
+// GitLab #2157: a name, or a property chain on one, that the function does not bind itself, such as
+// an imported colour constant (`fill={INK_45}`).
+function namedConstant(e: ts.Expression, locals: Set<string>): boolean {
   let root: ts.Expression = e;
   while (ts.isPropertyAccessExpression(root)) root = root.expression;
   return ts.isIdentifier(root) && !locals.has(root.text);
@@ -1478,12 +1517,13 @@ function templateOnlyParameter(fn: FnTokens, gap: number[], templates: TextUnit[
 // GitLab #2157 (operator ruling 2026-12-11): two drawings made with one SVG vocabulary are not a
 // check that drifted. A pair is reported as duplicated markup, not drift, when every token that
 // differs (an aligned token with other text, or one the alignment leaves unmatched) sits inside an
-// intrinsic `<svg>` element on its own side and outside its code (SVG_CODE): the elements drawn,
-// intrinsic or a component, their attribute names and static values, and the text rendered. The
-// declaration names are the pair's identity. A difference anywhere else, type syntax included, keeps
-// the pair compared, so a changed event handler, condition, computed value or an attribute outside the
-// drawing still fires. Measured as carbon @ 92e19c04's GetMethod/WipInflow pair (illustrations.tsx).
-// Residual: a handler that moved, unchanged, from one drawn element to another aligns as identical.
+// intrinsic `<svg>` element on its own side and is drawn by the allow-list at SVG_CODE: an intrinsic
+// SVG element, its literal attribute values, a named constant under a geometry or colour attribute,
+// and the text rendered. The declaration names are the pair's identity. A difference anywhere else,
+// type syntax included, keeps the pair compared, so a changed event handler, link, component,
+// condition, computed value or an attribute outside the drawing still fires. The code a drawing does
+// hold (svgCodeSpans) must also be the same code on the same element on both sides, so a handler that
+// moved, unchanged, from one element to another is drift too (47-R1-1).
 function svgDrawingOnly(a: FnTokens, b: FnTokens, pairs: [number, number][]): boolean {
   const drawn = (fn: FnTokens, i: number): boolean => (fn.marks[i]! & (SVG_DRAWING | SVG_CODE)) === SVG_DRAWING;
   const isName = (fn: FnTokens, i: number): boolean => fn.raw[i] === fn.name && fn.raw[i - 1] !== "." && fn.raw[i - 1] !== "?.";
@@ -1504,7 +1544,27 @@ function svgDrawingOnly(a: FnTokens, b: FnTokens, pairs: [number, number][]): bo
       differs = true;
     }
   }
-  return differs;
+  return differs && svgCodeSpans(a).join("\n") === svgCodeSpans(b).join("\n");
+}
+
+// GitLab #2157 (47-R1-1): each run of code inside a drawing, keyed by the element that holds it (the
+// ordinal of its opening `<` in the function, and its tag) and its text. Everything outside the
+// drawing is identical by the time this is read, so the ordinals of two sides are comparable; a drawn
+// element added before the code shifts them, which reads as drift, the safe direction.
+function svgCodeSpans(fn: FnTokens): string[] {
+  const code = (i: number): boolean => (fn.marks[i]! & (SVG_DRAWING | SVG_CODE)) === (SVG_DRAWING | SVG_CODE);
+  const spans: string[] = [];
+  let opened = -1;
+  let opens = 0;
+  for (let i = 0; i < fn.raw.length; i++) {
+    if (code(i) && i > 0 && code(i - 1)) spans[spans.length - 1] += `\u0000${fn.raw[i]}`;
+    else if (code(i)) spans.push(`${opens}:${opened >= 0 ? fn.raw[opened + 1] : ""}\u0000${fn.raw[i]}`);
+    if (fn.raw[i] === "<") {
+      opened = i;
+      opens++;
+    }
+  }
+  return spans;
 }
 
 function compare(a: FnTokens, b: FnTokens, ctx: CompareContext): Divergence | null {
@@ -1656,7 +1716,7 @@ function duplicateFindings(divergences: Divergence[], exactClones: readonly Exac
 
 const DATA_ONLY_REASON = "The detector verified that their token structure is identical with type syntax erased, apart from template literals whose ${…} substitutions differ in number or shape and at most one extra parameter on one side that is read only inside such a template, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.";
 // GitLab #2157: the client-legible reason a pair of drawings is not reported as a diverged clone.
-const SVG_DRAWING_REASON = "The detector verified that everything outside an <svg> element is identical between them, and that every difference inside it is the elements drawn, their attribute names, a static attribute value (a number, a string or a constant) or the text rendered, with no event handler, link, ref, spread attribute, condition or computed value among the differences. Two drawings made from the same element vocabulary are presentation, not a check that drifted, so they are reported as duplicated markup rather than a diverged clone (GitLab #2157 ruling, 2026-12-11).";
+const SVG_DRAWING_REASON = "The detector verified that everything outside an <svg> element is identical between them, and that every difference inside it is in intrinsic SVG elements: the elements drawn, a literal attribute value (a number or a string), a named constant under a geometry or colour attribute, or the text rendered. No event handler, link, component, script, animation, embedded HTML, ref, spread attribute, style expression, condition or computed value differs, and any such code the drawings hold is the same, on the same element, in both. Two drawings made from the same element vocabulary are presentation, not a check that drifted, so they are reported as duplicated markup rather than a diverged clone (GitLab #2157 ruling, 2026-12-11).";
 
 function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securityPass: boolean): Finding {
   const members = [...fam.members].sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine);

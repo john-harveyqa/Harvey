@@ -200,4 +200,16 @@ model ${model} {
     expect(prismaTenantKeys([twice, owned("Label", "emailAccountId", "EmailAccount")])).toEqual([]);
     expect(prismaTenantKeys([owned("Rule", "emailAccountId", "EmailAccount"), commented])).toEqual([]);
   });
+
+  // 47-S1-1: a schema line is the client's text; one longer than 2000 characters is not scanned, so a
+  // line of unclosed `@relation(` text costs one length check, not a regex search per position.
+  it("skips a relation line longer than 2000 characters and reads one at the limit", () => {
+    const padded = (width: number) => ["Rule", "Label", "Digest"].map((m) => owned(m, "emailAccountId", "EmailAccount").replace(/(onDelete: Cascade\))/, (rel, _g, at: number, text: string) => {
+      const lineStart = text.lastIndexOf("\n", at) + 1;
+      return `${rel}${" ".repeat(width - (at + rel.length - lineStart))}`;
+    }));
+    expect(prismaTenantKeys(padded(2000))).toEqual(["emailAccountId"]);
+    expect(prismaTenantKeys(padded(2001))).toEqual([]);
+    expect(prismaTenantKeys([`model Rule {\n  emailAccountId String\n  ${"@relation(".repeat(32_000)}\n}`])).toEqual([]);
+  });
 });

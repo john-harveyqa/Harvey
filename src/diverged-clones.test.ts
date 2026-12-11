@@ -1660,14 +1660,17 @@ export async function ${name}(db: Db, session: Session, id: string) {
 // they draw, not in a check. The shape is carbon @ 92e19c04 docs/components/editorial/illustrations.tsx
 // GetMethod/WipInflow, rewritten: boxes, arrows and captions placed and labelled differently.
 describe("SVG drawings that differ only in what they draw are duplicated markup, not drift (GitLab #2157)", () => {
+  // Two different illustrations built from intrinsic SVG elements only: boxes, lines, a path and
+  // captions, with imported colour constants. The carbon docs illustrations this came from draw their
+  // boxes with a `<Box>` component, which is code (47-R1-1), so `boxed` below keeps that shape as drift.
   const recipe = (name = "RecipeCopy", params = "") => `
 function ${name}(${params}) {
   return (
     <svg viewBox="0 0 720 150" className="w-full h-auto" role="img" aria-label="Recipe copies down into the order">
-      <Box x={40} y={40} w={190} h={66} label="Template" sub="master recipe" />
-      <Box x={490} y={40} w={190} h={66} label="Order" sub="working copy" accent />
+      <rect x={40} y={40} width={190} height={66} rx={8} fill={PAPER} />
+      <rect x={490} y={40} width={190} height={66} rx={8} fill={ACCENT} />
       {/* copy down */}
-      <Arrow x1={232} y1={62} x2={488} y2={62} />
+      <line x1={232} y1={62} x2={488} y2={62} stroke={INK_45} />
       <text x={360} y={52} textAnchor="middle" fontSize="12" fontWeight={600} fill={BRAND_INK} fontFamily="var(--font-mono)">
         Copy recipe
       </text>
@@ -1686,18 +1689,20 @@ function ${name}(${params}) {
 function ${name}(${params}) {
   return (
     <svg viewBox="0 0 720 180" className="w-full h-auto" role="img" aria-label="Two streams feed the cost of an order">
-      <Box x={24} y={22} w={216} h={52} label="Material" sub="issued from stock" />
-      <Box x={24} y={106} w={216} h={52} label="Labour" sub="time on the floor" />
+      <rect x={24} y={22} width={216} height={52} rx={8} fill={PAPER} />
+      <rect x={428} y={56} width={244} height={66} rx={8} fill={ACCENT} />
       {/* both streams feed the order */}
-      <Arrow x1={240} y1={48} x2={426} y2={80} />
-      <Arrow x1={240} y1={132} x2={426} y2={98} />
+      <line x1={240} y1={48} x2={426} y2={80} stroke={INK_45} />
       <text x={336} y={58} textAnchor="middle" fontSize="10.5" fill={INK_45}>
         cost out of stock
       </text>
+      <g stroke={INK_60} strokeWidth={1.2} fill="none">
+        <line x1={240} y1={132} x2={426} y2={98} />
+        <circle cx={426} cy={98} r={3} />
+      </g>
       <text x={336} y={126} textAnchor="middle" fontSize="10.5" fill={INK_45}>
         hours at the rate
       </text>
-      <Box x={428} y={56} w={244} h={66} label="Order cost" sub="a ledger balance" accent />
       <text x={550} y={140} textAnchor="middle" fontSize="11" fill={INK_60}>
         cleared when the order closes
       </text>
@@ -1705,6 +1710,11 @@ function ${name}(${params}) {
   );
 }
 `;
+  // The carbon docs shape (GetMethod/WipInflow): the boxes and arrows are components, whose props are
+  // the component's code, not drawing.
+  const boxed = (source: string) =>
+    source.replace(/<rect x=\{(\d+)\} y=\{(\d+)\} width=\{(\d+)\} height=\{(\d+)\} rx=\{8\} fill=\{(\w+)\} \/>/g, '<Box x={$1} y={$2} w={$3} h={$4} label="$5" />').replace(/<line (x1=\{\d+\} y1=\{\d+\} x2=\{\d+\} y2=\{\d+\}) stroke=\{INK_45\} \/>/g, "<Arrow $1 />");
+  const before = (source: string, anchor: string, extra: string) => source.replace(anchor, `${extra}${anchor}`);
   const PATH = "docs/components/illustrations.tsx";
   const rows = (source: string) => wholeRepoDivergedCloneFindings([{ path: PATH, source }]).map((f) => [f.id, f.taxonomy]);
   const DRIFT = [["M4-DIVW-01", M4_DIVERGED_WIDE_TAXONOMY]];
@@ -1713,18 +1723,38 @@ function ${name}(${params}) {
     const findings = wholeRepoDivergedCloneFindings([{ path: PATH, source: recipe() + inflow() }]);
     expect(findings.map((f) => [f.id, f.taxonomy])).toEqual([["M4-DUPDW-01", "M4 — Duplication"]]);
     expect(findings[0]!.title).toBe(`Duplicated SVG markup differing only in what it draws: ${PATH}::RecipeCopy ↔ ::CostInflow`);
-    expect(findings[0]!.evidence).toContain("every difference inside it is the elements drawn");
+    expect(findings[0]!.evidence).toContain("every difference inside it is in intrinsic SVG elements");
     expect(findings[0]!.evidence).toContain("GitLab #2157 ruling, 2026-12-11");
   });
 
-  it.each([
+  // 47-R1-1: what a drawing holds that runs, links or delegates is code, by an allow-list. Each row is
+  // a pair whose drawings differ in that one shape besides what they draw; each was spared as a
+  // drawing by the first, deny-list form of the rule.
+  const codeShapes: [string, string][] = [
     ["an event handler", recipe().replace("<g stroke", "<g onClick={openRecipe} stroke") + inflow().replace("<text x={336} y={126}", "<text onClick={openCost} x={336} y={126}")],
-    ["a condition", recipe().replace("<line x1", "{dashed && <line x1").replace('strokeDasharray="5 4" />', 'strokeDasharray="5 4" />}') + inflow()],
+    ["a condition", recipe().replace("<line x1={488}", "{dashed && <line x1={488}").replace('strokeDasharray="5 4" />', 'strokeDasharray="5 4" />}') + inflow()],
     ["an attribute outside the drawing", `${recipe().replace("<svg ", '<figure className="card wide"><svg ').replace("</svg>", "</svg></figure>")}${inflow().replace("<svg ", '<figure className="card narrow"><svg ').replace("</svg>", "</svg></figure>")}`],
     ["a computed coordinate", recipe().replace("x={40}", "x={offset + 40}") + inflow()],
-    ["a value the function binds", recipe("RecipeCopy", "{ title, caption }").replace('label="Template"', "label={title}") + inflow("CostInflow", "{ title, caption }").replace('label="Material"', "label={caption}")],
-  ])("still reports a pair of drawings that also differs in %s as drift", (_shape, source) => {
+    ["a value the function binds", recipe("RecipeCopy", "{ tone }").replace("fill={ACCENT}", "fill={tone}") + inflow("CostInflow", "{ tone }")],
+    ["the boxes drawn by a component (the carbon GetMethod/WipInflow shape)", boxed(recipe()) + boxed(inflow())],
+    ["a Solid namespaced handler", recipe().replace("<text x={360} y={52}", "<text on:click={deleteAll} x={360} y={52}") + inflow().replace("<text x={336} y={58}", "<text on:click={viewAll} x={336} y={58}")],
+    ["a lowercase handler", recipe().replace("<text x={360} y={52}", "<text onclick={deleteAll} x={360} y={52}") + inflow().replace("<text x={336} y={58}", "<text onclick={viewAll} x={336} y={58}")],
+    ["a form action inside a foreignObject", before(recipe(), "</svg>", "<foreignObject width={90} height={30}><form action={deleteAll} /></foreignObject>") + before(inflow(), "</svg>", "<foreignObject width={90} height={30}><form action={viewAll} /></foreignObject>")],
+    ["a button formAction inside a foreignObject", before(recipe(), "</svg>", "<foreignObject width={90} height={30}><button formAction={deleteAll} /></foreignObject>") + before(inflow(), "</svg>", "<foreignObject width={90} height={30}><button formAction={viewAll} /></foreignObject>")],
+    ["a component's callback prop", before(recipe(), "</svg>", "<Hotspot activate={deleteAll} />") + before(inflow(), "</svg>", "<Hotspot activate={viewAll} />")],
+    ["a component's string prop", before(recipe(), "</svg>", '<RequireRole role="admin"><circle cx={9} cy={9} r={4} /></RequireRole>') + before(inflow(), "</svg>", '<RequireRole role="viewer"><circle cx={9} cy={9} r={4} /></RequireRole>')],
+    ["a script's text", before(recipe(), "</svg>", '<script>{"window.mode = 1"}</script>') + before(inflow(), "</svg>", '<script>{"window.mode = 2"}</script>')],
+    ["an animation that sets a link", before(recipe(), "</svg>", '<set attributeName="href" to="javascript:alert(1)" />') + before(inflow(), "</svg>", '<set attributeName="href" to="#top" />')],
+    ["a lowercase handler written as a string", recipe().replace("<text x={360} y={52}", '<text onclick="deleteAll()" x={360} y={52}') + inflow().replace("<text x={336} y={58}", '<text onclick="viewAll()" x={336} y={58}')],
+    ["a namespaced link", before(recipe(), "</svg>", '<use xlink:href="#approve" x={9} />') + before(inflow(), "</svg>", '<use xlink:href="#revoke" x={9} />')],
+    // The handler is the same text in both, so it aligns as identical; it sits on another element.
+    ["one handler on a different element", recipe().replace("<rect x={40}", "<rect onClick={openRecipe} x={40}") + inflow().replace("<rect x={24} y={22} width={216} height={52}", "<ellipse onClick={openRecipe} cx={24} cy={22} rx={216} ry={52}")],
+  ];
+  it.each(codeShapes)("still reports a pair of drawings that also differs in %s as drift", (_shape, source) => {
     expect(rows(source)).toEqual(DRIFT);
+  });
+  it.each(codeShapes)("still reports a pair of drawings that also differs in %s as drift in the security-path pass", (_shape, source) => {
+    expect(divergedCloneFindings([{ path: "app/auth/illustrations.tsx", source }]).map((f) => [f.id, f.taxonomy])).toEqual([["M4-DIV-01", M4_DIVERGED_TAXONOMY]]);
   });
 
   // The rule is judged per pair: a run holding drawings and a drifted config builder keeps each verdict,

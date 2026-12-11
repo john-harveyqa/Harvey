@@ -951,7 +951,11 @@ function readSource(dir: string, relPath: string): string | undefined {
 }
 
 // GitLab #2146: the same walk keeps the text of every Prisma schema file (`prismaSchemas`), which is
-// where the diverged pass reads the target's own tenant key (prismaTenantKeys).
+// where the diverged pass reads the target's own tenant key (prismaTenantKeys). 47-S1-1: a schema is
+// read only as a regular file inside the target of at most PRISMA_SCHEMA_LIMIT bytes; any other is
+// named on stderr and left out, so no tenant key is read from it (the pass then runs as it did before
+// GitLab #2146 for that schema).
+const PRISMA_SCHEMA_LIMIT = 2 * 1024 * 1024;
 function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel)), prismaSchemas?: string[]): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
   for (const entry of listFolder(dir, rel)) {
@@ -959,8 +963,9 @@ function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked
     if (entry.isDirectory) {
       if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked, prismaSchemas));
     } else if (prismaSchemas && !excludedProductPath(relPath) && entry.name.endsWith(".prisma")) {
-      const schema = readSource(dir, relPath);
+      const schema = readCitedTextInside(dir, relPath, PRISMA_SCHEMA_LIMIT);
       if (schema !== undefined) prismaSchemas.push(schema);
+      else console.error(`⚠ Prisma schema ${relPath} not read for the M4 tenant key: not a regular file inside the target, larger than ${PRISMA_SCHEMA_LIMIT} bytes, or unreadable`);
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
       observed?.add(relPath);
       const source = readSource(dir, relPath);

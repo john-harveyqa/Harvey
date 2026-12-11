@@ -146,7 +146,19 @@ export function parsePrismaSchema(schema: string): PrismaColumn[] {
 // documenso and ghostfolio `userId`, boxyhq `userId` and `teamId`. `texts` is every `.prisma` file
 // of the target, so a schema split over several files is read whole.
 const MIN_TENANT_KEY_MODELS = 3;
-const RELATION_FIELDS = /@relation\([^)]*\bfields:\s*\[\s*(\w+)\s*\]/;
+// 47-S1-1: the schema is the client's text. A line longer than any field declaration is skipped, and
+// the `fields: [...]` list is matched only inside the first `@relation(...)` of a line, cut at its
+// first `)`, so the work per line is linear in its length.
+const MAX_PRISMA_LINE = 2000;
+const RELATION_FIELDS = /\bfields:\s*\[\s*(\w+)\s*\]/;
+
+function relationKey(line: string): string | undefined {
+  if (line.length > MAX_PRISMA_LINE) return undefined;
+  const open = line.indexOf("@relation(");
+  if (open < 0) return undefined;
+  const close = line.indexOf(")", open);
+  return RELATION_FIELDS.exec(line.slice(open, close < 0 ? line.length : close))?.[1];
+}
 
 export function prismaTenantKeys(texts: readonly string[]): string[] {
   const clean = stripLineComments(texts.join("\n"));
@@ -158,7 +170,7 @@ export function prismaTenantKeys(texts: readonly string[]): string[] {
     if (!block) break;
     MODEL_START.lastIndex = block.end + 1;
     for (const line of block.body.split("\n")) {
-      const key = RELATION_FIELDS.exec(line)?.[1];
+      const key = relationKey(line);
       if (key) models.set(key, (models.get(key) ?? new Set()).add(m[1]!));
     }
   }
