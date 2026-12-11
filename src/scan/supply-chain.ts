@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
+import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { redactSecrets } from "../secret-redact.js";
 import { mechanicalFinding } from "./common.js";
@@ -382,7 +382,8 @@ function rangeEvidence(deps: readonly DeclaredDependency[], matched: readonly De
   }
   const sorted = [...groups].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, entries]) => entries);
   const displayed = sorted.slice(0, 20);
-  const abbreviate = (value: string): string => value.length > 240 ? `${value.slice(0, 240)}… (full value in dependencyRangeEvidence)` : value;
+  // GitLab #2807: one function writes the quote here and again where a stored document is loaded (src/findings.ts).
+  const abbreviate = quotedDeclaration;
   const prose = displayed.map((entries) => {
     if (entries.length === 1) return abbreviate(declaredLabel(entries[0]!));
     const owners = [...new Set(entries.map((entry) => entry.edge && !entry.edge.direct ? `${entry.edge.source}#${entry.edge.ownerPath}` : entry.manifest))].sort();

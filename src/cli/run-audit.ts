@@ -753,6 +753,11 @@ if (findingsOut || sarifOut) {
     }
     // GitLab #2807: a prior finding the baseline carries into this report (as resolved) is printed with today's masking.
     const priorFindings = reprintStoredFindings(stored.findings);
+    if (priorFindings.errors.length) {
+      for (const error of priorFindings.errors) console.error(`✗ ${error}`);
+      console.error(`--baseline ${baselinePath} was written before the current source printer and is refused.`);
+      process.exit(1);
+    }
     if (priorFindings.changed > 0) console.log(storedFindingsNotice(priorFindings.changed));
     const prior = { ...stored, findings: priorFindings.findings };
     const priorLabel = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;

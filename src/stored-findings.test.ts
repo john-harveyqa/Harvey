@@ -1,14 +1,16 @@
 // GitLab #2807: a findings document written before a change to the dependency-source printer (GitHub PR 22, GitLab #2709) is
-// printed again where a command loads it, so it renders and goes through the fix commands with the current masking, and a
-// token the old printer kept in a tarball path never reaches the page, the SARIF or the fix output. A document Harvey writes
-// itself is still held to the printer exactly.
+// printed again where a command loads it. It is admitted only when nothing the current printer removed from a changed value
+// is left anywhere in it; otherwise it is refused as main refuses it. A document Harvey writes itself is still held to the
+// printer exactly. The command seams themselves are pinned in src/stored-findings-seams.test.ts.
 
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { admitStoredFindings, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
+import { admitStoredFindings, quotedDeclaration, redactDependencyRange, reprintStoredFindings, validateFindings, type AuditContext, type Finding, type FindingsDocument } from "./findings.js";
+import { diffAgainstBaseline } from "./audit-diff.js";
 import { intake } from "./fix/pipeline.js";
 import { toSarif } from "./sarif.js";
+import { dependencyRangeEdge } from "./sbom.js";
+import { checkNonRegistryDependencies, type DeclaredDependency } from "./scan/supply-chain.js";
 import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 
@@ -18,67 +20,57 @@ const OLDER = JSON.parse(readFileSync(new URL("./__fixtures__/stored-findings-28
 const OLD_SOURCE = "minimist@https://example.com/forks/minimist-1.2.5-patched.tgz";
 const MASKED_SOURCE = "minimist@https://example.com/…/minimist-1.2.5-patched.tgz";
 
-// The seam canaries of src/scan/osv-source-credentials.test.ts, each in a source the printer before PR 22 stored whole
-// (each is a fixed point of that printer), with what the current printer writes for it.
+// Tokens built at run time; the shapes are the seam canaries of src/scan/osv-source-credentials.test.ts.
 const token = (...parts: string[]): string => parts.join("");
-const CANARIES = [
-  { name: "path-pkg", canary: token("pathsegment", "tokenvalue"), printed: "https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz",
-    stored: (t: string) => `https://npm-proxy.fury.io/${t}/acme/path-pkg/-/path-pkg-1.0.0.tgz` },
-  { name: "host-pkg", canary: token("zq8lm3xv", "9rt2kp7w", "d4ns6yh1"), printed: "https://redacted.pkgs.example.com/…/host-pkg-1.0.0.tgz",
-    stored: (t: string) => `https://${t}.pkgs.example.com/host-pkg/-/host-pkg-1.0.0.tgz` },
-  { name: "seg-pkg", canary: token("Zq8Lm3Xv", "9Rt2Kp7W", "d4Ns6Yh1"), printed: "https://dl.corp.example/…/redacted",
-    stored: (t: string) => `https://dl.corp.example/download/${t}` },
-  // Over 240 characters with its name, so the finding text holds it cut, followed by the producer's marker.
-  { name: "long-pkg", canary: token("longpath", "tokenvalue"), printed: "https://artifacts.example.com/…/long-pkg-1.0.0.tgz",
-    stored: (t: string) => `https://artifacts.example.com/${t}/${"pkgs/".repeat(48)}long-pkg-1.0.0.tgz` },
-] as const;
+const MIDDLE = token("pathsegment", "tokenvalue");
+const HOST = token("zq8lm3xv", "9rt2kp7w", "d4ns6yh1");
+const LAST = token("Zq8Lm3Xv", "9Rt2Kp7W", "d4Ns6Yh1");
+const TOKENS = [MIDDLE, HOST, LAST];
 
-// How src/scan/supply-chain.ts quotes a declaration in the finding text.
-const quoted = (value: string): string => value.length > 240 ? `${value.slice(0, 240)}… (full value in dependencyRangeEvidence)` : value;
+const META = OLDER.meta;
+const direct = (name: string, range: string, manifest = "package.json"): DeclaredDependency => ({ manifest, name, range });
+const transitive = (name: string, range: string, ownerPath: string): DeclaredDependency => ({ manifest: "package-lock.json", name, range,
+  edge: dependencyRangeEdge({ source: "package-lock.json", format: "package-lock", sourceVersion: "3", ownerPath, ownerName: "parent", name, range, section: "dependencies", direct: false }) });
+const owner = (d: DeclaredDependency): string => d.edge && !d.edge.direct ? ` (${d.edge.source}#${d.edge.ownerPath}, ${d.edge.section})` : d.manifest === "package.json" ? "" : ` (${d.manifest})`;
 
-// A non-registry finding as the producer wrote it before PR 22: its text quotes each stored range.
-function olderFinding(id: string, sources: readonly { name: string; range: string }[]): Finding {
-  const edges = sources.map(({ name, range }, index) => ({
-    identity: createHash("sha256").update(`${id}:${index}`).digest("hex"), source: "package.json", format: "package-json", sourceVersion: "unversioned",
-    ownerPath: "package.json", ownerName: "package.json", name, range, section: "dependencies", direct: true, redacted: false,
-  })).sort((a, b) => a.identity < b.identity ? -1 : 1);
-  return {
-    id, title: `${sources.length} direct dependency declarations use a non-registry source (git/url/file)`, severity: "Medium", confidence: "Review",
-    category: "Supply chain", taxonomy: "Non-registry dependency source", location: "package.json", status: "Open",
-    evidence: `Non-registry: ${sources.map(({ name, range }) => quoted(`${name}@${range}`)).join(", ")}. ${sources.length} matching declarations in ${sources.length} distinct name/range specifications; showing ${sources.length} specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.`,
-    impact: "i", fix: "f", value: 3, ease: 4, safety: 4, mechanical: true,
-    dependencyRangeEvidence: { schemaVersion: 1, examined: sources.length, matched: sources.length, distinctSpecifications: sources.length, displayedSpecifications: sources.length, edges },
-  } as Finding;
+/**
+ * What the producer wrote before PR 22 for the same declarations: today's producer output with each range as the older printer
+ * printed it (each source here is a fixed point of that printer) and the finding text quoting it. MEASURED 2026-12-11 against
+ * the producer at the parent of the PR 22 merge for the CDN, pkg/my-pkg and transitive shapes below: equal, byte for byte.
+ */
+function olderFrom(fresh: Finding, deps: readonly DeclaredDependency[]): Finding {
+  let evidence = fresh.evidence;
+  for (const d of deps) evidence = evidence.split(quotedDeclaration(`${d.name}@${redactDependencyRange(d.range)}${owner(d)}`)).join(quotedDeclaration(`${d.name}@${d.range}${owner(d)}`));
+  const raw = new Map(deps.map((d) => [d.name, d.range]));
+  return { ...fresh, evidence, dependencyRangeEvidence: { ...fresh.dependencyRangeEvidence!, edges: fresh.dependencyRangeEvidence!.edges.map((e) => ({ ...e, range: raw.get(e.name)!, redacted: false })) } };
 }
 
-const document = (findings: Finding[]): FindingsDocument => ({ ...OLDER, findings });
-const canaryFindings = (): Finding[] => [
-  ...CANARIES.map((c) => olderFinding(`SUP-NON-REGISTRY#${c.name}`, [{ name: c.name, range: c.stored(c.canary) }])),
-  // Two sources in one finding: the text quoting both is rewritten for each.
-  olderFinding("SUP-NON-REGISTRY#pair", CANARIES.slice(0, 2).map((c) => ({ name: `${c.name}-pair`, range: c.stored(c.canary) }))),
-];
+const documentOf = (findings: Finding[]): FindingsDocument => ({ meta: META, findings });
+const PATH = direct("path-pkg", `https://npm-proxy.fury.io/${MIDDLE}/acme/path-pkg/-/path-pkg-1.0.0.tgz`);
+const HOSTED = direct("host-pkg", `https://${HOST}.pkgs.example.com/host-pkg/-/host-pkg-1.0.0.tgz`);
+const SEG = direct("seg-pkg", `https://dl.corp.example/download/${LAST}`);
 
 // Everything the renderer, the SARIF export and the fix intake print from one admitted document.
-async function printed(doc: FindingsDocument): Promise<{ html: string; sarif: string; fix: string; notice?: string }> {
+async function printed(doc: FindingsDocument): Promise<{ html: string; sarif: string; fix: string; json: string; notice?: string }> {
   const admission = await admitStoredReport(doc);
   expect(admission.errors).toEqual([]);
   const data = admission.data!;
   const fix = intake(admission.document as FindingsDocument, { client: "c", baselineCommit: doc.meta.commit, approvedFindingIds: doc.findings.map((f) => f.id), enabledCategories: ["Supply chain"], allowlist: ["package.json"], operator: "o" });
-  return { html: buildHtml(data), sarif: JSON.stringify(toSarif(data.findings, { coverage: [] })), fix: JSON.stringify(fix), notice: admission.notice };
+  return { html: buildHtml(data), sarif: JSON.stringify(toSarif(data.findings, { coverage: [] })), fix: JSON.stringify(fix), json: JSON.stringify(admission.document), notice: admission.notice };
 }
+
+// A row other than the range finding, written by an older printer: the OSV-query disclosure, a license coordinate, lockfile drift.
+const sibling = (id: string, evidence: string): Finding => ({ id, title: "t", severity: "Info", confidence: "N/A", category: "Supply chain", taxonomy: "Dependency coverage", location: "package.json", status: "Open", evidence, impact: "i", fix: "f", value: 1, ease: 1, safety: 1 });
 
 describe("a findings document written before the current source printer (GitLab #2807)", () => {
   it("the committed pre-PR-22 dry-run extract renders, validates and reaches the fix intake with the tarball source masked", async () => {
     const before = JSON.stringify(OLDER);
-    expect(JSON.stringify(OLDER)).toContain(OLD_SOURCE);
-    const { html, fix, notice } = await printed(OLDER);
+    expect(before).toContain(OLD_SOURCE);
+    const { html, fix, json, notice } = await printed(OLDER);
     expect(notice).toMatch(/^NORMALISED: 1 stored value\(s\) in dependency range evidence were written before the current printing/);
     expect(html).toContain(MASKED_SOURCE);
-    expect(html).not.toContain("forks/minimist");
-    expect(fix).not.toContain("forks/minimist");
-    // The loaded document is a copy: the input is never changed.
+    for (const text of [html, fix, json]) expect(text).not.toContain("forks/minimist");
     expect(JSON.stringify(OLDER)).toBe(before);
-    // Printing the admitted document again changes nothing.
     const once = admitStoredFindings(OLDER);
     const twice = admitStoredFindings(once.document);
     expect([once.changed, twice.changed]).toEqual([1, 0]);
@@ -93,24 +85,79 @@ describe("a findings document written before the current source printer (GitLab 
     expect(html.replace(MASKED_SOURCE, OLD_SOURCE)).toBe(asBefore);
   });
 
-  it("prints no seam canary from an older stored range, alone or with the others, in either order", async () => {
-    const all = canaryFindings();
-    for (const findings of [...all.map((f) => [f]), all, [...all].reverse()]) {
-      const { html, sarif, fix, notice } = await printed(document(findings));
+  // 49-R1-1 and 49-S1-2: a quote the producer cut at 240 characters is written again from the printed value.
+  const CUT_SHAPES: [string, DeclaredDependency[]][] = [
+    ["a range holding its own name and at sign, a middle-segment token, past 240 characters", [direct("minimist", `https://cdn.example.com/${MIDDLE}/npm/minimist@1.2.5/${"dist/".repeat(50)}minimist.tgz`)]],
+    ["a long stored range whose print is short (no full-value marker after it)", [direct("long-pkg", `https://artifacts.example.com/${MIDDLE}/${"pkgs/".repeat(48)}long-pkg-1.0.0.tgz`)]],
+    ["a transitive label cut in its owner path", [transitive("trans", `https://artifacts.example.com/${MIDDLE}/x/trans-1.0.0.tgz`, `node_modules/${"deeply-nested-owner/node_modules/".repeat(6)}parent`)]],
+    ["one name ending another, pkg then my-pkg", [direct("pkg", `https://artifacts.example.com/${MIDDLE}/${"pkgs/".repeat(45)}pkg-1.0.0.tgz`), direct("my-pkg", `https://artifacts.example.com/${MIDDLE}/${"pkgs/".repeat(45)}my-pkg-1.0.0.tgz`)]],
+    ["one name ending another, my-pkg then pkg, in a workspace manifest", [direct("my-pkg", `https://artifacts.example.com/${MIDDLE}/${"pkgs/".repeat(45)}my-pkg-1.0.0.tgz`, "apps/web/package.json"), direct("pkg", `https://artifacts.example.com/${MIDDLE}/${"pkgs/".repeat(45)}pkg-1.0.0.tgz`, "apps/web/package.json")]],
+  ];
+  it.each(CUT_SHAPES)("equals what the producer writes today for %s, so a re-audit finds it persistent and SARIF keeps its fingerprint", (_shape, deps) => {
+    const fresh = checkNonRegistryDependencies(deps);
+    const older = fresh.map((finding) => olderFrom(finding, deps));
+    expect(JSON.stringify(older)).toContain(MIDDLE);
+    const result = reprintStoredFindings(older);
+    expect(result.errors).toEqual([]);
+    expect(result.findings).toEqual(fresh);
+    const context = (revision: string): AuditContext => ({ engagementId: revision, kind: "client-audit", target: { id: "fixture-target", revision }, producerVersions: { scanner: "1" }, schemaVersion: "1", assessedScope: ["source"], scopeComplete: true });
+    const options = { priorContext: context("prior"), currentContext: context("current") };
+    const diff = diffAgainstBaseline(result.findings, fresh, options);
+    // A transitive (tree) row compared with itself is unresolved on main too, so the bar is what the fresh row gets.
+    const control = diffAgainstBaseline(fresh, fresh, options);
+    expect(diff.counts).toEqual(control.counts);
+    expect(diff.findings.map((f) => f.baselineStatus)).toEqual(control.findings.map((f) => f.baselineStatus));
+    if (deps.every((d) => d.edge === undefined)) expect(diff.counts).toEqual({ resolved: 0, persistent: fresh.length, new: 0 });
+    const fingerprints = (rows: Finding[]) => (toSarif(rows, { coverage: [] }) as { runs: { results: { partialFingerprints: unknown }[] }[] }).runs[0]!.results.map((r) => r.partialFingerprints);
+    expect(fingerprints(result.findings)).toEqual(fingerprints(fresh));
+  });
+
+  // The admitted/refused table: each canary alone, all together in two orders, and with an older row elsewhere quoting it.
+  const nonRegistry = (deps: DeclaredDependency[]): Finding[] => checkNonRegistryDependencies(deps).map((finding) => olderFrom(finding, deps));
+  const ADMITTED: [string, () => Finding[], string[]][] = [
+    ["a middle-segment token", () => nonRegistry([PATH]), ["path-pkg@https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz"]],
+    ["a host-label token", () => nonRegistry([HOSTED]), ["host-pkg@https://redacted.pkgs.example.com/…/host-pkg-1.0.0.tgz"]],
+    ["a last-segment token", () => nonRegistry([SEG]), ["seg-pkg@https://dl.corp.example/…/redacted"]],
+    ["all three in one finding", () => nonRegistry([PATH, HOSTED, SEG]), ["path-pkg@https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz", "seg-pkg@https://dl.corp.example/…/redacted"]],
+    ["all three in one finding, in the other order", () => nonRegistry([SEG, HOSTED, PATH]), ["host-pkg@https://redacted.pkgs.example.com/…/host-pkg-1.0.0.tgz"]],
+    ["a middle-segment token copied whole into a lockfile-drift row", () => [...nonRegistry([PATH]), sibling("SUP-LOCKFILE-DRIFT", `package-lock.json resolves path-pkg to ${PATH.range} while package.json declares it.`)], ["path-pkg@https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz"]],
+  ];
+  it.each(ADMITTED)("admits %s and prints no token in the HTML, the SARIF, the fix intake or the admitted document", async (_shape, findings, expected) => {
+    for (const ordered of [findings(), [...findings()].reverse()]) {
+      const { html, sarif, fix, json, notice } = await printed(documentOf(ordered));
       expect(notice).toMatch(/^NORMALISED: /);
-      for (const c of CANARIES) {
-        for (const [surface, text] of Object.entries({ html, sarif, fix })) expect(text.includes(c.canary), `${c.name} canary in ${surface}`).toBe(false);
-        if (findings.some((f) => f.id === `SUP-NON-REGISTRY#${c.name}`)) expect(html).toContain(`${c.name}@${c.printed}`);
-      }
+      for (const [surface, text] of Object.entries({ html, sarif, fix, json })) for (const canary of TOKENS) expect(text.includes(canary), `${surface}`).toBe(false);
+      for (const text of expected) expect(html).toContain(text);
+    }
+  });
+
+  // 49-S1-1: an older row elsewhere still holds a part the printer now hides, so the document is refused as main refuses it.
+  const REFUSED: [string, () => Finding[], string][] = [
+    ["a last-segment token in the OSV-query disclosure", () => [...nonRegistry([SEG]), sibling("DEP-OSVQ-00", `1 declaration was not queried: seg-pkg@https://dl.corp.example/…/${LAST} (package.json).`)], "DEP-OSVQ-00"],
+    ["a host-label token in a license coordinate", () => [...nonRegistry([HOSTED]), sibling("SUP-LICENSE-UNKNOWN", `No license recorded for host-pkg@https://${HOST}.pkgs.example.com/…/host-pkg-1.0.0.tgz.`)], "SUP-LICENSE-UNKNOWN"],
+    ["a host-label token in metadata coordinates", () => [...nonRegistry([HOSTED]), sibling("SUP-METADATA-00", `coordinates: host-pkg@https://${HOST}.pkgs.example.com/…/host-pkg-1.0.0.tgz`)], "SUP-METADATA-00"],
+    ["a middle-segment token in a row that cut the source its own way", () => [...nonRegistry([PATH]), sibling("SUP-LOCKFILE-DRIFT", `drift on ${PATH.range.slice(0, 50)}…`)], "SUP-LOCKFILE-DRIFT"],
+  ];
+  it.each(REFUSED)("refuses %s, naming the row and never the token", async (_shape, findings, row) => {
+    for (const ordered of [findings(), [...findings()].reverse()]) {
+      const document = documentOf(ordered);
+      expect(validateFindings(document).ok).toBe(false);
+      const admission = await admitStoredReport(document);
+      expect(admission.ok).toBe(false);
+      expect(admission.data).toBeUndefined();
+      expect(admission.notice).toBeUndefined();
+      expect(admission.errors.join("\n")).toContain(row);
+      expect(admission.errors.join("\n")).toMatch(/dependencyRangeEvidence\.edges\[\d+\]\.range that the current printer hides/);
+      for (const canary of TOKENS) expect(admission.errors.join("\n")).not.toContain(canary);
     }
   });
 
   it("binds a finding's content-bound origin to its printed content, so a document run-audit wrote is admitted", () => {
-    const [prepared] = prepareFindings([canaryFindings()[0]!]);
+    const [prepared] = prepareFindings(nonRegistry([PATH]));
     const bound: Finding = { ...prepared! };
     delete bound.assessment;
-    expect(validateFindings(document([bound])).errors.some((error) => error.includes(".origin"))).toBe(false);
-    const admission = admitStoredFindings(document([bound]));
+    expect(validateFindings(documentOf([bound])).errors.some((error) => error.includes(".origin"))).toBe(false);
+    const admission = admitStoredFindings(documentOf([bound]));
     expect(admission.errors).toEqual([]);
     const origin = (admission.document as FindingsDocument).findings[0]!.origin!;
     expect(origin.contentKey).not.toBe(bound.origin!.contentKey);
@@ -120,15 +167,82 @@ describe("a findings document written before the current source printer (GitLab 
 
 describe("a document Harvey writes itself (GitLab #2807)", () => {
   it("still fails validation when a stored range, owner name or owner version is not what the printer prints", () => {
-    for (const c of CANARIES) {
-      const [finding] = canaryFindings().filter((f) => f.id === `SUP-NON-REGISTRY#${c.name}`);
-      const errors = validateFindings(document([finding!])).errors;
-      expect(errors, c.name).toEqual([expect.stringMatching(/^findings\[0\]\.dependencyRangeEvidence\.edges\[0\]\.range: URL credentials\/query values must be redacted$/)]);
+    for (const dependency of [PATH, HOSTED, SEG]) {
+      const [finding] = checkNonRegistryDependencies([dependency]).map((f) => olderFrom(f, [dependency]));
+      expect(validateFindings(documentOf([finding!])).errors, dependency.name).toEqual(["findings[0].dependencyRangeEvidence.edges[0].range: URL credentials/query values must be redacted"]);
       const edge = finding!.dependencyRangeEvidence!.edges[0]!;
       for (const field of ["ownerName", "ownerVersion"] as const) {
-        const owner = { ...finding!, dependencyRangeEvidence: { ...finding!.dependencyRangeEvidence!, edges: [{ ...edge, range: "1.0.0", [field]: c.stored(c.canary) }] } };
-        expect(validateFindings(document([owner])).errors, `${c.name} ${field}`).toEqual([`findings[0].dependencyRangeEvidence.edges[0].${field}: URL credentials/query values must be redacted`]);
+        const owned = { ...finding!, dependencyRangeEvidence: { ...finding!.dependencyRangeEvidence!, edges: [{ ...edge, range: "1.0.0", [field]: dependency.range }] } };
+        expect(validateFindings(documentOf([owned])).errors, `${dependency.name} ${field}`).toEqual([`findings[0].dependencyRangeEvidence.edges[0].${field}: URL credentials/query values must be redacted`]);
       }
     }
+  });
+});
+
+// GitLab #2807, 49-S1 cost: the work per input character stays flat as the document and its count of changed values grow
+// together. Counted, not timed (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): each search and slice is
+// charged the characters it touches.
+describe("printing a stored document again grows linearly (GitLab #2807)", () => {
+  const counted = (run: () => void): number => {
+    const saved = { indexOf: String.prototype.indexOf, lastIndexOf: String.prototype.lastIndexOf, slice: String.prototype.slice, startsWith: String.prototype.startsWith, split: String.prototype.split, exec: RegExp.prototype.exec };
+    let work = 0;
+    String.prototype.indexOf = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, position ?? 0);
+      const at = saved.indexOf.call(this, search, position);
+      work += 1 + (at >= 0 ? at + search.length - from : this.length - from);
+      return at;
+    };
+    String.prototype.lastIndexOf = function (this: string, search: string, position?: number) {
+      const at = saved.lastIndexOf.call(this, search, position);
+      work += 1 + Math.max(0, Math.min(position ?? this.length, this.length) - Math.max(at, 0));
+      return at;
+    };
+    String.prototype.slice = function (this: string, start?: number, end?: number) {
+      const result = saved.slice.call(this, start, end);
+      work += 1 + result.length;
+      return result;
+    };
+    String.prototype.startsWith = function (this: string, search: string, position?: number) {
+      work += 1 + search.length;
+      return saved.startsWith.call(this, search, position);
+    };
+    String.prototype.split = function (this: string, ...args: unknown[]) {
+      work += 1 + this.length;
+      return (saved.split as (...a: unknown[]) => string[]).apply(this, args);
+    } as typeof String.prototype.split;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const from = this.global || this.sticky ? this.lastIndex : 0;
+      const match = saved.exec.call(this, text);
+      work += 1 + (match ? match.index + match[0].length - from : text.length - from);
+      return match;
+    };
+    try { run(); } finally { Object.assign(String.prototype, { indexOf: saved.indexOf, lastIndexOf: saved.lastIndexOf, slice: saved.slice, startsWith: saved.startsWith, split: saved.split }); RegExp.prototype.exec = saved.exec; }
+    return work;
+  };
+  // n findings, each with one changed range and an older row quoting it whole: the document and its changed values grow together.
+  const make = (n: number): FindingsDocument => documentOf(Array.from({ length: n }, (_, i) => {
+    const dependency = direct(`pkg${i}`, `https://registry.example.com/team${i}/${MIDDLE}${i}/pkg${i}-1.0.0.tgz`);
+    return [olderFrom(checkNonRegistryDependencies([dependency], `#${i}`)[0]!, [dependency]), sibling(`SUP-LOCKFILE-DRIFT#${i}`, `pkg${i} resolves to ${dependency.range} in package-lock.json.`)];
+  }).flat());
+  const SIZES = [25, 100, 400] as const;
+  const growth = (run: (doc: FindingsDocument) => void): { value: number; note: string } => {
+    const perCharacter = SIZES.map((n) => { const doc = make(n); return counted(() => run(doc)) / JSON.stringify(doc).length; });
+    return { value: Math.max(...perCharacter.slice(1).map((w, i) => w / perCharacter[i]!)), note: perCharacter.map((w) => w.toFixed(2)).join(", ") };
+  };
+
+  it("counts a rule that searches the whole document once per changed value as growing (the instrument's own failing direction)", () => {
+    const perValue = (doc: FindingsDocument): void => {
+      const text = JSON.stringify(doc);
+      for (const finding of doc.findings) for (const edge of finding.dependencyRangeEvidence?.edges ?? []) text.split(edge.range);
+    };
+    const { value, note } = growth(perValue);
+    expect(value, note).toBeGreaterThan(3);
+  });
+
+  it("does no more work per character at 400 changed values than at 25", () => {
+    const doc = make(SIZES[0]);
+    expect(admitStoredFindings(doc).changed).toBe(SIZES[0]);
+    const { value, note } = growth((d) => { admitStoredFindings(d); });
+    expect(value, note).toBeLessThan(1.5);
   });
 });

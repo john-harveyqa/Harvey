@@ -956,7 +956,10 @@ export async function admitStoredReport(raw) {
 }
 
 if (isMain) {
-  const [, , findingsPath, outDirArg] = process.argv;
+  // `--html-only` writes report.html and findings.report.json and starts no browser (GitLab #2807: the light suite runs the
+  // entry this way; src/report-render-entry.test.ts runs the browser path).
+  const htmlOnly = process.argv.includes("--html-only");
+  const [findingsPath, outDirArg] = process.argv.slice(2).filter((arg) => arg !== "--html-only");
   const raw = JSON.parse(fs.readFileSync(findingsPath, "utf8"));
   const outDir = outDirArg ?? path.join(path.dirname(findingsPath), "out");
   for (const name of ["report.pdf", "report.html", "page1.png", "findings.report.json"]) fs.rmSync(path.join(outDir, name), { force: true });
@@ -971,7 +974,7 @@ if (isMain) {
   }
   const data = admission.data;
   fs.mkdirSync(outDir, { recursive: true });
-  await renderReport(data, { htmlPath: path.join(outDir, "report.html"), pdfPath: path.join(outDir, "report.pdf"), screenshotPath: path.join(outDir, "page1.png") });
+  await renderReport(data, { htmlPath: path.join(outDir, "report.html"), ...(htmlOnly ? {} : { pdfPath: path.join(outDir, "report.pdf"), screenshotPath: path.join(outDir, "page1.png") }) });
   fs.writeFileSync(path.join(outDir, "findings.report.json"), JSON.stringify(data, null, 2) + "\n");
-  console.log("wrote", path.join(outDir, "report.pdf"));
+  console.log("wrote", path.join(outDir, htmlOnly ? "report.html" : "report.pdf"));
 }

@@ -714,103 +714,296 @@ function validateDependencyRangeEvidence(value: unknown, at: string, errors: str
   }
 }
 
-// What src/scan/supply-chain.ts writes after a `name@range` it cut at 240 characters.
-const CUT_RANGE_MARKER = "… (full value in dependencyRangeEvidence)";
+// The longest declaration src/scan/supply-chain.ts quotes whole in a finding's text, and what it writes after a cut one.
+const DECLARATION_QUOTE_LIMIT = 240;
+const CUT_DECLARATION_MARKER = "… (full value in dependencyRangeEvidence)";
+
+/** How src/scan/supply-chain.ts quotes a declaration (`name@range`, with its owner when it has one) in a finding's text. */
+export function quotedDeclaration(value: string): string {
+  return value.length > DECLARATION_QUOTE_LIMIT ? `${value.slice(0, DECLARATION_QUOTE_LIMIT)}${CUT_DECLARATION_MARKER}` : value;
+}
+
+// GitLab #2807: a removed part of this many characters or more is looked for anywhere in a stored document, as every window of
+// this length; a shorter one only as a whole part of URL-shaped text, where an ordinary word of a finding's prose is not.
+// 8: shorter windows of a long token are common English and path fragments, so they would refuse documents for nothing. A part
+// of fewer than 4 characters, or with no letter or digit, is not looked for: no credential is that short (an npm `-`, `v1`).
+const REMOVED_WINDOW = 8;
+const REMOVED_SHORT_MIN = 4;
+const SOURCE_PART_SEPARATORS = /[/\\?#&=@:;,.\s]+/;
+// Bounded, so one execution scans at most this much past its start.
+const URL_SHAPED = /(?:[a-z][a-z0-9+.-]{0,30}:)?\/\/[^\s"'<>()[\]{},]{1,4096}/gi;
+
+const sourceParts = (value: string): string[] => value.split(SOURCE_PART_SEPARATORS).filter((part) => part !== "");
+
+interface StoredChange { stored: string; printed: string; where: string }
+
+/**
+ * The parts of a stored value the current printer no longer prints: host labels, path segments, userinfo, query and fragment
+ * pieces. A part the printed value still holds (a package name in its file name) is not one.
+ */
+function removedParts({ stored, printed }: StoredChange): string[] {
+  return sourceParts(stored).filter((part) => !printed.includes(part) && /[A-Za-z0-9]/.test(part) && part.length >= REMOVED_SHORT_MIN);
+}
+
+/**
+ * One pass over a string replacing each exact stored value by its printed form, leftmost and then longest first: an
+ * Aho-Corasick automaton over the stored values, so the pass costs the string's length however many values there are.
+ */
+class ExactReplacer {
+  private readonly next: Map<number, number>[] = [new Map()];
+  private readonly ending: number[][] = [[]];
+  constructor(private readonly printed: ReadonlyMap<string, string>) {
+    for (const stored of printed.keys()) {
+      let node = 0;
+      for (let at = 0; at < stored.length; at++) {
+        const code = stored.charCodeAt(at);
+        let child = this.next[node]!.get(code);
+        if (child === undefined) { child = this.next.length; this.next.push(new Map()); this.ending.push([]); this.next[node]!.set(code, child); }
+        node = child;
+      }
+      this.ending[node]!.push(stored.length);
+    }
+    const fail = new Array<number>(this.next.length).fill(0);
+    const queue = [...this.next[0]!.values()];
+    for (let head = 0; head < queue.length; head++) {
+      const node = queue[head]!;
+      for (const [code, child] of this.next[node]!) {
+        let back = fail[node]!;
+        while (back !== 0 && !this.next[back]!.has(code)) back = fail[back]!;
+        const target = this.next[back]!.get(code);
+        fail[child] = target !== undefined && target !== child ? target : 0;
+        this.ending[child]!.push(...this.ending[fail[child]!]!);
+        queue.push(child);
+      }
+    }
+    this.fail = fail;
+  }
+  private readonly fail: number[];
+  replace(text: string): string {
+    if (this.printed.size === 0) return text;
+    const longest = new Map<number, number>();
+    let node = 0;
+    for (let at = 0; at < text.length; at++) {
+      const code = text.charCodeAt(at);
+      while (node !== 0 && !this.next[node]!.has(code)) node = this.fail[node]!;
+      node = this.next[node]!.get(code) ?? 0;
+      for (const length of this.ending[node]!) {
+        const start = at - length + 1;
+        if ((longest.get(start) ?? 0) < length) longest.set(start, length);
+      }
+    }
+    if (longest.size === 0) return text;
+    let out = "";
+    let from = 0;
+    for (const start of [...longest.keys()].sort((a, b) => a - b)) {
+      if (start < from) continue;
+      const length = longest.get(start)!;
+      out += `${text.slice(from, start)}${this.printed.get(text.slice(start, start + length))!}`;
+      from = start + length;
+    }
+    return `${out}${text.slice(from)}`;
+  }
+}
+
+/** Every string of a value with `map` applied; an unchanged branch keeps its identity. */
+function mapStrings(value: unknown, map: (text: string) => string): unknown {
+  if (typeof value === "string") return map(value);
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => { const result = mapStrings(item, map); changed ||= result !== item; return result; });
+    return changed ? next : value;
+  }
+  if (!isRecord(value)) return value;
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) { const result = mapStrings(item, map); changed ||= result !== item; next[key] = result; }
+  return changed ? next : value;
+}
+
+/** Calls `visit` with every string and object key of a value and a path to it. */
+function eachString(value: unknown, path: string, visit: (text: string, path: string) => void): void {
+  if (typeof value === "string") { visit(value, path); return; }
+  if (Array.isArray(value)) { value.forEach((item, index) => eachString(item, `${path}[${index}]`, visit)); return; }
+  if (!isRecord(value)) return;
+  const id = typeof value.id === "string" ? ` (${value.id})` : "";
+  for (const [key, item] of Object.entries(value)) {
+    visit(key, `${path}${id} key`);
+    eachString(item, `${path}${id}.${key}`, visit);
+  }
+}
+
+interface QuoteRewrite { old: string; printed: string; group: boolean }
+
+/**
+ * How src/scan/supply-chain.ts quotes one changed edge, with the stored value and with the printed one: `name@range` and the
+ * owner its label names (a transitive edge's lockfile, owner path and section; a direct edge's manifest unless it is the root
+ * `package.json`), or, in a group of declarations, `name@range` alone before the group's owner count.
+ */
+function quoteRewrites(edges: readonly Record<string, unknown>[], printedEdges: readonly Record<string, unknown>[]): QuoteRewrite[] {
+  const rewrites: QuoteRewrite[] = [];
+  edges.forEach((edge, index) => {
+    const printed = printedEdges[index]!;
+    if (typeof edge.name !== "string" || typeof edge.range !== "string" || typeof printed.range !== "string" || edge.range === printed.range) return;
+    const owner = edge.direct === false ? ` (${String(edge.source)}#${String(edge.ownerPath)}, ${String(edge.section)})` : edge.source === "package.json" ? "" : ` (${String(edge.source)})`;
+    rewrites.push({ old: quotedDeclaration(`${edge.name}@${edge.range}${owner}`), printed: quotedDeclaration(`${edge.name}@${printed.range}${owner}`), group: false });
+    rewrites.push({ old: quotedDeclaration(`${edge.name}@${edge.range}`), printed: quotedDeclaration(`${edge.name}@${printed.range}`), group: true });
+  });
+  return rewrites.sort((a, b) => b.old.length - a.old.length);
+}
+
+const GROUP_OWNERS = /^ \(\d+ declarations across /;
+
+// A quote stands where the producer lists one: after the finding's label (`: `) or another quote (`, `), and before the next
+// quote or the end of the list; a group's quote before its owner count. Anything else is left for residueErrors to judge.
+function rewriteQuotes(text: string, rewrites: readonly QuoteRewrite[]): string {
+  let out = text;
+  for (const { old, printed, group } of rewrites) {
+    let next = "";
+    let from = 0;
+    for (let at = out.indexOf(old); at !== -1; at = out.indexOf(old, at + 1)) {
+      if (at < from) continue;
+      const before = out.slice(Math.max(0, at - 2), at);
+      const after = out.slice(at + old.length, at + old.length + 32);
+      const ends = group ? GROUP_OWNERS.test(after) : after === "" || after.startsWith(", ") || after.startsWith(". ");
+      if ((before !== ": " && before !== ", ") || !ends) continue;
+      next += `${out.slice(from, at)}${printed}`;
+      from = at + old.length;
+    }
+    if (from > 0) out = `${next}${out.slice(from)}`;
+  }
+  return out;
+}
 
 /**
  * GitLab #2807: a range edge's range, owner name and owner version are held to what redactDependencyRange prints now, and a
- * document written before a change to that printer stores what the printer printed then (before GitLab #2709, the whole path
- * of a tarball address, where a token in a middle segment reads like a folder name). Each such value is printed again by the
- * current printer, so a later change to it needs nothing here, and the finding's own text that quotes it, whole or cut at
- * 240 characters as src/scan/supply-chain.ts quotes it, is rewritten to match. The edge is marked redacted, and an origin
- * that was bound to the finding's content is bound to the new content with its ordinal kept. A value the printer leaves as
- * it is changes nothing.
+ * document written before a change to that printer stores what it printed then (before GitLab #2709, the whole path of a
+ * tarball address, where a token in a middle segment reads like a folder name). Each such value is printed again by the
+ * current printer, so a later change to it needs nothing here. The finding's quote of it is written again the way
+ * src/scan/supply-chain.ts writes it (quotedDeclaration), every other exact copy of the stored value anywhere in the document
+ * becomes the printed one, an origin bound to a finding's content is bound to the new content with its ordinal kept, and the
+ * edge is marked redacted. Fail closed: if any part the printer removed (removedParts) still appears anywhere in the document,
+ * in another row's older wording or in a quote this could not match, the document is refused, naming where and never the
+ * value. A document with no such value is returned as it is.
  */
-function reprintStoredFinding(finding: unknown): { finding: unknown; changed: number } {
-  if (!isRecord(finding) || !isRecord(finding.dependencyRangeEvidence) || !Array.isArray(finding.dependencyRangeEvidence.edges)) return { finding, changed: 0 };
-  const replaced = new Map<string, string>();
-  const cut: { head: string; stored: string; printed: string }[] = [];
-  let changed = 0;
-  const edges = finding.dependencyRangeEvidence.edges.map((edge: unknown) => {
-    if (!isRecord(edge)) return edge;
-    const next: Record<string, unknown> = { ...edge };
-    for (const field of ["range", "ownerName", "ownerVersion"] as const) {
-      const stored = edge[field];
-      if (typeof stored !== "string") continue;
-      const printed = redactDependencyRange(stored);
-      if (printed === stored) continue;
-      next[field] = printed;
-      next.redacted = true;
-      changed++;
-      replaced.set(stored, printed);
-      if (field === "range" && typeof edge.name === "string") cut.push({ head: `${edge.name}@`, stored, printed });
-    }
-    return next;
-  });
-  if (changed === 0) return { finding, changed };
-  const next: Record<string, unknown> = { ...finding, dependencyRangeEvidence: { ...finding.dependencyRangeEvidence, edges } };
-  // Longest first, so a stored value that holds another is replaced whole.
-  const pairs = [...replaced].sort(([a], [b]) => b.length - a.length);
-  for (const key of FINDING_STRING_FIELDS) {
-    if (typeof next[key] !== "string") continue;
-    let text = next[key] as string;
-    for (const { head, stored, printed } of cut) {
-      for (let at = text.indexOf(CUT_RANGE_MARKER); at !== -1; at = text.indexOf(CUT_RANGE_MARKER, at + 1)) {
-        const start = text.lastIndexOf(head, at);
-        const kept = start === -1 ? undefined : text.slice(start + head.length, at);
-        if (kept === undefined || kept.length >= stored.length || !stored.startsWith(kept)) continue;
-        text = `${text.slice(0, start)}${head}${printed}${text.slice(at)}`;
-        at = start + head.length + printed.length;
-      }
-    }
-    for (const [stored, printed] of pairs) text = text.split(stored).join(printed);
-    next[key] = text;
+function reprintStoredDocument(data: Record<string, unknown>): { document: Record<string, unknown>; changed: number; errors: string[] } {
+  const changes: StoredChange[] = [];
+  const listsOf = (doc: Record<string, unknown>): [string, unknown[]][] => {
+    const lists: [string, unknown[]][] = Array.isArray(doc.findings) ? [["findings", doc.findings]] : [];
+    if (isRecord(doc.baseline)) for (const key of ["resolved", "unresolved"] as const) if (Array.isArray(doc.baseline[key])) lists.push([`baseline.${key}`, doc.baseline[key] as unknown[]]);
+    return lists;
+  };
+  // First each finding's own edges and quotes.
+  const quoted = new Map<string, unknown[]>();
+  for (const [name, list] of listsOf(data)) {
+    quoted.set(name, list.map((finding, findingIndex) => {
+      if (!isRecord(finding) || !isRecord(finding.dependencyRangeEvidence) || !Array.isArray(finding.dependencyRangeEvidence.edges)) return finding;
+      const edges = finding.dependencyRangeEvidence.edges as unknown[];
+      const records = edges.filter(isRecord);
+      let edgeChanged = false;
+      const printedEdges = edges.map((edge, edgeIndex) => {
+        if (!isRecord(edge)) return edge;
+        const next: Record<string, unknown> = { ...edge };
+        for (const field of ["range", "ownerName", "ownerVersion"] as const) {
+          const stored = edge[field];
+          if (typeof stored !== "string") continue;
+          const printed = redactDependencyRange(stored);
+          if (printed === stored) continue;
+          next[field] = printed;
+          next.redacted = true;
+          edgeChanged = true;
+          changes.push({ stored, printed, where: `${name}[${findingIndex}]${typeof finding.id === "string" ? ` (${finding.id})` : ""}.dependencyRangeEvidence.edges[${edgeIndex}].${field}` });
+        }
+        return next;
+      });
+      if (!edgeChanged) return finding;
+      const rewrites = quoteRewrites(records, printedEdges.filter(isRecord));
+      const next: Record<string, unknown> = { ...finding, dependencyRangeEvidence: { ...finding.dependencyRangeEvidence, edges: printedEdges } };
+      for (const key of FINDING_STRING_FIELDS) if (typeof next[key] === "string") next[key] = rewriteQuotes(next[key] as string, rewrites);
+      return next;
+    }));
   }
-  const origin = finding.origin;
-  if (isRecord(origin) && typeof origin.contentKey === "string" && typeof origin.occurrenceKey === "string"
-    && origin.contentKey === contentIdentity(finding as unknown as Finding) && origin.occurrenceKey.startsWith(`${origin.contentKey}:`)) {
-    const contentKey = contentIdentity(next as unknown as Finding);
-    next.origin = { ...origin, contentKey, occurrenceKey: `${contentKey}${origin.occurrenceKey.slice(origin.contentKey.length)}` };
+  if (changes.length === 0) return { document: data, changed: 0, errors: [] };
+  let document: Record<string, unknown> = { ...data, ...(quoted.has("findings") ? { findings: quoted.get("findings") } : {}) };
+  if (isRecord(data.baseline)) {
+    const baseline: Record<string, unknown> = { ...data.baseline };
+    for (const key of ["resolved", "unresolved"] as const) if (quoted.has(`baseline.${key}`)) baseline[key] = quoted.get(`baseline.${key}`);
+    document.baseline = baseline;
   }
-  return { finding: next, changed };
+  // Then every other exact copy of a stored value, in any string of the document.
+  const replacer = new ExactReplacer(new Map(changes.map(({ stored, printed }) => [stored, printed])));
+  document = mapStrings(document, (text) => replacer.replace(text)) as Record<string, unknown>;
+  // A finding whose content changed keeps an origin bound to its content.
+  const original = new Map(listsOf(data));
+  for (const [name, list] of listsOf(document)) {
+    const before = original.get(name)!;
+    const rebound = list.map((finding, index) => {
+      const prior = before[index];
+      if (finding === prior || !isRecord(finding) || !isRecord(prior)) return finding;
+      const origin = prior.origin;
+      if (!isRecord(origin) || typeof origin.contentKey !== "string" || typeof origin.occurrenceKey !== "string"
+        || origin.contentKey !== contentIdentity(prior as unknown as Finding) || !origin.occurrenceKey.startsWith(`${origin.contentKey}:`)) return finding;
+      const contentKey = contentIdentity(finding as unknown as Finding);
+      return { ...finding, origin: { ...origin, contentKey, occurrenceKey: `${contentKey}${origin.occurrenceKey.slice(origin.contentKey.length)}` } };
+    });
+    if (name === "findings") document.findings = rebound;
+    else document.baseline = { ...(document.baseline as Record<string, unknown>), [name.slice("baseline.".length)]: rebound };
+  }
+  return { document, changed: changes.length, errors: residueErrors(document, changes) };
 }
 
-/** Each stored finding printed again (reprintStoredFinding), in order, and how many stored values changed. */
-export function reprintStoredFindings<T>(findings: readonly T[]): { findings: T[]; changed: number } {
-  let changed = 0;
-  const reprinted = findings.map((finding) => {
-    const result = reprintStoredFinding(finding);
-    changed += result.changed;
-    return result.finding as T;
+/** Where a part the printer removed from a changed value still appears in the document: one linear pass over its strings. */
+function residueErrors(document: Record<string, unknown>, changes: readonly StoredChange[]): string[] {
+  const windows = new Map<string, string>();
+  const short = new Map<string, string>();
+  for (const change of changes) {
+    for (const part of removedParts(change)) {
+      if (part.length < REMOVED_WINDOW) { short.set(part, change.where); continue; }
+      for (let at = 0; at + REMOVED_WINDOW <= part.length; at++) {
+        const window = part.slice(at, at + REMOVED_WINDOW);
+        if (!change.printed.includes(window)) windows.set(window, change.where);
+      }
+    }
+  }
+  const firstCodes = new Set([...windows.keys()].map((window) => window.charCodeAt(0)));
+  const found = new Map<string, string>();
+  eachString(document, "", (text, path) => {
+    if (found.size >= 10) return;
+    for (let at = 0; at + REMOVED_WINDOW <= text.length; at++) {
+      if (!firstCodes.has(text.charCodeAt(at))) continue;
+      const source = windows.get(text.slice(at, at + REMOVED_WINDOW));
+      if (source !== undefined) { found.set(path, source); return; }
+    }
+    if (short.size === 0) return;
+    URL_SHAPED.lastIndex = 0;
+    for (let match = URL_SHAPED.exec(text); match !== null; match = URL_SHAPED.exec(text)) {
+      const source = sourceParts(match[0]).map((part) => short.get(part)).find((where) => where !== undefined);
+      if (source !== undefined) { found.set(path, source); return; }
+    }
   });
-  return { findings: reprinted, changed };
+  return [...found].map(([path, source]) => `${path.replace(/^\./, "")}: still holds a part of ${source} that the current printer hides; this document was written before that printer, so it is refused as written rather than printed`);
+}
+
+/** Each stored finding printed again (reprintStoredDocument), in order; `errors` refuses them. */
+export function reprintStoredFindings<T>(findings: readonly T[]): { findings: T[]; changed: number; errors: string[] } {
+  const result = reprintStoredDocument({ findings: [...findings] });
+  return { findings: result.document.findings as T[], changed: result.changed, errors: result.errors };
 }
 
 export const storedFindingsNotice = (changed: number): string =>
-  `NORMALISED: ${changed} stored value(s) in dependency range evidence were written before the current printing of dependency sources; they, and the finding text that quotes them, were printed again with the current masking before validation. No input file was changed.`;
+  `NORMALISED: ${changed} stored value(s) in dependency range evidence were written before the current printing of dependency sources; they, the finding text that quotes them and every other copy of them in the document were printed again with the current masking before validation. No input file was changed.`;
 
 /**
  * GitLab #2807: the load seam of every command that reads a findings document it did not write in the same run. The
- * findings, and the prior findings a baseline comparison carries, are printed again (reprintStoredFindings), then the result
- * is validated exactly as a document Harvey writes is, and that result is what the command uses. A document Harvey writes
- * itself goes to validateFindings directly, so a stored value that is not what the printer prints still fails there.
+ * document is printed again (reprintStoredDocument), then validated exactly as a document Harvey writes is, and that is what
+ * the command uses; one where a hidden part survives is refused. A document Harvey writes itself goes to validateFindings
+ * directly, so a stored value that is not what the printer prints still fails there.
  */
 export function admitStoredFindings(data: unknown): ValidationResult & { document: unknown; changed: number; notice?: string } {
-  let document = data;
-  let changed = 0;
-  if (isRecord(data) && Array.isArray(data.findings)) {
-    const findings = reprintStoredFindings(data.findings);
-    changed += findings.changed;
-    const baseline = isRecord(data.baseline) ? { ...data.baseline } : undefined;
-    for (const key of ["resolved", "unresolved"] as const) {
-      if (baseline === undefined || !Array.isArray(baseline[key])) continue;
-      const prior = reprintStoredFindings(baseline[key] as unknown[]);
-      changed += prior.changed;
-      baseline[key] = prior.findings;
-    }
-    if (changed > 0) document = { ...data, findings: findings.findings, ...(baseline === undefined ? {} : { baseline }) };
-  }
-  return { ...validateFindings(document), document, changed, ...(changed > 0 ? { notice: storedFindingsNotice(changed) } : {}) };
+  if (!isRecord(data)) return { ...validateFindings(data), document: data, changed: 0 };
+  const { document, changed, errors } = reprintStoredDocument(data);
+  const validation = validateFindings(document);
+  const all = [...errors, ...validation.errors];
+  return { ok: all.length === 0, errors: all, document, changed, ...(changed > 0 && errors.length === 0 ? { notice: storedFindingsNotice(changed) } : {}) };
 }
 
 function validateDependencyReviewQueue(value: unknown, at: string, errors: string[]): void {

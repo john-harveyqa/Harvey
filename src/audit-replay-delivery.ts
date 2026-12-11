@@ -53,6 +53,7 @@ export async function deliverAuditReplay(options: {
   // GitLab #2807: a retained finding holds what the printer printed when it was retained. It is printed again in place, so
   // findingsByModule, which holds the same objects, agrees with it.
   const reprinted = reprintStoredFindings(result.findings);
+  if (reprinted.errors.length) throw new Error(`Retained findings were written before the current source printer and are refused: ${reprinted.errors.join("; ")}`);
   reprinted.findings.forEach((finding, index) => Object.assign(result.findings[index]!, finding));
   const env = { connected: false, dynamic: false, llm: false };
   assertAuditComplete(result.recorded, env);
@@ -107,6 +108,7 @@ export async function deliverAuditReplay(options: {
     const stored = JSON.parse(readFileSync(options.baselinePath, "utf8")) as FindingsDocument;
     if (!Array.isArray(stored.findings)) throw new Error("Baseline requires a findings document");
     const priorFindings = reprintStoredFindings(stored.findings);
+    if (priorFindings.errors.length) throw new Error(`Baseline was written before the current source printer and is refused: ${priorFindings.errors.join("; ")}`);
     reprinted.changed += priorFindings.changed;
     const prior = { ...stored, findings: priorFindings.findings };
     const before = doc.findings;
