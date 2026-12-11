@@ -4200,5 +4200,37 @@
     "approvedAt": "2026-12-11",
     "appliedAt": "2026-12-11",
     "appliedHash": "c7b3ed6fee89dd03aa88824256fb334473e0af8a5b15f81825a3304a93d45296"
+  },
+  {
+    "id": "DD-0266",
+    "file": "CLAUDE.md",
+    "anchor": "and so is any `.npmrc` change; its output names the rule.",
+    "recommended": "and so is a change to any `.npmrc` outside the calibration targets and the test fixtures; its output names the rule.",
+    "claim": "GitLab #2802: the sentence says any .npmrc change is rated High; review-scope excludes .npmrc files under targets and test sources",
+    "provenance": "MEASURED 2026-12-10 at b6077ed71: src/review-scope.ts namedFile (outside the calibration targets and test fixtures) is what the NPMRC guard uses",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-11",
+    "status": "applied",
+    "approvedWording": "and so is a change to any `.npmrc` outside the calibration targets and the test fixtures; its output names the rule.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-11",
+    "appliedAt": "2026-12-11",
+    "appliedHash": "b615499441f29ddbe9fbdd23d7f4c9ebb4d6e9632f6a5fc2f3c6245def72ef4e"
+  },
+  {
+    "id": "DD-0267",
+    "file": "docs/runbooks/acceptance-check-recovery.md",
+    "anchor": "5. **If the branch is behind `main`**, rebase it — `glab mr rebase <iid>` — and let a fresh pipeline\n   run. Do not merge on a pipeline that never saw the target branch's current state.",
+    "recommended": "5. **If the branch does not merge cleanly into `main`**, or the gate refuses its head because the rule\n   code of `review-scope` changed on `main` under it, rebase it locally (`CLAUDE.md`, \"Git and pull\n   requests\") and let a fresh run of the checks finish. A branch that is only behind `main` merges on\n   green with no rebase first (operator ruling 2026-12-10); read `main`'s push run after the merge.",
+    "claim": "GitLab #2802: step 5 tells the supervisor to rebase a branch that is behind main; operator ruling 2026-12-10 merges on green with no rebase first",
+    "provenance": "MEASURED 2026-12-10: operator ruling recorded in the sweep ledger; gh api repos/john-harveyqa/Harvey/branches/main/protection has no up-to-date requirement; src/cli/review-scope.ts refuses a head whose base lacks main's rule code",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-11",
+    "status": "applied",
+    "approvedWording": "5. **If the branch does not merge cleanly into `main`**, or the gate refuses its head because the rule\n   code of `review-scope` changed on `main` under it, rebase it locally (`CLAUDE.md`, \"Git and pull\n   requests\") and let a fresh run of the checks finish. A branch that is only behind `main` merges on\n   green with no rebase first (operator ruling 2026-12-10); read `main`'s push run after the merge.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-11",
+    "appliedAt": "2026-12-11",
+    "appliedHash": "e2022237c51728ff3cefe0d4ae3dff74fb83e80820df5ccaf22fc1dbc3afc89c"
   }
 ]
