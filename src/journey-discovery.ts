@@ -452,7 +452,7 @@ function expandBraces(pattern: string): string[] {
 
 /**
  * The non-browser Vitest configs and projects of one workspace, read statically, and the test files each runs.
- * A config or project entry that cannot be read statically is listed as unreadable and matches nothing.
+ * An entry whose source is not a static literal is named in `unreadable` and owns nothing.
  */
 function vitestOwnersFor(
   workspace: WorkspaceInventoryPackage,
