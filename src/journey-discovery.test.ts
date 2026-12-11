@@ -243,9 +243,68 @@ describe("candidate journey discovery", () => {
     expect(inventory.summary).toMatchObject({ suites: 1, tests: 4 });
     expect(inventory.observations).toContainEqual(expect.objectContaining({
       status: "examined", subject: "tests", adapterId: "playwright", configFamilyId: "playwright:script-only", unitsExamined: 1,
-      scope: expect.stringContaining("vitest.config.ts"),
+      scope: expect.stringContaining("the playwright package is a Vitest Browser provider"),
     }));
     expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
+  function copyVitestBrowserFixture(into: string): void {
+    cpSync(VITEST_BROWSER_FIXTURE, join(root, into), { recursive: true });
+    renameSync(join(root, into, "vitest.config.ts.txt"), join(root, into, "vitest.config.ts"));
+    renameSync(join(root, into, "e2e", "checkout.browser.test.ts.txt"), join(root, into, "e2e", "checkout.browser.test.ts"));
+  }
+
+  // GitLab #2786 (operator ruling 2026-12-11): a bare playwright dependency beside a configured Vitest
+  // Browser suite is not a Playwright suite, so a unit file the browser config does not claim is not
+  // planned as one; it is disclosed as unowned.
+  it("makes no Playwright suite from the bare playwright provider package and discloses an unclaimed unit file", () => {
+    copyVitestBrowserFixture(".");
+    write("tests/sum.test.ts", "it('adds', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(inventory.suites.map((suite) => [suite.adapterId, suite.configFamilyId])).toEqual([["vitest-browser", "vitest-browser:config"]]);
+    expect(inventory.tests.map((test) => test.title)).not.toContain("adds");
+    expect(inventory.observations).toContainEqual(expect.objectContaining({
+      status: "not-assessed", subject: "tests", reason: "unowned-test-file", populationCount: 1, unitsExamined: 0,
+      scope: expect.stringContaining("tests/sum.test.ts"),
+    }));
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
+  it("keeps a Playwright script-only suite beside a configured Vitest Browser suite when other Playwright evidence exists", () => {
+    copyVitestBrowserFixture(".");
+    manifest(".", { ...JSON.parse(readFileSync(join(root, "package.json"), "utf8")), devDependencies: { "@playwright/test": "1.64.1", "@vitest/browser": "3.2.7", vitest: "3.2.7" } });
+    write("tests/sum.test.ts", "it('adds', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(inventory.suites.map((suite) => [suite.adapterId, suite.configFamilyId]).sort()).toEqual([
+      ["playwright", "playwright:script-only"], ["vitest-browser", "vitest-browser:config"],
+    ]);
+    const playwright = inventory.suites.find((suite) => suite.adapterId === "playwright")!;
+    expect(inventory.tests.filter((test) => test.suiteId === playwright.id).map((test) => test.title)).toEqual(["adds"]);
+    expect(inventory.observations.filter((row) => row.status === "not-assessed" && row.reason === "unowned-test-file")).toEqual([]);
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
+  it("applies the provider ruling per workspace, in either directory order", () => {
+    for (const [withBrowser, withoutBrowser] of [["apps/a", "apps/z"], ["apps/z", "apps/a"]] as const) {
+      rmSync(root, { recursive: true, force: true });
+      mkdirSync(root, { recursive: true });
+      manifest(".", { name: "two-workspaces", private: true, workspaces: ["apps/*"], packageManager: "npm@11.5.1" });
+      write("package-lock.json", "{}\n");
+      copyVitestBrowserFixture(withBrowser);
+      write(`${withBrowser}/tests/sum.test.ts`, "it('adds', () => {});\n");
+      manifest(withoutBrowser, { name: "plain-playwright", devDependencies: { playwright: "1.64.1" }, scripts: { "test:e2e": "playwright test" } });
+      write(`${withoutBrowser}/e2e/home.spec.ts`, "test('home loads', () => {});\n");
+
+      const inventory = discoverJourneyInventory(root);
+      const bySuite = (adapterId: string) => inventory.suites.filter((suite) => suite.adapterId === adapterId).map((suite) => [suite.workspaceId, suite.configFamilyId]);
+      expect(bySuite("playwright"), withBrowser).toEqual([[`workspace:${withoutBrowser}`, "playwright:script-only"]]);
+      expect(bySuite("vitest-browser"), withBrowser).toEqual([[`workspace:${withBrowser}`, "vitest-browser:config"]]);
+      expect(inventory.tests.map((test) => test.title).sort(), withBrowser).toEqual(["home loads", "recovers on retry", "rejects an expired coupon", "renders the page body", "totals the cart"]);
+      expect(inventory.observations.filter((row) => row.status === "not-assessed" && row.reason === "unowned-test-file").map((row) => row.scope), withBrowser)
+        .toEqual([expect.stringContaining(`tests/sum.test.ts`)]);
+    }
   });
 
   it("still discovers a genuine Playwright project that also runs Vitest, giving each shared-pattern file to the configured suite only", () => {

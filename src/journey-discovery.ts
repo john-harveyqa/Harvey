@@ -984,6 +984,26 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       ]);
       const shape = configShape(family.shape, undefined);
       const candidates = files.filter((file) => matchingProjectNames(file.path, workspace, adapter, workspace.dir, shape).length > 0).map((file) => file.path);
+      // A Vitest Browser project names `playwright` as its browser provider, so that bare package beside a
+      // configured Vitest Browser suite does not show a Playwright suite. Operator ruling 2026-12-11
+      // (GitLab #2786): no script-only suite is made from it; a file no config claims is disclosed as unowned.
+      if (adapter.id === "playwright" && suitePopulation.has(`${workspace.id}\0vitest-browser`)
+        && dependencyEvidence.every((entry) => entry.pointer?.endsWith("/playwright"))) {
+        const unclaimed = candidates.filter((path) => !configOwner.has(path));
+        if (unclaimed.length === 0) observations.push({
+          status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
+          unitsExamined: candidates.length, provenance: evidence,
+          scope: `${workspace.dir} (no script-only suite: the playwright package is a Vitest Browser provider, not a Playwright suite)`,
+        });
+        for (const path of unclaimed) observations.push({
+          status: "not-assessed", subject: "tests", workspaceId: workspace.id, reason: "unowned-test-file",
+          populationCount: 1, unitsExamined: 0,
+          scope: `${path} (no config claims it, and the only Playwright evidence is a Vitest Browser provider package)`,
+          provenance: evidence,
+          falsifier: "Add a config file for the framework that runs this test file, or declare @playwright/test, then rerun discovery.",
+        });
+        continue;
+      }
       fallbacks.push({ adapter, family, evidence, shape, candidates });
     }
 
