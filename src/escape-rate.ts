@@ -198,7 +198,7 @@ export function parseTrace(texts: readonly string[]): Trace {
 /** `createdAt` is the issue's creation time, read for a Found-before-merge declaration. */
 interface BugIssue { iid: number; title: string; texts: string[]; createdAt?: string }
 /** When the named change merged, if it did (ISO time), for the Found-before-merge check. */
-export interface MergeTimes { mr(iid: number): string | undefined; pr(number: number): string | undefined }
+interface MergeTimes { mr(iid: number): string | undefined; pr(number: number): string | undefined }
 interface BugReport {
   bugIssues: number;
   traced: number;
