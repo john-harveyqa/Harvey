@@ -36,12 +36,13 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
-import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
+import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
+import { prismaTenantKeys } from "../prisma-schema-parse.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
@@ -949,12 +950,18 @@ function readSource(dir: string, relPath: string): string | undefined {
   }
 }
 
-function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel))): SecurityPathFile[] {
+// GitLab #2146: the same walk lists every Prisma schema file (`prismaSchemas`, relative paths), which is where the
+// diverged pass reads the target's own tenant key (prismaTenantKeys). A schema is read only as a regular file inside the
+// target of at most PRISMA_SCHEMA_LIMIT bytes (PR 47 review 47-S1-1); one it does not read is disclosed in M4-TKEY-00.
+const PRISMA_SCHEMA_LIMIT = 2 * 1024 * 1024;
+function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel)), prismaSchemas?: string[]): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
   for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
-      if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked));
+      if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked, prismaSchemas));
+    } else if (prismaSchemas && !excludedProductPath(relPath) && entry.name.endsWith(".prisma")) {
+      prismaSchemas.push(relPath);
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
       observed?.add(relPath);
       const source = readSource(dir, relPath);
@@ -1154,7 +1161,10 @@ const deepestScopes = [...scopes].sort((left, right) => right.length - left.leng
 // 457-R2-1: read every eligible source file before knip runs, so the files this process may not read are known to the
 // framework-detection walk below and it leaves them out instead of throwing.
 const observedProductSources = new Set<string>();
-const narrowFiles = securityPathFiles(targetDir, "", observedProductSources);
+const prismaSchemas: string[] = [];
+const narrowFiles = securityPathFiles(targetDir, "", observedProductSources, undefined, prismaSchemas);
+const schemaRead = readTextsInside(targetDir, prismaSchemas, PRISMA_SCHEMA_LIMIT);
+const tenantKeys = prismaTenantKeys(schemaRead.texts);
 for (const run of knipRuns) {
   const label = run.covered.map(scopeLabel).join(", ");
   // Descendants project the already-built target inventory; rediscovering their ancestor would
@@ -1304,7 +1314,7 @@ const jscpdReport = mergeJscpdReports(jscpdReports);
 // #360/#399: the Type-3 near-miss layer jscpd structurally cannot provide — diverged copies of
 // security checks. Scoped to securityPathFiles's admitted subset (touchesSecurityPath OR
 // touchesTenantSupabasePath). Its walk runs before the knip loop above (457-R2-1).
-const divergedFindings = divergedCloneFindings(narrowFiles, { exactClones: jscpdReport.duplicates });
+const divergedFindings = divergedCloneFindings(narrowFiles, { exactClones: jscpdReport.duplicates, tenantKeys });
 
 // #809: opt-in whole-codebase extension. Runs over the COMPLEMENT of narrowFiles — every other
 // eligible source file — so a security-path family is never reported twice (once High under
@@ -1313,7 +1323,7 @@ let wholeRepoDivergedFindings: Finding[] = [];
 if (wholeRepoDiverged) {
   const narrowPaths = new Set(narrowFiles.map((f) => f.path));
   const wideFiles = allSourceFiles(targetDir).filter((f) => !narrowPaths.has(f.path));
-  wholeRepoDivergedFindings = wholeRepoDivergedCloneFindings(wideFiles, { exactClones: jscpdReport.duplicates });
+  wholeRepoDivergedFindings = wholeRepoDivergedCloneFindings(wideFiles, { exactClones: jscpdReport.duplicates, tenantKeys });
 }
 
 // #1080: disclose the security-path-only scope of the pass above when nothing wider ran — suppressed
@@ -1461,6 +1471,7 @@ const findings: Finding[] = [
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),
+  ...tenantKeySchemaFinding(schemaRead.skipped),
   ...checkUnreadablePaths([...unreadablePaths], "M4-UNREAD-00", {
     evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
     impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",

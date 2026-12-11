@@ -3962,3 +3962,40 @@ describe("quality-scan CLI: a directory link that loops finishes and is named (#
     }
   }, 120_000);
 });
+
+// PR 47 review 47-R3-1 (GitLab #2146): the tenant-key check reads the target's Prisma schemas, and a schema it did not
+// read must reach the findings file and the rendered report as M4-TKEY-00, named relative to the target with its
+// reason. The walk lists a link to a file like any file, so a link inside the target to an over-size schema is named
+// too. A link that resolves outside the target never reaches the reader: the product boundary excludes it first and
+// M4-SCOPE-00 names it, which this case also holds, so neither schema leaves the findings unaccounted for.
+describe("quality-scan CLI: a Prisma schema the tenant-key check did not read is named in M4-TKEY-00 (GitLab #2146)", () => {
+  it("names an over-size schema and a link to it in M4-TKEY-00, in the findings and the rendered report, with no machine path", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "harvey-quality-tkey-"));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    const outside = join(fixture, "outside");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "prisma"));
+    mkdirSync(outside);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+    writeFileSync(join(repo, "src", "ok.ts"), "export const ok = 1;\n");
+    writeFileSync(join(repo, "prisma", "rules.prisma"), "model Rule {\n  id    String @id\n  orgId String\n}\n");
+    writeFileSync(join(repo, "prisma", "big.prisma"), "// padding past the 2 MiB read bound\n".repeat(60_000));
+    symlinkSync("big.prisma", join(repo, "prisma", "alias.prisma"));
+    writeFileSync(join(outside, "elsewhere.prisma"), "model Outside {\n  id String @id\n}\n");
+    symlinkSync(join("..", "..", "outside", "elsewhere.prisma"), join(repo, "prisma", "linked.prisma"));
+    const findings = await runCli(repo);
+    const rows = findings.filter((finding) => finding.id === "M4-TKEY-00");
+    expect(rows).toHaveLength(1);
+    for (const named of ["prisma/big.prisma (it is larger than the 2 MiB bound)", "prisma/alias.prisma (it is larger than the 2 MiB bound)"]) {
+      expect(rows[0]!.evidence).toContain(named);
+      expect(rendered(findings)).toContain(named);
+    }
+    expect(rows[0]!.evidence).not.toContain("rules.prisma");
+    expect(findings.find((finding) => finding.id === "M4-SCOPE-00")?.evidence).toContain("prisma/linked.prisma");
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }).replace(/&#x2F;/g, "/")];
+    for (const document of documents) {
+      for (const leaked of [fixture, realpathSync(fixture), outside, tmpdir()]) expect(document, leaked).not.toContain(leaked);
+    }
+  }, 120_000);
+});

@@ -157,6 +157,36 @@ export function readCitedTextInside(root: string, relPath: string, limit: number
   }
 }
 
+/**
+ * readCitedTextInside over several files, keeping the reason each one left out was not read (GitLab #2146, PR 47 review
+ * 47-R2-1: the Prisma schemas the M4 tenant-key check reads, so a schema it ran without is disclosed): not a regular file,
+ * larger than `limit` bytes, a link that resolves outside `root`, or not permitted.
+ */
+export function readTextsInside(root: string, relPaths: readonly string[], limit: number): { texts: string[]; skipped: { path: string; reason: string }[] } {
+  const texts: string[] = [];
+  const skipped: { path: string; reason: string }[] = [];
+  for (const path of relPaths) {
+    const text = readCitedTextInside(root, path, limit);
+    if (text !== undefined) texts.push(text);
+    else skipped.push({ path, reason: unreadTextReason(root, path, limit) });
+  }
+  return { texts, skipped };
+}
+
+function unreadTextReason(root: string, relPath: string, limit: number): string {
+  try {
+    const path = resolve(root, relPath);
+    const info = statSafe(path);
+    if (!info?.isFile()) return "it is not a regular file";
+    if (info.size > limit) return `it is larger than the ${limit / (1024 * 1024)} MiB bound`;
+    const inside = relative(realpathSync(root), realpathSync(path));
+    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return "it is a link that resolves outside the target";
+  } catch {
+    // A stat or realpath the operating system refused: the same answer as the read.
+  }
+  return "the audit was not permitted to read it";
+}
+
 /** readFileInside's bytes, for a caller that hashes them. */
 export function readBytesInside(root: string, path: string, maxBytes?: number): Buffer {
   const realRoot = realpathSync(root);
