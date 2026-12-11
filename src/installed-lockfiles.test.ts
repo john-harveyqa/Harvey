@@ -15,39 +15,102 @@ import { securityInstalledDirectories } from "./review-scope.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// npm's, pnpm's, yarn's and bun's verbs that install a project's dependencies, with npm's aliases. In an argument array
-// `it` and `in` are left to the text form (`npm it`), because there they name Vitest's test function and an SQL keyword
-// far more often than npm's install-test.
-const VERBS = ["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci", "clean-install", "ic", "install-clean", "isntall-clean", "it", "install-test", "cit", "clean-install-test", "sit", "install-ci-test"];
-const ARRAY_VERBS = new Set(VERBS.filter((verb) => verb !== "it" && verb !== "in"));
-// A package manager, any options, then a verb: `npm ci`, `pnpm --dir x install`, `yarn add`.
-const SHELL_INSTALL = new RegExp(`(?:^|[^\\w.-])(?:npm|pnpm|yarn|bun)(?:\\s+-{1,2}[\\w-]+(?:[= ][^\\s;&|]+)?)*\\s+(?:${VERBS.map((verb) => verb.replace(/-/g, "\\-")).join("|")})(?![\\w-])`);
+// What counts as an install call (44-R1-1, fail closed): any call or command that starts a package manager, unless what it
+// is told to do is written out in full and names no install verb. So a call to npm, pnpm, yarn, bun or corepack counts when
+// its argument list holds an install verb ANYWHERE (`["--prefix", dir, "ci"]`), when the list is not a literal list of
+// strings (a variable, a spread, a computed element), when it is bare yarn (yarn with no verb installs), and when it has
+// no list at all in a child-process call. A package runner (npx, pnpx, bunx, `pnpm dlx`) counts always: it fetches what
+// it runs. An argument array whose first element is an install verb counts too, wherever it is built, since the call
+// that receives it may name its program by a variable.
+// Known limits, each a way an install could go uncounted (44-S1-2, GitLab #2805): a call whose program is itself a
+// variable is counted only through an install-verb-first array; a wrapper called with a manager and no argument list
+// outside the child-process functions (`run("yarn")`) is not counted; files with no extension are read only when their
+// first line is a shell shebang, and `.py`, `.toml` and JSON files other than package.json are not read; and a row holds
+// a count per file, so one counted call swapped for another in the same file keeps the count.
+const VERBS = ["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci", "clean-install", "ic", "install-clean", "isntall-clean", "it", "install-test", "cit", "clean-install-test", "sit", "install-ci-test", "dlx", "prepare", "up"];
+const INSTALL_VERBS = new Set(VERBS);
+// In an array built away from its call, `it`, `in`, `prepare` and `up` name a test function, an SQL keyword, a lifecycle
+// step and a migration far more often than an install, so there they are left to the forms above.
+const ARRAY_VERBS = new Set(VERBS.filter((verb) => !["it", "in", "prepare", "up"].includes(verb)));
+const MANAGERS = new Set(["npm", "pnpm", "yarn", "bun", "corepack"]);
+const RUNNERS = new Set(["npx", "pnpx", "bunx"]);
 const CHILD_CALLS = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork", "execa", "execaSync"]);
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
 // The files a shell runs a command line from: scripts, CI and action YAML, container and make files, and a manifest's scripts.
-const COMMAND_FILE = /\.(?:sh|bash|ya?ml)$|(?:^|\/)(?:Dockerfile[^/]*|Makefile|package\.json)$/;
+const COMMAND_FILE = /\.(?:sh|bash|zsh|ya?ml)$|(?:^|\/)(?:Dockerfile[^/]*|Makefile|package\.json)$/;
+const SHELL_SHEBANG = /^#!.*\b(?:sh|bash|zsh|dash)\b/;
 
 const calleeName = (expression: ts.Expression): string | undefined => (ts.isIdentifier(expression) ? expression.text : ts.isPropertyAccessExpression(expression) ? expression.name.text : undefined);
 
+/** Whether a manager's argument list installs: not a literal list of strings, an install verb anywhere, or bare yarn. */
+function listInstalls(manager: string, list: ts.Expression | undefined): boolean {
+  if (RUNNERS.has(manager)) return true;
+  if (list === undefined) return manager === "yarn";
+  if (!ts.isArrayLiteralExpression(list) || !list.elements.every((element) => ts.isStringLiteralLike(element))) return true;
+  const words = list.elements.map((element) => (element as ts.StringLiteralLike).text);
+  return words.some((word) => INSTALL_VERBS.has(word) || RUNNERS.has(word)) || (manager === "yarn" && words.every((word) => word.startsWith("-")));
+}
+
+/** How many package-manager installs a shell command line runs (see the rules above). */
+function shellInstalls(text: string): number {
+  let count = 0;
+  for (const segment of text.split(/[;&|\n()`]|\$\(/)) {
+    const words = segment.trim().split(/\s+/).map((word) => word.replace(/^["']|["']$/g, ""));
+    words.forEach((word, i) => {
+      if (RUNNERS.has(word)) count++;
+      else if (MANAGERS.has(word)) {
+        const rest = words.slice(i + 1).filter((w) => w !== "");
+        if (rest.some((w) => INSTALL_VERBS.has(w) || RUNNERS.has(w)) || (word === "yarn" && rest.every((w) => w.startsWith("-")))) count++;
+      }
+    });
+  }
+  return count;
+}
+
 /**
- * The lines of a code file that hold an install call: an argument array whose first element is an install verb (unless
- * it is an argument of a call to git), and a command string holding a package manager's install, passed to a
- * child-process call directly or in its argument array.
+ * The lines of a code file that hold an install call: a call naming a package manager whose argument list installs, an
+ * object `{ <any>: "<manager>", args }` whose args install, an argument array whose first element is an install verb
+ * (unless a git call's), and a command string that runs an install, passed to a child-process call or in its argument array.
  */
 function codeInstallLines(path: string, text: string): number[] {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const lines: number[] = [];
+  const judged = new Set<ts.Node>();
   const lineOf = (node: ts.Node): number => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
   const visit = (node: ts.Node): void => {
-    if (ts.isArrayLiteralExpression(node) && node.elements[0] && ts.isStringLiteralLike(node.elements[0]) && ARRAY_VERBS.has(node.elements[0].text)) {
+    if (ts.isCallExpression(node)) {
+      const at = node.arguments.findIndex((arg) => ts.isStringLiteralLike(arg) && (MANAGERS.has(arg.text) || RUNNERS.has(arg.text)));
+      if (at >= 0) {
+        const manager = (node.arguments[at] as ts.StringLiteralLike).text;
+        // A string after the program name is another parameter (a version, a mode, a file name), not an argument list.
+        const next = node.arguments[at + 1];
+        const list = next === undefined || ts.isStringLiteralLike(next) ? undefined : next;
+        if (list) judged.add(list);
+        if (list === undefined ? CHILD_CALLS.has(calleeName(node.expression) ?? "") && listInstalls(manager, undefined) : listInstalls(manager, list)) lines.push(lineOf(node));
+      }
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      const values = node.properties.filter(ts.isPropertyAssignment);
+      const manager = values.map((p) => p.initializer).find((value): value is ts.StringLiteralLike => ts.isStringLiteralLike(value) && (MANAGERS.has(value.text) || RUNNERS.has(value.text)));
+      const args = values.find((p) => (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && (p.name.text === "args" || p.name.text === "argv"));
+      if (manager && args) {
+        judged.add(args.initializer);
+        if (listInstalls(manager.text, args.initializer)) lines.push(lineOf(node));
+      }
+    }
+    if (ts.isArrayLiteralExpression(node) && !judged.has(node) && node.elements[0] && ts.isStringLiteralLike(node.elements[0]) && ARRAY_VERBS.has(node.elements[0].text)) {
       const call = ts.isCallExpression(node.parent) ? node.parent : undefined;
       const first = call?.arguments[0];
       const git = call !== undefined && (/^git/i.test(calleeName(call.expression) ?? "") || (first !== undefined && ts.isStringLiteralLike(first) && first.text === "git"));
       if (!git) lines.push(lineOf(node));
     }
-    if ((ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) && SHELL_INSTALL.test(node.getText(file))) {
+    // A program name standing alone is the call's first argument, which the call rule above reads.
+    if ((ts.isStringLiteralLike(node) && !MANAGERS.has(node.text) && !RUNNERS.has(node.text)) || ts.isTemplateExpression(node)) {
       const holder = ts.isArrayLiteralExpression(node.parent) ? node.parent.parent : node.parent;
-      if (ts.isCallExpression(holder) && CHILD_CALLS.has(calleeName(holder.expression) ?? "")) lines.push(lineOf(node));
+      if (ts.isCallExpression(holder) && CHILD_CALLS.has(calleeName(holder.expression) ?? "")) {
+        const count = shellInstalls(ts.isTemplateExpression(node) ? node.getText(file).slice(1, -1) : node.text);
+        for (let i = 0; i < count; i++) lines.push(lineOf(node));
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -55,8 +118,8 @@ function codeInstallLines(path: string, text: string): number[] {
   return lines;
 }
 
-/** The lines of a command file that run a package manager's install, comment lines left out. */
-const commandInstallLines = (text: string): number[] => text.split("\n").flatMap((line, i) => (!/^\s*#/.test(line) && SHELL_INSTALL.test(line) ? [i + 1] : []));
+/** The lines of a command file that run a package manager's install, comment lines left out, once per install. */
+const commandInstallLines = (text: string): number[] => text.split("\n").flatMap((line, i) => (/^\s*#/.test(line) ? [] : Array<number>(shellInstalls(line)).fill(i + 1)));
 
 const trackedFiles = (): string[] => execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
 
@@ -66,8 +129,10 @@ function installCalls(files: readonly string[]): Map<string, number> {
   for (const path of files) {
     if (path.startsWith("targets/") || path.startsWith("docs/")) continue;
     const code = CODE_FILE.test(path);
-    if (!code && !COMMAND_FILE.test(path)) continue;
+    const bare = !code && !COMMAND_FILE.test(path) && !posix.basename(path).includes(".");
+    if (!code && !COMMAND_FILE.test(path) && !bare) continue;
     const text = readFileSync(join(ROOT, path), "utf8");
+    if (bare && !SHELL_SHEBANG.test(text.split("\n", 1)[0]!)) continue;
     const count = (code ? codeInstallLines(path, text) : commandInstallLines(text)).length;
     if (count > 0) found.set(path, count);
   }
@@ -76,20 +141,26 @@ function installCalls(files: readonly string[]): Map<string, number> {
 
 // Why a row's calls read no tracked lockfile.
 const ROOT_INSTALL = ".";
-const RUN_TIME_TARGET = "installs a checkout named at run time (a client's, a corpus target's or a benchmark's), in the client sandbox or a run copy, never a tracked directory of this repository unless an operator names one";
-const TEMPORARY = "a test that installs a project it writes into a temporary directory, with no tracked lockfile copied in";
+const RUN_TIME_TARGET = "installs or runs a checkout named at run time (a client's, a corpus target's or a benchmark's), in the client sandbox or a run copy, never a tracked directory of this repository unless an operator names one";
+const TEMPORARY = "a test that installs or runs a project it writes into a temporary directory, with no tracked lockfile copied in";
 const LOCKFILE_ONLY = "a test that writes a lockfile in a temporary project with `--package-lock-only` or `--lockfile-only`, which fetches and runs no package";
-const EXPECTED = "an expected command or stage name in a test's assertion or table; it runs nothing";
+const EXPECTED = "an expected or recorded command, stage name or receipt in a test's assertion or table; it runs nothing";
 const NOT_A_MANAGER = "not a package manager's command: a git argument list, an export name or another tool's verb";
+const AS_DATA = "names a package manager as data passed to a function that runs nothing";
+const HARVEY_CLI = "runs Harvey's own pnpm scripts or CLIs (`pnpm <script>`, `pnpm exec tsx ...`) at the repository root with arguments computed at run time; none is an install verb";
 
 type Row = { calls: number } & ({ reads: string } | { none: string });
 
 // The reviewed table. `reads` names the directory the file's installs read: `.` for the repository root, whose
 // pnpm-lock.yaml the root rules rate, or an entry of securityInstalledDirectories.
 const REVIEWED: Readonly<Record<string, Row>> = {
-  ".github/actions/prepare/action.yml": { calls: 1, reads: ROOT_INSTALL },
-  ".gitlab-ci.yml": { calls: 4, reads: ROOT_INSTALL },
+  // The CI setup: corepack prepares pnpm, `yarn --version` and `command -v yarn` check the runner's yarn, and the root install.
+  ".github/actions/prepare/action.yml": { calls: 4, reads: ROOT_INSTALL },
+  ".github/workflows/ci.yml": { calls: 1, none: "`pnpm exec playwright install chromium` downloads Playwright's browser, not a lockfile's packages" },
+  // As the action above, per job, and `pnpm exec playwright install chromium`.
+  ".gitlab-ci.yml": { calls: 14, reads: ROOT_INSTALL },
   "ci/gitlab/empty-store-install-falsifier.sh": { calls: 1, none: "a grep of an earlier install's log for its phase line; it installs nothing" },
+  "epic-builder-web/e2e/negative-controls.mjs": { calls: 1, none: "`pnpm exec vitest run <test>` with the test file in a variable; no install verb" },
   "src/audit-readiness-authority.test.ts": { calls: 1, none: EXPECTED },
   "src/audit-readiness-containment-flow.test.ts": { calls: 1, none: EXPECTED },
   "src/audit-readiness-e2e.test.ts": { calls: 1, none: EXPECTED },
@@ -98,31 +169,52 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/audit-readiness-run.test.ts": { calls: 1, none: EXPECTED },
   "src/audit-readiness.test.ts": { calls: 3, none: EXPECTED },
   "src/audit-readiness.ts": { calls: 1, none: `the readiness stage names; the install stage ${RUN_TIME_TARGET}` },
-  "src/cli/fixture-drift.ts": { calls: 1, reads: "targets/calibration/test-quality" },
-  "src/cli/mutation-scan.test.ts": { calls: 2, none: `${LOCKFILE_ONLY}; and ${NOT_A_MANAGER}` },
-  "src/cli/secbench-tree.ts": { calls: 2, none: RUN_TIME_TARGET },
+  "src/audit-replay.test.ts": { calls: 1, none: EXPECTED },
+  "src/audit-runners.ts": { calls: 15, none: HARVEY_CLI },
+  "src/cli/breadth-sweep.ts": { calls: 1, none: HARVEY_CLI },
+  "src/cli/corpus-drift.ts": { calls: 1, none: HARVEY_CLI },
+  "src/cli/corpus-m8.ts": { calls: 1, none: `\`pnpm corpus-drift --target <name> --install\`, which ${RUN_TIME_TARGET}` },
+  "src/cli/discover-journeys.test.ts": { calls: 1, none: EXPECTED },
+  // `npm ci` there, then `npx stryker run` of what it installed (its environment: GitLab #2803).
+  "src/cli/fixture-drift.ts": { calls: 2, reads: "targets/calibration/test-quality" },
+  "src/cli/lighthouse-scan.ts": { calls: 1, none: `starts a client's app with its own npm script, which ${RUN_TIME_TARGET}` },
+  "src/cli/mutation-scan.test.ts": { calls: 3, none: `${LOCKFILE_ONLY}; \`npm pack\` of a temporary package; and ${NOT_A_MANAGER}` },
+  "src/cli/secbench-tree.ts": { calls: 3, none: RUN_TIME_TARGET },
   "src/cli/test-deps.test.ts": { calls: 1, none: NOT_A_MANAGER },
-  "src/client-app-run.test.ts": { calls: 4, none: TEMPORARY },
-  "src/client-install.test.ts": { calls: 6, none: `${TEMPORARY}; and ${NOT_A_MANAGER}` },
+  "src/cli/validate-free-recall.ts": { calls: 2, none: HARVEY_CLI },
+  "src/client-app-run.test.ts": { calls: 8, none: TEMPORARY },
+  "src/client-install.test.ts": { calls: 8, none: `${TEMPORARY}; and ${NOT_A_MANAGER}` },
   "src/client-sandbox.test.ts": { calls: 6, none: TEMPORARY },
   "src/corpus-cache-preflight.test.ts": { calls: 1, none: NOT_A_MANAGER },
   "src/corpus-dependency-preparation.ts": { calls: 6, none: RUN_TIME_TARGET },
   "src/corpus-drift-m8.process.test.ts": { calls: 1, none: LOCKFILE_ONLY },
   "src/corpus-package-manager.test.ts": { calls: 5, none: TEMPORARY },
-  "src/corpus-scanner-cross-process.test.ts": { calls: 6, none: LOCKFILE_ONLY },
+  "src/corpus-scanner-cross-process.test.ts": { calls: 7, none: `${LOCKFILE_ONLY}; and \`npm pack\` of a temporary package` },
   "src/dry-run-drift.test.ts": { calls: 1, none: NOT_A_MANAGER },
+  "src/effectiveness-route-graph.test.ts": { calls: 1, none: `${TEMPORARY}: \`pnpm --silent\` with a script, \`run\` or \`exec\` its rows name` },
+  "src/fix/verify-harness.test.ts": { calls: 1, none: AS_DATA },
   "src/installed-lockfiles.test.ts": { calls: 1, none: "this file's own list of install verbs" },
   "src/journey-discovery.ts": { calls: 1, none: "the package-manager verbs journey discovery skips when it reads a script; it installs nothing" },
+  "src/journey-run-admission.test.ts": { calls: 1, none: EXPECTED },
+  "src/journey-run-plan.test.ts": { calls: 1, none: EXPECTED },
+  "src/journey-run-plan.ts": { calls: 4, none: `the invented default commands (\`npx playwright test\` and the like) a journey task reports and does not run; a run ${RUN_TIME_TARGET}` },
+  "src/journey-run.e2e.test.ts": { calls: 1, none: EXPECTED },
+  // `npm ci` of a fixture's copied lockfile, then `cypress install`, which fetches the Cypress binary into its cache.
   "src/journey-run.runners.test.ts": { calls: 2, reads: "src/__fixtures__/journey-run/*" },
-  "src/launcher-diagnostics.test.ts": { calls: 2, none: `${TEMPORARY}; and ${EXPECTED}` },
-  "src/package-manager.test.ts": { calls: 7, none: EXPECTED },
+  "src/launcher-diagnostics.test.ts": { calls: 15, none: `${TEMPORARY}; \`pnpm exec node\` at the repository root; and ${EXPECTED}` },
+  "src/package-manager.test.ts": { calls: 15, none: `${EXPECTED}; and ${TEMPORARY}` },
   "src/package-manager.ts": { calls: 6, none: RUN_TIME_TARGET },
+  "src/paired-audit-comparison.test.ts": { calls: 1, none: EXPECTED },
+  "src/pentest/app-bind.ts": { calls: 2, none: `the start command of a client's app (\`npx next start\`, \`npm run start\`), which ${RUN_TIME_TARGET}` },
   "src/pentest/live-standup.test.ts": { calls: 2, none: EXPECTED },
-  "src/pentest/live-standup.ts": { calls: 1, none: RUN_TIME_TARGET },
+  "src/pentest/live-standup.ts": { calls: 14, none: `the app's install ${RUN_TIME_TARGET}; the rest ${HARVEY_CLI}` },
   "src/pentest/prisma-standup.test.ts": { calls: 1, none: LOCKFILE_ONLY },
-  "src/pentest/prisma-v7-cli.test.ts": { calls: 1, none: TEMPORARY },
+  "src/pentest/prisma-standup.ts": { calls: 2, none: `\`npx --yes prisma\` in a client's run copy, which ${RUN_TIME_TARGET}; and ${HARVEY_CLI}` },
+  "src/pentest/prisma-v7-cli.test.ts": { calls: 4, none: TEMPORARY },
+  "src/sbom.ts": { calls: 1, none: AS_DATA },
+  "src/scan/rules/semgrep/headers.yml": { calls: 4, none: "Semgrep rule text that matches package-manager commands in a client's files; nothing runs it" },
   "src/stub-check.test.ts": { calls: 4, none: NOT_A_MANAGER },
-  "src/symlinked-modules-guard.test.ts": { calls: 2, none: TEMPORARY },
+  "src/symlinked-modules-guard.test.ts": { calls: 3, none: TEMPORARY },
   "tools/funes-memory.test.ts": { calls: 1, none: NOT_A_MANAGER },
 };
 
@@ -146,12 +238,28 @@ function tableProblems(found: ReadonlyMap<string, number>, reviewed: Readonly<Re
 }
 
 describe("the lockfiles Harvey's own tooling installs from (GitLab #2757)", () => {
-  it("finds an install call in each form it counts, and leaves out what is not one", () => {
-    expect(codeInstallLines("a.ts", 'execFileSync("npm", ["ci"], { cwd: dir });')).toEqual([1]);
-    expect(codeInstallLines("a.ts", 'run("npm", ["ci", "--no-audit"], dir);\nconst args = ["install", "--frozen-lockfile"];\nreturn { bin: "yarn", args: ["add", "-D", x] };')).toEqual([1, 2, 3]);
-    expect(codeInstallLines("a.ts", 'execSync("cd targets/zz && npm ci");\nspawnSync("sh", ["-c", `pnpm --dir ${dir} install`]);')).toEqual([1, 2]);
-    expect(codeInstallLines("a.ts", 'git(dir, ["add", "-A"]);\nexecFileSync("git", ["add", "."]);\nconst message = "run pnpm install first";\nconst heads = ["it", "test"];')).toEqual([]);
-    expect(commandInstallLines("  - pnpm install --frozen-lockfile\n  # pnpm install is the setup step\n  - cd targets/zz && npm ci\n  - echo npm\n")).toEqual([1, 3]);
+  // 44-R1-1: every form the first review found uncounted is here, so the matcher itself has a failing direction.
+  it.each([
+    ['execFileSync("npm", ["ci"], { cwd: dir });', 1],
+    ['run("npm", ["ci", "--no-audit"], dir);\nconst args = ["install", "--frozen-lockfile"];\nreturn { bin: "yarn", args: ["add", "-D", x] };', 3],
+    ['execFileSync("npm", ["--prefix", "src/__fixtures__/zz", "ci"]);', 1],
+    ['spawnSync("pnpm", ["--dir", dir, "install"]);', 1],
+    ['const args = ["--no-audit", "ci"]; spawnSync("npm", args);', 1],
+    ['const verb = "ci"; spawnSync("npm", [verb]);', 1],
+    ['ctx.exec("pnpm", argv); run("npm", npmArgs, dir);', 2],
+    ['spawnSync("yarn"); spawnSync("yarn", ["--frozen-lockfile"]);', 2],
+    ['execFileSync("npx", ["stryker", "run"]); spawnSync("pnpm", ["dlx", "zz"]);', 2],
+    ['execSync("cd targets/zz && npm ci");\nspawnSync("sh", ["-c", `pnpm --dir ${dir} install`]);\nexecSync("cd fixtures/zz && yarn");', 3],
+    ['spawnSync("pnpm", ["exec", "vitest", "run"]); spawnSync("npm", ["run", "build"]); spawnSync("yarn", ["test"]);', 0],
+    ['git(dir, ["add", "-A"]);\nexecFileSync("git", ["add", "."]);\nconst message = "run pnpm install first";\nconst heads = ["it", "test"];', 0],
+    ['expect(x).toBe("npm"); inspect(dir, "pnpm", "11.1.3"); which("yarn");', 0],
+  ] as const)("counts %s as %i install call(s)", (code, calls) => {
+    expect(codeInstallLines("a.ts", code)).toHaveLength(calls);
+  });
+
+  it("counts an install in a command file however it is written, and leaves out comments and other commands", () => {
+    expect(commandInstallLines("  - pnpm install --frozen-lockfile\n  # pnpm install is the setup step\n  - cd targets/zz && npm ci\n  - echo npm\n  - pnpm verify\n")).toEqual([1, 3]);
+    expect(commandInstallLines("npm --prefix dir ci\ncd fixtures/zz && yarn\nnpx zz\ncorepack prepare pnpm@11.1.3 --activate\nyarn test\n")).toEqual([1, 2, 3, 4]);
   });
 
   it("reports a new install call, a changed count, a stale row and an installed directory no row or lockfile backs", () => {

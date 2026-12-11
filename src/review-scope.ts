@@ -773,6 +773,11 @@ const installedBy = (input: InstallInput): string => `; Harvey's own tooling ins
 // resolved, a field npm writes for none of those (`inBundle`, a new one), and any change outside `packages` but the
 // root's own `name` and `version`. npm replaces the registry host of a `resolved` URL with the configured registry, which
 // an .npmrc beside the lockfile sets; that file is High on any change (INSTALL_SETTINGS).
+// 44-S1-1 (supervisor ruling on PR 44, the stricter reading of "an ordinary registry bump"): `npm ci` runs every package's
+// install script, where pnpm at the root runs only the builds pnpm-workspace.yaml's `allowBuilds` approves. So a registry
+// entry is ordinary only when it bumps a package the base lockfile already resolves, by its exact name (letter case and
+// scope count), at any key, and declares no install script (`hasInstallScript`) that no base entry of that name declared.
+// A new package name, direct, transitive, nested or behind an alias, and a newly declared install script are High.
 const NPM_LOCKFILE_VERSION = 3;
 const NPM_TOP_FREE: ReadonlySet<string> = new Set(["name", "version", "packages"]);
 const NPM_ROOT_FIELDS: ReadonlySet<string> = new Set(["name", "version", "license", "engines", ...SPECIFIER_KEYS, "peerDependenciesMeta"]);
@@ -793,6 +798,18 @@ function npmLockfileFindings(was: Record<string, unknown>, now: Record<string, u
   const found = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !NPM_TOP_FREE.has(key) && sortedJson(was[key]) !== sortedJson(now[key])).sort().map((key) => `changes \`${key}\``);
   if ([was.packages, now.packages].some((value) => !isObject(value))) return [...found, "`packages` is not one object at the base or the head"];
   const [before, after] = [was.packages as Record<string, unknown>, now.packages as Record<string, unknown>];
+  // 44-S1-1: the package names the base resolves, at any key, and those whose base entry declares an install script.
+  const packageName = (key: string, entry: unknown): string | undefined => {
+    const named = NPM_PACKAGE_KEY.exec(key);
+    return named === null ? undefined : isObject(entry) && typeof entry.name === "string" ? entry.name : named[1];
+  };
+  const [baseNames, baseScripted] = [new Set<string>(), new Set<string>()];
+  for (const [key, entry] of Object.entries(before)) {
+    const name = packageName(key, entry);
+    if (name === undefined) continue;
+    baseNames.add(name);
+    if (isObject(entry) && entry.hasInstallScript === true) baseScripted.add(name);
+  }
   for (const [key, entry] of Object.entries(after)) {
     const base = Object.hasOwn(before, key) ? before[key] : undefined;
     if (base !== undefined && sortedJson(base) === sortedJson(entry)) continue;
@@ -811,12 +828,18 @@ function npmLockfileFindings(was: Record<string, unknown>, now: Record<string, u
         && !(prior !== undefined && prior.version === entry.version && prior.resolved === entry.resolved && prior.integrity !== entry.integrity)
         && plainSpecifiers(entry);
     }
-    if (!plain) found.push(`\`packages[${JSON.stringify(key)}]\`: ${JSON.stringify(isObject(entry) ? { version: entry.version, resolved: entry.resolved, integrity: entry.integrity, ...(entry.name === undefined ? {} : { name: entry.name }), ...Object.fromEntries(Object.entries(entry).filter(([field]) => !NPM_PACKAGE_FIELDS.has(field))) } : entry)}`);
+    if (!plain) {
+      found.push(`\`packages[${JSON.stringify(key)}]\`: ${JSON.stringify(isObject(entry) ? { version: entry.version, resolved: entry.resolved, integrity: entry.integrity, ...(entry.name === undefined ? {} : { name: entry.name }), ...Object.fromEntries(Object.entries(entry).filter(([field]) => !NPM_PACKAGE_FIELDS.has(field))) } : entry)}`);
+      continue;
+    }
+    const name = key === "" ? undefined : packageName(key, entry);
+    if (name !== undefined && !baseNames.has(name)) found.push(`\`packages[${JSON.stringify(key)}]\`: a package the base lockfile resolves nowhere, \`${name}\`, whose install scripts \`npm ci\` runs (44-S1-1)`);
+    else if (name !== undefined && isObject(entry) && entry.hasInstallScript === true && !baseScripted.has(name)) found.push(`\`packages[${JSON.stringify(key)}]\`: \`${name}\` newly declares an install script (\`hasInstallScript\`), which \`npm ci\` runs (44-S1-1)`);
   }
   return found;
 }
 
-const npmLockfileReason = (detail: string): string => `an npm lockfile change not shown to resolve every package it adds or changes from the public registry by name and exact version (${detail}): a \`link\`, a git, file or other tarball URL, a new or retargeted alias, or a changed integrity can hand the install code from the MR itself or from another source, and the install runs its scripts`;
+const npmLockfileReason = (detail: string): string => `an npm lockfile change not shown to resolve every package it adds or changes from the public registry by name and exact version (${detail}): a \`link\`, a git, file or other tarball URL, a new or retargeted alias, or a changed integrity can hand the install code from the MR itself or from another source, and the install runs its scripts; and a package name the base did not resolve, or an install script no base entry of its name declared, is code \`npm ci\` runs that the diff does not show (44-S1-1)`;
 
 /** GitLab #2757: why a changed installed package-lock.json is High, or undefined when every entry it adds or changes is a registry resolution. */
 function npmLockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked">, head: Pick<TreeReader, "read" | "linked">): string | undefined {

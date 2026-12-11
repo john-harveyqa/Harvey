@@ -1839,11 +1839,34 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
       ["npm 6's dependencies section added", (lock: NpmLock) => void (lock.dependencies = { cypress: { version: "file:vendor/cypress" } }), "changes `dependencies`"],
       ["the lockfile version changed", (lock: NpmLock) => void (lock.lockfileVersion = 2), "lockfile version 3 at the base and 2 at the head, where the rule reads only 3"],
       ["a packages section that is not one object", (lock: NpmLock) => void ((lock as Record<string, unknown>).packages = []), "`packages` is not one object at the base or the head"],
+      // 44-S1-1: `npm ci` runs every package's install script, so a package the base never resolved, or a script newly
+      // declared, is code the diff does not show.
+      ["a registry package whose name the base resolves nowhere", (lock: NpmLock) => void (lock.packages["node_modules/yaml"] = { version: "2.9.1", resolved: tarball("yaml", "2.9.1"), integrity: "sha512-YYYY", dev: true, bin: { yaml: "bin.mjs" }, engines: { node: ">= 14.6" } }), "a package the base lockfile resolves nowhere, `yaml`"],
+      ["the review's case: a fresh registry package with an install script, beside its manifest line", (lock: NpmLock) => {
+        lock.packages["node_modules/zz-fresh"] = { version: "1.0.0", resolved: tarball("zz-fresh", "1.0.0"), integrity: "sha512-FFFF", dev: true, hasInstallScript: true };
+        entry(lock, "").devDependencies = { cypress: "16.2.0", "string-width-cjs": "npm:string-width@^4.2.3", "zz-fresh": "1.0.0" };
+      }, "a package the base lockfile resolves nowhere, `zz-fresh`"],
+      ["a new transitive package nested under another", (lock: NpmLock) => void (lock.packages["node_modules/cypress/node_modules/zz-deep"] = { version: "1.0.0", resolved: tarball("zz-deep", "1.0.0"), integrity: "sha512-GGGG", dev: true }), "a package the base lockfile resolves nowhere, `zz-deep`"],
+      ["a new name that differs from a resolved one only by letter case", (lock: NpmLock) => void (lock.packages["node_modules/Cypress"] = { version: "16.2.0", resolved: tarball("Cypress", "16.2.0"), integrity: "sha512-HHHH", dev: true }), "a package the base lockfile resolves nowhere, `Cypress`"],
+      ["a new name that differs from a resolved one only by scope", (lock: NpmLock) => void (lock.packages["node_modules/@zz/request"] = { version: "3.0.1", resolved: tarball("@zz/request", "3.0.1"), integrity: "sha512-IIII", dev: true }), "a package the base lockfile resolves nowhere, `@zz/request`"],
+      ["a bump of a resolved package that newly declares an install script", (lock: NpmLock) => void Object.assign(entry(lock, "node_modules/@cypress/request"), { version: "3.0.2", resolved: tarball("@cypress/request", "3.0.2"), integrity: "sha512-JJJJ", hasInstallScript: true }), "`@cypress/request` newly declares an install script (`hasInstallScript`)"],
+      ["a resolved package's install script declared at its own version", (lock: NpmLock) => void (entry(lock, "node_modules/@cypress/request").hasInstallScript = true), "`@cypress/request` newly declares an install script"],
     ] as const;
     const MEDIUM_NPM = [
       ["a registry bump", bump],
-      ["a registry package added", (lock: NpmLock) => void (lock.packages["node_modules/yaml"] = { version: "2.9.1", resolved: tarball("yaml", "2.9.1"), integrity: "sha512-YYYY", dev: true, bin: { yaml: "bin.mjs" }, engines: { node: ">= 14.6" } })],
       ["a package removed", (lock: NpmLock) => void delete lock.packages["node_modules/@cypress/request"]],
+      ["a bump that removes a package", (lock: NpmLock) => {
+        bump(lock);
+        delete lock.packages["node_modules/@cypress/request"];
+      }],
+      ["a resolved package moved to another key path under its own name", (lock: NpmLock) => {
+        lock.packages["node_modules/cypress/node_modules/@cypress/request"] = entry(lock, "node_modules/@cypress/request");
+        delete lock.packages["node_modules/@cypress/request"];
+      }],
+      ["a bump of a package that already declares an install script", (lock: NpmLock) => {
+        bump(lock);
+        if (entry(lock, "node_modules/cypress").hasInstallScript !== true) throw new Error("the fixture's cypress entry no longer declares an install script");
+      }],
       ["a bump inside an existing alias", (lock: NpmLock) => Object.assign(entry(lock, "node_modules/string-width-cjs"), { version: "4.2.4", resolved: tarball("string-width", "4.2.4"), integrity: "sha512-WWWW" })],
       ["the root's own name and version", (lock: NpmLock) => Object.assign(lock, { name: "zz-renamed", version: "1.0.1" })],
     ] as const;
@@ -1877,14 +1900,15 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
       expect(match).toBeUndefined();
     });
 
-    // The tree's own installed lockfiles, each read against a base that resolved none of its packages, so every entry
-    // is read as added: the reader accepts every entry npm wrote there (an alias the base already resolves is kept in
-    // that base), and one entry moved to another host is High.
+    // The tree's own installed lockfiles, each read against a base that resolved every one of its packages under another
+    // key path (a nested folder no entry of the head uses), so every entry is read as added under a name the base holds:
+    // the reader accepts every entry npm wrote there (an alias the base already resolves is kept at its key), and one
+    // entry moved to another host is High.
     it.each([`${JOURNEY}/cypress/package-lock.json`, `${JOURNEY}/webdriverio/package-lock.json`, "targets/calibration/test-quality/package-lock.json"])("reads the tree's own %s: every entry a registry resolution, one moved to another host High", (path) => {
       const tree = JSON.parse(read(path)) as NpmLock;
-      const empty: NpmLock = { ...tree, packages: Object.fromEntries(Object.entries(tree.packages).filter(([key, value]) => key === "" || value.name !== undefined)) };
-      expect(Object.keys(tree.packages).length).toBeGreaterThan(Object.keys(empty.packages).length + 50);
-      expect(answerOf(diffOf(path, "+x"), fsReader, withFiles({ [path]: JSON.stringify(empty) }))).toMatchObject({ tier: "medium", securityPass: false });
+      const elsewhere: NpmLock = { ...tree, packages: Object.fromEntries(Object.entries(tree.packages).map(([key, value]) => (key === "" || value.name !== undefined ? [key, value] : [`node_modules/zz-moved/${key}`, value]))) };
+      expect(Object.keys(elsewhere.packages).filter((key) => key.startsWith("node_modules/zz-moved/")).length).toBeGreaterThan(50);
+      expect(answerOf(diffOf(path, "+x"), fsReader, withFiles({ [path]: JSON.stringify(elsewhere) }))).toMatchObject({ tier: "medium", securityPass: false });
       const key = Object.keys(tree.packages).find((k) => k !== "" && tree.packages[k]!.name === undefined)!;
       const moved = structuredClone(tree);
       moved.packages[key]!.resolved = "https://example.invalid/zz.tgz";
